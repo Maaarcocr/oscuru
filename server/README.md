@@ -91,7 +91,9 @@ q "INSERT INTO purchases VALUES ('gift-1', '<account>', 'gift', 1000000, 'Produc
 
 ## Setting it up
 
-Everything runs from `server/` with the `cf` CLI (`npm install` first; `npx cf auth login` once).
+Everything runs from `server/` with the `cf` CLI (`npm install` first; `npx cf auth login` once). The Worker needs the
+Workers Paid plan: reading a request with its pictures (up to about 16 MB) takes more CPU time than the free plan's
+10 ms.
 
 1. **AI Gateway** `oscuru`, in the dashboard (**AI > AI Gateway**) or with `cf ai-gateway`: Authenticated Gateway on.
    Add the Anthropic key under **Provider Keys** (or turn on Unified Billing, and Cloudflare bills the usage).

@@ -138,6 +138,13 @@ try {
   assert.equal((await notify(notification("REFUND_REVERSED", pack))).status, 200);
   close(await balance(), after);
 
+  // 8b. A refund whose record leaves out the Apple ID is still matched, by the purchase the app sent.
+  const anonymous = purchase(someone, { transactionId: payloadOf(pack).transactionId, appTransactionId: undefined, revocationDate: Date.now() });
+  assert.equal((await notify(notification("REFUND", anonymous))).status, 200);
+  close(await balance(), after - 2.5);
+  assert.equal((await notify(notification("REFUND_REVERSED", purchase(someone, { transactionId: payloadOf(pack).transactionId, appTransactionId: undefined })))).status, 200);
+  close(await balance(), after);
+
   // 9. A purchase Apple reports counts even if the app never sent it; sent later, it still counts once.
   const missed = purchase(someone, { productId: "com.rudilosso.oscuru.credits.500" });
   assert.equal((await notify(notification("ONE_TIME_CHARGE", missed))).status, 200);

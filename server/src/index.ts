@@ -2,7 +2,7 @@ import { purchaseFrom, verifyAppTransaction, verifyNotification, verifyTransacti
 import { type Env, error } from "./http";
 import { handleMessages } from "./messages";
 import { publicModels } from "./models";
-import { balance, record, setRefunded } from "./store";
+import { balance, record, setRefunded, setRefundedById } from "./store";
 
 // Oscuru's server: credits for the assistant, bought in the app, and the assistant's requests to
 // Claude through AI Gateway. The app is the source of truth for everything else; the server keeps
@@ -90,10 +90,13 @@ async function handleNotification(request: Request, env: Env): Promise<Response>
   const signed = notification.data?.signedTransactionInfo;
   const transaction = signed ? await verifyTransaction(env, signed) : null;
   const purchase = transaction ? purchaseFrom(transaction) : null;
+  const refundedAt = notification.notificationType === "REFUND" ? (transaction?.revocationDate ?? Date.now()) : null;
   if (purchase && typeof purchase !== "string") {
     if (notification.notificationType === "ONE_TIME_CHARGE") await record(env.DB, purchase);
-    if (notification.notificationType === "REFUND") await setRefunded(env.DB, purchase, transaction?.revocationDate ?? Date.now());
-    if (notification.notificationType === "REFUND_REVERSED") await setRefunded(env.DB, purchase, null);
+    if (notification.notificationType === "REFUND" || notification.notificationType === "REFUND_REVERSED") await setRefunded(env.DB, purchase, refundedAt);
+  } else if (transaction?.transactionId && (notification.notificationType === "REFUND" || notification.notificationType === "REFUND_REVERSED")) {
+    // Apple's record does not say whose it is: the purchase as the app sent it does.
+    await setRefundedById(env.DB, transaction.transactionId, refundedAt);
   }
   return new Response(null, { status: 200 });
 }

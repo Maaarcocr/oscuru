@@ -80,3 +80,9 @@ export async function setRefunded(db: D1Database, purchase: Purchase, refundedAt
   await ready(db);
   await bound(db, `${INSERT} ON CONFLICT (transaction_id) DO UPDATE SET refunded_at = excluded.refunded_at`, purchase, refundedAt).run();
 }
+
+/** The same for a purchase known only by Apple's transaction ID: one already recorded. */
+export async function setRefundedById(db: D1Database, transactionId: string, refundedAt: number | null): Promise<void> {
+  await ready(db);
+  await db.prepare("UPDATE purchases SET refunded_at = ?1 WHERE transaction_id = ?2").bind(refundedAt, transactionId).run();
+}
