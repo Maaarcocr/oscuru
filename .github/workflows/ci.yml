@@ -19,6 +19,29 @@ jobs:
       - run: bash -n scripts/*.sh
       - run: python3 scripts/check-strings.py
 
+  server:
+    name: Server tests (local Worker)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Type check
+        run: npm run check
+      - name: Unit tests
+        run: npm test
+      - name: End-to-end against a local Worker (Apple IDs, purchases, charging, refunds)
+        run: |
+          npx cf dev --mode test --port 8787 > wrangler.log 2>&1 &
+          for attempt in $(seq 1 60); do curl -s -o /dev/null http://127.0.0.1:8787/ && break; sleep 1; done
+          node test/e2e.mjs http://127.0.0.1:8787 || { tail -50 wrangler.log; exit 1; }
+
   core:
     name: Core tests (Linux)
     runs-on: ubuntu-latest
@@ -26,7 +49,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Editing state, colour pipeline, styles, transcript, agent loop, OpenRouter client
+      - name: Editing state, colour pipeline, styles, transcript, agent loop, server client
         run: swift test --package-path ios/Packages/OscuruKit
 
   kit:
