@@ -8,9 +8,12 @@ import { type Env, error } from "./http";
 // is added at the very end: what was charged and the balance left.
 //
 // Only what Oscuru prices goes through: its models, the app's own tools (no server tools, which
-// Anthropic bills separately), no beta features and no fast mode. Requests must stream.
+// Anthropic bills separately), no fast mode, and of the beta features only those that change
+// nothing about the price. Requests must stream.
 
 const ANTHROPIC_VERSION = "2026-10-21";
+/** Earlier thinking that no longer matches the conversation is dropped instead of failing the request (the app's `MessagesAPI`). */
+const BETAS = new Set(["thinking-binding-controls-2026-08-01"]);
 const FIELDS = new Set(["model", "messages", "system", "tools", "tool_choice", "max_tokens", "stream", "thinking", "output_config", "metadata", "stop_sequences", "cache_control"]);
 
 /** What a request cost and the balance left after it, in US dollars. */
@@ -39,11 +42,16 @@ export async function handleMessages(request: Request, env: Env, ctx: ExecutionC
   }
   if ((await balance(env.DB, account)) <= 0) return error(402, "billing_error", "Out of credits.");
 
+  const betas = (request.headers.get("anthropic-beta") ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => BETAS.has(name));
   const upstream = await fetch(`${env.GATEWAY_URL.replace(/\/+$/, "")}/v1/messages`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
       "anthropic-version": request.headers.get("anthropic-version") ?? ANTHROPIC_VERSION,
+      ...(betas.length > 0 ? { "anthropic-beta": betas.join(",") } : {}),
       "cf-aig-authorization": `Bearer ${env.AIG_TOKEN}`,
       "cf-aig-metadata": JSON.stringify({ account }),
       // The photos stay out of the gateway's logs, which keep the model, tokens and cost.

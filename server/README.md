@@ -53,8 +53,10 @@ consumable named `com.rudilosso.oscuru.credits.<credits>`, a line in `PACKS`, an
 
 `POST /v1/messages` is Anthropic's Messages API, passed to AI Gateway unchanged. The Worker lets through only what it
 prices: the models in `src/models.ts` (Claude Sonnet 5.5, the default, and Claude Opus 5.5), the app's own tools (no
-server tools such as web search, which Anthropic bills separately), no beta features and no fast mode, and only
-streamed answers. The gateway is told not to log what requests hold (`cf-aig-collect-log-payload: false`): it keeps
+server tools such as web search, which Anthropic bills separately), no fast mode, and only streamed answers. Of the
+beta features only one goes through, `thinking-binding-controls-2026-08-01`, which changes nothing about the price: it
+lets Claude's earlier thinking that no longer matches the conversation (after pictures are let go, or a summary) be
+dropped instead of failing the request. The gateway is told not to log what requests hold (`cf-aig-collect-log-payload: false`): it keeps
 the model, tokens and cost, tagged with the account.
 
 | Method and path | Purpose |

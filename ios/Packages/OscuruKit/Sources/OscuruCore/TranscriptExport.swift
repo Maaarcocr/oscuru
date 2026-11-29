@@ -237,19 +237,25 @@ public enum TranscriptExport {
     }
 
     /// A record as the transcript keeps it, with opaque reasoning data (long, and of no use to a
-    /// reader) cut down to its length.
+    /// reader: a thinking block's signature, encrypted thinking) cut down to its length.
     static func record(_ entry: TranscriptEntry) -> JSONValue? {
         guard let data = try? Transcript.encoder.encode(entry), var record = try? JSONDecoder().decode(JSONValue.self, from: data).objectValue else { return nil }
-        if var body = record["data"]?.objectValue, var message = body["message"]?.objectValue, let details = message["reasoning_details"]?.arrayValue {
-            message["reasoning_details"] = .array(
-                details.map { detail in
-                    guard var members = detail.objectValue, let opaque = members["data"]?.stringValue, opaque.count > 200 else { return detail }
-                    members["data"] = .string("[\(opaque.count) characters]")
+        guard var body = record["data"]?.objectValue, var message = body["message"]?.objectValue else { return .object(record) }
+        func cut(_ list: [JSONValue]) -> JSONValue {
+            .array(
+                list.map { item in
+                    guard var members = item.objectValue else { return item }
+                    for key in ["data", "signature"] {
+                        if let opaque = members[key]?.stringValue, opaque.count > 200 { members[key] = .string("[\(opaque.count) characters]") }
+                    }
                     return .object(members)
                 })
-            body["message"] = .object(message)
-            record["data"] = .object(body)
         }
+        for key in ["blocks", "reasoning_details"] {
+            if let list = message[key]?.arrayValue { message[key] = cut(list) }
+        }
+        body["message"] = .object(message)
+        record["data"] = .object(body)
         return .object(record)
     }
 }

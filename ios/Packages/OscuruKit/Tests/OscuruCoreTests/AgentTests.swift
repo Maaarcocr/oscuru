@@ -87,7 +87,7 @@ final class AgentTests: XCTestCase {
 
     private func run(_ transcript: Transcript, _ model: FakeModel, _ port: FakePort = FakePort(), window: Int? = nil, sleeps: Sleeps = Sleeps()) async throws {
         try await Agent.run(
-            transcript: transcript, client: model, model: "anthropic/claude-sonnet-5.5", contextWindow: window, port: port, sessionID: "photo-1",
+            transcript: transcript, client: model, model: "claude-sonnet-5-5", contextWindow: window, port: port,
             sleep: { sleeps.add($0) }, onEvent: { _ in })
     }
 
@@ -136,7 +136,11 @@ final class AgentTests: XCTestCase {
         let transcript = try Transcript(folder: folder)
         try await instruct(transcript)
         var members = toolCall("call-0", code: "1").objectValue!
-        members["reasoning_details"] = [["type": "reasoning.encrypted", "data": "opaque"]]
+        let written: JSONValue = [
+            ["type": "thinking", "thinking": "", "signature": "opaque"], ["type": "text", "text": "Working on it."],
+            ["type": "tool_use", "id": "call-0", "name": .string(Prompt.toolName), "input": ["code": "1"]],
+        ]
+        members["blocks"] = written
         let first = JSONValue.object(members)
         var replies: [FakeModel.Reply] = [{ _ in first }]
         for index in 1..<40 { replies.append { _ in toolCall("call-\(index)", code: "1") } }
@@ -147,8 +151,9 @@ final class AgentTests: XCTestCase {
         let executed = await port.executedCount()
         XCTAssertEqual(executed, 40)
         let last = model.requests.last!
-        XCTAssertNil(last.json["max_tokens"])
-        XCTAssertEqual(last.json["tool_choice"], "auto")
+        let body = MessagesAPI.body(last, maxTokens: 128_000)
+        XCTAssertEqual(body["max_tokens"], 128_000, "the model's longest answer: no limit of the app's own")
+        XCTAssertEqual(body["tool_choice"], ["type": "auto", "disable_parallel_tool_use": true])
         // 81 pictures in all: past the most a request may carry, the older ones became notes, all at once.
         let limits = Conversation.PictureLimits.standard
         XCTAssertLessThanOrEqual(images(last.messages), limits.maxCount)
@@ -159,7 +164,24 @@ final class AgentTests: XCTestCase {
             later.messages.count < earlier.messages.count || Array(later.messages.prefix(earlier.messages.count)) != earlier.messages
         }
         XCTAssertEqual(changed.count, 1)
-        XCTAssertEqual(last.messages.first { $0["role"] == "assistant" }?["reasoning_details"], [["type": "reasoning.encrypted", "data": "opaque"]])
+        XCTAssertEqual(last.messages.first { $0["role"] == "assistant" }?["blocks"], written)
+        XCTAssertEqual(body["messages"]?.arrayValue?[1]["content"], written, "what Claude wrote goes back to it exactly")
+    }
+
+    func testARefusalEndsTheRunAndWhatItCostIsKept() async throws {
+        let transcript = try Transcript(folder: folder)
+        try await instruct(transcript)
+        let refusal = ModelError(.refused, "The model declined to answer this.", usage: Usage(promptTokens: 900, completionTokens: 4, cost: 0.0019))
+        let model = FakeModel([{ _ in throw refusal }])
+        try await run(transcript, model)
+        guard case .failure(let failure) = await transcript.entries.last?.body else { return XCTFail("expected a failure") }
+        XCTAssertEqual(failure.kind, .refused)
+        XCTAssertFalse(failure.retrying, "the same request would be refused again")
+        XCTAssertEqual(failure.usage, refusal.usage)
+        XCTAssertEqual(failure.model, "claude-sonnet-5-5")
+        XCTAssertEqual(model.requests.count, 1)
+        let thread = await turns(transcript)
+        XCTAssertEqual(thread[0].cost ?? 0, 0.0019, accuracy: 1e-9)
     }
 
     func testMalformedToolCallsGetAnErrorTheModelCanRead() async throws {
@@ -247,7 +269,7 @@ final class AgentTests: XCTestCase {
         model.delay = .milliseconds(300)
         let task = Task {
             try await Agent.run(
-                transcript: transcript, client: model, model: "m", contextWindow: nil, port: FakePort(), sessionID: "photo-1", sleep: { _ in }, onEvent: { _ in })
+                transcript: transcript, client: model, model: "m", contextWindow: nil, port: FakePort(), sleep: { _ in }, onEvent: { _ in })
         }
         try await Task.sleep(for: .milliseconds(100))
         task.cancel()
@@ -490,13 +512,16 @@ final class AgentTests: XCTestCase {
     }
 }
 
-final class OpenRouterTests: XCTestCase {
+final class OscuruServerTests: XCTestCase {
     private final class Recorder: @unchecked Sendable {
         private let lock = NSLock()
         private var responses: [HTTPResponse]
         private(set) var requests: [HTTPRequest] = []
-        init(_ responses: [(Int, JSONValue)]) {
-            self.responses = responses.map { HTTPResponse(status: $0.0, body: Data($0.1.text().utf8)) }
+        init(_ responses: [(Int, String)]) {
+            self.responses = responses.map { HTTPResponse(status: $0.0, body: Data($0.1.utf8)) }
+        }
+        convenience init(json responses: [(Int, JSONValue)]) {
+            self.init(responses.map { ($0.0, $0.1.text()) })
         }
         private func next(_ request: HTTPRequest) -> HTTPResponse? {
             lock.withLock {
@@ -512,56 +537,35 @@ final class OpenRouterTests: XCTestCase {
         }
     }
 
-    private let completion: JSONValue = [
-        "id": "gen-1", "model": "anthropic/claude-sonnet-5.5",
-        "choices": [["message": ["role": "assistant", "content": "Done."], "finish_reason": "stop"]],
-        "usage": ["prompt_tokens": 10, "completion_tokens": 5, "cost": 0.0021],
-    ]
+    /// A whole answer as the server streams it, read in one piece.
+    private let answer = [
+        "event: message_start", #"data: {"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-5-5","usage":{"input_tokens":10,"output_tokens":1}}}"#, "",
+        "event: content_block_start", #"data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#, "",
+        "event: content_block_delta", #"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Done."}}"#, "",
+        "event: message_delta", #"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}"#, "",
+        "event: charge", #"data: {"type":"charge","cost":0.0021,"balance":2.4979}"#, "",
+    ].joined(separator: "\n")
 
-    func testAChatRequestCarriesTheKeyTheToolAndNoLimits() async throws {
-        let recorder = Recorder([(200, completion)])
-        let client = OpenRouter(apiKey: "sk-or-test", transport: recorder.transport)
-        let response = try await client.chat(ChatRequest(model: "anthropic/claude-sonnet-5.5", messages: [["role": "user", "content": "hi"]], tools: [Prompt.tool], sessionID: "photo-1"))
+    func testAChatRequestCarriesTheAppTransactionTheToolAndNoLimits() async throws {
+        let recorder = Recorder([(200, answer)])
+        let client = OscuruServer(base: "http://127.0.0.1:8787", token: "jws", transport: recorder.transport)
+        let response = try await client.chat(ChatRequest(model: "claude-sonnet-5-5", messages: [["role": "user", "content": "hi"]], tools: [Prompt.tool]))
         XCTAssertEqual(response.message["content"], "Done.")
         XCTAssertEqual(response.usage, Usage(promptTokens: 10, completionTokens: 5, cost: 0.0021))
         let request = recorder.requests[0]
-        XCTAssertEqual(request.url, "https://openrouter.ai/api/v1/chat/completions")
-        XCTAssertEqual(request.headers["Authorization"], "Bearer sk-or-test")
-        XCTAssertEqual(request.headers["X-OpenRouter-Title"], "Oscuru")
+        XCTAssertEqual(request.url, "http://127.0.0.1:8787/v1/messages")
+        XCTAssertEqual(request.headers["Authorization"], "Bearer jws")
         let body = try XCTUnwrap(JSONValue(text: String(decoding: request.body ?? Data(), as: UTF8.self)))
-        XCTAssertNil(body["max_tokens"])
-        XCTAssertEqual(body["parallel_tool_calls"], false)
-        XCTAssertEqual(body["session_id"], "photo-1")
-        XCTAssertNil(body["cache_control"])
-        XCTAssertNil(body["stream"], "without a stream transport the answer comes whole")
+        XCTAssertEqual(body["max_tokens"], 64_000, "a model the list did not name gets a long answer all the same")
+        XCTAssertEqual(body["stream"], true, "the server streams every answer, read whole here")
+        XCTAssertEqual(body["messages"], [["role": "user", "content": [["type": "text", "text": "hi", "cache_control": ["type": "ephemeral"]]]]])
     }
 
-    func testClaudeRequestsMarkWhereTheCacheEndsAndOthersAreLeftAlone() {
-        let messages: [JSONValue] = [
-            ["role": "system", "content": "Instructions"],
-            ["role": "user", "content": [["type": "text", "text": "Make it cinematic"], ["type": "image_url", "image_url": ["url": "data:x"]]]],
-            ["role": "assistant", "content": .null, "tool_calls": []],
-            ["role": "tool", "tool_call_id": "c1", "content": "{}"],
-            ["role": "user", "content": [["type": "text", "text": "[Pictures]"], ["type": "text", "text": "After:"], ["type": "image_url", "image_url": ["url": "data:y"]]]],
-        ]
-        let marked = ChatRequest(model: "anthropic/claude-opus-5.5", messages: messages, tools: []).json["messages"]?.arrayValue ?? []
-        XCTAssertEqual(marked[0]["content"], [["type": "text", "text": "Instructions", "cache_control": ["type": "ephemeral", "ttl": "1h"]]])
-        // Where the request before this one ended, and where this one ends.
-        XCTAssertEqual(marked[1]["content"]?.arrayValue?[0]["cache_control"], ["type": "ephemeral"])
-        XCTAssertNil(marked[1]["content"]?.arrayValue?[1]["cache_control"])
-        XCTAssertNil(marked[4]["content"]?.arrayValue?[0]["cache_control"])
-        XCTAssertEqual(marked[4]["content"]?.arrayValue?[1]["cache_control"], ["type": "ephemeral"])
-        XCTAssertEqual(marked[2], messages[2])
-        XCTAssertEqual(marked[3], messages[3])
-        XCTAssertEqual(marked.flatMap { $0["content"]?.arrayValue ?? [] }.filter { $0["cache_control"] != nil }.count, 3, "within Anthropic's four")
-        XCTAssertEqual(ChatRequest(model: "openai/gpt-6.2-sol", messages: messages, tools: []).json["messages"], .array(messages))
-    }
-
-    func testStatusCodesBecomeErrorKindsWithTheProvidersMessage() async {
-        for (status, kind) in [(401, ModelError.Kind.unauthorized), (402, .payment), (429, .rateLimit), (400, .badRequest)] {
-            let recorder = Recorder([(status, ["error": ["message": "because"]])])
+    func testStatusCodesBecomeErrorKindsWithTheServersMessage() async {
+        for (status, kind) in [(401, ModelError.Kind.unauthorized), (402, .payment), (429, .rateLimit), (400, .badRequest), (529, .server)] {
+            let recorder = Recorder(json: [(status, ["type": "error", "error": ["type": "x", "message": "because"]])])
             do {
-                _ = try await OpenRouter(apiKey: "k", transport: recorder.transport).chat(ChatRequest(model: "m", messages: [], tools: []))
+                _ = try await OscuruServer(token: "jws", transport: recorder.transport).chat(ChatRequest(model: "m", messages: [], tools: []))
                 XCTFail("expected an error for \(status)")
             } catch let error as ModelError {
                 XCTAssertEqual(error.kind, kind)
@@ -576,75 +580,121 @@ final class OpenRouterTests: XCTestCase {
     func testFailuresAreClassedForTheLoopNotRetriedHere() async throws {
         let offline = Recorder([])
         do {
-            _ = try await OpenRouter(apiKey: "k", transport: offline.transport).chat(ChatRequest(model: "m", messages: [], tools: []))
+            _ = try await OscuruServer(token: "jws", transport: offline.transport).chat(ChatRequest(model: "m", messages: [], tools: []))
             XCTFail("expected an error")
         } catch let error as ModelError {
             XCTAssertEqual(error.kind, .network)
             XCTAssertEqual(offline.requests.count, 1, "the loop retries, where the person can see it")
             XCTAssertTrue(error.isTransient)
         }
-        XCTAssertTrue(ModelError(.server, "Provider returned error", status: 502).isTransient)
-        XCTAssertTrue(ModelError(.badRequest, "Provider returned error").isTransient)
-        XCTAssertFalse(ModelError(.unauthorized, "No auth credentials found", status: 401).isTransient)
-        XCTAssertFalse(ModelError(.payment, "Insufficient credits", status: 402).isTransient)
-        let overflow = ModelError(.badRequest, "This endpoint's maximum context length is 200000 tokens. However, you requested about 250000 tokens.", status: 400)
+        XCTAssertTrue(ModelError(.server, "Overloaded", status: 529).isTransient)
+        XCTAssertFalse(ModelError(.unauthorized, "This copy of Oscuru could not be verified with the App Store.", status: 401).isTransient)
+        XCTAssertFalse(ModelError(.payment, "Out of credits.", status: 402).isTransient)
+        XCTAssertFalse(ModelError(.refused, "The model declined to answer this.").isTransient)
+        let overflow = ModelError(.badRequest, "prompt is too long: 1050000 tokens > 1000000 maximum", status: 400)
         XCTAssertTrue(overflow.isContextOverflow)
         XCTAssertFalse(overflow.isTransient)
-        // A request without tools sends no tool settings.
-        XCTAssertNil(ChatRequest(model: "m", messages: [], tools: []).json["tool_choice"])
     }
 
-    func testAnErrorInsideA200IsAnError() async {
-        let recorder = Recorder([(200, ["error": ["code": 402, "message": "Insufficient credits"]])])
-        do {
-            _ = try await OpenRouter(apiKey: "k", transport: recorder.transport).chat(ChatRequest(model: "m", messages: [], tools: []))
-            XCTFail("expected an error")
-        } catch let error as ModelError {
-            XCTAssertEqual(error.kind, .payment)
-            XCTAssertEqual(error.message, "Insufficient credits")
-        } catch {
-            XCTFail("unexpected \(error)")
-        }
-    }
-
-    func testKeyInfoModelsAndSignIn() async throws {
-        let recorder = Recorder([
-            (200, ["data": ["label": "sk-or-v1-abc…xyz", "usage": 1.5, "limit": nil, "limit_remaining": nil]]),
+    func testModelsBalanceAndPurchases() async throws {
+        let recorder = Recorder(json: [
             (
                 200,
                 [
                     "data": [
-                        ["id": "a/vision", "name": "A", "architecture": ["input_modalities": ["text", "image"]], "supported_parameters": ["tools"], "pricing": ["prompt": "0.000002", "completion": "0.00001"]],
-                        ["id": "a/vision:batch", "name": "A batch", "architecture": ["input_modalities": ["image"]], "supported_parameters": ["tools"], "pricing": ["prompt": "0", "completion": "0"]],
-                        ["id": "b/text", "name": "B", "architecture": ["input_modalities": ["text"]], "supported_parameters": ["tools"], "pricing": ["prompt": "0", "completion": "0"]],
-                        ["id": "c/router", "name": "C", "architecture": ["input_modalities": ["image"]], "supported_parameters": ["tools"], "pricing": ["prompt": "-1", "completion": "-1"]],
+                        ["id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "context_window": 1_000_000, "max_output": 128_000, "price": ["input": 2, "output": 10]],
+                        ["id": "claude-opus-5-5", "name": "Claude Opus 5.5", "context_window": 1_000_000, "max_output": 128_000, "price": ["input": 4, "output": 20]],
                     ]
                 ]
             ),
-            (200, ["key": "sk-or-v1-new", "user_id": "user_1"]),
+            (200, ["balance": 2.5]),
+            (200, ["balance": 7.5]),
+            (400, ["type": "error", "error": ["type": "invalid_request_error", "message": "The purchase is not signed by Apple for Oscuru."]]),
         ])
-        let client = OpenRouter(apiKey: "k", transport: recorder.transport)
-        let info = try await client.keyInfo()
-        XCTAssertEqual(info, KeyInfo(label: "sk-or-v1-abc…xyz", usage: 1.5, limit: nil, limitRemaining: nil))
-        let models = try await client.editingModels()
-        XCTAssertEqual(models, [ModelInfo(id: "a/vision", name: "A", promptPrice: 2, completionPrice: 10)])
-        let exchanged = try await client.exchange(code: "code-1", verifier: "verifier-1")
-        XCTAssertEqual(exchanged.key, "sk-or-v1-new")
-        XCTAssertEqual(exchanged.userID, "user_1")
+        let client = OscuruServer(token: "jws", transport: recorder.transport)
+        let models = try await client.models()
+        XCTAssertEqual(models.map(\.id), ["claude-sonnet-5-5", "claude-opus-5-5"])
+        XCTAssertEqual(models[1], ModelInfo(id: "claude-opus-5-5", name: "Claude Opus 5.5", promptPrice: 4, completionPrice: 20, contextLength: 1_000_000, maxOutput: 128_000))
+        let balance = try await client.balance()
+        XCTAssertEqual(balance, 2.5)
+        let redeemed = try await client.redeem(transaction: "purchase-jws")
+        XCTAssertEqual(redeemed, 7.5)
+        let refused = await modelError { _ = try await client.redeem(transaction: "forged") }
+        XCTAssertEqual(refused?.kind, .badRequest)
         XCTAssertEqual(recorder.requests.map(\.url), [
-            "https://openrouter.ai/api/v1/key", "https://openrouter.ai/api/v1/models?input_modalities=image&supported_parameters=tools", "https://openrouter.ai/api/v1/auth/keys",
+            "https://oscuru-server.marcocr.workers.dev/v1/models", "https://oscuru-server.marcocr.workers.dev/v1/balance",
+            "https://oscuru-server.marcocr.workers.dev/v1/purchases", "https://oscuru-server.marcocr.workers.dev/v1/purchases",
         ])
-        XCTAssertEqual(
-            OpenRouter.signInURL(codeChallenge: "abc", callback: "oscuru://openrouter"),
-            "https://openrouter.ai/auth?callback_url=oscuru%3A%2F%2Fopenrouter&code_challenge=abc&code_challenge_method=S256&key_label=Oscuru")
-        XCTAssertEqual(OpenRouter.signInURL(codeChallenge: "abc", callback: nil), "https://openrouter.ai/auth?code_challenge=abc&code_challenge_method=S256&key_label=Oscuru")
+        XCTAssertEqual(JSONValue(text: String(decoding: recorder.requests[2].body ?? Data(), as: UTF8.self)), ["transaction": "purchase-jws"])
     }
 
     func testCostIsWhatWasChargedOrTheTokensPriced() {
         let model = ModelInfo(id: "m", name: "m", promptPrice: 2, completionPrice: 10)
-        XCTAssertEqual(OpenRouter.cost(of: Usage(promptTokens: 1000, completionTokens: 100, cost: 0.5), model: model), 0.5)
-        XCTAssertEqual(OpenRouter.cost(of: Usage(promptTokens: 1000, completionTokens: 100, cost: nil), model: model), 0.003, accuracy: 1e-12)
-        XCTAssertEqual(OpenRouter.cost(of: Usage(promptTokens: 1000, completionTokens: 100, cost: nil), model: nil), 0)
+        XCTAssertEqual(OscuruServer.cost(of: Usage(promptTokens: 1000, completionTokens: 100, cost: 0.5), model: model), 0.5)
+        XCTAssertEqual(OscuruServer.cost(of: Usage(promptTokens: 1000, completionTokens: 100, cost: nil), model: model), 0.003, accuracy: 1e-12)
+        XCTAssertEqual(OscuruServer.cost(of: Usage(promptTokens: 1000, completionTokens: 100, cost: nil), model: nil), 0)
+    }
+}
+
+final class MessagesAPITests: XCTestCase {
+    private let jpeg = "data:image/jpeg;base64,/9j/AA=="
+    private let picture: JSONValue = ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": "/9j/AA=="]]
+
+    func testTheConversationBecomesWhatClaudeReads() {
+        let written: JSONValue = [["type": "thinking", "thinking": "", "signature": "sig"], ["type": "tool_use", "id": "c1", "name": "execute_edit_script", "input": ["code": "1"]]]
+        let messages: [JSONValue] = [
+            ["role": "system", "content": "Instructions"],
+            ["role": "user", "content": [["type": "text", "text": "Make it cinematic"], ["type": "text", "text": "The photo:"], ["type": "image_url", "image_url": ["url": .string(jpeg)]]]],
+            ["role": "assistant", "content": .null, "tool_calls": [["id": "c1", "type": "function", "function": ["name": "execute_edit_script", "arguments": "{\"code\":\"1\"}"]]], "blocks": written],
+            ["role": "tool", "tool_call_id": "c1", "content": "{\"applied\":true}"],
+            ["role": "user", "content": [["type": "text", "text": "[Pictures]"], ["type": "text", "text": "After:"], ["type": "image_url", "image_url": ["url": .string(jpeg)]]]],
+        ]
+        let body = MessagesAPI.body(ChatRequest(model: "claude-sonnet-5-5", messages: messages, tools: [Prompt.tool]), maxTokens: 128_000)
+        XCTAssertEqual(body["system"], [["type": "text", "text": "Instructions", "cache_control": ["type": "ephemeral", "ttl": "1h"]]])
+        let sent = body["messages"]?.arrayValue ?? []
+        XCTAssertEqual(sent.map { $0["role"] }, ["user", "assistant", "user"], "the report and its pictures are one turn")
+        // Where the request before this one ended, and where this one ends.
+        XCTAssertEqual(sent[0]["content"], [["type": "text", "text": "Make it cinematic"], ["type": "text", "text": "The photo:"], marked(picture)])
+        XCTAssertEqual(sent[1]["content"], written, "Claude's own blocks, thinking and all, exactly as it wrote them")
+        XCTAssertEqual(
+            sent[2]["content"],
+            [["type": "tool_result", "tool_use_id": "c1", "content": "{\"applied\":true}"], ["type": "text", "text": "[Pictures]"], ["type": "text", "text": "After:"], marked(picture)])
+        let marks = sent.flatMap { $0["content"]?.arrayValue ?? [] }.filter { $0["cache_control"] != nil }.count + 1
+        XCTAssertEqual(marks, 3, "within Anthropic's four")
+        XCTAssertEqual(body["tools"], [Prompt.tool])
+    }
+
+    private func marked(_ block: JSONValue) -> JSONValue {
+        var members = block.objectValue!
+        members["cache_control"] = ["type": "ephemeral"]
+        return .object(members)
+    }
+
+    func testAnswersFromBeforeGoBackAsTheirWordsAndScripts() {
+        let messages: [JSONValue] = [
+            ["role": "user", "content": "Warmer"],
+            [
+                "role": "assistant", "content": "On it.", "reasoning_details": [["type": "reasoning.encrypted", "data": "opaque"]],
+                "tool_calls": [
+                    ["id": "c1", "type": "function", "function": ["name": "execute_edit_script", "arguments": "{\"code\":\"1\"}"]],
+                    ["id": "c2", "type": "function", "function": ["name": "execute_edit_script", "arguments": "{not json"]],
+                ],
+            ],
+            ["role": "tool", "tool_call_id": "c1", "content": "{}"],
+            ["role": "tool", "tool_call_id": "c2", "content": "{}"],
+            ["role": "assistant", "content": ""],
+            ["role": "user", "content": "Thanks"],
+        ]
+        let sent = MessagesAPI.body(ChatRequest(model: "m", messages: messages, tools: []), maxTokens: 1000)["messages"]?.arrayValue ?? []
+        XCTAssertEqual(sent.map { $0["role"] }, ["user", "assistant", "user"], "an empty answer leaves nothing, and what follows joins one turn")
+        XCTAssertEqual(
+            sent[1]["content"],
+            [
+                ["type": "text", "text": "On it."], ["type": "tool_use", "id": "c1", "name": "execute_edit_script", "input": ["code": "1"]],
+                ["type": "tool_use", "id": "c2", "name": "execute_edit_script", "input": [:]],
+            ], "another provider's reasoning stays behind")
+        XCTAssertEqual(sent[2]["content"]?.arrayValue?.map { $0["type"] }, ["tool_result", "tool_result", "text"])
+        XCTAssertNil(MessagesAPI.body(ChatRequest(model: "m", messages: messages, tools: []), maxTokens: 1000)["tool_choice"], "no tools, no tool settings")
     }
 }
 
@@ -657,7 +707,7 @@ final class PhotoAPITests: XCTestCase {
         XCTAssertTrue(text.contains("2 to 16 points"))
         XCTAssertTrue(text.contains("show(which?:"))
         XCTAssertTrue(text.contains("readonly styles:"))
-        XCTAssertEqual(Prompt.tool["function"]?["parameters"]?["required"], ["code"], "the script is all the tool takes")
+        XCTAssertEqual(Prompt.tool["input_schema"]?["required"], ["code"], "the script is all the tool takes")
         XCTAssertTrue(Prompt.system.contains(text))
         XCTAssertTrue(Prompt.system.contains(Prompt.toolName))
         XCTAssertFalse(Prompt.system.lowercased().contains("maxscripts"))

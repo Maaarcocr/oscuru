@@ -2,7 +2,8 @@ import Foundation
 
 /// What the assistant has cost, per person. A record only: nothing here limits anything.
 ///
-/// Everyone uses their own OpenRouter key, so "person" is the key's account.
+/// A person is an Apple ID: what it spends comes out of its credits on Oscuru's server, which
+/// keeps the balance. Amounts are US dollars of model use; the app shows them as credits.
 public struct UsageLedger: Codable, Equatable, Sendable {
     public struct Entry: Codable, Equatable, Sendable {
         public var date: Date

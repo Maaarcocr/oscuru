@@ -89,7 +89,14 @@ try {
   assert.equal(received.length, 0, "nothing refused reached the gateway");
 
   // 6. Asking the assistant: the answer streams through, then what it cost and the balance left.
-  const answer = await ask("Make it warmer.", { tools: [{ name: "execute_edit_script", description: "Runs a script.", input_schema: { type: "object" } }] });
+  const answer = await call("/v1/messages", {
+    method: "POST",
+    headers: { "anthropic-beta": "thinking-binding-controls-2026-08-01, fast-mode-2026-02-01" },
+    body: JSON.stringify({
+      model: "claude-sonnet-5-5", max_tokens: 64_000, stream: true, messages: [{ role: "user", content: "Make it warmer." }],
+      tools: [{ name: "execute_edit_script", description: "Runs a script.", input_schema: { type: "object" } }],
+    }),
+  });
   assert.equal(answer.status, 200, await answer.clone().text());
   const events = await answer.text();
   assert.match(events, /event: message_start/);
@@ -105,6 +112,7 @@ try {
   assert.deepEqual(JSON.parse(sent.headers["cf-aig-metadata"]), { account: someone });
   assert.equal(sent.headers.authorization, undefined, "the app transaction stays with the server");
   assert.equal(sent.headers["x-api-key"], undefined, "the gateway holds the Anthropic key");
+  assert.equal(sent.headers["anthropic-beta"], "thinking-binding-controls-2026-08-01", "only the beta features that change nothing about the price");
   assert.equal(sent.body.messages[0].content, "Make it warmer.");
 
   // 7. An answer the app stops reading is still charged in full: the server reads it to the end.

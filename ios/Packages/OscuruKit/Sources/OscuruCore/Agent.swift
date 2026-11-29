@@ -118,7 +118,7 @@ public enum Agent {
     /// Works on the conversation until there is nothing left to do. Cancelling the task stops it,
     /// and the stop is written down. Throws only when the transcript cannot be written.
     public static func run(
-        transcript: Transcript, client: ModelClient, model: String, contextWindow: Int?, port: AgentPort, sessionID: String,
+        transcript: Transcript, client: ModelClient, model: String, contextWindow: Int?, port: AgentPort,
         retry: RetryPolicy = RetryPolicy(), sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
         onEvent: @escaping @Sendable (AgentEvent) async -> Void
     ) async throws {
@@ -152,12 +152,11 @@ public enum Agent {
                 if let window = contextWindow, let used = conversation.lastPromptTokens, used > window - Compaction.reserveTokens {
                     await onEvent(.summarizing)
                     // A summary that fails here is not the end: the request may still fit.
-                    if (try? await summarize(conversation, transcript: transcript, client: client, model: model, sessionID: sessionID)) == true { continue }
+                    if (try? await summarize(conversation, transcript: transcript, client: client, model: model)) == true { continue }
                     if Task.isCancelled { continue }
                 }
                 await onEvent(.requesting)
-                let request = ChatRequest(
-                    model: model, messages: conversation.messages(system: Prompt.system, picture: transcript.picture), tools: [Prompt.tool], sessionID: sessionID)
+                let request = ChatRequest(model: model, messages: conversation.messages(system: Prompt.system, picture: transcript.picture), tools: [Prompt.tool])
                 do {
                     let response = try await client.chat(request)
                     attempt = 0
@@ -169,7 +168,7 @@ public enum Agent {
                     if failure.isContextOverflow, !recoveredOverflow {
                         recoveredOverflow = true
                         await onEvent(.summarizing)
-                        if (try? await summarize(conversation, transcript: transcript, client: client, model: model, sessionID: sessionID)) == true { continue }
+                        if (try? await summarize(conversation, transcript: transcript, client: client, model: model)) == true { continue }
                         if Task.isCancelled { continue }
                     }
                     if retry.retries(failure, after: attempt) {
@@ -180,7 +179,10 @@ public enum Agent {
                         try? await sleep(delay)
                         continue
                     }
-                    try await transcript.append(.failure(.init(kind: failure.kind, message: failure.message, status: failure.status, retrying: false)))
+                    // A refusal was paid for: what it cost stays with the failure.
+                    try await transcript.append(
+                        .failure(
+                            .init(kind: failure.kind, message: failure.message, status: failure.status, retrying: false, usage: failure.usage, model: failure.usage == nil ? nil : model)))
                     return
                 }
             }
@@ -188,9 +190,9 @@ public enum Agent {
     }
 
     /// Summarizes the older part of the conversation, if there is one, and adds the summary.
-    public static func summarize(_ conversation: Conversation, transcript: Transcript, client: ModelClient, model: String, sessionID: String?) async throws -> Bool {
+    public static func summarize(_ conversation: Conversation, transcript: Transcript, client: ModelClient, model: String) async throws -> Bool {
         guard let cut = Compaction.cut(conversation) else { return false }
-        let response = try await client.chat(Compaction.request(conversation, cut: cut.index, model: model, sessionID: sessionID))
+        let response = try await client.chat(Compaction.request(conversation, cut: cut.index, model: model))
         let summary = text(of: response.message).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !summary.isEmpty else { throw ModelError(.invalidResponse, "The model wrote an empty summary") }
         try await transcript.append(
@@ -199,7 +201,7 @@ public enum Agent {
     }
 
     /// The assistant message as it goes back to the model: exactly as it came, in the shape the
-    /// API expects. Some providers attach reasoning that must return unchanged with the reports.
+    /// transcript keeps. What Claude wrote (`blocks`, its thinking with it) returns unchanged.
     static func normalized(_ message: JSONValue) -> JSONValue {
         var assistant = message.objectValue ?? [:]
         assistant["role"] = "assistant"

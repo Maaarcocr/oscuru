@@ -95,7 +95,7 @@ public enum Compaction {
     }
 
     /// The request that writes the summary of everything before `cut`.
-    static func request(_ conversation: Conversation, cut: Int, model: String, sessionID: String?) -> ChatRequest {
+    static func request(_ conversation: Conversation, cut: Int, model: String) -> ChatRequest {
         let earlier = conversation.placed[min(conversation.start, cut)..<cut]
         var prompt = "<conversation>\n\(text(of: earlier))\n</conversation>"
         if let previous = conversation.summary {
@@ -103,8 +103,6 @@ public enum Compaction {
                 + "\n\nThe earlier summary covers what came before this conversation. Fold what still matters from it into yours."
         }
         prompt += "\n\nWrite the summary now."
-        return ChatRequest(
-            model: model, messages: [["role": "system", "content": .string(instructions)], ["role": "user", "content": .string(prompt)]], tools: [],
-            sessionID: sessionID)
+        return ChatRequest(model: model, messages: [["role": "system", "content": .string(instructions)], ["role": "user", "content": .string(prompt)]], tools: [])
     }
 }
