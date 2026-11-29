@@ -1233,6 +1233,22 @@
         }
       }
     },
+    "credits.unavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Credit packs can’t be loaded from the App Store right now."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Al momento non è possibile caricare i pacchetti di crediti dall’App Store."
+          }
+        }
+      }
+    },
     "credits.underOne": {
       "localizations": {
         "en": {

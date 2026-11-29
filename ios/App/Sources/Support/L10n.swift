@@ -346,6 +346,7 @@ enum L10n {
     static var creditsVerify: String { String(localized: "credits.verify") }
     static var creditsFooter: String { String(localized: "credits.footer") }
     static var creditsFailed: String { String(localized: "credits.failed") }
+    static var creditsUnavailable: String { String(localized: "credits.unavailable") }
 
     /// US dollars of model use as credits: a hundred to the dollar, in whole credits.
     static func credits(_ dollars: Double) -> String {

@@ -7,6 +7,8 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var verifying = false
     @State private var problem: String?
+    /// The credit packs, once the App Store has said what they are: nil while it is asked.
+    @State private var packs: [Product]?
     /// Whether the camera offers frames: several RAW frames averaged into one shot.
     @AppStorage(Camera.framesKey) private var frames = false
     /// How much room the frames kept beside the photos take, once measured.
@@ -136,9 +138,17 @@ struct SettingsView: View {
             if account.isVerified {
                 LabeledContent(L10n.creditsBalance, value: account.balance.map(L10n.credits) ?? "–")
                     .accessibilityIdentifier("settings.balance")
-                ForEach(CreditPack.ids, id: \.self) { id in
-                    ProductView(id: id)
-                        .productViewStyle(.compact)
+                if let packs, !packs.isEmpty {
+                    ForEach(packs) { pack in
+                        ProductView(pack)
+                            .productViewStyle(.compact)
+                    }
+                } else if packs != nil {
+                    Text(L10n.creditsUnavailable)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("settings.packsUnavailable")
+                } else {
+                    ProgressView()
                 }
             } else {
                 Button(action: verify) {
@@ -156,11 +166,18 @@ struct SettingsView: View {
         } footer: {
             Text(L10n.creditsFooter)
         }
+        .task { await loadPacks() }
         // A pack bought here goes to the server at once; anything else StoreKit hands over is
         // delivered as it comes (`Account.deliverPurchases`).
         .onInAppPurchaseCompletion { _, result in
             await purchased(result)
         }
+    }
+
+    /// The packs in their order, those the App Store knows.
+    private func loadPacks() async {
+        let found = (try? await Product.products(for: CreditPack.ids)) ?? []
+        packs = CreditPack.ids.compactMap { id in found.first { $0.id == id } }
     }
 
     private func purchased(_ result: Result<Product.PurchaseResult, Error>) async {
