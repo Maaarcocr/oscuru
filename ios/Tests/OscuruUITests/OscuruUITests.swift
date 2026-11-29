@@ -174,7 +174,9 @@ final class OscuruUITests: XCTestCase {
         // Credits: the balance the server keeps for this Apple ID, a hundred credits to the dollar, and the packs.
         let balance = element(app, "settings.balance")
         XCTAssertTrue(balance.waitForExistence(timeout: 30))
-        XCTAssertTrue(waitUntil(timeout: 10) { showing(app, "247") }, "the balance shows as credits")
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { balance.label.contains("247") || ((balance.value as? String) ?? "").contains("247") || showing(app, "247") },
+            "the balance shows as credits")
         capture("13-settings")
 
         // The model, from the server's list, with its price in credits.
@@ -261,9 +263,9 @@ final class OscuruUITests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
-    /// Whether something on screen says `text`, in its label or its value (a button's label holds all its words).
+    /// Whether something on screen says `text` in its label (a button's label holds all its words).
     private func showing(_ app: XCUIApplication, _ text: String) -> Bool {
-        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).firstMatch.exists
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.exists
     }
 
     @MainActor
