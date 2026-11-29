@@ -1,6 +1,6 @@
 // End-to-end check against a local server started with `npx cf dev --mode test --port 8787`, which
 // trusts the test certificate authority used to sign fake App Store data and sends model requests
-// to the fake AI Gateway this script runs on port 8788:
+// to the fake Cloudflare unified API this script runs on port 8788:
 //   node test/e2e.mjs [base URL, default http://127.0.0.1:8787]
 // Walks who someone is, buying credits, spending them on the assistant, refunds, and an answer the
 // app stopped reading.
@@ -12,25 +12,24 @@ import { appTransaction, notification, payloadOf, purchase, signJWS } from "./ap
 const base = process.argv[2] ?? "http://127.0.0.1:8787";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// The fake gateway: answers like Anthropic's streaming Messages API, and keeps what it was sent.
+// The fake unified API: streams Chat Completions chunks the way it does for a dynamic route (which
+// says in a header which model answered), and keeps what it was sent.
 const received = [];
-const sse = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+const chunk = (data) => `data: ${JSON.stringify({ id: "chatcmpl-test", object: "chat.completion.chunk", model: "gpt-6.2-sol", ...data })}\n\n`;
 const gateway = createServer((request, response) => {
   let body = "";
-  request.on("data", (chunk) => (body += chunk));
+  request.on("data", (part) => (body += part));
   request.on("end", async () => {
     received.push({ url: request.url, headers: request.headers, body: JSON.parse(body) });
     const slow = body.includes("take your time");
-    response.writeHead(200, { "content-type": "text/event-stream" });
-    response.write(sse("message_start", { message: { id: "msg_test", model: "claude-sonnet-5-5", usage: { input_tokens: 1000, cache_read_input_tokens: 20_000, cache_creation_input_tokens: 0, output_tokens: 1 } } }));
-    response.write(sse("content_block_start", { index: 0, content_block: { type: "text", text: "" } }));
+    response.writeHead(200, { "content-type": "text/event-stream", "cf-aig-model": "openai/gpt-6.2-sol", "cf-aig-provider": "openai" });
     for (let index = 0; index < (slow ? 8 : 1); index++) {
-      response.write(sse("content_block_delta", { index: 0, delta: { type: "text_delta", text: "Warmer. " } }));
+      response.write(chunk({ choices: [{ index: 0, delta: { content: "Warmer. " } }] }));
       if (slow) await sleep(250);
     }
-    response.write(sse("content_block_stop", { index: 0 }));
-    response.write(sse("message_delta", { delta: { stop_reason: "end_turn" }, usage: { output_tokens: slow ? 500 : 300 } }));
-    response.end(sse("message_stop", {}));
+    response.write(chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }));
+    response.write(chunk({ choices: [], usage: { prompt_tokens: 21_000, completion_tokens: slow ? 500 : 300, prompt_tokens_details: { cached_tokens: 20_000 } } }));
+    response.end("data: [DONE]\n\n");
   });
 });
 await new Promise((resolve) => gateway.listen(8788, "127.0.0.1", resolve));
@@ -41,16 +40,14 @@ const call = (path, init = {}, bearer = token) =>
   fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json", ...init.headers } });
 const post = (path, value, bearer) => call(path, { method: "POST", body: JSON.stringify(value) }, bearer);
 const balance = async () => (await (await call("/v1/balance")).json()).balance;
-const ask = (words = "Make it warmer.", fields = {}) =>
-  post("/v1/messages", { model: "claude-sonnet-5-5", max_tokens: 64_000, stream: true, messages: [{ role: "user", content: words }], ...fields });
+const ask = (words = "Make it warmer.", fields = {}) => post("/v1/chat/completions", { stream: true, messages: [{ role: "user", content: words }], ...fields });
 const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
-// 1,000 input tokens at $2 per million, 20,000 cached at $0.10, 300 output at $10.
+// GPT-6.2 Sol answered: 1,000 fresh input tokens at $2 per million, 20,000 cached at $0.10, 300 output at $10.
 const COST = (1000 * 2 + 20_000 * 0.1 + 300 * 10) / 1e6;
 
 try {
-  // 1. The models on offer, with no sign-in needed.
-  const models = await (await fetch(`${base}/v1/models`)).json();
-  assert.deepEqual(models.data.map((model) => model.id), ["claude-sonnet-5-5", "claude-opus-5-5"]);
+  // 1. The model the server uses (its own choice), and how much a request may hold, with no sign-in needed.
+  assert.deepEqual(await (await fetch(`${base}/v1/models`)).json(), { data: [{ id: "dynamic/oscuru", context_window: 200_000 }] });
 
   // 2. Who someone is: their Apple ID for this app, signed by Apple, and nothing else.
   assert.equal((await fetch(`${base}/v1/balance`)).status, 401, "no app transaction");
@@ -79,41 +76,40 @@ try {
 
   // 5. Only what Oscuru prices goes through.
   for (const [what, fields] of [
-    ["a model it does not offer", { model: "claude-fable-5-2" }],
-    ["fast mode", { speed: "fast" }],
-    ["a server tool", { tools: [{ type: "web_search_20260209", name: "web_search" }] }],
+    ["a setting that changes the price", { service_tier: "priority" }],
+    ["a tool that is not the app's own", { tools: [{ type: "web_search" }] }],
     ["an answer that is not streamed", { stream: false }],
   ]) {
     assert.equal((await ask("Make it warmer.", fields)).status, 400, what);
   }
   assert.equal(received.length, 0, "nothing refused reached the gateway");
 
-  // 6. Asking the assistant: the answer streams through, then what it cost and the balance left.
-  const answer = await call("/v1/messages", {
-    method: "POST",
-    headers: { "anthropic-beta": "thinking-binding-controls-2026-08-01, fast-mode-2026-02-01" },
-    body: JSON.stringify({
-      model: "claude-sonnet-5-5", max_tokens: 64_000, stream: true, messages: [{ role: "user", content: "Make it warmer." }],
-      tools: [{ name: "execute_edit_script", description: "Runs a script.", input_schema: { type: "object" } }],
-    }),
+  // 6. Asking the assistant: the server picks the model, the answer streams through, then what it cost and the balance left.
+  const answer = await ask("Make it warmer.", {
+    model: "openai/gpt-6.1-terra",
+    tools: [{ type: "function", function: { name: "execute_edit_script", description: "Runs a script.", parameters: { type: "object" } } }],
+    tool_choice: "auto",
+    parallel_tool_calls: false,
   });
   assert.equal(answer.status, 200, await answer.clone().text());
   const events = await answer.text();
-  assert.match(events, /event: message_start/);
-  assert.match(events, /"text":"Warmer. "/);
-  const charge = JSON.parse(/event: charge\ndata: (.*)\n\n$/.exec(events)[1]);
+  assert.match(events, /"content":"Warmer. "/);
+  assert.match(events, /data: \[DONE\]/);
+  const charge = JSON.parse(/data: (\{"type":"charge".*)\n\n$/.exec(events)[1]);
   close(charge.cost, COST);
   close(charge.balance, 2.5 - COST);
   close(await balance(), 2.5 - COST);
   const sent = received.at(-1);
-  assert.equal(sent.url, "/anthropic/v1/messages");
-  assert.equal(sent.headers["cf-aig-authorization"], "Bearer test-gateway-token");
+  assert.equal(sent.url, "/ai/v1/chat/completions");
+  assert.equal(sent.body.model, "dynamic/oscuru", "the server chooses the model, whatever the app says");
+  assert.equal(sent.body.stream, true);
+  assert.deepEqual(sent.body.stream_options, { include_usage: true }, "the token counts come at the end");
+  assert.equal(sent.body.tools[0].function.name, "execute_edit_script");
+  assert.equal(sent.body.messages[0].content, "Make it warmer.");
+  assert.equal(sent.headers.authorization, "Bearer test-api-token", "Cloudflare's token, not the app transaction");
+  assert.equal(sent.headers["cf-aig-gateway-id"], "oscuru");
   assert.equal(sent.headers["cf-aig-collect-log-payload"], "false");
   assert.deepEqual(JSON.parse(sent.headers["cf-aig-metadata"]), { account: someone });
-  assert.equal(sent.headers.authorization, undefined, "the app transaction stays with the server");
-  assert.equal(sent.headers["x-api-key"], undefined, "the gateway holds the Anthropic key");
-  assert.equal(sent.headers["anthropic-beta"], "thinking-binding-controls-2026-08-01", "only the beta features that change nothing about the price");
-  assert.equal(sent.body.messages[0].content, "Make it warmer.");
 
   // 7. An answer the app stops reading is still charged in full: the server reads it to the end.
   const before = await balance();

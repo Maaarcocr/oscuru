@@ -1,10 +1,10 @@
 import { bindings, defineConfig } from "cf/config";
 import { TEST_ROOT_CA } from "./test/apple-test-ca/root.ts";
 
-// Oscuru's server (README.md): Apple IDs, their credits, and the assistant's requests to Claude
-// through AI Gateway. Deploy with `npx cf deploy`.
+// Oscuru's server (README.md): Apple IDs, their credits, and the assistant's requests to the model the
+// server chooses, through Cloudflare's unified API and AI Gateway. Deploy with `npx cf deploy`.
 // `cf dev --mode test` also trusts a test certificate authority, so the end-to-end test can sign
-// fake App Store data, and sends model requests to a fake gateway the test runs on port 8788.
+// fake App Store data, and sends model requests to a fake API the test runs on port 8788.
 export default defineConfig(({ mode }) => ({
   accountId: "a2047fb96c8e91b553464cd17db67b97",
   worker: {
@@ -18,12 +18,19 @@ export default defineConfig(({ mode }) => ({
     env: {
       // Purchases and what each Apple ID has spent. Created on the first deploy; the Worker makes its tables.
       DB: bindings.d1({ name: "oscuru" }),
-      // AI Gateway's Anthropic endpoint. The gateway holds the Anthropic key (or uses Unified Billing).
-      GATEWAY_URL: bindings.text(
-        mode === "test" ? "http://127.0.0.1:8788/anthropic" : "https://gateway.ai.cloudflare.com/v1/a2047fb96c8e91b553464cd17db67b97/oscuru/anthropic",
+      // Cloudflare's unified API: one OpenAI-style chat completions API for every provider's models.
+      AI_URL: bindings.text(
+        mode === "test" ? "http://127.0.0.1:8788/ai/v1/chat/completions" : "https://api.cloudflare.com/client/v4/accounts/a2047fb96c8e91b553464cd17db67b97/ai/v1/chat/completions",
       ),
-      // A Cloudflare API token that may only run AI Gateway, set once with `cf workers secrets`.
-      AIG_TOKEN: mode === "test" ? bindings.text("test-gateway-token") : bindings.secret(),
+      // The gateway requests go through: its logs, its dynamic routes, its provider keys (or Unified Billing).
+      GATEWAY_ID: bindings.text("oscuru"),
+      // The model every request uses. A dynamic route picks the model, and its fallbacks, in the
+      // gateway's dashboard, with no deploy; a model name ("openai/gpt-6.2-sol") works too.
+      MODEL: bindings.text("dynamic/oscuru"),
+      // When the app summarizes older messages: no more than the smallest window MODEL can mean.
+      CONTEXT_WINDOW: bindings.text("200000"),
+      // A Cloudflare API token that may use Workers AI and AI Gateway, set once with `cf workers secrets`.
+      CF_API_TOKEN: mode === "test" ? bindings.text("test-api-token") : bindings.secret(),
       APPLE_TEST_ROOT_CA: mode === "test" && bindings.text(TEST_ROOT_CA),
     },
   },

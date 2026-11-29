@@ -1,18 +1,17 @@
 import { purchaseFrom, verifyAppTransaction, verifyNotification, verifyTransaction } from "./apple";
+import { handleChat } from "./chat";
 import { type Env, error } from "./http";
-import { handleMessages } from "./messages";
-import { publicModels } from "./models";
 import { balance, record, setRefunded, setRefundedById } from "./store";
 
-// Oscuru's server: credits for the assistant, bought in the app, and the assistant's requests to
-// Claude through AI Gateway. The app is the source of truth for everything else; the server keeps
-// only purchases and what each Apple ID has spent (store.ts).
+// Oscuru's server: credits for the assistant, bought in the app, and the assistant's requests to the
+// model the server chooses, through Cloudflare's unified API and AI Gateway. The app is the source of
+// truth for everything else; the server keeps only purchases and what each Apple ID has spent (store.ts).
 //
 // Who someone is: their Apple ID for this app, proven by the app transaction StoreKit gives the
 // app (Apple-signed), sent as the bearer token. No accounts, sign-up or passwords.
 //
-//   GET  /v1/models          the models on offer, the default first, with their prices
-//   POST /v1/messages        Anthropic's Messages API, charged to the caller's credit (messages.ts)
+//   GET  /v1/models          the model the server uses, and how much a request may hold
+//   POST /v1/chat/completions the assistant's requests, charged to the caller's credit (chat.ts)
 //   GET  /v1/balance         { balance } in US dollars (the app shows a hundred credits to the dollar)
 //   POST /v1/purchases       { transaction: <JWS> } from StoreKit: a credit pack, counted once
 //   POST /apple/notifications App Store Server Notifications V2: purchases, refunds, reversed refunds
@@ -25,15 +24,15 @@ export default {
         case "GET /":
           return new Response("Oscuru's server.\n");
         case "GET /v1/models":
-          return Response.json({ data: publicModels() });
+          return Response.json({ data: [{ id: env.MODEL, context_window: Number(env.CONTEXT_WINDOW) || 200_000 }] });
         case "POST /apple/notifications":
           return handleNotification(request, env);
-        case "POST /v1/messages":
+        case "POST /v1/chat/completions":
         case "GET /v1/balance":
         case "POST /v1/purchases": {
           const account = await accountOf(request, env);
           if (account instanceof Response) return account;
-          if (pathname === "/v1/messages") return handleMessages(request, env, ctx, account);
+          if (pathname === "/v1/chat/completions") return handleChat(request, env, ctx, account);
           if (pathname === "/v1/purchases") return handlePurchase(request, env, account);
           return Response.json({ balance: (await balance(env.DB, account)) / 1e6 });
         }
