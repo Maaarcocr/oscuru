@@ -12,24 +12,38 @@ import { appTransaction, notification, payloadOf, purchase, signJWS } from "./ap
 const base = process.argv[2] ?? "http://127.0.0.1:8787";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// The fake unified API: streams Chat Completions chunks the way it does for a dynamic route (which
-// says in a header which model answered), and keeps what it was sent.
+// The fake Cloudflare API: the unified chat completions API streams Chat Completions chunks and names
+// the request's log entry in a header; AI Gateway's Logs API has the entry, with its cost, only once
+// the answer has ended and a moment has passed, as the real gateway writes it.
 const received = [];
+const logged = new Map(); // log id → { cost, asked }
 const chunk = (data) => `data: ${JSON.stringify({ id: "chatcmpl-test", object: "chat.completion.chunk", model: "gpt-6.2-sol", ...data })}\n\n`;
 const gateway = createServer((request, response) => {
+  const log = /^\/client\/v4\/accounts\/test\/ai-gateway\/gateways\/oscuru\/logs\/([^/]+)$/.exec(request.url);
+  if (log) {
+    const entry = logged.get(log[1]);
+    // Not written yet the first time it is asked for.
+    if (!entry || entry.asked++ === 0 || entry.cost === undefined) return response.writeHead(404).end("{}");
+    response.writeHead(200, { "content-type": "application/json" });
+    return response.end(JSON.stringify({ success: true, result: { id: log[1], cost: entry.cost, model: "gpt-6.2-sol", provider: "openai" } }));
+  }
   let body = "";
   request.on("data", (part) => (body += part));
   request.on("end", async () => {
     received.push({ url: request.url, headers: request.headers, body: JSON.parse(body) });
     const slow = body.includes("take your time");
-    response.writeHead(200, { "content-type": "text/event-stream", "cf-aig-model": "openai/gpt-6.2-sol", "cf-aig-provider": "openai" });
+    const id = `log-${received.length}`;
+    logged.set(id, { asked: 0 });
+    response.writeHead(200, { "content-type": "text/event-stream", "cf-aig-log-id": id, "cf-aig-model": "openai/gpt-6.2-sol" });
     for (let index = 0; index < (slow ? 8 : 1); index++) {
       response.write(chunk({ choices: [{ index: 0, delta: { content: "Warmer. " } }] }));
       if (slow) await sleep(250);
     }
     response.write(chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }));
-    response.write(chunk({ choices: [], usage: { prompt_tokens: 21_000, completion_tokens: slow ? 500 : 300, prompt_tokens_details: { cached_tokens: 20_000 } } }));
+    response.write(chunk({ choices: [], usage: { prompt_tokens: 21_000, completion_tokens: slow ? 500 : 300 } }));
     response.end("data: [DONE]\n\n");
+    // What Cloudflare works out the request cost, at its prices: the server knows none.
+    logged.get(id).cost = slow ? 0.009 : 0.007;
   });
 });
 await new Promise((resolve) => gateway.listen(8788, "127.0.0.1", resolve));
@@ -42,8 +56,8 @@ const post = (path, value, bearer) => call(path, { method: "POST", body: JSON.st
 const balance = async () => (await (await call("/v1/balance")).json()).balance;
 const ask = (words = "Make it warmer.", fields = {}) => post("/v1/chat/completions", { stream: true, messages: [{ role: "user", content: words }], ...fields });
 const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
-// GPT-6.2 Sol answered: 1,000 fresh input tokens at $2 per million, 20,000 cached at $0.10, 300 output at $10.
-const COST = (1000 * 2 + 20_000 * 0.1 + 300 * 10) / 1e6;
+// What the fake gateway logs a request as costing.
+const COST = 0.007;
 
 try {
   // 1. The model the server uses (its own choice), and how much a request may hold, with no sign-in needed.
@@ -84,7 +98,7 @@ try {
   }
   assert.equal(received.length, 0, "nothing refused reached the gateway");
 
-  // 6. Asking the assistant: the server picks the model, the answer streams through, then what it cost and the balance left.
+  // 6. Asking the assistant: the server picks the model, the answer streams through, then what Cloudflare logged it as costing and the balance left.
   const answer = await ask("Make it warmer.", {
     model: "openai/gpt-6.1-terra",
     tools: [{ type: "function", function: { name: "execute_edit_script", description: "Runs a script.", parameters: { type: "object" } } }],
@@ -100,7 +114,7 @@ try {
   close(charge.balance, 2.5 - COST);
   close(await balance(), 2.5 - COST);
   const sent = received.at(-1);
-  assert.equal(sent.url, "/ai/v1/chat/completions");
+  assert.equal(sent.url, "/client/v4/accounts/test/ai/v1/chat/completions");
   assert.equal(sent.body.model, "dynamic/oscuru", "the server chooses the model, whatever the app says");
   assert.equal(sent.body.stream, true);
   assert.deepEqual(sent.body.stream_options, { include_usage: true }, "the token counts come at the end");
@@ -122,7 +136,7 @@ try {
     await sleep(250);
     after = await balance();
   }
-  close(after, before - (1000 * 2 + 20_000 * 0.1 + 500 * 10) / 1e6);
+  close(after, before - 0.009);
 
   // 8. A refund takes the credit back; the balance can go below zero, and then the assistant waits for more.
   const notify = (signedPayload) => fetch(`${base}/apple/notifications`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signedPayload }) });

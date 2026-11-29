@@ -16,8 +16,8 @@ export const APP_APPLE_ID = 6838299074;
 
 /**
  * The credit packs, consumables in App Store Connect, and what each gives in US dollars of model
- * use (charged at Anthropic's prices, `models.ts`). The app shows US dollars as credits, a hundred
- * to the dollar: the 250 pack is 250 credits.
+ * use (each request is charged what Cloudflare logs it as costing, `chat.ts`). The app shows US
+ * dollars as credits, a hundred to the dollar: the 250 pack is 250 credits.
  */
 export const PACKS = new Map<string, number>([
   ["com.rudilosso.oscuru.credits.250", 2.5],

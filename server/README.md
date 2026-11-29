@@ -25,7 +25,7 @@ passwords, nothing to restore: a new phone with the same Apple ID has the same c
 ## Credits
 
 A pack is a consumable in App Store Connect. What each gives is `PACKS` in `src/apple.ts`, in US dollars of model
-use at the providers' prices (`src/models.ts`). The app shows a hundred credits to the dollar.
+use, as Cloudflare prices it (below). The app shows a hundred credits to the dollar.
 
 | Product | Price | Credit |
 | --- | --- | --- |
@@ -40,14 +40,17 @@ use at the providers' prices (`src/models.ts`). The app shows a hundred credits 
   waits for more. `REFUND_REVERSED` gives it back.
 - TestFlight and development builds buy in the sandbox, for free, and get real credit. To stop that, remove the
   sandbox verifier in `src/apple.ts`.
-- Each request is charged at the end, from the token counts in the stream's last chunk (the server asks for them,
-  `stream_options.include_usage`): the prompt, what of it the cache held and what was written to the cache, and the
-  answer, at the prices of the model that answered (`src/models.ts`; for a dynamic route, the model the gateway names
-  in `cf-aig-model`). A model with no price there is charged at the dearest prices there. A request starts while
-  there is any credit, so the last one can take the balance a little below zero. An answer the app stops reading is
-  still read to the end and charged; one cut off before its counts is charged what it wrote, at about a token per four
-  characters. The app gets one extra event at the end of the stream, `{"type":"charge"}`, with what was charged and
-  the balance left.
+- **Each request is charged what Cloudflare says it cost.** The server keeps no prices. AI Gateway logs every request
+  with its `cost`, worked out from the tokens the answer reports (the server asks for them,
+  `stream_options.include_usage`) at the live prices of the model that answered, the same prices Unified Billing
+  charges. Once the answer has ended, the server reads the request's log entry (Logs API, by the `cf-aig-log-id` the
+  response carries) and charges that. The gateway writes the entry a moment after the answer ends, so the server
+  asks again for about half a minute. The app gets the charge and the balance left as one last line of the stream,
+  `{"type":"charge"}`, if it is known within five seconds; it is charged either way. A request Cloudflare logs no
+  cost for (no log ID, or a model it cannot price) is not charged, and the Worker logs it as an error: watch for it
+  when changing the route. Cloudflare calls its cost an estimate from the token counts.
+- A request starts while there is any credit, so the last one can take the balance a little below zero. An answer
+  the app stops reading is still read to the end, so the model finishes and the gateway logs all of it.
 
 Changing what a pack gives is a change to `PACKS` and to the pack's name in App Store Connect. A new pack is a new
 consumable named `com.rudilosso.oscuru.credits.<credits>`, a line in `PACKS`, and its ID in the app
@@ -60,11 +63,11 @@ every provider. **The server chooses the model**, never the app: `MODEL` in `clo
 Gateway dynamic route `dynamic/oscuru`. The route is set up in the gateway's dashboard (which model, fallbacks to
 others, a share of requests to another, budgets), and changing it needs no deploy and no app release. `MODEL` can also
 name one model (`openai/gpt-6.2-sol`, `anthropic/claude-sonnet-5.5`). `CONTEXT_WINDOW` (200,000 tokens) is when the
-app summarizes older messages: no more than the smallest window the route can pick, and it keeps requests under the
-long-context prices the GPT models charge above some length.
+app summarizes older messages: no more than the smallest window the route can pick, and it keeps requests short of the
+long-context prices some models charge.
 
-The Worker lets through only what it can price: messages and the app's own function tools, streamed. Anything else a
-request could ask for (another tool, a setting that changes the price) is refused. The gateway is told not to log what
+The Worker lets through only messages and the app's own function tools, streamed. Anything else a request could ask
+for (another tool, a setting that changes the price) is refused. The gateway is told not to log what
 requests hold (`cf-aig-collect-log-payload: false`): it keeps the model, tokens and cost, tagged with the account.
 
 What Cloudflare's documentation does not say, and only a real request shows:
@@ -72,7 +75,8 @@ What Cloudflare's documentation does not say, and only a real request shows:
 - Whether Claude's prompt caching and its tool calls work through the OpenAI-style API (Cloudflare lists Claude in
   Anthropic's own format). OpenAI's models cache by themselves.
 - GPT-6.1 Terra calls tools only through OpenAI's Responses API, so it cannot run the assistant's scripts here.
-- The GPT prices in `src/models.ts` are their short-context prices; the threshold for the long-context ones is not given.
+- Whether the unified API's streamed answers carry `cf-aig-log-id` (the glossary lists it as a response header; the
+  server also takes `cf-aig-request-id`, the same for a single-step request), and how soon the log has its cost.
 
 | Method and path | Purpose |
 | --- | --- |
@@ -115,8 +119,9 @@ Workers Paid plan: reading a request with its pictures (up to about 16 MB) takes
    loaded).
 2. **The route**: in the gateway, **Routing**, a dynamic route named `oscuru`: the model to use (for example
    `openai/gpt-6.2-sol`) and what to fall back to. Deploy it there; change it there whenever.
-3. **The Worker's token**: a Cloudflare API token that may use Workers AI and AI Gateway, as the Worker's secret
-   `CF_API_TOKEN`: `npx cf workers secrets update`.
+3. **The Worker's token**: a Cloudflare API token that may use Workers AI and read AI Gateway (its logs carry each
+   request's cost), as the Worker's secret `CF_API_TOKEN`: `npx cf workers secrets update`. Keep the gateway's logs
+   on (the default).
 4. **Deploy**: `npx cf deploy`. The first deploy creates the D1 database `oscuru` (to pin it, put its ID in
    `cloudflare.config.ts`). The Worker is at `https://oscuru-server.marcocr.workers.dev`, which the app calls
    (`OscuruServer.base`).
@@ -130,9 +135,9 @@ Workers Paid plan: reading a request with its pictures (up to about 16 MB) takes
 
 ```sh
 npm ci
-npm run check && npm test                       # types; pricing, metering, purchases
+npm run check && npm test                       # types; reading the logged cost, purchases
 npx cf dev --mode test --port 8787              # trusts test/apple-test-ca, sends model requests to port 8788
-node test/e2e.mjs http://127.0.0.1:8787         # runs a fake unified API on 8788 and walks everything above
+node test/e2e.mjs http://127.0.0.1:8787         # runs a fake Cloudflare API (unified API and logs) on 8788 and walks everything above
 ```
 
 CI runs all of it on every push (`Server tests` in `.github/workflows/ci.yml`). The test mode signs fake App Store
