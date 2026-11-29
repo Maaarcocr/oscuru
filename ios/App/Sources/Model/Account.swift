@@ -5,7 +5,7 @@ import Security
 import StoreKit
 
 /// Who pays for the assistant and with what: the person's Apple ID, its credits on Oscuru's server,
-/// the model they chose, and the record of what it has cost.
+/// and the record of what it has cost. The model is the server's choice, never the person's.
 ///
 /// There is no sign-up. StoreKit gives the app an app transaction signed by Apple, the same for one
 /// Apple ID on every device and after reinstalling; every request carries it, and the server keeps
@@ -14,20 +14,15 @@ import StoreKit
 @MainActor
 @Observable
 final class Account {
-    /// The app's default until the server's list says otherwise.
-    static let defaultModel = "claude-sonnet-5-5"
-
     /// The app transaction's signed form, once StoreKit has given it.
     private(set) var token: String?
     /// The Apple ID's identifier for this app: whose usage is recorded.
     private(set) var user: String?
     /// The credit left, in US dollars, as the server last said; nil until it has.
     private(set) var balance: Double?
-    private(set) var models: [ModelInfo] = []
+    /// The model the server uses, as it last said: its name for the records, and when to summarize.
+    private(set) var model: ModelInfo?
     private(set) var ledger = UsageLedger()
-    var chosenModel: String? {
-        didSet { saveSettings() }
-    }
 
     private let identity: Identity
     private let folder: URL?
@@ -36,24 +31,14 @@ final class Account {
     /// Streams the model's answers; nil where answers come whole (the UI tests' scripted model).
     private let stream: HTTPStreamTransport?
 
-    private struct Settings: Codable {
-        var model: String?
-    }
-
     init(identity: Identity, folder: URL?, base: String = OscuruServer.base, transport: @escaping HTTPTransport, stream: HTTPStreamTransport? = nil) {
         self.identity = identity
         self.folder = folder
         self.base = base
         self.transport = transport
         self.stream = stream
-        if let folder {
-            if let data = try? Data(contentsOf: folder.appending(path: "settings.json")), let settings = try? JSONDecoder().decode(Settings.self, from: data) {
-                // A model chosen on OpenRouter ("anthropic/…") is not one the server offers.
-                chosenModel = settings.model.flatMap { $0.contains("/") ? nil : $0 }
-            }
-            if let data = try? Data(contentsOf: folder.appending(path: "usage.json")), let saved = try? JSONDecoder().decode(UsageLedger.self, from: data) {
-                ledger = saved
-            }
+        if let folder, let data = try? Data(contentsOf: folder.appending(path: "usage.json")), let saved = try? JSONDecoder().decode(UsageLedger.self, from: data) {
+            ledger = saved
         }
     }
 
@@ -64,32 +49,25 @@ final class Account {
     /// has not come yet). Without credit the server would answer 402.
     var canUseAssistant: Bool { isVerified && (balance ?? 1) > 0 }
 
-    /// The model requests go to: the person's choice while it is on offer, else the server's default.
-    var activeModel: String {
-        if let chosenModel, models.isEmpty || models.contains(where: { $0.id == chosenModel }) { return chosenModel }
-        return models.first?.id ?? Account.defaultModel
-    }
+    /// The model's name for the records, as the server last gave it.
+    var modelName: String { model?.id ?? "oscuru" }
+
+    /// How many tokens a request may hold before older messages are summarized, as the server says.
+    var contextWindow: Int? { model?.contextLength }
 
     func client() -> OscuruServer {
-        OscuruServer(
-            base: base, token: token, offered: models, transport: transport, stream: stream, watch: Connection.watch,
-            onBalance: { balance in Task { @MainActor in self.balance = balance } })
-    }
-
-    private func saveSettings() {
-        guard let folder, let data = try? JSONEncoder().encode(Settings(model: chosenModel)) else { return }
-        try? data.write(to: folder.appending(path: "settings.json"), options: .atomic)
+        OscuruServer(base: base, token: token, transport: transport, stream: stream, watch: Connection.watch, onBalance: { balance in Task { @MainActor in self.balance = balance } })
     }
 
     /// Asks StoreKit who the person is (once it has said, that holds), then the server for its
-    /// models and the balance. Failures are left for the next request to report.
+    /// model and the balance. Failures are left for the next request to report.
     func refresh() async {
         if token == nil, let known = try? await identity.current() {
             token = known.token
             user = known.user
         }
         let client = client()
-        if let list = try? await client.models(), !list.isEmpty { models = list }
+        if let named = try? await client.model() { model = named }
         if isVerified, let left = try? await client.balance() { balance = left }
     }
 
@@ -131,24 +109,14 @@ final class Account {
 
     // MARK: Usage
 
-    /// Records what a request cost. Returns the cost.
+    /// Records what a request cost, as the server charged it. Returns the cost.
     @discardableResult
     func record(_ usage: Usage, model: String, run: String, photo: String) -> Double {
         guard let user else { return 0 }
-        let cost = price(usage, model: model)
+        let cost = usage.cost ?? 0
         ledger.add(.init(date: Date(), user: user, model: model, cost: cost, promptTokens: usage.promptTokens, completionTokens: usage.completionTokens, run: run, photo: photo))
         if let folder, let data = try? JSONEncoder().encode(ledger) { try? data.write(to: folder.appending(path: "usage.json"), options: .atomic) }
         return cost
-    }
-
-    /// What a request cost: what the server charged, or its tokens at the model's prices.
-    func price(_ usage: Usage, model: String) -> Double {
-        OscuruServer.cost(of: usage, model: models.first { $0.id == model })
-    }
-
-    /// How many tokens the model takes in one request, when the server says.
-    func contextLength(of model: String) -> Int? {
-        models.first { $0.id == model }?.contextLength
     }
 
     func spent(onRun run: String) -> Double { user.map { ledger.spent(by: $0, onRun: run) } ?? 0 }

@@ -25,16 +25,6 @@ struct SettingsView: View {
             Form {
                 credits
                 Section {
-                    NavigationLink {
-                        ModelPicker()
-                    } label: {
-                        LabeledContent(L10n.settingsModel, value: account.models.first { $0.id == account.activeModel }?.name ?? account.activeModel)
-                    }
-                    .accessibilityIdentifier("settings.model")
-                } footer: {
-                    Text(L10n.settingsModelFooter)
-                }
-                Section {
                     Toggle(L10n.settingsFrames, isOn: $frames)
                         .accessibilityIdentifier("settings.frames")
                     // The frames of each shot are kept beside the photo, for the assistant to merge
@@ -221,38 +211,5 @@ struct SettingsView: View {
         } footer: {
             Text(L10n.usageFooter)
         }
-    }
-}
-
-private struct ModelPicker: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let account = model.account
-        List {
-            if account.models.isEmpty {
-                Text(account.activeModel)
-            }
-            ForEach(account.models) { entry in
-                Button {
-                    account.chosenModel = entry.id
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(entry.name).foregroundStyle(.primary)
-                            Text(L10n.modelPrice(id: entry.id, input: entry.promptPrice, output: entry.completionPrice))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if entry.id == account.activeModel {
-                            Image(systemName: "checkmark").foregroundStyle(.tint)
-                        }
-                    }
-                }
-            }
-        }
-        .navigationTitle(L10n.settingsModel)
-        .navigationBarTitleDisplayMode(.inline)
     }
 }

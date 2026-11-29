@@ -376,14 +376,6 @@ enum L10n {
     static var settingsDiscardFramesTitle: String { String(localized: "settings.discardFrames.title") }
     static var settingsDiscardFramesMessage: String { String(localized: "settings.discardFrames.message") }
     static var settingsDiscardFramesConfirm: String { String(localized: "settings.discardFrames.confirm") }
-    static var settingsModel: String { String(localized: "settings.model") }
-    static var settingsModelFooter: String { String(localized: "settings.model.footer") }
-    /// What a model costs: US dollars per million tokens, as credits.
-    static func modelPrice(id: String, input: Double, output: Double) -> String {
-        let read = Int((input * 100).rounded()).formatted()
-        let written = Int((output * 100).rounded()).formatted()
-        return String(localized: "settings.model.price \(id) \(read) \(written)")
-    }
     static var usageTitle: String { String(localized: "usage.title") }
     static var usageToday: String { String(localized: "usage.today") }
     static var usageMonth: String { String(localized: "usage.month") }

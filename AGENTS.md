@@ -2,7 +2,7 @@
 
 ## Project summary
 
-Oscuru is a native iPhone RAW photo editor (Swift, SwiftUI, Core Image, JavaScriptCore; iOS 27+). There are no manual editing controls: the person describes what they want and a remote model edits the photo by writing JavaScript for one tool, `execute_edit_script`. The phone runs the scripts and renders with its own engine. The model is Claude, reached through Oscuru's own small server (`server/`: a Cloudflare Worker in front of AI Gateway), and paid for with credits the person buys in the app and keeps with their Apple ID.
+Oscuru is a native iPhone RAW photo editor (Swift, SwiftUI, Core Image, JavaScriptCore; iOS 27+). There are no manual editing controls: the person describes what they want and a remote model edits the photo by writing JavaScript for one tool, `execute_edit_script`. The phone runs the scripts and renders with its own engine. The model is reached through Oscuru's own small server (`server/`: a Cloudflare Worker in front of Cloudflare's unified API and AI Gateway), which chooses it, and is paid for with credits the person buys in the app and keeps with their Apple ID.
 
 Status: first prototype (0.1).
 
@@ -10,7 +10,7 @@ Status: first prototype (0.1).
 
 - `docs/architecture.md`: how it is built and why.
 - `docs/photo-api.d.ts`: the scripting API, generated from `OscuruCore/PhotoAPI.swift` (`UPDATE_API_DOCS=1 swift test`).
-- `server/README.md`: the server: who someone is (their Apple ID, through the app transaction StoreKit gives the app), credits, what goes through to Claude, setting it up.
+- `server/README.md`: the server: who someone is (their Apple ID, through the app transaction StoreKit gives the app), credits, the model it chooses and what goes through to it, setting it up.
 - `docs/expo.md`: building and publishing with Expo's build service.
 - `AGENTS.md` (this file): how to work here.
 
@@ -33,7 +33,7 @@ Status: first prototype (0.1).
 - **The transcript is the conversation.** A photo's thread and what the model is told are read from its append-only `Transcript`; nothing is kept beside it, and every step is written before it is shown. The loop starts from whatever the transcript says, so it can always pick up where it stopped (see `docs/architecture.md`, Agent).
 - **Scripts reach only `photo` and `console`.** All of the API goes through the single native bridge in `ScriptRuntime`.
 - **The original file is never written.** Neither are a shot's kept frames; a merge of them is a file of its own.
-- **The model is replaceable.** Only `OscuruServer.swift`, `MessagesAPI.swift` and `ChatStream.swift` know the wire format (Anthropic's Messages API); the transcript keeps its own shape, and `Agent.swift` knows nothing about rendering. Only the server knows prices; a model the server does not price is refused.
+- **The server chooses the model.** The person never picks one, and the app never names one: the server sets it on every request (an AI Gateway dynamic route, changed in Cloudflare's dashboard). One wire format for every provider, OpenAI's Chat Completions, the shape the transcript keeps: only `OscuruServer.swift` and `ChatStream.swift` know it, and `Agent.swift` knows nothing about rendering. Only the server knows prices.
 - **English and Italian.** Every user-facing string goes through `ios/App/Sources/Support/L10n.swift` with both languages in `Localizable.xcstrings`; `scripts/check-strings.py` enforces it.
 - **Privacy.** No analytics, crash reporting or third-party SDKs.
 - Stock SwiftUI, plain code, few moving parts.

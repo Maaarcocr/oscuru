@@ -22,11 +22,11 @@ The assistant never uses AI image generation and never invents content. It write
 - **Styles.** A look you can put on any photo. Save one from a photo you like with the Styles button beside the composer, where each of your styles is shown tried on the photo; or make one on the home screen from a picture whose look you love (add its original too and Oscuru learns exactly what the edit changed). Tap a style on the home screen, then the photos it goes on; or ask the assistant.
 - **Share.** One button: the developed photo as a full-size JPEG, or the original file untouched (a RAW stays RAW). From a photo, or from a selection in the library.
 - **Real RAW development, ours.** Apple ProRAW, DNG and the camera RAW formats iOS reads, plus JPEG and HEIC, developed on the phone with Core Image. Apple's decoder only does the maths the file dictates; its tone curve, noise reduction and sharpening are off, and Oscuru's own base curve keeps the light as measured. Originals are never changed. Export at full resolution to JPEG or HEIC.
-- **Credits, kept with your Apple ID.** The assistant runs on Claude (Sonnet 5.5, or Opus 5.5). Credits pay for it: bought in the app, kept with your Apple ID, so a new iPhone has them too. There is no sign-up. The app records what each instruction costs and sets no limits of its own.
+- **Credits, kept with your Apple ID.** The assistant runs on the model Oscuru chooses, from OpenAI or Anthropic. Credits pay for it: bought in the app, kept with your Apple ID, so a new iPhone has them too. There is no sign-up. The app records what each instruction costs and sets no limits of its own.
 
 ## How it's built
 
-A native iPhone app: Swift, SwiftUI, Core Image and JavaScriptCore; no web views, no React Native. One small server sells the credits and passes the assistant's requests to Claude: a Cloudflare Worker in front of Cloudflare's AI Gateway, which keeps only purchases and what each Apple ID spent.
+A native iPhone app: Swift, SwiftUI, Core Image and JavaScriptCore; no web views, no React Native. One small server sells the credits, chooses the model and passes the assistant's requests to it: a Cloudflare Worker in front of Cloudflare's unified API and AI Gateway, which keeps only purchases and what each Apple ID spent.
 
 ```
 ios/App                         SwiftUI app: library, the photo screen, styles, camera, settings
@@ -55,7 +55,7 @@ CI runs all of that on every push, including the UI test on an iPhone simulator,
 
 ## Privacy
 
-No sign-up, no analytics. Photos and edits stay on the phone. When you use the assistant, pictures of the photo, its settings and its capture details go through Oscuru's server, which keeps none of it, to Anthropic's Claude. The server keeps only your credits: the packs you bought and what you spent, under the identifier the App Store gives the app for your Apple ID. See [docs/privacy.md](docs/privacy.md).
+No sign-up, no analytics. Photos and edits stay on the phone. When you use the assistant, pictures of the photo, its settings and its capture details go through Oscuru's server, which keeps none of it, to the model Oscuru uses (OpenAI's or Anthropic's). The server keeps only your credits: the packs you bought and what you spent, under the identifier the App Store gives the app for your Apple ID. See [docs/privacy.md](docs/privacy.md).
 
 ## Licence
 

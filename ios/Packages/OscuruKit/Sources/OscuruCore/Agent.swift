@@ -201,7 +201,7 @@ public enum Agent {
     }
 
     /// The assistant message as it goes back to the model: exactly as it came, in the shape the
-    /// transcript keeps. What Claude wrote (`blocks`, its thinking with it) returns unchanged.
+    /// API expects. Some providers attach reasoning that must return unchanged with the reports.
     static func normalized(_ message: JSONValue) -> JSONValue {
         var assistant = message.objectValue ?? [:]
         assistant["role"] = "assistant"

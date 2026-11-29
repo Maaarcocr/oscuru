@@ -20,12 +20,7 @@ enum UITesting {
         if request.url.hasSuffix("/v1/balance") {
             body = ["balance": 2.47]
         } else if request.url.hasSuffix("/v1/models") {
-            body = [
-                "data": [
-                    ["id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "context_window": 1_000_000, "max_output": 128_000, "price": ["input": 2, "output": 10]],
-                    ["id": "claude-opus-5-5", "name": "Claude Opus 5.5", "context_window": 1_000_000, "max_output": 128_000, "price": ["input": 4, "output": 20]],
-                ]
-            ]
+            body = ["data": [["id": "dynamic/oscuru", "context_window": 200_000]]]
         } else {
             return HTTPResponse(status: 404, body: Data())
         }

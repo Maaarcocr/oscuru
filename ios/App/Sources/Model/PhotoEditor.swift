@@ -131,9 +131,8 @@ final class PhotoEditor {
     }
 
     private func reproject() {
-        let account = account
         // While new words are being written down, the previous turn is not the one at work.
-        turns = conversation.turns(working: isWorking && sending == nil, price: { usage, model in account.price(usage, model: model) }, failure: { L10n.message(for: $0.error) })
+        turns = conversation.turns(working: isWorking && sending == nil, price: { usage, _ in usage.cost ?? 0 }, failure: { L10n.message(for: $0.error) })
         queued = conversation.queued.compactMap { entry in
             if case .user(let user) = entry.body { return user.text }
             return nil
@@ -279,8 +278,8 @@ final class PhotoEditor {
     /// carries on from where it was when the app is back.
     private func start(_ prepare: @escaping @Sendable () async throws -> Void) {
         let client = modelClient()
-        let model = account.activeModel
-        let window = account.contextLength(of: model)
+        let model = account.modelName
+        let window = account.contextWindow
         let port = EditorPort(editor: self)
         let transcript = transcript
         runStarted = Date()

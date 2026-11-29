@@ -179,12 +179,6 @@ final class OscuruUITests: XCTestCase {
             "the balance shows as credits")
         capture("13-settings")
 
-        // The model, from the server's list, with its price in credits.
-        element(app, "settings.model").tap()
-        XCTAssertTrue(waitUntil(timeout: 30) { showing(app, "Claude Opus 5.5") }, "the models the server offers")
-        capture("14-models")
-        back(app)
-
         // Frames, a feature of the camera, is turned on here (it may be on already, from an earlier run).
         // It is below the credits, further down the page than a screen may show.
         let frames = app.switches["settings.frames"]

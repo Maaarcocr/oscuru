@@ -67,12 +67,7 @@ private final class Requests: @unchecked Sendable {
     func add(_ request: HTTPRequest) { lock.withLock { list.append(request) } }
 }
 
-/// One event as Claude streams it: its name, then its data.
-private func event(_ type: String, _ members: [String: JSONValue] = [:]) -> [String] {
-    var data = members
-    data["type"] = .string(type)
-    return ["event: \(type)", "data: \(JSONValue.object(data).text())", ""]
-}
+private func data(_ chunk: JSONValue) -> String { "data: \(chunk.text())" }
 
 private func noUsualTransport(_ request: HTTPRequest) async throws -> HTTPResponse {
     XCTFail("not streamed")
@@ -80,9 +75,7 @@ private func noUsualTransport(_ request: HTTPRequest) async throws -> HTTPRespon
 }
 
 private func client(_ stream: @escaping HTTPStreamTransport, watch: StreamWatch = StreamWatch(), onBalance: (@Sendable (Double) -> Void)? = nil) -> OscuruServer {
-    OscuruServer(
-        token: "app-transaction-jws", offered: [ModelInfo(id: "claude-opus-5-5", name: "Claude Opus 5.5", promptPrice: 4, completionPrice: 20, maxOutput: 128_000)],
-        transport: noUsualTransport, stream: stream, watch: watch, onBalance: onBalance)
+    OscuruServer(token: "app-transaction-jws", transport: noUsualTransport, stream: stream, watch: watch, onBalance: onBalance)
 }
 
 private final class Balances: @unchecked Sendable {
@@ -127,35 +120,31 @@ private func within<T: Sendable>(_ seconds: Double = 20, _ body: @escaping @Send
     }
 }
 
-private let request = ChatRequest(model: "claude-opus-5-5", messages: [["role": "user", "content": "hi"]], tools: [Prompt.tool])
+private let request = ChatRequest(model: "dynamic/oscuru", messages: [["role": "user", "content": "hi"]], tools: [Prompt.tool])
 
 final class StreamingTests: XCTestCase {
 
-    /// An answer as Claude streams it through Oscuru's server: thinking with its signature, words,
-    /// a script in pieces, the token counts at both ends, and the server's charge last.
+    /// An answer as the server streams it: reasoning with its signature, words, a script in pieces,
+    /// the usage in a chunk of its own, and after the end, what the server charged.
     private var answer: [String] {
         [
-            event("message_start", [
-                "message": ["id": "msg_1", "model": "claude-opus-5-5", "role": "assistant", "content": [], "usage": ["input_tokens": 200, "cache_creation_input_tokens": 1800, "cache_read_input_tokens": 10000, "output_tokens": 1]],
-            ]),
-            event("content_block_start", ["index": 0, "content_block": ["type": "thinking", "thinking": "", "signature": ""]]),
-            event("content_block_delta", ["index": 0, "delta": ["type": "thinking_delta", "thinking": "Look "]]),
-            event("content_block_delta", ["index": 0, "delta": ["type": "thinking_delta", "thinking": "first."]]),
-            event("content_block_delta", ["index": 0, "delta": ["type": "signature_delta", "signature": "sig-1"]]),
-            event("content_block_stop", ["index": 0]),
-            event("ping"),
-            event("content_block_start", ["index": 1, "content_block": ["type": "text", "text": ""]]),
-            event("content_block_delta", ["index": 1, "delta": ["type": "text_delta", "text": "Working "]]),
-            event("content_block_delta", ["index": 1, "delta": ["type": "text_delta", "text": "on it."]]),
-            event("content_block_stop", ["index": 1]),
-            event("content_block_start", ["index": 2, "content_block": ["type": "tool_use", "id": "toolu_1", "name": "execute_edit_script", "input": [:]]]),
-            event("content_block_delta", ["index": 2, "delta": ["type": "input_json_delta", "partial_json": "{\"co"]]),
-            event("content_block_delta", ["index": 2, "delta": ["type": "input_json_delta", "partial_json": "de\":\"1\"}"]]),
-            event("content_block_stop", ["index": 2]),
-            event("message_delta", ["delta": ["stop_reason": "tool_use"], "usage": ["output_tokens": 80]]),
-            event("message_stop"),
-            event("charge", ["cost": 0.0123, "balance": 2.4877]),
-        ].flatMap { $0 }
+            ": keep-alive",
+            "",
+            data(["id": "gen-1", "model": "gpt-6.2-sol", "choices": [["delta": ["role": "assistant", "content": ""]]]]),
+            data(["choices": [["delta": ["reasoning": "Look ", "reasoning_details": [["type": "reasoning.text", "text": "Look ", "index": 0, "format": "anthropic-claude-v1"]]]]]]),
+            data(["choices": [["delta": ["reasoning": "first.", "reasoning_details": [["type": "reasoning.text", "text": "first.", "index": 0]]]]]]),
+            data(["choices": [["delta": ["reasoning_details": [["type": "reasoning.text", "signature": "sig-1", "index": 0]]]]]]),
+            data(["choices": [["delta": ["content": "Working "]]]]),
+            data(["choices": [["delta": ["content": "on it."]]]]),
+            data(["choices": [["delta": ["tool_calls": [["index": 0, "id": "call-1", "type": "function", "function": ["name": "execute_edit_script", "arguments": "{\"co"]]]]]]]),
+            data(["choices": [["delta": ["tool_calls": [["index": 0, "function": ["arguments": "de\":\"1\"}"]]]]]]]),
+            ": keep-alive",
+            data(["choices": [["delta": [:], "finish_reason": "tool_calls"]]]),
+            data(["choices": [], "usage": ["prompt_tokens": 12000, "completion_tokens": 80, "prompt_tokens_details": ["cached_tokens": 10000]]]),
+            "data: [DONE]",
+            "",
+            data(["type": "charge", "cost": 0.0123, "balance": 2.4877]),
+        ]
     }
 
     func testAStreamedAnswerIsPutBackTogetherAsItWouldHaveCome() async throws {
@@ -163,65 +152,53 @@ final class StreamingTests: XCTestCase {
         let balances = Balances()
         let streamed = client(streaming(answer, requests: requests), onBalance: { balances.add($0) })
         let response = try await within { try await streamed.chat(request) }
-        XCTAssertEqual(response.id, "msg_1")
-        XCTAssertEqual(response.model, "claude-opus-5-5")
-        XCTAssertEqual(response.usage, Usage(promptTokens: 12000, completionTokens: 80, cost: 0.0123), "every token the request held, and what the server charged")
+        XCTAssertEqual(response.id, "gen-1")
+        XCTAssertEqual(response.model, "gpt-6.2-sol", "the model that answered, whichever the server chose")
+        XCTAssertEqual(response.usage, Usage(promptTokens: 12000, completionTokens: 80, cost: 0.0123), "what the server charged, read past the end")
         XCTAssertEqual(balances.all, [2.4877])
         let message = response.message
         XCTAssertEqual(message["role"], "assistant")
         XCTAssertEqual(message["content"], "Working on it.")
-        XCTAssertEqual(
-            message["blocks"],
-            [
-                ["type": "thinking", "thinking": "Look first.", "signature": "sig-1"], ["type": "text", "text": "Working on it."],
-                ["type": "tool_use", "id": "toolu_1", "name": "execute_edit_script", "input": ["code": "1"]],
-            ], "what Claude wrote, whole, to go back to it unchanged")
+        XCTAssertEqual(message["reasoning"], "Look first.")
+        XCTAssertEqual(message["reasoning_details"], [["type": "reasoning.text", "text": "Look first.", "signature": "sig-1", "index": 0, "format": "anthropic-claude-v1"]])
         let calls = Conversation(
             [TranscriptEntry(id: "a", date: Date(), body: .assistant(.init(message: Agent.normalized(message), model: response.model, usage: response.usage)))]
         ).pendingCalls
-        XCTAssertEqual(calls, [ToolCall(id: "toolu_1", name: "execute_edit_script", arguments: "{\"code\":\"1\"}")])
-
+        XCTAssertEqual(calls, [ToolCall(id: "call-1", name: "execute_edit_script", arguments: "{\"code\":\"1\"}")])
         let sent = requests.all[0]
-        XCTAssertEqual(sent.url, "https://oscuru-server.marcocr.workers.dev/v1/messages")
+        XCTAssertEqual(sent.url, "https://oscuru-server.marcocr.workers.dev/v1/chat/completions")
         XCTAssertEqual(sent.headers["Authorization"], "Bearer app-transaction-jws")
-        XCTAssertEqual(sent.headers["anthropic-version"], "2026-10-21")
-        XCTAssertEqual(sent.headers["anthropic-beta"], "thinking-binding-controls-2026-08-01")
         let body = try XCTUnwrap(JSONValue(text: String(decoding: sent.body ?? Data(), as: UTF8.self)))
         XCTAssertEqual(body["stream"], true)
-        XCTAssertEqual(body["max_tokens"], 128_000, "the model's longest answer: no limit of the app's own")
-        XCTAssertEqual(body["thinking"], ["type": "adaptive", "block_binding": ["prefix_mismatch_behavior": "drop_block"]])
-        XCTAssertEqual(body["tool_choice"], ["type": "auto", "disable_parallel_tool_use": true])
+        XCTAssertNil(body["model"], "the server chooses the model")
+        XCTAssertNil(body["max_tokens"], "no limit of the app's own")
         XCTAssertEqual(body["tools"], [Prompt.tool])
+        XCTAssertEqual(body["tool_choice"], "auto")
+        XCTAssertEqual(body["parallel_tool_calls"], false)
     }
 
-    func testWordsAloneAndThinkingThatDoesNotShow() async throws {
+    func testEncryptedReasoningComesBackWholeAndWordsAlone() async throws {
         let lines = [
-            event("message_start", ["message": ["id": "msg_2", "model": "claude-opus-5-5", "usage": ["input_tokens": 10, "output_tokens": 1]]]),
-            event("content_block_start", ["index": 0, "content_block": ["type": "thinking", "thinking": "", "signature": ""]]),
-            event("content_block_delta", ["index": 0, "delta": ["type": "signature_delta", "signature": "opaque=="]]),
-            event("content_block_start", ["index": 1, "content_block": ["type": "text", "text": ""]]),
-            event("content_block_start", ["index": 2, "content_block": ["type": "text", "text": ""]]),
-            event("content_block_delta", ["index": 2, "delta": ["type": "text_delta", "text": "Done."]]),
-            event("message_delta", ["delta": ["stop_reason": "end_turn"], "usage": ["output_tokens": 5]]),
-            event("message_stop"),
-        ].flatMap { $0 }
+            data(["choices": [["delta": ["reasoning_details": [["type": "reasoning.encrypted", "data": "opaque==", "id": "r1", "index": 0]]]]]]),
+            data(["choices": [["delta": ["content": "Done."], "finish_reason": "stop"]]]),
+            "data: [DONE]",
+        ]
         let words = client(streaming(lines))
         let response = try await within { try await words.chat(request) }
-        XCTAssertEqual(response.message["blocks"], [["type": "thinking", "thinking": "", "signature": "opaque=="], ["type": "text", "text": "Done."]], "empty words are left out")
+        XCTAssertEqual(response.message["reasoning_details"], [["type": "reasoning.encrypted", "data": "opaque==", "id": "r1", "index": 0]])
         XCTAssertEqual(response.message["content"], "Done.")
         XCTAssertNil(response.message["tool_calls"])
-        XCTAssertEqual(response.usage, Usage(promptTokens: 10, completionTokens: 5, cost: nil), "no charge event: the server did not say")
+        XCTAssertNil(response.usage)
     }
 
     func testARefusalIsAFailureThatWasPaidFor() async throws {
         let lines = [
-            event("message_start", ["message": ["id": "msg_3", "model": "claude-opus-5-5", "usage": ["input_tokens": 900, "output_tokens": 1]]]),
-            event("content_block_start", ["index": 0, "content_block": ["type": "text", "text": ""]]),
-            event("content_block_delta", ["index": 0, "delta": ["type": "text_delta", "text": "Sure, let me"]]),
-            event("message_delta", ["delta": ["stop_reason": "refusal"], "usage": ["output_tokens": 4]]),
-            event("message_stop"),
-            event("charge", ["cost": 0.0019, "balance": 1.5]),
-        ].flatMap { $0 }
+            data(["choices": [["delta": ["content": "Sure, let me"]]]]),
+            data(["choices": [["delta": [:], "finish_reason": "content_filter"]]]),
+            data(["choices": [], "usage": ["prompt_tokens": 900, "completion_tokens": 4]]),
+            "data: [DONE]",
+            data(["type": "charge", "cost": 0.0019, "balance": 1.5]),
+        ]
         let balances = Balances()
         let refusing = client(streaming(lines), onBalance: { balances.add($0) })
         do {
@@ -238,7 +215,8 @@ final class StreamingTests: XCTestCase {
     func testErrorsBeforeAndDuringTheStreamAreClassed() async throws {
         func failure(_ transport: @escaping HTTPStreamTransport) async -> ModelError? {
             do {
-                _ = try await within { try await client(transport).chat(request) }
+                let failing = client(transport)
+                _ = try await within { try await failing.chat(request) }
                 return nil
             } catch {
                 return error as? ModelError
@@ -248,13 +226,16 @@ final class StreamingTests: XCTestCase {
         XCTAssertEqual(broke, ModelError(.payment, "Out of credits.", status: 402))
         XCTAssertFalse(broke?.isTransient ?? true)
 
-        let started = event("message_start", ["message": ["id": "m", "usage": ["input_tokens": 1]]])
-        let midway = await failure(streaming(started + event("error", ["error": ["type": "overloaded_error", "message": "Overloaded"]])))
+        let midway = await failure(
+            streaming([
+                data(["choices": [["delta": ["content": "Wor"]]]]),
+                data(["error": ["code": 502, "message": "Provider disconnected unexpectedly"], "choices": [["delta": ["content": ""], "finish_reason": "error"]]]),
+            ]))
         XCTAssertEqual(midway?.kind, .server)
-        XCTAssertEqual(midway?.message, "Overloaded")
+        XCTAssertEqual(midway?.message, "Provider disconnected unexpectedly")
         XCTAssertTrue(midway?.isTransient ?? false)
 
-        let cut = await failure(streaming(started + event("content_block_delta", ["index": 0, "delta": ["type": "text_delta", "text": "Wor"]])))
+        let cut = await failure(streaming([data(["choices": [["delta": ["content": "Wor"]]]])]))
         XCTAssertEqual(cut?.kind, .network, "a stream that ends before the answer does is a dropped connection")
         XCTAssertTrue(cut?.isTransient ?? false)
 
@@ -292,7 +273,7 @@ final class StreamingTests: XCTestCase {
         let start = Date(timeIntervalSince1970: 1_000_000)
         let changed: @Sendable () -> Date? = { start.addingTimeInterval(3) }
         let alive = FakeClock()
-        let lines = (0..<40).flatMap { _ in event("ping") } + answer
+        let lines = (0..<40).map { _ in ": keep-alive" } + answer
         let talking = client(streaming(lines, after: 10, clock: alive), watch: alive.watch(lastDisruption: changed))
         let response = try await within { try await talking.chat(request) }
         XCTAssertEqual(response.message["content"], "Working on it.")

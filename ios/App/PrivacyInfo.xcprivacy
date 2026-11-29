@@ -7,7 +7,7 @@
 	<key>NSPrivacyTrackingDomains</key>
 	<array/>
 	<!-- When the person uses the assistant, previews of their photo go through Oscuru's server to
-	     Claude: not kept by the server, not linked to an identity. The server keeps the person's
+	     the model it uses: not kept by the server, not linked to an identity. The server keeps the person's
 	     credits (the packs bought, what was spent) under the identifier the App Store gives the app
 	     for their Apple ID (appTransactionID). Nothing is used for tracking. -->
 	<key>NSPrivacyCollectedDataTypes</key>

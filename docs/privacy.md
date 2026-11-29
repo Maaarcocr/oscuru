@@ -8,13 +8,13 @@ Your photos, their edits and your conversations with the assistant are kept on y
 
 ## The assistant
 
-The assistant is Claude, a language model made by Anthropic. When you ask it for something, Oscuru sends it, through Oscuru's server and Cloudflare's AI Gateway, to Claude:
+The assistant is a language model Oscuru chooses, made by OpenAI or Anthropic. When you ask it for something, Oscuru sends it, through Oscuru's server and Cloudflare's AI Gateway, to that model:
 
 - your words,
 - smaller copies of the photo (and of anything you attach),
 - the photo's settings and what it says about itself, such as camera, lens and exposure.
 
-Oscuru's server and the gateway pass this on without keeping it; the gateway's logs keep only which model answered, how many tokens it took and what it cost. Anthropic handles it under its own privacy policy. Oscuru sends nothing to them when you are not using the assistant.
+Oscuru's server and the gateway pass this on without keeping it; the gateway's logs keep only which model answered, how many tokens it took and what it cost. The model's maker handles it under its own privacy policy. Oscuru sends nothing to them when you are not using the assistant.
 
 ## Your credits
 

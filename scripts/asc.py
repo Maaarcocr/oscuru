@@ -311,7 +311,7 @@ GROUP_NAME = "Friends"
 PRIVACY_URL = "https://maaarcocr.github.io/oscuru/privacy.html"
 BETA_DESCRIPTION = """Oscuru is a RAW camera and photo editor you talk to. Take RAW photos (one frame, or several the camera merges), or open RAW photos you already have, and tell the assistant what you want: it edits the photo with a photographer's tools and shows you each step. Nothing is generated: every pixel comes from the light the camera recorded.
 
-The assistant runs on credits: in TestFlight, buy a pack in Settings (it is free here) and they are yours, on every iPhone with your Apple ID. There is no sign-up; your photos stay on your phone, and only the pictures the assistant looks at go to Claude, through Oscuru's server.
+The assistant runs on credits: in TestFlight, buy a pack in Settings (it is free here) and they are yours, on every iPhone with your Apple ID. There is no sign-up; your photos stay on your phone, and only the pictures the assistant looks at go to the AI model, through Oscuru's server.
 
 What to try: shoot or import a RAW photo, ask for a look ("moody film", "make the sky pop"), ask for changes, save a style and apply it to other photos. With Frames on in Settings, the camera takes several frames: ask the assistant for less noise, more detail, a long exposure or a focus stack."""
 

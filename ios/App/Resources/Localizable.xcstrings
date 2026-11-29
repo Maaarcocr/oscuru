@@ -1574,13 +1574,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The model declined this request. Try putting it another way, or another model in Settings."
+            "value": "The model declined this request. Try putting it another way."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Il modello ha rifiutato questa richiesta. Prova a chiederlo in un altro modo, o con un altro modello in Impostazioni."
+            "value": "Il modello ha rifiutato questa richiesta. Prova a chiederlo in un altro modo."
           }
         }
       }
@@ -2294,13 +2294,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Oscuru has no account and no analytics. Photos and edits stay on this iPhone. When you use the assistant, previews of the photo, its settings and its capture details go through Oscuru’s server, which does not keep them, to Anthropic’s Claude, which handles them under Anthropic’s privacy policy. Oscuru’s server keeps only your credits: the packs you bought and what you have spent, under an identifier the App Store gives Oscuru for your Apple ID."
+            "value": "Oscuru has no account and no analytics. Photos and edits stay on this iPhone. When you use the assistant, previews of the photo, its settings and its capture details go through Oscuru’s server, which does not keep them, to the AI model Oscuru uses (from OpenAI or Anthropic, through Cloudflare), which handles them under its maker’s privacy policy. Oscuru’s server keeps only your credits: the packs you bought and what you have spent, under an identifier the App Store gives Oscuru for your Apple ID."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Oscuru non ha account né analytics. Foto e modifiche restano su questo iPhone. Quando usi l’assistente, anteprime della foto, le sue impostazioni e i dati di scatto passano dal server di Oscuru, che non le conserva, a Claude di Anthropic, che le tratta secondo l’informativa sulla privacy di Anthropic. Il server di Oscuru conserva solo i tuoi crediti: i pacchetti acquistati e quanto hai speso, con un identificativo che l’App Store dà a Oscuru per il tuo ID Apple."
+            "value": "Oscuru non ha account né analytics. Foto e modifiche restano su questo iPhone. Quando usi l’assistente, anteprime della foto, le sue impostazioni e i dati di scatto passano dal server di Oscuru, che non le conserva, al modello di intelligenza artificiale che Oscuru usa (di OpenAI o di Anthropic, tramite Cloudflare), che le tratta secondo l’informativa sulla privacy di chi lo produce. Il server di Oscuru conserva solo i tuoi crediti: i pacchetti acquistati e quanto hai speso, con un identificativo che l’App Store dà a Oscuru per il tuo ID Apple."
           }
         }
       }
@@ -2925,54 +2925,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Aggiunge alla fotocamera, senza elaborazione, il valore dei fotogrammi: a ×8 scatta otto fotogrammi RAW e li fonde in un solo file RAW con meno rumore. Accanto alla ghiera, Bracketing li scatta a esposizioni più scure e più chiare, e Ogni lascia del tempo tra l’uno e l’altro. I fotogrammi restano con la foto, così l’assistente può fonderli in un altro modo. Resta fermo mentre scatta."
-          }
-        }
-      }
-    },
-    "settings.model": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Model"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Modello"
-          }
-        }
-      }
-    },
-    "settings.model.footer": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The models on offer. A larger model takes more credits for the same work."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "I modelli disponibili. Un modello più grande usa più crediti per lo stesso lavoro."
-          }
-        }
-      }
-    },
-    "settings.model.price %@ %@ %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@ · per million tokens, %2$@ credits read and %3$@ written"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@ · per milione di token, %2$@ crediti letti e %3$@ scritti"
           }
         }
       }
