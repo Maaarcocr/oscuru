@@ -1,4 +1,5 @@
 import LockedCameraCapture
+import OscuruCore
 import SwiftUI
 
 @main
@@ -9,10 +10,15 @@ struct OscuruApp: App {
     init() {
         // Composition root: the only place that decides where things are kept and who answers.
         if UITesting.isActive {
-            let secrets = MemorySecrets(["openrouter-key": "sk-or-v1-test", "openrouter-user": "ui-test"])
-            _model = State(initialValue: AppModel(root: UITesting.root, secrets: secrets, transport: UITesting.transport, scriptedModel: ScriptedModel()))
+            _model = State(initialValue: AppModel(root: UITesting.root, identity: UITesting.identity, transport: UITesting.transport, scriptedModel: ScriptedModel()))
         } else {
-            _model = State(initialValue: AppModel(root: URL.documentsDirectory.appending(path: "Oscuru", directoryHint: .isDirectory), secrets: KeychainSecrets(), transport: Network.transport, stream: Network.stream))
+            Account.forgetOpenRouterKey()
+            // A server of one's own for trying things out (`npx cf dev` in server/), set in Xcode's scheme.
+            let server = ProcessInfo.processInfo.environment["OSCURU_SERVER_URL"] ?? OscuruServer.base
+            _model = State(
+                initialValue: AppModel(
+                    root: URL.documentsDirectory.appending(path: "Oscuru", directoryHint: .isDirectory), identity: AppStoreIdentity(), server: server,
+                    transport: Network.transport, stream: Network.stream))
         }
     }
 
@@ -35,6 +41,10 @@ struct OscuruApp: App {
                     if UITesting.isActive, model.library.photos.isEmpty, let sample = UITesting.samplePhoto() {
                         _ = try? await model.library.add(from: sample, name: "Lake at dusk.jpg")
                     }
+                }
+                // Credits bought and not yet on the server, now and as they come, for as long as the app runs.
+                .task {
+                    if !UITesting.isActive { await model.account.deliverPurchases() }
                 }
         }
     }

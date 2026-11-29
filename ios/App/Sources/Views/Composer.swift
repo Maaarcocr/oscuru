@@ -12,19 +12,20 @@ struct Composer: View {
     @State private var showingSettings = false
     @State private var showingPrompts = false
 
-    private var isConnected: Bool { model.account.isConnected }
+    /// The App Store has said who the person is and they have credit.
+    private var canUse: Bool { model.account.canUseAssistant }
 
     var body: some View {
         VStack(spacing: 10) {
             if showingStyles {
                 StyleStrip(editor: editor)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else if isConnected, !editor.hasInstructions, !editor.isWorking {
+            } else if canUse, !editor.hasInstructions, !editor.isWorking {
                 prompts
             }
             HStack(alignment: .bottom, spacing: 8) {
                 stylesButton
-                if isConnected {
+                if canUse {
                     TextField(editor.isWorking ? L10n.composerWhileWorking : L10n.composerPlaceholder, text: $draft, axis: .vertical)
                         .lineLimit(1...6)
                         .focused($focused)
@@ -37,7 +38,7 @@ struct Composer: View {
                     Button {
                         showingSettings = true
                     } label: {
-                        Text(L10n.composerConnect).frame(maxWidth: .infinity)
+                        Text(model.account.isVerified ? L10n.composerBuyCredits : L10n.composerVerify).frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)

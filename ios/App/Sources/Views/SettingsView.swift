@@ -1,14 +1,12 @@
 import OscuruCore
+import StoreKit
 import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.webAuthenticationSession) private var webAuthenticationSession
-    @State private var busy = false
+    @State private var verifying = false
     @State private var problem: String?
-    @State private var confirmingDisconnect = false
-    @State private var showingOtherWays = false
     /// Whether the camera offers frames: several RAW frames averaged into one shot.
     @AppStorage(Camera.framesKey) private var frames = false
     /// How much room the frames kept beside the photos take, once measured.
@@ -23,11 +21,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if account.isConnected {
-                    connected
-                } else {
-                    signIn
-                }
+                credits
                 Section {
                     NavigationLink {
                         ModelPicker()
@@ -95,19 +89,7 @@ struct SettingsView: View {
                 } footer: {
                     Text(L10n.settingsExportConversationsFooter)
                 }
-                if account.isConnected {
-                    usage
-                    Section {
-                        Button(L10n.settingsDisconnect, role: .destructive) { confirmingDisconnect = true }
-                            .accessibilityIdentifier("settings.disconnect")
-                            .alert(L10n.settingsDisconnectTitle, isPresented: $confirmingDisconnect) {
-                                Button(L10n.settingsDisconnect, role: .destructive) { account.disconnect() }
-                                Button(L10n.cancel, role: .cancel) {}
-                            } message: {
-                                Text(L10n.settingsDisconnectMessage)
-                            }
-                    }
-                }
+                if account.isVerified { usage }
                 Section {
                     Text(L10n.privacyBody)
                         .font(.footnote)
@@ -118,14 +100,13 @@ struct SettingsView: View {
             }
             .navigationTitle(L10n.settings)
             .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(isPresented: $showingOtherWays) { OtherWaysToConnect() }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L10n.done) { dismiss() }
                         .accessibilityIdentifier("settings.done")
                 }
             }
-            .alert(L10n.settingsConnectFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            .alert(L10n.creditsFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
                 Button(L10n.ok, role: .cancel) {}
             } message: {
                 Text(problem ?? "")
@@ -148,179 +129,94 @@ struct SettingsView: View {
         }
     }
 
-    private var signIn: some View {
+    /// The credit left and the packs that buy more; before the App Store has said who the person
+    /// is, a way to ask it again.
+    private var credits: some View {
         Section {
-            Button {
-                attempt {
-                    // When the page does not hand back a code, offer the other ways.
-                    if try await !account.signIn(using: webAuthenticationSession) { showingOtherWays = true }
+            if account.isVerified {
+                LabeledContent(L10n.creditsBalance, value: account.balance.map(L10n.credits) ?? "–")
+                    .accessibilityIdentifier("settings.balance")
+                ForEach(CreditPack.ids, id: \.self) { id in
+                    ProductView(id: id)
+                        .productViewStyle(.compact)
                 }
-            } label: {
-                HStack {
-                    Text(L10n.settingsSignIn)
-                    Spacer()
-                    if busy { ProgressView() }
+            } else {
+                Button(action: verify) {
+                    HStack {
+                        Text(L10n.creditsVerify)
+                        Spacer()
+                        if verifying { ProgressView() }
+                    }
                 }
+                .disabled(verifying)
+                .accessibilityIdentifier("settings.verify")
             }
-            .disabled(busy)
-            .accessibilityIdentifier("settings.signIn")
-            Button(L10n.settingsOtherWays) { showingOtherWays = true }
-                .accessibilityIdentifier("settings.other")
         } header: {
-            Text(verbatim: "OpenRouter")
+            Text(L10n.creditsTitle)
         } footer: {
-            Text(L10n.settingsAccountFooter)
+            Text(L10n.creditsFooter)
+        }
+        // A pack bought here goes to the server at once; anything else StoreKit hands over is
+        // delivered as it comes (`Account.deliverPurchases`).
+        .onInAppPurchaseCompletion { _, result in
+            await purchased(result)
         }
     }
 
-    private var connected: some View {
-        Section {
-            // One line: that it is connected, and with which key.
-            LabeledContent(L10n.settingsConnected, value: account.keyInfo?.label ?? "")
-                .accessibilityIdentifier("settings.connected")
-        } header: {
-            Text(verbatim: "OpenRouter")
+    private func purchased(_ result: Result<Product.PurchaseResult, Error>) async {
+        switch result {
+        case .success(.success(let purchase)):
+            do {
+                try await account.deliver(purchase)
+            } catch let error as ModelError {
+                problem = L10n.message(for: error)
+            } catch {
+                problem = error.localizedDescription
+            }
+        case .success:
+            // Cancelled, or waiting for approval: it arrives later if it is approved.
+            break
+        case .failure(let error):
+            problem = error.localizedDescription
+        }
+    }
+
+    private func verify() {
+        guard !verifying else { return }
+        verifying = true
+        Task {
+            defer { verifying = false }
+            do {
+                try await account.verify()
+            } catch {
+                problem = error.localizedDescription
+            }
         }
     }
 
     private var usage: some View {
         Section {
-            LabeledContent(L10n.usageToday, value: UsageLedger.dollars(account.spentToday))
-            LabeledContent(L10n.usageMonth, value: UsageLedger.dollars(account.spentThisMonth))
-            LabeledContent(L10n.usageTotal, value: UsageLedger.dollars(account.spentInTotal))
+            LabeledContent(L10n.usageToday, value: L10n.credits(account.spentToday))
+            LabeledContent(L10n.usageMonth, value: L10n.credits(account.spentThisMonth))
+            LabeledContent(L10n.usageTotal, value: L10n.credits(account.spentInTotal))
         } header: {
             Text(L10n.usageTitle)
         } footer: {
             Text(L10n.usageFooter)
         }
     }
-
-    private func attempt(_ work: @escaping () async throws -> Void) {
-        guard !busy else { return }
-        busy = true
-        Task {
-            defer { busy = false }
-            do {
-                try await work()
-            } catch let error as ModelError {
-                problem = L10n.message(for: error)
-            } catch {
-                problem = String(describing: error)
-            }
-        }
-    }
-}
-
-/// For when signing in does not come back to the app: a code from OpenRouter's page, or a key.
-private struct OtherWaysToConnect: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
-    @State private var code = ""
-    @State private var key = ""
-    @State private var busy = false
-    @State private var problem: String?
-
-    var body: some View {
-        Form {
-            Section {
-                Button(L10n.settingsGetCode) {
-                    if let url = model.account.codeSignInURL() { openURL(url) }
-                }
-                TextField(L10n.settingsCodePlaceholder, text: $code)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.go)
-                    .onSubmit(connectWithCode)
-                if hasCode { connectButton(action: connectWithCode) }
-            } header: {
-                Text(L10n.settingsCodeTitle)
-            } footer: {
-                Text(L10n.settingsCodeFooter)
-            }
-
-            Section {
-                SecureField(L10n.settingsKeyPlaceholder, text: $key)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.go)
-                    .onSubmit(connectWithKey)
-                    .accessibilityIdentifier("settings.key")
-                if hasKey {
-                    connectButton(action: connectWithKey)
-                        .accessibilityIdentifier("settings.connectKey")
-                }
-            } header: {
-                Text(L10n.settingsKeyTitle)
-            } footer: {
-                Text(L10n.settingsKeyFooter)
-            }
-        }
-        .animation(.default, value: hasCode)
-        .animation(.default, value: hasKey)
-        .navigationTitle(L10n.settingsOtherWays)
-        .navigationBarTitleDisplayMode(.inline)
-        .alert(L10n.settingsConnectFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
-            Button(L10n.ok, role: .cancel) {}
-        } message: {
-            Text(problem ?? "")
-        }
-    }
-
-    private var hasCode: Bool { !code.trimmingCharacters(in: .whitespaces).isEmpty }
-    private var hasKey: Bool { !key.trimmingCharacters(in: .whitespaces).isEmpty }
-
-    private func connectWithCode() {
-        guard hasCode else { return }
-        attempt { try await model.account.finishSignIn(code: code) }
-    }
-
-    private func connectWithKey() {
-        guard hasKey else { return }
-        attempt { try await model.account.connect(key: key) }
-    }
-
-    /// Shown once there is something to connect with.
-    private func connectButton(action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack {
-                Text(L10n.settingsConnect)
-                Spacer()
-                if busy { ProgressView() }
-            }
-        }
-        .disabled(busy)
-    }
-
-    private func attempt(_ work: @escaping () async throws -> Void) {
-        guard !busy else { return }
-        busy = true
-        Task {
-            defer { busy = false }
-            do {
-                try await work()
-                dismiss()
-            } catch let error as ModelError {
-                problem = L10n.message(for: error)
-            } catch {
-                problem = String(describing: error)
-            }
-        }
-    }
 }
 
 private struct ModelPicker: View {
     @Environment(AppModel.self) private var model
-    @State private var search = ""
 
     var body: some View {
         let account = model.account
-        let shown = account.models.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || $0.id.localizedCaseInsensitiveContains(search) }
         List {
             if account.models.isEmpty {
                 Text(account.activeModel)
             }
-            ForEach(shown) { entry in
+            ForEach(account.models) { entry in
                 Button {
                     account.chosenModel = entry.id
                 } label: {
@@ -339,7 +235,6 @@ private struct ModelPicker: View {
                 }
             }
         }
-        .searchable(text: $search)
         .navigationTitle(L10n.settingsModel)
         .navigationBarTitleDisplayMode(.inline)
     }

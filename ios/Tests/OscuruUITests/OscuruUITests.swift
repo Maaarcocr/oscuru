@@ -171,33 +171,27 @@ final class OscuruUITests: XCTestCase {
         back(app)
         XCTAssertTrue(photo.waitForExistence(timeout: 30))
         element(app, "library.settings").tap()
-        XCTAssertTrue(element(app, "settings.connected").waitForExistence(timeout: 30))
+        // Credits: the balance the server keeps for this Apple ID, a hundred credits to the dollar, and the packs.
+        let balance = element(app, "settings.balance")
+        XCTAssertTrue(balance.waitForExistence(timeout: 30))
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "247")).firstMatch.exists },
+            "the balance shows as credits")
+        capture("13-settings")
+
+        // The model, from the server's list, with its price in credits.
+        element(app, "settings.model").tap()
+        XCTAssertTrue(app.staticTexts["Claude Opus 5.5"].waitForExistence(timeout: 30))
+        capture("14-models")
+        back(app)
+
         // Frames, a feature of the camera, is turned on here (it may be on already, from an earlier run).
+        // It is below the credits, further down the page than a screen may show.
         let frames = app.switches["settings.frames"]
+        for _ in 0..<4 where !frames.exists { app.swipeUp() }
         XCTAssertTrue(frames.waitForExistence(timeout: 10))
         if (frames.value as? String) != "1" { frames.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
         XCTAssertTrue(waitUntil(timeout: 10) { (frames.value as? String) == "1" }, "frames can be turned on")
-        capture("13-settings")
-
-        // Signed out: one button to sign in, and the other ways on their own page.
-        // Further down the page than a screen shows.
-        let disconnect = element(app, "settings.disconnect")
-        for _ in 0..<4 where !disconnect.exists { app.swipeUp() }
-        disconnect.tap()
-        let alert = app.alerts.firstMatch
-        XCTAssertTrue(alert.waitForExistence(timeout: 30))
-        for label in ["Disconnect", "Scollega"] where alert.buttons[label].exists {
-            alert.buttons[label].tap()
-            break
-        }
-        // Sign in is at the top of the page, scrolled away to reach Disconnect.
-        let signIn = element(app, "settings.signIn")
-        for _ in 0..<6 where !signIn.waitForExistence(timeout: 3) { app.swipeDown() }
-        XCTAssertTrue(signIn.waitForExistence(timeout: 30))
-        capture("14-signed-out")
-        element(app, "settings.other").tap()
-        XCTAssertTrue(element(app, "settings.key").waitForExistence(timeout: 30))
-        capture("15-other-ways")
 
         // Share, last, in a fresh launch: it ends in the system's share sheet.
         app.terminate()

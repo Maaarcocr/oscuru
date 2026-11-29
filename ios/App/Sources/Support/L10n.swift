@@ -132,7 +132,8 @@ enum L10n {
     // MARK: Composer
     static var composerPlaceholder: String { String(localized: "composer.placeholder") }
     static var composerWhileWorking: String { String(localized: "composer.working") }
-    static var composerConnect: String { String(localized: "composer.connect") }
+    static var composerVerify: String { String(localized: "composer.verify") }
+    static var composerBuyCredits: String { String(localized: "composer.buyCredits") }
     static var send: String { String(localized: "composer.send") }
     static var stop: String { String(localized: "composer.stop") }
     /// The prompts a person starts with, until they change them (`PromptStore`): a short title each, and the words sent.
@@ -204,6 +205,7 @@ enum L10n {
         case .network: summary = String(localized: "error.network")
         case .server, .invalidResponse: summary = String(localized: "error.server")
         case .badRequest: summary = String(localized: "error.request")
+        case .refused: summary = String(localized: "error.refused")
         }
         return error.message.isEmpty ? summary : "\(summary)\n\(error.message)"
     }
@@ -338,24 +340,23 @@ enum L10n {
         }
     }
 
+    // MARK: Credits
+    static var creditsTitle: String { String(localized: "credits.title") }
+    static var creditsBalance: String { String(localized: "credits.balance") }
+    static var creditsVerify: String { String(localized: "credits.verify") }
+    static var creditsFooter: String { String(localized: "credits.footer") }
+    static var creditsFailed: String { String(localized: "credits.failed") }
+
+    /// US dollars of model use as credits: a hundred to the dollar, in whole credits.
+    static func credits(_ dollars: Double) -> String {
+        let credits = (dollars * 100).rounded()
+        if dollars > 0, credits < 1 { return String(localized: "credits.underOne") }
+        if credits == 1 { return String(localized: "credits.one") }
+        let text = Int(credits).formatted()
+        return String(localized: "credits.count \(text)")
+    }
+
     // MARK: Settings
-    static var settingsConnected: String { String(localized: "settings.connected") }
-    static var settingsSignIn: String { String(localized: "settings.signIn") }
-    static var settingsOtherWays: String { String(localized: "settings.otherWays") }
-    static var settingsCodeTitle: String { String(localized: "settings.code.title") }
-    static var settingsCodeFooter: String { String(localized: "settings.code.footer") }
-    static var settingsGetCode: String { String(localized: "settings.getCode") }
-    static var settingsCodePlaceholder: String { String(localized: "settings.code") }
-    static var settingsKeyTitle: String { String(localized: "settings.key.title") }
-    static var settingsKeyFooter: String { String(localized: "settings.key.footer") }
-    static var settingsKeyPlaceholder: String { String(localized: "settings.keyPlaceholder") }
-    static var settingsConnect: String { String(localized: "settings.connect") }
-    static var settingsDisconnect: String { String(localized: "settings.disconnect") }
-    static var settingsDisconnectTitle: String { String(localized: "settings.disconnect.title") }
-    static var settingsDisconnectMessage: String { String(localized: "settings.disconnect.message") }
-    static var settingsAccountFooter: String { String(localized: "settings.account.footer") }
-    static var settingsConnectFailed: String { String(localized: "settings.connectFailed") }
-    static var signInExpired: String { String(localized: "settings.signInExpired") }
     static var settingsFrames: String { String(localized: "settings.frames") }
     static var settingsFramesFooter: String { String(localized: "settings.frames.footer") }
     static var settingsExportConversations: String { String(localized: "settings.exportConversations") }
@@ -376,10 +377,11 @@ enum L10n {
     static var settingsDiscardFramesConfirm: String { String(localized: "settings.discardFrames.confirm") }
     static var settingsModel: String { String(localized: "settings.model") }
     static var settingsModelFooter: String { String(localized: "settings.model.footer") }
+    /// What a model costs: US dollars per million tokens, as credits.
     static func modelPrice(id: String, input: Double, output: Double) -> String {
-        let inputPrice = String(format: "%.2f", input)
-        let outputPrice = String(format: "%.2f", output)
-        return String(localized: "settings.model.price \(id) \(inputPrice) \(outputPrice)")
+        let read = Int((input * 100).rounded()).formatted()
+        let written = Int((output * 100).rounded()).formatted()
+        return String(localized: "settings.model.price \(id) \(read) \(written)")
     }
     static var usageTitle: String { String(localized: "usage.title") }
     static var usageToday: String { String(localized: "usage.today") }

@@ -1009,18 +1009,18 @@
         }
       }
     },
-    "composer.connect": {
+    "composer.buyCredits": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connect OpenRouter to Start"
+            "value": "Buy Credits to Start"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Collega OpenRouter per iniziare"
+            "value": "Acquista crediti per iniziare"
           }
         }
       }
@@ -1073,6 +1073,22 @@
         }
       }
     },
+    "composer.verify": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify with the App Store to Start"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifica con l’App Store per iniziare"
+          }
+        }
+      }
+    },
     "composer.working": {
       "localizations": {
         "en": {
@@ -1117,6 +1133,134 @@
           "stringUnit": {
             "state": "translated",
             "value": "Apre la fotocamera RAW di Oscuru."
+          }
+        }
+      }
+    },
+    "credits.balance": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Balance"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saldo"
+          }
+        }
+      }
+    },
+    "credits.count %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ credits"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ crediti"
+          }
+        }
+      }
+    },
+    "credits.failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Credits"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crediti"
+          }
+        }
+      }
+    },
+    "credits.footer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Credits pay for the assistant: what it reads and writes, at the model’s own price. They belong to your Apple ID, so they are on every iPhone you sign in to, and they don’t expire."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I crediti pagano l’assistente: ciò che legge e scrive, al prezzo del modello. Appartengono al tuo ID Apple, quindi li trovi su ogni iPhone a cui accedi, e non scadono."
+          }
+        }
+      }
+    },
+    "credits.one": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 credit"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 credito"
+          }
+        }
+      }
+    },
+    "credits.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Credits"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crediti"
+          }
+        }
+      }
+    },
+    "credits.underOne": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Less than 1 credit"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Meno di 1 credito"
+          }
+        }
+      }
+    },
+    "credits.verify": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify with the App Store"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifica con l’App Store"
           }
         }
       }
@@ -1350,13 +1494,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your OpenRouter account is out of credit, or the key reached its own limit."
+            "value": "You’re out of credits. Buy more in Settings, then tap Continue."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Il tuo account OpenRouter ha finito il credito, oppure la chiave ha raggiunto il suo limite."
+            "value": "Hai finito i crediti. Acquistane altri in Impostazioni, poi tocca Continua."
           }
         }
       }
@@ -1366,13 +1510,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "OpenRouter refused the key. Connect again in Settings."
+            "value": "The App Store could not confirm this copy of Oscuru. Verify it in Settings."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "OpenRouter ha rifiutato la chiave. Collega di nuovo l’account in Impostazioni."
+            "value": "L’App Store non ha potuto confermare questa copia di Oscuru. Verificala in Impostazioni."
           }
         }
       }
@@ -1382,13 +1526,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No connection to OpenRouter."
+            "value": "No connection to the assistant."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nessuna connessione a OpenRouter."
+            "value": "Nessuna connessione all’assistente."
           }
         }
       }
@@ -1405,6 +1549,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Troppe richieste in questo momento. Aspetta un attimo e riprova."
+          }
+        }
+      }
+    },
+    "error.refused": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The model declined this request. Try putting it another way, or another model in Settings."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il modello ha rifiutato questa richiesta. Prova a chiederlo in un altro modo, o con un altro modello in Impostazioni."
           }
         }
       }
@@ -2118,13 +2278,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Oscuru has no account, no server and no analytics. Photos and edits stay on this iPhone. When you use the assistant, previews of the photo, its settings and its capture details go to OpenRouter and the model you chose, under your OpenRouter account. Your key is kept in the iPhone keychain."
+            "value": "Oscuru has no account and no analytics. Photos and edits stay on this iPhone. When you use the assistant, previews of the photo, its settings and its capture details go through Oscuru’s server, which does not keep them, to Anthropic’s Claude, which handles them under Anthropic’s privacy policy. Oscuru’s server keeps only your credits: the packs you bought and what you have spent, under an identifier the App Store gives Oscuru for your Apple ID."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Oscuru non ha account, server né analytics. Foto e modifiche restano su questo iPhone. Quando usi l’assistente, anteprime della foto, le sue impostazioni e i dati di scatto vanno a OpenRouter e al modello che hai scelto, sotto il tuo account OpenRouter. La chiave è conservata nel portachiavi dell’iPhone."
+            "value": "Oscuru non ha account né analytics. Foto e modifiche restano su questo iPhone. Quando usi l’assistente, anteprime della foto, le sue impostazioni e i dati di scatto passano dal server di Oscuru, che non le conserva, a Claude di Anthropic, che le tratta secondo l’informativa sulla privacy di Anthropic. Il server di Oscuru conserva solo i tuoi crediti: i pacchetti acquistati e quanto hai speso, con un identificativo che l’App Store dà a Oscuru per il tuo ID Apple."
           }
         }
       }
@@ -2625,118 +2785,6 @@
         }
       }
     },
-    "settings.account.footer": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The assistant runs on a model you reach through your own OpenRouter account. You pay OpenRouter for what you use; Oscuru has no server and takes nothing."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L’assistente usa un modello a cui accedi con il tuo account OpenRouter. Paghi a OpenRouter ciò che usi; Oscuru non ha un server e non trattiene nulla."
-          }
-        }
-      }
-    },
-    "settings.code": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Paste the code"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Incolla il codice"
-          }
-        }
-      }
-    },
-    "settings.code.footer": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "If signing in doesn’t bring you back to Oscuru: get a code, copy it, and paste it here."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se l’accesso non ti riporta a Oscuru: ottieni un codice, copialo e incollalo qui."
-          }
-        }
-      }
-    },
-    "settings.code.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Code from OpenRouter"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Codice da OpenRouter"
-          }
-        }
-      }
-    },
-    "settings.connect": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connect"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Collega"
-          }
-        }
-      }
-    },
-    "settings.connectFailed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could not connect"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Impossibile collegarsi"
-          }
-        }
-      }
-    },
-    "settings.connected": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connected"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Collegato"
-          }
-        }
-      }
-    },
     "settings.discardFrames %@": {
       "localizations": {
         "en": {
@@ -2797,54 +2845,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Eliminare i fotogrammi conservati?"
-          }
-        }
-      }
-    },
-    "settings.disconnect": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Disconnect"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Scollega"
-          }
-        }
-      }
-    },
-    "settings.disconnect.message": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The key is removed from this iPhone. To revoke it everywhere, delete it at openrouter.ai/keys."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La chiave viene rimossa da questo iPhone. Per revocarla ovunque, eliminala su openrouter.ai/keys."
-          }
-        }
-      }
-    },
-    "settings.disconnect.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Disconnect OpenRouter?"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Scollegare OpenRouter?"
           }
         }
       }
@@ -2913,70 +2913,6 @@
         }
       }
     },
-    "settings.getCode": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Get a Code"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ottieni un codice"
-          }
-        }
-      }
-    },
-    "settings.key.footer": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create one at openrouter.ai/keys."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Creane una su openrouter.ai/keys."
-          }
-        }
-      }
-    },
-    "settings.key.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "API Key"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Chiave API"
-          }
-        }
-      }
-    },
-    "settings.keyPlaceholder": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Paste your key"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Incolla la chiave"
-          }
-        }
-      }
-    },
     "settings.model": {
       "localizations": {
         "en": {
@@ -2998,13 +2934,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Any OpenRouter model that reads images and can call tools."
+            "value": "The models on offer. A larger model takes more credits for the same work."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Qualsiasi modello OpenRouter che legge immagini e sa usare strumenti."
+            "value": "I modelli disponibili. Un modello più grande usa più crediti per lo stesso lavoro."
           }
         }
       }
@@ -3014,61 +2950,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$@ · $%2$@ in · $%3$@ out per million tokens"
+            "value": "%1$@ · per million tokens, %2$@ credits read and %3$@ written"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$@ · %2$@ $ in ingresso · %3$@ $ in uscita per milione di token"
-          }
-        }
-      }
-    },
-    "settings.otherWays": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Other Ways to Connect"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Altri modi per collegarsi"
-          }
-        }
-      }
-    },
-    "settings.signIn": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sign In with OpenRouter"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Accedi con OpenRouter"
-          }
-        }
-      }
-    },
-    "settings.signInExpired": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start the sign-in again: this code does not belong to a sign-in from this session."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ricomincia l’accesso: questo codice non appartiene a un accesso di questa sessione."
+            "value": "%1$@ · per milione di token, %2$@ crediti letti e %3$@ scritti"
           }
         }
       }
@@ -3926,13 +3814,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "What the assistant has cost from this app. Oscuru sets no limits; to cap spending, set a limit on the key at openrouter.ai."
+            "value": "What the assistant has cost from this iPhone, in credits."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Quanto è costato l’assistente da questa app. Oscuru non impone limiti; per un tetto di spesa, imposta un limite sulla chiave su openrouter.ai."
+            "value": "Quanto è costato l’assistente da questo iPhone, in crediti."
           }
         }
       }

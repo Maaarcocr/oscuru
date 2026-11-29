@@ -33,8 +33,9 @@ final class PhotoEditor {
     @ObservationIgnored private var doing: (what: String, since: Date)?
     @ObservationIgnored private var runStarted: Date?
     @ObservationIgnored private var runSteps = 0
-    /// Whether a run ended without its answer and Continue can pick it up.
-    private(set) var canContinue = false
+    /// Whether a run ended without its answer and Continue can pick it up: worked out each time,
+    /// so it shows as soon as credits are bought.
+    var canContinue: Bool { !isWorking && account.canUseAssistant && (conversation.canContinue || conversation.wasInterrupted) }
     /// Why the thread could not be written, if it could not.
     private(set) var storageProblem: String?
     /// Goes up each time the assistant answers an instruction.
@@ -120,6 +121,9 @@ final class PhotoEditor {
             if let usage = assistant.usage { account.record(usage, model: assistant.model, run: run, photo: document.id) }
         case .compaction(let compaction):
             if let usage = compaction.usage { account.record(usage, model: compaction.model, run: run, photo: document.id) }
+        case .failure(let failure):
+            // A refusal is paid for.
+            if let usage = failure.usage { account.record(usage, model: failure.model ?? "", run: run, photo: document.id) }
         default:
             break
         }
@@ -134,7 +138,6 @@ final class PhotoEditor {
             if case .user(let user) = entry.body { return user.text }
             return nil
         }
-        canContinue = !isWorking && account.isConnected && (conversation.canContinue || conversation.wasInterrupted)
         threadVersion += 1
     }
 
@@ -231,7 +234,7 @@ final class PhotoEditor {
     /// of its steps instead: nothing has to wait for it to finish.
     func send(_ instruction: String) {
         let text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, account.isConnected else { return }
+        guard !text.isEmpty, account.canUseAssistant else { return }
         guard !isWorking else {
             write(.user(Agent.steer(text)))
             return
@@ -254,7 +257,7 @@ final class PhotoEditor {
 
     /// Picks up a run that ended without its answer: after Stop, or a request that kept failing.
     func continueRun() {
-        guard !isWorking, account.isConnected, conversation.canContinue || conversation.wasInterrupted else { return }
+        guard canContinue else { return }
         let transcript = transcript
         start { _ = try await transcript.append(.resume(automatic: false)) }
     }
@@ -262,7 +265,7 @@ final class PhotoEditor {
     /// Carries on with work the app was closed during, as soon as the photo is open again. Work
     /// that keeps getting cut off is left for Continue instead of starting again forever.
     func resumeIfInterrupted() {
-        guard !isWorking, account.isConnected, conversation.wasInterrupted else { return }
+        guard !isWorking, account.canUseAssistant, conversation.wasInterrupted else { return }
         guard conversation.automaticResumes < 3 else {
             write(.stop)
             return
@@ -280,7 +283,6 @@ final class PhotoEditor {
         let window = account.contextLength(of: model)
         let port = EditorPort(editor: self)
         let transcript = transcript
-        let photo = document.id
         runStarted = Date()
         runSteps = 0
         doing = ("starting", Date())
@@ -289,7 +291,7 @@ final class PhotoEditor {
             do {
                 try await prepare()
                 try await Agent.run(
-                    transcript: transcript, client: client, model: model, contextWindow: window, port: port, sessionID: photo, sleep: Network.pause
+                    transcript: transcript, client: client, model: model, contextWindow: window, port: port, sleep: Network.pause
                 ) { event in
                     await self.handle(event)
                 }
@@ -304,7 +306,7 @@ final class PhotoEditor {
     /// Answers messages that were sent while the assistant worked but arrived after its last step:
     /// called when a run ends and when such a message is written with nobody working.
     private func followUp() {
-        guard !isWorking, account.isConnected, conversation.halt == nil, !conversation.queued.isEmpty else { return }
+        guard !isWorking, account.canUseAssistant, conversation.halt == nil, !conversation.queued.isEmpty else { return }
         start {}
     }
 

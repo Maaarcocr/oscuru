@@ -54,7 +54,4 @@ public struct UsageLedger: Codable, Equatable, Sendable {
         Set(entries.filter { $0.user == user && $0.date >= date }.map(\.run)).count
     }
 
-    public static func dollars(_ amount: Double) -> String {
-        amount > 0 && amount < 0.01 ? String(format: "$%.4f", amount) : String(format: "$%.2f", amount)
-    }
 }

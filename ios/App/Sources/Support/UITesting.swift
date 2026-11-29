@@ -5,29 +5,25 @@ import OscuruCore
 import UniformTypeIdentifiers
 
 /// What UI tests run against (`-ui-testing`): a library in a temporary folder with one sample
-/// photo, an account that is already connected, and a model that plays back a short conversation.
-/// Nothing touches the network or the keychain.
+/// photo, an Apple ID that is already known and has credit, and a model that plays back a short
+/// conversation. Nothing touches the network or the App Store.
 enum UITesting {
     static var isActive: Bool { ProcessInfo.processInfo.arguments.contains("-ui-testing") }
 
     static let root: URL = FileManager.default.temporaryDirectory.appending(path: "oscuru-ui-testing-\(UUID().uuidString)", directoryHint: .isDirectory)
 
-    /// Answers the two OpenRouter calls the app makes outside the agent loop.
+    static let identity = FixedIdentity(known: Known(token: "ui-test-app-transaction", user: "ui-test"))
+
+    /// Answers the calls the app makes to Oscuru's server outside the agent loop.
     static let transport: HTTPTransport = { request in
         let body: JSONValue
-        if request.url.hasSuffix("/key") {
-            body = ["data": ["label": "sk-or-v1-test…1a2b", "usage": 1.42, "limit": nil, "limit_remaining": nil]]
-        } else if request.url.contains("/models") {
+        if request.url.hasSuffix("/v1/balance") {
+            body = ["balance": 2.47]
+        } else if request.url.hasSuffix("/v1/models") {
             body = [
                 "data": [
-                    [
-                        "id": "anthropic/claude-sonnet-5.5", "name": "Anthropic: Claude Sonnet 5.5", "architecture": ["input_modalities": ["text", "image"]],
-                        "supported_parameters": ["tools"], "pricing": ["prompt": "0.000002", "completion": "0.00001"],
-                    ],
-                    [
-                        "id": "google/gemini-4-carbon", "name": "Google: Gemini 4 Carbon", "architecture": ["input_modalities": ["text", "image"]],
-                        "supported_parameters": ["tools"], "pricing": ["prompt": "0.000002", "completion": "0.00001"],
-                    ],
+                    ["id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "context_window": 1_000_000, "max_output": 128_000, "price": ["input": 2, "output": 10]],
+                    ["id": "claude-opus-5-5", "name": "Claude Opus 5.5", "context_window": 1_000_000, "max_output": 128_000, "price": ["input": 4, "output": 20]],
                 ]
             ]
         } else {
@@ -91,6 +87,13 @@ enum UITesting {
         guard let pixels = context.data else { return nil }
         return FrameStatistics.measure(rgba: UnsafeRawPointer(pixels), rowBytes: context.bytesPerRow, width: width, height: height)
     }
+}
+
+/// An Apple ID the App Store has already vouched for.
+struct FixedIdentity: Identity {
+    let known: Known
+    func current() async throws -> Known { known }
+    func verify() async throws -> Known { known }
 }
 
 /// A model that edits like a colourist would, from a script: one look at the photo, two scripts

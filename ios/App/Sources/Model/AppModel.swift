@@ -19,7 +19,7 @@ final class AppModel {
     let prompts: PromptStore
     /// The styles, mirrored here so views update when a script saves or deletes one.
     private(set) var styles: [Style]
-    /// Set in UI tests to play back a prepared conversation instead of calling OpenRouter.
+    /// Set in UI tests to play back a prepared conversation instead of calling Oscuru's server.
     private let scriptedModel: ModelClient?
 
     /// Photos open in an editor: on screen, or closed while the assistant still works on them.
@@ -42,11 +42,14 @@ final class AppModel {
         UserDefaults.standard.set(shown, forKey: AppModel.onScreenKey)
     }
 
-    init(root: URL, secrets: SecretStore, transport: @escaping HTTPTransport, stream: HTTPStreamTransport? = nil, scriptedModel: ModelClient? = nil) {
+    init(
+        root: URL, identity: Identity, server: String = OscuruServer.base, transport: @escaping HTTPTransport, stream: HTTPStreamTransport? = nil,
+        scriptedModel: ModelClient? = nil
+    ) {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         engine = Engine(models: Bundle.main.url(forResource: "Models", withExtension: nil))
         library = Library(root: root.appending(path: "photos", directoryHint: .isDirectory), engine: engine)
-        account = Account(secrets: secrets, folder: root, transport: transport, stream: stream)
+        account = Account(identity: identity, folder: root, base: server, transport: transport, stream: stream)
         styleStore = StyleStore(file: root.appending(path: "filters.json"))
         prompts = PromptStore(defaults: UITesting.isActive ? nil : .standard)
         styles = styleStore.styles

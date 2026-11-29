@@ -123,15 +123,4 @@ final class UsageLedgerTests: XCTestCase {
         XCTAssertEqual(ledger.entries.map(\.run), ["edge", "today"])
     }
 
-    func testFormatsDollarsWithEnoughDigitsToMeanSomething() {
-        XCTAssertEqual(UsageLedger.dollars(0), "$0.00")
-        XCTAssertEqual(UsageLedger.dollars(0.0042), "$0.0042")
-        XCTAssertEqual(UsageLedger.dollars(0.00004), "$0.0000")
-        XCTAssertEqual(UsageLedger.dollars(0.0099), "$0.0099")
-        XCTAssertEqual(UsageLedger.dollars(0.01), "$0.01")
-        XCTAssertEqual(UsageLedger.dollars(0.05), "$0.05")
-        XCTAssertEqual(UsageLedger.dollars(1.239), "$1.24")
-        XCTAssertEqual(UsageLedger.dollars(12), "$12.00")
-        XCTAssertEqual(UsageLedger.dollars(1234.5), "$1234.50")
-    }
 }

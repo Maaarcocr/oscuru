@@ -307,7 +307,7 @@ private struct StepsSummary: View {
         } label: {
             HStack(spacing: 6) {
                 Text(L10n.stepsCount(steps.count))
-                if let cost { Text(verbatim: "· \(UsageLedger.dollars(cost))") }
+                if let cost { Text(verbatim: "· \(L10n.credits(cost))") }
                 Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
             }
             .font(.footnote)
