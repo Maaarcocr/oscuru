@@ -38,10 +38,10 @@ Expo's build service (EAS Build) is set up as an alternative:
 
 Over-the-air updates (EAS Update) only apply to JavaScript apps, so every change to Oscuru needs a new build.
 
-## OpenRouter sign-in
+## Credits
 
-The app opens `https://openrouter.ai/auth` with a PKCE challenge and `oscuru://openrouter` as the callback. OpenRouter's documentation describes https and localhost callbacks and does not say whether a custom scheme is accepted. If the page does not come back to the app, use "Get a code instead" in Settings: OpenRouter shows a code to paste. A pasted API key always works.
+The assistant is paid for with credits, consumables the app sells through StoreKit and Oscuru's server records (`server/README.md`, which also says what to set up in App Store Connect: the three packs, and the server's address for App Store Server Notifications). TestFlight builds buy in the sandbox, for free, and get real credit.
 
 ## Verification boundary
 
-CI proves the app compiles for a device and that the flow works on a simulator against a played-back model and a sample photo. Expo's documentation says its build service works for native projects, but does not walk through one without React Native: the custom build in `.eas/build/native-ios.yml` uses only its documented steps, and has not been run against a real Expo or Apple account yet. Nothing here has been tested with a real OpenRouter key, the system photo picker, real RAW files from a camera, or how the edits look on a phone. Only a TestFlight build shows those.
+CI proves the app compiles for a device and that the flow works on a simulator against a played-back model and a sample photo. Expo's documentation says its build service works for native projects, but does not walk through one without React Native: the custom build in `.eas/build/native-ios.yml` uses only its documented steps, and has not been run against a real Expo or Apple account yet. Nothing here has been tested with the deployed server, a real purchase (sandbox or App Store), the system photo picker, real RAW files from a camera, or how the edits look on a phone. Only a TestFlight build shows those.

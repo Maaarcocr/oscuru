@@ -1,6 +1,6 @@
 # Oscuru privacy policy
 
-Oscuru is a camera and photo editor for iPhone. It has no server and no account of its own, and it collects nothing about you.
+Oscuru is a camera and photo editor for iPhone. It has no accounts or sign-up. Its server keeps one thing about you: your credits for the assistant.
 
 ## Your photos
 
@@ -8,15 +8,17 @@ Your photos, their edits and your conversations with the assistant are kept on y
 
 ## The assistant
 
-The assistant is a language model that you reach through your own OpenRouter account. You connect that account in Oscuru's Settings, and the key it gives Oscuru is kept in your iPhone's keychain.
-
-When you ask the assistant for something, Oscuru sends it, through OpenRouter, to the model you chose:
+The assistant is Claude, a language model made by Anthropic. When you ask it for something, Oscuru sends it, through Oscuru's server and Cloudflare's AI Gateway, to Claude:
 
 - your words,
 - smaller copies of the photo (and of anything you attach),
 - the photo's settings and what it says about itself, such as camera, lens and exposure.
 
-OpenRouter and the model's provider handle this under their own privacy policies and under the settings of your OpenRouter account. Oscuru sends nothing to them when you are not using the assistant.
+Oscuru's server and the gateway pass this on without keeping it; the gateway's logs keep only which model answered, how many tokens it took and what it cost. Anthropic handles it under its own privacy policy. Oscuru sends nothing to them when you are not using the assistant.
+
+## Your credits
+
+The assistant is paid for with credits, which you buy in the app through Apple. Oscuru's server keeps, for each Apple ID, the credit packs bought (Apple's record of the purchase: which pack, when, and whether it was refunded) and how much of the credit has been spent. It keeps them under the identifier the App Store gives Oscuru for your Apple ID, which is the same on every device; it does not know your name, email address or Apple ID itself. That is how your credits follow you to a new iPhone. Payments are handled by Apple, and Oscuru never sees your payment details.
 
 ## Saving and sharing
 

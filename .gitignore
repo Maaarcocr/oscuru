@@ -25,5 +25,5 @@ ios/Config/Signing.local.xcconfig
 /credentials.json
 /credentials/
 
-# Node (only the Expo build tooling uses it)
+# Node (the server, and the Expo build tooling)
 node_modules/

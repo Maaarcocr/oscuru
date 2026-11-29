@@ -2,7 +2,7 @@
 
 ## Project summary
 
-Oscuru is a native iPhone RAW photo editor (Swift, SwiftUI, Core Image, JavaScriptCore; iOS 27+). There are no manual editing controls: the person describes what they want and a remote model edits the photo by writing JavaScript for one tool, `execute_edit_script`. The phone runs the scripts and renders with its own engine. There is no server: the model is reached through OpenRouter with the person's own key.
+Oscuru is a native iPhone RAW photo editor (Swift, SwiftUI, Core Image, JavaScriptCore; iOS 27+). There are no manual editing controls: the person describes what they want and a remote model edits the photo by writing JavaScript for one tool, `execute_edit_script`. The phone runs the scripts and renders with its own engine. The model is Claude, reached through Oscuru's own small server (`server/`: a Cloudflare Worker in front of AI Gateway), and paid for with credits the person buys in the app and keeps with their Apple ID.
 
 Status: first prototype (0.1).
 
@@ -10,6 +10,7 @@ Status: first prototype (0.1).
 
 - `docs/architecture.md`: how it is built and why.
 - `docs/photo-api.d.ts`: the scripting API, generated from `OscuruCore/PhotoAPI.swift` (`UPDATE_API_DOCS=1 swift test`).
+- `server/README.md`: the server: who someone is (their Apple ID, through the app transaction StoreKit gives the app), credits, what goes through to Claude, setting it up.
 - `docs/expo.md`: building and publishing with Expo's build service.
 - `AGENTS.md` (this file): how to work here.
 
@@ -19,7 +20,8 @@ Status: first prototype (0.1).
 - **Few screens, nothing twice.** Home is styles, photos and the camera; photos chosen there are shared, saved, combined into a collage or deleted. A photo is its conversation, a composer with Styles beside it, and Save and Share. A feature gets one place, where it is used, in plain sight; no menus of extras, no second entry point for the same thing.
 - **The camera shoots RAW, two ways, and the person chooses.** Zero processing (the default) is Bayer RAW and nothing else, each lens at its own zoom: one frame, unless the person has turned on Frames in Settings and raised it in the camera. Then that many RAW frames are taken (at one exposure, bracketed in exposure or in focus, back to back or spaced, as the person set beside the frames dial), merged into one RAW file the camera's own way (`FrameSet.make`: lined up and averaged around the sharpest, movement frozen) with nothing more done to it (no smoothing within a frame, no sharpening, no tone), and kept beside it. How kept frames are merged after that is a photo setting the assistant changes in the conversation (`EditingState.frames`: which frames, how they are lined up, how each place is made from them, onto what grid), never a control on a screen. Keep it a few independent choices that combine, not a list of effects. ProRAW is Apple's processed RAW at the sensor's full size, and only there does the viewfinder zoom between lenses: the shot is the lens's whole frame and the zoom is the crop the photo starts with (`PhotoDefaults.framing`). Do not add processed (JPEG/HEIC) capture, merging decided anywhere else, or looks applied at capture; development happens in the conversation.
 - **The exposure is the photographer's.** Aperture (where the lens has one), time, ISO and focus are each the camera's until set by hand on its dial, in any mix, and what is set is what is shot: never let the capture use a time or an ISO of its own for a shot whose values were set. The line of values, the histogram and the stripes on blown highlights are always on screen. The camera is the one place with manual controls; editing stays a conversation.
-- **No limits on the assistant.** No cap on scripts per request, no spending limits, no request timeouts, no token caps. Record what it costs; never stop it for cost or time. Only the person stops it.
+- **No limits on the assistant.** No cap on scripts per request, no spending limits, no request timeouts, no token caps (an answer may be as long as the model allows). Record what it costs; never stop it for cost or time. Only the person stops it, or their credits running out: the server then refuses the next request, and Continue picks the work up once they buy more.
+- **Credits belong to the Apple ID.** No sign-up, accounts or passwords: the server knows a person by the Apple-signed app transaction StoreKit gives the app, the same on every device. The server keeps purchases and what each Apple ID spent, and nothing else; the app is the source of truth for everything else.
 - **The assistant sees its work.** After every script that changes the photo it gets the picture before and after; scripts can ask for more with `photo.show()`. Keep that.
 - **The scripting environment is a REPL.** One JavaScriptCore context per open photo, kept between scripts.
 - **No AI image generation.** The assistant never generates, paints or replaces image content with a generative model, and nothing adds what the camera did not record. Any programmatic image processing is fine: development, film grain, halation, masks and local adjustments, on-device image analysis to find a subject or people. Scripts set parameters; the engine renders them.
@@ -31,7 +33,7 @@ Status: first prototype (0.1).
 - **The transcript is the conversation.** A photo's thread and what the model is told are read from its append-only `Transcript`; nothing is kept beside it, and every step is written before it is shown. The loop starts from whatever the transcript says, so it can always pick up where it stopped (see `docs/architecture.md`, Agent).
 - **Scripts reach only `photo` and `console`.** All of the API goes through the single native bridge in `ScriptRuntime`.
 - **The original file is never written.** Neither are a shot's kept frames; a merge of them is a file of its own.
-- **The model is replaceable.** Only `OpenRouter.swift` knows the wire format; `Agent.swift` knows nothing about rendering.
+- **The model is replaceable.** Only `OscuruServer.swift`, `MessagesAPI.swift` and `ChatStream.swift` know the wire format (Anthropic's Messages API); the transcript keeps its own shape, and `Agent.swift` knows nothing about rendering. Only the server knows prices; a model the server does not price is refused.
 - **English and Italian.** Every user-facing string goes through `ios/App/Sources/Support/L10n.swift` with both languages in `Localizable.xcstrings`; `scripts/check-strings.py` enforces it.
 - **Privacy.** No analytics, crash reporting or third-party SDKs.
 - Stock SwiftUI, plain code, few moving parts.
@@ -45,9 +47,12 @@ UPDATE_API_DOCS=1 swift test --package-path ios/Packages/OscuruKit   # after cha
 python3 scripts/check-strings.py
 (cd ios && xcodegen generate)
 ./scripts/test-ios.sh                                    # macOS: UI tests in English and Italian
+(cd server && npm ci && npm run check && npm test)      # the server (Node 22.18+); end-to-end run in server/README.md
 ```
 
 ## Testing expectations
+
+- Change the server (credits, metering, what goes through): `server/test`, and the end-to-end run (`server/test/e2e.mjs`) for anything a request or a purchase touches.
 
 - Change the editing state, the colour pipeline, styles, the transcript or the agent loop: `OscuruCoreTests`.
 - Change what Core Image does: `OscuruEngineTests` (they pin table layouts, colour spaces, directions, RAW decoding).
@@ -56,4 +61,4 @@ python3 scripts/check-strings.py
 
 ## Git
 
-- Never commit signing material, an OpenRouter key, or the generated `ios/Oscuru.xcodeproj`.
+- Never commit signing material, API keys or tokens (the server's `AIG_TOKEN` is a Worker secret), or the generated `ios/Oscuru.xcodeproj`.

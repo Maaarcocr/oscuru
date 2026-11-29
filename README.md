@@ -22,20 +22,21 @@ The assistant never uses AI image generation and never invents content. It write
 - **Styles.** A look you can put on any photo. Save one from a photo you like with the Styles button beside the composer, where each of your styles is shown tried on the photo; or make one on the home screen from a picture whose look you love (add its original too and Oscuru learns exactly what the edit changed). Tap a style on the home screen, then the photos it goes on; or ask the assistant.
 - **Share.** One button: the developed photo as a full-size JPEG, or the original file untouched (a RAW stays RAW). From a photo, or from a selection in the library.
 - **Real RAW development, ours.** Apple ProRAW, DNG and the camera RAW formats iOS reads, plus JPEG and HEIC, developed on the phone with Core Image. Apple's decoder only does the maths the file dictates; its tone curve, noise reduction and sharpening are off, and Oscuru's own base curve keeps the light as measured. Originals are never changed. Export at full resolution to JPEG or HEIC.
-- **Your model, your account.** The assistant runs on any OpenRouter model that reads images and calls tools, with your own sign-in. The app records what it costs and sets no limits of its own.
+- **Credits, kept with your Apple ID.** The assistant runs on Claude (Sonnet 5.5, or Opus 5.5). Credits pay for it: bought in the app, kept with your Apple ID, so a new iPhone has them too. There is no sign-up. The app records what each instruction costs and sets no limits of its own.
 
 ## How it's built
 
-A native iPhone app: Swift, SwiftUI, Core Image and JavaScriptCore. No server, no web views, no React Native.
+A native iPhone app: Swift, SwiftUI, Core Image and JavaScriptCore; no web views, no React Native. One small server sells the credits and passes the assistant's requests to Claude: a Cloudflare Worker in front of Cloudflare's AI Gateway, which keeps only purchases and what each Apple ID spent.
 
 ```
 ios/App                         SwiftUI app: library, the photo screen, styles, camera, settings
 ios/Packages/OscuruKit
   OscuruCore                    editing state, colour pipeline, styles, the transcript, the agent loop,
-                                the OpenRouter client, the photo API and prompt (pure Swift, also builds on Linux)
+                                the client for Oscuru's server, the photo API and prompt (pure Swift, also builds on Linux)
   OscuruEngine                  RAW decoding and rendering with Core Image
   OscuruScripting               the JavaScriptCore environment scripts run in
 docs/photo-api.d.ts             the scripting API the assistant is given
+server/                         credits and the assistant's requests: a Cloudflare Worker (server/README.md)
 ```
 
 Details: **[docs/architecture.md](docs/architecture.md)**. Building and publishing: **[docs/expo.md](docs/expo.md)**.
@@ -47,13 +48,14 @@ swift test --package-path ios/Packages/OscuruKit     # core on any OS; engine an
 python3 scripts/check-strings.py                      # English and Italian complete
 (cd ios && xcodegen generate) && open ios/Oscuru.xcodeproj
 ./scripts/test-ios.sh                                 # UI tests on a simulator, in English and Italian
+(cd server && npm ci && npm run check && npm test)    # the server; server/README.md for its end-to-end run
 ```
 
 CI runs all of that on every push, including the UI test on an iPhone simulator, and keeps its screenshots.
 
 ## Privacy
 
-No account, no server, no analytics. Photos and edits stay on the phone. When you use the assistant, pictures of the photo, its settings and its capture details go to OpenRouter and the model you chose, under your own OpenRouter account. Your key is kept in the keychain.
+No sign-up, no analytics. Photos and edits stay on the phone. When you use the assistant, pictures of the photo, its settings and its capture details go through Oscuru's server, which keeps none of it, to Anthropic's Claude. The server keeps only your credits: the packs you bought and what you spent, under the identifier the App Store gives the app for your Apple ID. See [docs/privacy.md](docs/privacy.md).
 
 ## Licence
 

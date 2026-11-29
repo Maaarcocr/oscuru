@@ -311,7 +311,7 @@ GROUP_NAME = "Friends"
 PRIVACY_URL = "https://maaarcocr.github.io/oscuru/privacy.html"
 BETA_DESCRIPTION = """Oscuru is a RAW camera and photo editor you talk to. Take RAW photos (one frame, or several the camera merges), or open RAW photos you already have, and tell the assistant what you want: it edits the photo with a photographer's tools and shows you each step. Nothing is generated: every pixel comes from the light the camera recorded.
 
-You need your own OpenRouter account (openrouter.ai): connect it in Oscuru's Settings, and what the assistant does is paid from your OpenRouter credit. Oscuru has no server and no account of its own; your photos stay on your phone, and only the pictures the assistant looks at go to OpenRouter and the model you chose.
+The assistant runs on credits: in TestFlight, buy a pack in Settings (it is free here) and they are yours, on every iPhone with your Apple ID. There is no sign-up; your photos stay on your phone, and only the pictures the assistant looks at go to Claude, through Oscuru's server.
 
 What to try: shoot or import a RAW photo, ask for a look ("moody film", "make the sky pop"), ask for changes, save a style and apply it to other photos. With Frames on in Settings, the camera takes several frames: ask the assistant for less noise, more detail, a long exposure or a focus stack."""
 
@@ -328,7 +328,7 @@ def share(build_number, what_to_test=None):
     """Gives a build to the invited testers: once Apple has processed it, it joins the external
     group (made the first time, with an invitation link that lets in OSCURU_TESTER_LIMIT people)
     and goes to Apple's beta review, which external testers need. What only the owner can give
-    (their contact details and an OpenRouter key for the reviewer) is left to them in App Store
+    (their contact details and the review notes) is left to them in App Store
     Connect: this only says what is still missing. What the API key is not allowed to do (it needs
     the App Manager role for most of this) is said, and the rest still done; it never fails the run."""
     app = app_id()
@@ -382,7 +382,7 @@ def share(build_number, what_to_test=None):
     if not all(review.get(k) for k in ("contactFirstName", "contactLastName", "contactPhone", "contactEmail")):
         missing.append("your name, phone and email under Beta App Review Information")
     if not review.get("notes"):
-        missing.append("review notes with an OpenRouter key for the reviewer (Settings → Connect → paste the key)")
+        missing.append("review notes saying how to try the assistant (Settings → Credits: buy a pack, free in the sandbox)")
 
     # The group, with its invitation link.
     reply = attempt(call("GET", f"/v1/apps/{app}/betaGroups", query={"limit": 50}), "list TestFlight groups")
