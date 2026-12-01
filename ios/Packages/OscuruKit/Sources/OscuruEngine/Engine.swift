@@ -282,16 +282,6 @@ public final class Engine: @unchecked Sendable {
     }
   }
 
-  /// A small Display P3 RGBA8 bitmap of the photo, top row first: the values the tone and colour
-  /// stages work on, which looks are fitted to.
-  public func displayPixels(id: String, recipe: RenderRecipe, longEdge: Int = 384) throws -> PixelBuffer {
-    try using(id) { session in
-      let image = try buildImage(session: session, recipe: recipe, options: RenderOptions(maxEdge: Double(longEdge)))
-      let bitmap = try bitmap(of: image, longEdge: longEdge, space: tableColorSpace)
-      return PixelBuffer(rgba: bitmap.pixels, width: bitmap.width, height: bitmap.height)
-    }
-  }
-
   /// The photo with the area a mask covers painted red, as an sRGB JPEG, and the share of the
   /// frame the mask covers (0 to 1).
   public func maskPreview(id: String, recipe: RenderRecipe, mask: Mask, options: RenderOptions, quality: Double = 0.85) throws -> (jpeg: Data, coverage: Double) {

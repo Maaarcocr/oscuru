@@ -1046,13 +1046,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Each time you ask the assistant something, Oscuru sends your words, previews of the photo, its settings and its capture details to an AI model made by OpenAI or Anthropic, through Oscuru’s server and Cloudflare. Oscuru’s server keeps none of it; the model’s maker handles it under its own privacy policy. Nothing is sent when you are not using the assistant."
+            "value": "Each time you ask the assistant something, Oscuru sends your words, previews of the photo, its settings and its capture details, and any pictures you give it for a style, to an AI model made by OpenAI or Anthropic, through Oscuru’s server and Cloudflare. Oscuru’s server keeps none of it; the model’s maker handles it under its own privacy policy. Nothing is sent when you are not using the assistant."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ogni volta che chiedi qualcosa all’assistente, Oscuru invia le tue parole, anteprime della foto, le sue impostazioni e i dati di scatto a un modello di intelligenza artificiale di OpenAI o di Anthropic, tramite il server di Oscuru e Cloudflare. Il server di Oscuru non conserva nulla; chi produce il modello li tratta secondo la propria informativa sulla privacy. Quando non usi l’assistente non viene inviato nulla."
+            "value": "Ogni volta che chiedi qualcosa all’assistente, Oscuru invia le tue parole, anteprime della foto, le sue impostazioni e i dati di scatto, e le immagini che gli dai per uno stile, a un modello di intelligenza artificiale di OpenAI o di Anthropic, tramite il server di Oscuru e Cloudflare. Il server di Oscuru non conserva nulla; chi produce il modello li tratta secondo la propria informativa sulla privacy. Quando non usi l’assistente non viene inviato nulla."
           }
         }
       }
@@ -3025,66 +3025,34 @@
         }
       }
     },
-    "style.close": {
+    "style.addPictures": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Close to your edit. Changes made to only part of a photo can’t be part of a style."
+            "value": "Add Pictures"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Vicino alla tua modifica. Le modifiche a una sola parte della foto non possono far parte di uno stile."
+            "value": "Aggiungi immagini"
           }
         }
       }
     },
-    "style.create": {
+    "style.change": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Create Style"
+            "value": "Ask for a change"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Crea stile"
-          }
-        }
-      }
-    },
-    "style.edited": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Edited"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Modificata"
-          }
-        }
-      }
-    },
-    "style.edited.hint": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The look you want"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Il look che vuoi"
+            "value": "Chiedi una modifica"
           }
         }
       }
@@ -3105,34 +3073,66 @@
         }
       }
     },
-    "style.framing": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The two photos don’t line up. Choose the original and the edit of the same shot, uncropped and the same way up."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Le due foto non coincidono. Scegli l’originale e la modifica dello stesso scatto, senza ritagli e con lo stesso orientamento."
-          }
-        }
-      }
-    },
     "style.intro": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Make a style from a photo whose look you love. Oscuru can then give that look to any of your photos."
+            "value": "Show the assistant the look you want: pictures with it, from anywhere, or a few words. It makes the style on one of your photos, without changing it, and shows it on two more. It costs a few credits."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Crea uno stile da una foto di cui ami il look. Oscuru potrà poi dare quel look a qualsiasi tua foto."
+            "value": "Mostra all’assistente il look che vuoi: immagini che ce l’hanno, da dove vuoi, o qualche parola. Crea lo stile su una delle tue foto, senza modificarla, e lo mostra su altre due. Costa qualche credito."
+          }
+        }
+      }
+    },
+    "style.make": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make Style"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crea stile"
+          }
+        }
+      }
+    },
+    "style.making": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Making your style…"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sto creando il tuo stile…"
+          }
+        }
+      }
+    },
+    "style.needsPhotos": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add a photo first: styles are made on your photos."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aggiungi prima una foto: gli stili si creano sulle tue foto."
           }
         }
       }
@@ -3153,50 +3153,34 @@
         }
       }
     },
-    "style.original": {
+    "style.onYourPhotos": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Original"
+            "value": "The style on two more of your photos"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Originale"
+            "value": "Lo stile su altre due tue foto"
           }
         }
       }
     },
-    "style.original.hint": {
+    "style.references %lld": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Optional: the same photo before editing, for an exact copy"
+            "value": "Reference pictures: %lld"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Facoltativa: la stessa foto prima delle modifiche, per una copia esatta"
-          }
-        }
-      }
-    },
-    "style.pair": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Oscuru will learn exactly what the edit changed, and do the same to any photo."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Oscuru imparerà esattamente cosa ha cambiato la modifica, e farà lo stesso su qualsiasi foto."
+            "value": "Immagini di riferimento: %lld"
           }
         }
       }
@@ -3217,114 +3201,66 @@
         }
       }
     },
-    "style.result.edit": {
+    "style.request.pictures": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your edit"
+            "value": "Make a style with the look of these pictures."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "La tua modifica"
+            "value": "Crea uno stile con il look di queste immagini."
           }
         }
       }
     },
-    "style.result.onYours": {
+    "style.request.picturesAndWords %@": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "One of your photos with the style"
+            "value": "Make a style with the look of these pictures. %@"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Una tua foto con lo stile"
+            "value": "Crea uno stile con il look di queste immagini. %@"
           }
         }
       }
     },
-    "style.result.reference": {
+    "style.request.words %@": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The look"
+            "value": "Make a style: %@"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Il look"
+            "value": "Crea uno stile: %@"
           }
         }
       }
     },
-    "style.result.styled": {
+    "style.words": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your original with the style"
+            "value": "Or describe it: warm faded film, deep blacks…"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Il tuo originale con lo stile"
-          }
-        }
-      }
-    },
-    "style.saved": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "It’s in your styles: apply it from the library, or from any photo’s menu."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "È nei tuoi stili: applicalo dalla libreria o dal menu di qualsiasi foto."
-          }
-        }
-      }
-    },
-    "style.single": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Oscuru will match each photo's tones and colours to this one. Add the original too for an exact copy."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Oscuru adatterà toni e colori di ogni foto a questa. Aggiungi anche l’originale per una copia esatta."
-          }
-        }
-      }
-    },
-    "style.veryClose": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "A very close match to your edit."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Praticamente identico alla tua modifica."
+            "value": "Oppure descrivilo: pellicola calda e sbiadita, neri profondi…"
           }
         }
       }

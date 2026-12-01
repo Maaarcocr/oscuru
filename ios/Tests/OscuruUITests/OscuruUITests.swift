@@ -102,11 +102,24 @@ final class OscuruUITests: XCTestCase {
         XCTAssertTrue(photo.waitForExistence(timeout: 30))
         XCTAssertTrue(element(app, "library.style").waitForExistence(timeout: 30))
         capture("09-library")
+        // A new style, from words here (pictures come from the system's picker): the assistant makes it
+        // on a copy of one of the photos, names it and saves it, and it joins the others on Home.
         element(app, "library.newStyle").tap()
-        XCTAssertTrue(element(app, "style.create").waitForExistence(timeout: 30))
+        let words = element(app, "style.words")
+        XCTAssertTrue(words.waitForExistence(timeout: 30))
         sleep(1)
         capture("09-new-style")
-        element(app, "style.cancel").tap()
+        words.tap()
+        words.typeText("Warm golden light, soft contrast")
+        element(app, "style.make").tap()
+        XCTAssertTrue(element(app, "style.canvas").waitForExistence(timeout: 30), "the style is being made")
+        capture("09a-style-making")
+        XCTAssertTrue(element(app, "style.reply").waitForExistence(timeout: 90), "the assistant says what it made")
+        sleep(2)
+        capture("09b-style-made")
+        element(app, "style.done").tap()
+        XCTAssertTrue(
+            waitUntil(timeout: 30) { app.descendants(matching: .any).matching(identifier: "library.style").count >= 2 }, "the new style is on Home")
 
         // A style goes on photos by tapping it, then them.
         element(app, "library.style").tap()

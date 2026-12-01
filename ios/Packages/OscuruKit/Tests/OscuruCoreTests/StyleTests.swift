@@ -32,8 +32,8 @@ final class FilterTests: XCTestCase {
         XCTAssertEqual(look.tintShift, -5)
         XCTAssertNil(look.global["temperature"], "the absolute white balance is not part of a look")
         XCTAssertNil(look.global["tint"])
-        XCTAssertEqual(look.global.count, Specs.global.count - 2)
-        XCTAssertEqual(look.global["exposureEV"], 0.4)
+        XCTAssertEqual(look.global.count, Specs.global.count - 3)
+        XCTAssertNil(look.global["exposureEV"], "nor is exposure: each photo needs its own")
         XCTAssertEqual(look.global["contrast"], 15)
         XCTAssertEqual(look.curves, try sourceEdit().curves)
         XCTAssertEqual(look.hsl, try sourceEdit().hsl)
@@ -68,9 +68,10 @@ final class FilterTests: XCTestCase {
             try state.setGrading(range: "highlights", settings: ["hue": 40, "saturation": 0.3])
         }
         let result = try makeLook().applied(to: target, defaults: targetDefaults)
-        for spec in Specs.global where spec.name != "temperature" && spec.name != "tint" {
+        for spec in Specs.global where !["temperature", "tint", "exposureEV"].contains(spec.name) {
             XCTAssertEqual(result.global[spec.name], source.global[spec.name], spec.name)
         }
+        XCTAssertEqual(result.value("exposureEV"), -1, "the photo keeps its own exposure")
         XCTAssertEqual(result.value("saturation"), 0)
         XCTAssertEqual(result.value("clarity"), 0)
         XCTAssertEqual(result.curves, source.curves)
@@ -94,7 +95,8 @@ final class FilterTests: XCTestCase {
     func testApplyingALookToItsOwnPhotoGivesTheSameLookBack() throws {
         let source = try sourceEdit()
         let result = try makeLook().applied(to: EditingState(defaults: sourceDefaults), defaults: sourceDefaults)
-        XCTAssertEqual(result.global, source.global)
+        XCTAssertEqual(result.global.filter { $0.key != "exposureEV" }, source.global.filter { $0.key != "exposureEV" })
+        XCTAssertEqual(result.value("exposureEV"), 0, "but not its exposure, which is each photo's own")
         XCTAssertEqual(Look(state: result, defaults: sourceDefaults), try makeLook())
     }
 
@@ -119,11 +121,11 @@ final class FilterTests: XCTestCase {
     func testALookWithMissingOrOutOfRangeSettingsStillGivesAValidState() throws {
         var look = try makeLook()
         look.global["contrast"] = 500
-        look.global["exposureEV"] = -40
+        look.global["highlights"] = -400
         look.global["vignette"] = nil
         let result = look.applied(to: try global(["vignette": -60]), defaults: PhotoDefaults())
         XCTAssertEqual(result.value("contrast"), 100)
-        XCTAssertEqual(result.value("exposureEV"), -5)
+        XCTAssertEqual(result.value("highlights"), -100)
         XCTAssertEqual(result.value("vignette"), 0, "a setting the look does not have goes to its default")
         XCTAssertEqual(Set(result.global.keys), Set(Specs.global.map(\.name)))
         // What comes out passes the editor's own validation.
@@ -147,11 +149,11 @@ final class FilterTests: XCTestCase {
     func testSaveAddsAFilterAndReturnsIt() throws {
         var collection = StyleCollection()
         XCTAssertEqual(collection.styles, [])
-        let saved = collection.save(name: "Warm film", recipe: .look(try makeLook()), id: "f1", now: referenceDate)
-        XCTAssertEqual(saved, Style(id: "f1", name: "Warm film", createdAt: referenceDate, recipe: .look(try makeLook())))
+        let saved = collection.save(name: "Warm film", look: try makeLook(), id: "f1", now: referenceDate)
+        XCTAssertEqual(saved, Style(id: "f1", name: "Warm film", createdAt: referenceDate, look: try makeLook()))
         XCTAssertEqual(collection.styles, [try XCTUnwrap(saved)])
 
-        collection.save(name: "Cool night", recipe: .look(try makeLook()), id: "f2", now: referenceDate.addingTimeInterval(60))
+        collection.save(name: "Cool night", look: try makeLook(), id: "f2", now: referenceDate.addingTimeInterval(60))
         XCTAssertEqual(collection.styles.map(\.name), ["Warm film", "Cool night"])
         XCTAssertEqual(collection.styles.map(\.id), ["f1", "f2"])
     }
@@ -161,32 +163,32 @@ final class FilterTests: XCTestCase {
         let first = try makeLook()
         var second = first
         second.global["contrast"] = 40
-        collection.save(name: "Warm film", recipe: .look(first), id: "f1", now: referenceDate)
-        let replaced = collection.save(name: "WARM FILM", recipe: .look(second), id: "f2", now: referenceDate.addingTimeInterval(3600))
+        collection.save(name: "Warm film", look: first, id: "f1", now: referenceDate)
+        let replaced = collection.save(name: "WARM FILM", look: second, id: "f2", now: referenceDate.addingTimeInterval(3600))
 
         XCTAssertEqual(collection.styles.count, 1)
         XCTAssertEqual(replaced?.id, "f1", "the filter keeps its identity")
         XCTAssertEqual(replaced?.createdAt, referenceDate, "and the day it was made")
         XCTAssertEqual(replaced?.name, "WARM FILM", "the name takes the new spelling")
-        XCTAssertEqual(replaced?.recipe, .look(second))
+        XCTAssertEqual(replaced?.look, second)
         XCTAssertEqual(collection.styles.first, replaced)
     }
 
     func testSaveCleansTheName() throws {
         var collection = StyleCollection()
-        XCTAssertEqual(collection.save(name: "  Warm film \n", recipe: .look(try makeLook()), id: "f1", now: referenceDate)?.name, "Warm film")
+        XCTAssertEqual(collection.save(name: "  Warm film \n", look: try makeLook(), id: "f1", now: referenceDate)?.name, "Warm film")
         let long = String(repeating: "a", count: 75)
-        XCTAssertEqual(collection.save(name: long, recipe: .look(try makeLook()), id: "f2", now: referenceDate)?.name, String(repeating: "a", count: 60))
+        XCTAssertEqual(collection.save(name: long, look: try makeLook(), id: "f2", now: referenceDate)?.name, String(repeating: "a", count: 60))
         // The padded spelling of an existing name is the same filter.
-        collection.save(name: "\twarm FILM  ", recipe: .look(try makeLook()), id: "f3", now: referenceDate)
+        collection.save(name: "\twarm FILM  ", look: try makeLook(), id: "f3", now: referenceDate)
         XCTAssertEqual(collection.styles.map(\.id), ["f1", "f2"])
         XCTAssertEqual(collection.styles.first?.name, "warm FILM")
     }
 
     func testSaveRefusesAnEmptyName() throws {
         var collection = StyleCollection()
-        XCTAssertNil(collection.save(name: "", recipe: .look(try makeLook()), id: "f1", now: referenceDate))
-        XCTAssertNil(collection.save(name: "  \n\t ", recipe: .look(try makeLook()), id: "f2", now: referenceDate))
+        XCTAssertNil(collection.save(name: "", look: try makeLook(), id: "f1", now: referenceDate))
+        XCTAssertNil(collection.save(name: "  \n\t ", look: try makeLook(), id: "f2", now: referenceDate))
         XCTAssertEqual(collection.styles, [])
     }
 
@@ -200,7 +202,7 @@ final class FilterTests: XCTestCase {
 
     func testNamedFindsAFilterWithoutRegardToCaseOrPadding() throws {
         var collection = StyleCollection()
-        collection.save(name: "Warm film", recipe: .look(try makeLook()), id: "f1", now: referenceDate)
+        collection.save(name: "Warm film", look: try makeLook(), id: "f1", now: referenceDate)
         XCTAssertEqual(collection.named("Warm film")?.id, "f1")
         XCTAssertEqual(collection.named("warm FILM")?.id, "f1")
         XCTAssertEqual(collection.named("  Warm film ")?.id, "f1")
@@ -210,8 +212,8 @@ final class FilterTests: XCTestCase {
 
     func testRenameChangesTheNameUnlessItBelongsToAnotherFilter() throws {
         var collection = StyleCollection()
-        collection.save(name: "Warm film", recipe: .look(try makeLook()), id: "f1", now: referenceDate)
-        collection.save(name: "Cool night", recipe: .look(try makeLook()), id: "f2", now: referenceDate)
+        collection.save(name: "Warm film", look: try makeLook(), id: "f1", now: referenceDate)
+        collection.save(name: "Cool night", look: try makeLook(), id: "f2", now: referenceDate)
 
         XCTAssertTrue(collection.rename(id: "f1", to: "  Golden hour "))
         XCTAssertEqual(collection.styles.map(\.name), ["Golden hour", "Cool night"])
@@ -229,14 +231,14 @@ final class FilterTests: XCTestCase {
 
     func testDeleteRemovesOnlyThatFilter() throws {
         var collection = StyleCollection()
-        collection.save(name: "Warm film", recipe: .look(try makeLook()), id: "f1", now: referenceDate)
-        collection.save(name: "Cool night", recipe: .look(try makeLook()), id: "f2", now: referenceDate)
+        collection.save(name: "Warm film", look: try makeLook(), id: "f1", now: referenceDate)
+        collection.save(name: "Cool night", look: try makeLook(), id: "f2", now: referenceDate)
         collection.delete(id: "f1")
         XCTAssertEqual(collection.styles.map(\.id), ["f2"])
         collection.delete(id: "missing")
         XCTAssertEqual(collection.styles.map(\.id), ["f2"])
         // The name is free again.
-        XCTAssertEqual(collection.save(name: "Warm film", recipe: .look(try makeLook()), id: "f3", now: referenceDate)?.id, "f3")
+        XCTAssertEqual(collection.save(name: "Warm film", look: try makeLook(), id: "f3", now: referenceDate)?.id, "f3")
         collection.delete(id: "f2")
         collection.delete(id: "f3")
         XCTAssertEqual(collection, StyleCollection())
@@ -244,8 +246,8 @@ final class FilterTests: XCTestCase {
 
     func testACollectionRoundTripsThroughCodable() throws {
         var collection = StyleCollection()
-        collection.save(name: "Warm film", recipe: .look(try makeLook()), id: "f1", now: referenceDate)
-        collection.save(name: "Plain", recipe: .look(Look(state: EditingState(), defaults: PhotoDefaults())), id: "f2", now: referenceDate.addingTimeInterval(day))
+        collection.save(name: "Warm film", look: try makeLook(), id: "f1", now: referenceDate)
+        collection.save(name: "Plain", look: Look(state: EditingState(), defaults: PhotoDefaults()), id: "f2", now: referenceDate.addingTimeInterval(day))
         let data = try JSONEncoder().encode(collection)
         let restored = try JSONDecoder().decode(StyleCollection.self, from: data)
         XCTAssertEqual(restored, collection)
@@ -255,10 +257,10 @@ final class FilterTests: XCTestCase {
 
     func testAFilterAppliedToAnotherPhotoKeepsThatPhotosFrame() throws {
         var collection = StyleCollection()
-        collection.save(name: "Warm film", recipe: .look(try makeLook()), id: "f1", now: referenceDate)
+        collection.save(name: "Warm film", look: try makeLook(), id: "f1", now: referenceDate)
         let style = try XCTUnwrap(collection.named("warm film"))
         let target = try edited(EditingState(defaults: targetDefaults)) { try $0.setCrop(["rotation": 180]) }
-        let result = try style.applied(to: target, defaults: targetDefaults) { _ in XCTFail("a look needs no measuring"); return nil }
+        let result = style.applied(to: target, defaults: targetDefaults)
         XCTAssertEqual(result.crop.rotation, 180)
         XCTAssertEqual(result.value("contrast"), 15)
         XCTAssertEqual(result.changes(from: target).map(\.path).filter { $0.hasPrefix("crop") || $0.hasPrefix("detail") }, [])
@@ -268,23 +270,10 @@ final class FilterTests: XCTestCase {
         var state = EditingState()
         try state.adjust(["contrast": 25, "temperature": 7000])
         try state.setGrain(["amount": 20])
-        let edit = Style(id: "a", name: "Warm film", createdAt: Date(), recipe: .look(Look(state: state, defaults: PhotoDefaults())))
-        XCTAssertEqual(edit.json["kind"], "edit")
+        let edit = Style(id: "a", name: "Warm film", createdAt: Date(), look: Look(state: state, defaults: PhotoDefaults()))
         XCTAssertEqual(edit.json["look"]?["global"]?["contrast"], 25)
         XCTAssertEqual(edit.json["look"]?["temperatureShift"], 500)
         XCTAssertNil(edit.json["look"]?["global"]?["temperature"], "white balance is a shift, not a value")
         XCTAssertEqual(edit.json["look"]?["grain"]?["amount"], 20)
-
-        let fit = Style(id: "b", name: "Pair", createdAt: Date(), recipe: .fit(LookFit(curves: ["red": [[0, 0.05], [1, 1]]], saturation: -10, error: 1.5)))
-        XCTAssertEqual(fit.json["kind"], "pair")
-        XCTAssertEqual(fit.json["fit"]?["saturation"], -10)
-        XCTAssertEqual(fit.json["fit"]?["error"], 1.5)
-
-        let quantiles = Dictionary(uniqueKeysWithValues: ["red", "green", "blue"].map { ($0, LookFitting.matchQuantiles.map { $0 * 0.9 }) })
-        let picture = Style(id: "c", name: "Reference", createdAt: Date(), recipe: .match(StyleFingerprint(quantiles: quantiles, colourfulness: 0.21234)))
-        XCTAssertEqual(picture.json["kind"], "picture")
-        XCTAssertEqual(picture.json["fingerprint"]?["quantiles"]?.arrayValue?.count, LookFitting.matchQuantiles.count)
-        XCTAssertEqual(picture.json["fingerprint"]?["red"]?.arrayValue?.count, LookFitting.matchQuantiles.count)
-        XCTAssertEqual(picture.json["fingerprint"]?["colourfulness"], 0.212)
     }
 }

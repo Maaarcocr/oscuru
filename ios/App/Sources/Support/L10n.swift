@@ -60,23 +60,22 @@ enum L10n {
     // MARK: New style
     static var newStyle: String { String(localized: "style.new") }
     static var styleIntro: String { String(localized: "style.intro") }
-    static var styleSingle: String { String(localized: "style.single") }
-    static var stylePair: String { String(localized: "style.pair") }
-    static var styleEdited: String { String(localized: "style.edited") }
-    static var styleEditedHint: String { String(localized: "style.edited.hint") }
-    static var styleOriginal: String { String(localized: "style.original") }
-    static var styleOriginalHint: String { String(localized: "style.original.hint") }
+    static var styleAddPictures: String { String(localized: "style.addPictures") }
+    static var styleWordsPlaceholder: String { String(localized: "style.words") }
+    static var styleNeedsPhotos: String { String(localized: "style.needsPhotos") }
+    static var styleMake: String { String(localized: "style.make") }
+    static var styleMaking: String { String(localized: "style.making") }
+    static var styleChangePlaceholder: String { String(localized: "style.change") }
+    static var styleOnYourPhotos: String { String(localized: "style.onYourPhotos") }
+    static func styleReferences(_ count: Int) -> String { String(localized: "style.references \(count)") }
     static var removePicture: String { String(localized: "style.remove") }
-    static var createStyle: String { String(localized: "style.create") }
     static var styleFailed: String { String(localized: "style.failed") }
-    static var styleFraming: String { String(localized: "style.framing") }
-    static var styleResultStyled: String { String(localized: "style.result.styled") }
-    static var styleResultEdit: String { String(localized: "style.result.edit") }
-    static var styleResultOnYours: String { String(localized: "style.result.onYours") }
-    static var styleResultReference: String { String(localized: "style.result.reference") }
-    static var styleVeryClose: String { String(localized: "style.veryClose") }
-    static var styleClose: String { String(localized: "style.close") }
-    static var styleSaved: String { String(localized: "style.saved") }
+    /// What the assistant is asked when a style is made, in the person's language, so it answers in it.
+    static func styleRequest(words: String, pictures: Int) -> String {
+        if pictures == 0 { return String(localized: "style.request.words \(words)") }
+        if words.isEmpty { return String(localized: "style.request.pictures") }
+        return String(localized: "style.request.picturesAndWords \(words)")
+    }
 
     // MARK: Camera
     static var camera: String { String(localized: "camera.title") }

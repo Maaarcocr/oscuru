@@ -15,9 +15,6 @@ public protocol ScriptHost: AnyObject {
     /// An sRGB JPEG of how far each part of the frame is, as greys from black (nearest) to white
     /// (farthest). Nil when this build cannot estimate depth.
     func depthImage(of state: EditingState, region: ScriptRegion?, maxEdge: Int) -> Data?
-    /// The open photo with these settings as a small Display P3 bitmap: what a style learned from
-    /// one picture is matched on.
-    func pixels(of state: EditingState) -> PixelBuffer?
     /// Merges a shot's frames the way these settings say (making the merge now if it is not kept
     /// already), and returns what lining each frame up found, by frame number. Nil when the photo's
     /// frames cannot be merged that way (they are gone, or cannot be read); throws when they could

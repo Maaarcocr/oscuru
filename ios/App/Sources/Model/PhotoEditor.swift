@@ -175,7 +175,7 @@ final class PhotoEditor {
         guard !isWorking else { return }
         let current = state
         let renderer = renderer
-        let styled = await Rendering.value(for: renderer.id) { try renderer.apply(style, to: current) }
+        let styled = await Rendering.value(for: renderer.id) { renderer.apply(style, to: current) }
         guard let styled, state == current else { return }
         change(to: styled, as: .style(style.name))
     }
@@ -231,9 +231,10 @@ final class PhotoEditor {
 
     // MARK: The assistant
 
-    /// Gives the assistant an instruction. While it works, the words join its work between two
-    /// of its steps instead: nothing has to wait for it to finish.
-    func send(_ instruction: String) {
+    /// Gives the assistant an instruction, with any `references` (pictures from elsewhere, such as
+    /// the ones a style is made from) before the photo. While it works, the words join its work
+    /// between two of its steps instead: nothing has to wait for it to finish.
+    func send(_ instruction: String, references: [LabeledImage] = []) {
         let text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, account.canUseAssistant, account.assistantAllowed else { return }
         guard !isWorking else {
@@ -247,6 +248,7 @@ final class PhotoEditor {
             // The photo as the person sees it goes with the words, and is kept with them.
             let context = await port.context()
             var pictures: [PictureRef] = []
+            for image in references { pictures.append(try await transcript.store(image)) }
             for image in await port.openingImages() { pictures.append(try await transcript.store(image)) }
             try await transcript.append(.user(Agent.instruction(text, context: context, pictures: pictures)))
         }

@@ -2,41 +2,46 @@ import OscuruCore
 import PhotosUI
 import SwiftUI
 
-/// Making a style from pictures: the edited photo whose look you want, and, for an exact copy,
-/// the same photo before it was edited. Ends by showing the style at work.
+/// Making a style. The person picks pictures with the look they want, from anywhere, or describes
+/// it; the assistant makes the style on a copy of one of their photos (which does not change),
+/// names it and saves it, and it shows on two more of their photos. Changes are asked for in words.
 struct NewStyleView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var edited: Picked?
-    @State private var original: Picked?
-    @State private var editedItem: PhotosPickerItem?
-    @State private var originalItem: PhotosPickerItem?
-    @State private var name = ""
-    @State private var creating = false
-    @State private var result: AppModel.StyleResult?
+    @State private var items: [PhotosPickerItem] = []
+    @State private var pictures: [Picked] = []
+    @State private var words = ""
+    @State private var session: StyleSession?
+    @State private var starting = false
     @State private var problem: String?
-    @FocusState private var naming: Bool
+    @State private var showingConsent = false
+    @State private var showingCredits = false
 
-    private struct Picked {
-        /// A temporary copy, removed when the sheet closes.
-        let url: URL
-        let thumbnail: UIImage?
+    /// A picture the look comes from: small for the screen, and as a JPEG for the assistant.
+    private struct Picked: Identifiable {
+        let id = UUID()
+        let item: PhotosPickerItem
+        let image: UIImage
+        let jpeg: Data
     }
+
+    /// The most pictures one style is made from.
+    static let maxPictures = 5
 
     var body: some View {
         NavigationStack {
             Group {
-                if let result {
-                    finished(result)
+                if let session {
+                    StyleProgress(session: session)
                 } else {
-                    form
+                    choosing
                 }
             }
             .background(Color.black.ignoresSafeArea())
-            .navigationTitle(result?.style.name ?? L10n.newStyle)
+            .navigationTitle(session?.style?.name ?? L10n.newStyle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if result == nil {
+                if session == nil {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(L10n.cancel) { dismiss() }
                             .accessibilityIdentifier("style.cancel")
@@ -53,188 +58,328 @@ struct NewStyleView: View {
             } message: {
                 Text(problem ?? "")
             }
+            .sheet(isPresented: $showingCredits) { NavigationStack { CreditsView(standalone: true) } }
+            .sheet(isPresented: $showingConsent) {
+                ConsentSheet {
+                    model.account.allowAssistant()
+                    showingConsent = false
+                    make()
+                } notNow: {
+                    showingConsent = false
+                }
+            }
         }
-        .onChange(of: editedItem) { _, item in load(item) { edited = $0 } }
-        .onChange(of: originalItem) { _, item in load(item) { original = $0 } }
-        .onDisappear {
-            for picked in [edited, original].compactMap({ $0 }) { try? FileManager.default.removeItem(at: picked.url) }
-        }
+        .onChange(of: items) { _, chosen in load(chosen) }
+        .onDisappear { session?.close() }
     }
 
     // MARK: Choosing
 
-    private var form: some View {
+    private var described: String { words.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canMake: Bool { (!pictures.isEmpty || !described.isEmpty) && !model.library.photos.isEmpty && !starting }
+
+    private var choosing: some View {
         ScrollView {
-            VStack(spacing: 22) {
-                Text(explanation)
+            VStack(alignment: .leading, spacing: 18) {
+                Text(L10n.styleIntro)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 8)
-                    .contentTransition(.opacity)
-                    .animation(.easeInOut(duration: 0.25), value: explanation)
-                HStack(alignment: .top, spacing: 14) {
-                    slot(edited, item: $editedItem, title: L10n.styleEdited, hint: L10n.styleEditedHint, identifier: "style.edited") { edited = nil }
-                    slot(original, item: $originalItem, title: L10n.styleOriginal, hint: L10n.styleOriginalHint, identifier: "style.original") { original = nil }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10)], spacing: 10) {
+                    ForEach(pictures) { picked in
+                        Color(white: 0.09)
+                            .aspectRatio(1, contentMode: .fit)
+                            .overlay { Image(uiImage: picked.image).resizable().scaledToFill() }
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(alignment: .topTrailing) {
+                                Button {
+                                    withAnimation(.snappy) { items.removeAll { $0 == picked.item } }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 22))
+                                        .symbolRenderingMode(.palette)
+                                        .foregroundStyle(Color.white, Color.black.opacity(0.55))
+                                }
+                                .padding(6)
+                                .accessibilityLabel(L10n.removePicture)
+                            }
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                    if pictures.count < Self.maxPictures {
+                        PhotosPicker(selection: $items, maxSelectionCount: Self.maxPictures, matching: .images, preferredItemEncoding: .current) {
+                            VStack(spacing: 6) {
+                                Image(systemName: "plus")
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                Text(L10n.styleAddPictures)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .aspectRatio(1, contentMode: .fit)
+                            .background(Color(white: 0.09), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(Color(white: 0.3), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("style.pictures")
+                    }
                 }
-                TextField(L10n.styleNamePlaceholder, text: $name)
-                    .focused($naming)
-                    .submitLabel(.done)
+                TextField(L10n.styleWordsPlaceholder, text: $words, axis: .vertical)
+                    .lineLimit(2...5)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
-                    .background(Color(white: 0.15), in: Capsule())
-                    .accessibilityIdentifier("style.name")
+                    .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .accessibilityIdentifier("style.words")
+                if model.library.photos.isEmpty {
+                    Text(L10n.styleNeedsPhotos)
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(20)
         }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             Button {
-                create()
+                make()
             } label: {
                 HStack(spacing: 10) {
-                    if creating { ProgressView() }
-                    Text(L10n.createStyle)
+                    if starting { ProgressView() }
+                    Text(L10n.styleMake)
                 }
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.glassProminent)
             .controlSize(.large)
-            .disabled(edited == nil || StyleCollection.cleanName(name).isEmpty || creating)
+            .disabled(!canMake)
             .padding(.horizontal, 20)
             .padding(.bottom, 8)
-            .accessibilityIdentifier("style.create")
+            .accessibilityIdentifier("style.make")
         }
     }
 
-    private var explanation: String {
-        if edited == nil { return L10n.styleIntro }
-        return original == nil ? L10n.styleSingle : L10n.stylePair
-    }
-
-    /// One picture: a dashed tile to choose it, then the picture with a way to take it out.
-    private func slot(_ picked: Picked?, item: Binding<PhotosPickerItem?>, title: String, hint: String, identifier: String, clear: @escaping () -> Void) -> some View {
-        VStack(spacing: 8) {
-            PhotosPicker(selection: item, matching: .images, preferredItemEncoding: .current) {
-                ZStack {
-                    Color(white: 0.09)
-                    if let image = picked?.thumbnail {
-                        Image(uiImage: image).resizable().scaledToFill().transition(.opacity)
-                    } else {
-                        VStack(spacing: 8) {
-                            Image(systemName: "plus")
-                                .font(.title2.weight(.semibold))
-                                .foregroundStyle(Color.accentColor)
-                            Text(title)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
-                        }
-                    }
-                }
-                .aspectRatio(3 / 4, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay {
-                    if picked == nil {
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .strokeBorder(Color(white: 0.3), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-            .overlay(alignment: .topTrailing) {
-                if picked != nil {
-                    Button {
-                        if let picked { try? FileManager.default.removeItem(at: picked.url) }
-                        withAnimation(.snappy) { clear() }
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 24))
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(Color.white, Color.black.opacity(0.55))
-                    }
-                    .padding(8)
-                    .accessibilityLabel(L10n.removePicture)
-                }
-            }
-            .accessibilityIdentifier(identifier)
-            // The tile names the picture until one is chosen; then its name moves below it.
-            Text(picked == nil ? hint : title)
-                .font(picked == nil ? .caption : .footnote.weight(.semibold))
-                .foregroundStyle(picked == nil ? Color.secondary : Color.primary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private func load(_ item: PhotosPickerItem?, into assign: @escaping (Picked) -> Void) {
-        guard let item else { return }
+    /// The pictures as chosen in the picker: those already here stay, new ones are made small.
+    private func load(_ chosen: [PhotosPickerItem]) {
         Task {
-            guard let photo = try? await item.loadTransferable(type: PickedPhoto.self) else { return }
-            let thumbnail = await Task.detached { Thumbnails.image(at: photo.url, maxPixel: 700) }.value
-            withAnimation(.snappy) { assign(Picked(url: photo.url, thumbnail: thumbnail)) }
+            var loaded: [Picked] = []
+            for item in chosen {
+                if let kept = pictures.first(where: { $0.item == item }) {
+                    loaded.append(kept)
+                    continue
+                }
+                guard let photo = try? await item.loadTransferable(type: PickedPhoto.self) else { continue }
+                let made = await Task.detached { () -> (UIImage, Data)? in
+                    defer { try? FileManager.default.removeItem(at: photo.url) }
+                    guard let image = Thumbnails.image(at: photo.url, maxPixel: 1024), let jpeg = image.jpegData(compressionQuality: 0.85) else { return nil }
+                    return (image, jpeg)
+                }.value
+                if let made { loaded.append(Picked(item: item, image: made.0, jpeg: made.1)) }
+            }
+            withAnimation(.snappy) { pictures = loaded }
         }
     }
 
-    private func create() {
-        guard let edited, !creating else { return }
-        creating = true
-        naming = false
+    /// Hands the pictures and words to the assistant, once the person has let it see their photos
+    /// and has credit for it.
+    private func make() {
+        guard canMake else { return }
+        guard model.account.assistantAllowed else {
+            showingConsent = true
+            return
+        }
+        guard model.account.canUseAssistant else {
+            showingCredits = true
+            return
+        }
+        starting = true
+        let jpegs = pictures.map(\.jpeg)
+        let words = described
         Task {
-            defer { creating = false }
+            defer { starting = false }
             do {
-                let made = try await model.createStyle(name: name, edited: edited.url, original: original?.url)
-                withAnimation(.snappy) { result = made }
-            } catch let failure as LookFitting.Failure {
-                if case .framing = failure { problem = L10n.styleFraming } else { problem = String(describing: failure) }
+                if let made = try await model.makeStyle(from: jpegs, words: words) {
+                    withAnimation(.snappy) { session = made }
+                } else {
+                    problem = L10n.styleNeedsPhotos
+                }
             } catch {
                 problem = String(describing: error)
             }
         }
     }
+}
 
-    // MARK: Done
+/// A style being made: the pictures it comes from, the look on the photo it is made on and on two
+/// more of the person's photos, what the assistant says, and a way to ask for changes.
+private struct StyleProgress: View {
+    @Environment(AppModel.self) private var model
+    let session: StyleSession
+    @State private var request = ""
+    @State private var showingCredits = false
+    @FocusState private var typing: Bool
 
-    /// The style at work: the original with it beside the edit, or one of your photos beside the look.
-    private func finished(_ result: AppModel.StyleResult) -> some View {
-        let pair = result.error != nil
-        return ScrollView {
-            VStack(spacing: 18) {
-                HStack(alignment: .top, spacing: 12) {
-                    if let styled = result.styled {
-                        picture(styled, caption: pair ? L10n.styleResultStyled : L10n.styleResultOnYours)
+    private var canvas: PhotoEditor { session.canvas }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                if !session.references.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(session.references.indices, id: \.self) { index in
+                                Image(uiImage: session.references[index])
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 56, height: 56)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                        }
+                        .padding(.horizontal, 20)
                     }
-                    if let reference = result.reference {
-                        picture(reference, caption: pair ? L10n.styleResultEdit : L10n.styleResultReference)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(L10n.styleReferences(session.references.count))
+                }
+                // The look on the photo it is made on…
+                Group {
+                    if let picture = session.picture {
+                        Image(uiImage: picture)
+                            .resizable()
+                            .scaledToFit()
+                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .transition(.opacity)
+                    } else {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(Color(white: 0.09))
+                            .frame(height: 260)
                     }
                 }
-                if let error = result.error {
-                    Text(error < 6 ? L10n.styleVeryClose : L10n.styleClose)
-                        .font(.subheadline.weight(.semibold))
-                        .multilineTextAlignment(.center)
+                .padding(.horizontal, 20)
+                .accessibilityIdentifier("style.canvas")
+                // …and on two more.
+                if !session.samples.isEmpty {
+                    HStack(spacing: 10) {
+                        ForEach(session.samples) { sample in
+                            Color(white: 0.09)
+                                .aspectRatio(1, contentMode: .fit)
+                                .overlay {
+                                    if let image = sample.image {
+                                        Image(uiImage: image).resizable().scaledToFill().transition(.opacity)
+                                    }
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(L10n.styleOnYourPhotos)
                 }
-                Text(L10n.styleSaved)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+                status
+                    .padding(.horizontal, 20)
             }
-            .padding(20)
+            .padding(.vertical, 12)
+            .animation(.easeInOut(duration: 0.25), value: canvas.stateVersion)
         }
-        .accessibilityIdentifier("style.result")
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom) { bar }
+        .task(id: canvas.stateVersion) { await session.render() }
+        .sheet(isPresented: $showingCredits) { NavigationStack { CreditsView(standalone: true) } }
     }
 
-    private func picture(_ image: CGImage, caption: String) -> some View {
-        VStack(spacing: 8) {
-            Image(decorative: image, scale: 1)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            Text(caption)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+    /// The instruction being carried out, or the last one.
+    private var turn: Turn? {
+        canvas.turns.last { if case .instruction = $0.kind { return true } else { return false } }
+    }
+
+    /// What the assistant is doing, what it said, or what went wrong.
+    @ViewBuilder
+    private var status: some View {
+        if canvas.isWorking {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                ProgressView()
+                Text(turn?.messages.last ?? turn?.steps.last(where: { $0.note != nil })?.note ?? L10n.styleMaking)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if case .failed(let message) = turn?.status {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(message)
+                    .font(.subheadline)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                if canvas.canContinue {
+                    Button(L10n.continueRun) { canvas.continueRun() }
+                        .buttonStyle(.bordered)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if let reply = turn?.messages.last {
+            Text(reply)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("style.reply")
         }
-        .frame(maxWidth: .infinity)
+    }
+
+    /// Words for a change, or the way to credit when there is none.
+    @ViewBuilder
+    private var bar: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            if model.account.canUseAssistant {
+                TextField(L10n.styleChangePlaceholder, text: $request, axis: .vertical)
+                    .lineLimit(1...4)
+                    .focused($typing)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 21, style: .continuous))
+                    .accessibilityIdentifier("style.change")
+                if canvas.isWorking, request.isEmpty {
+                    Button {
+                        canvas.stop()
+                    } label: {
+                        Image(systemName: "stop.fill").font(.body.weight(.semibold)).frame(width: 30, height: 30)
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .accessibilityLabel(L10n.stop)
+                } else {
+                    Button(action: send) {
+                        Image(systemName: "arrow.up").font(.body.weight(.semibold)).frame(width: 30, height: 30)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .buttonBorderShape(.circle)
+                    .disabled(request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel(L10n.send)
+                    .accessibilityIdentifier("style.send")
+                }
+            } else {
+                Button {
+                    showingCredits = true
+                } label: {
+                    Text(model.account.isVerified ? L10n.composerBuyCredits : L10n.composerVerify).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .background(Color.black)
+    }
+
+    private func send() {
+        let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        request = ""
+        typing = false
+        session.ask(text)
     }
 }

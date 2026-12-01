@@ -184,12 +184,15 @@ final class AppModel {
         }
     }
 
-    /// A photo as it is now, `edge` pixels on its long side, as a JPEG: what a photo pressed on Home
-    /// shows above its menu once it is ready. Nil when it cannot be rendered.
-    func preview(of id: String, edge: Double = 1200) async -> Data? {
+    /// A photo as it is now, or with `look` in place of its own, `edge` pixels on its long side, as a
+    /// JPEG: what a photo pressed on Home shows above its menu, and a style being made shows on the
+    /// person's photos. Nil when it cannot be rendered.
+    func preview(of id: String, edge: Double = 1200, look: Look? = nil) async -> Data? {
         guard let document = library.document(id) else { return nil }
         let state = document.state
-        return try? await render(document) { $0.jpeg(of: state, edge: edge) }
+        return try? await render(document) { renderer in
+            renderer.jpeg(of: look.map { $0.applied(to: state, defaults: renderer.info.defaults) } ?? state, edge: edge)
+        }
     }
 
     /// Runs `work` with a renderer for a photo: its editor's while it is open, otherwise (or for
@@ -290,56 +293,55 @@ final class AppModel {
         }
     }
 
-    struct StyleResult: Sendable {
-        let style: Style
-        /// The original with the new style, or one of the person's photos for a style from one picture.
-        let styled: CGImage?
-        /// The picture the style was learned from.
-        let reference: CGImage?
-        /// For a pair: how far the original with the style is from the edit, in 8-bit levels.
-        let error: Double?
+    // MARK: Making a style
+
+    /// Starts the assistant making a style from `pictures` (JPEGs of the look the person wants) and
+    /// `words`, on a working copy of one of their photos (`StyleSession`). Nil without photos to make
+    /// it on.
+    func makeStyle(from pictures: [Data], words: String) async throws -> StyleSession? {
+        guard let chosen = StyleSession.photos(from: library.photos) else { return nil }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "Style \(UUID().uuidString)", directoryHint: .isDirectory)
+        let canvas = try await openCanvas(of: chosen.canvas, in: folder)
+        let session = StyleSession(model: self, canvas: canvas, folder: folder, references: pictures, samples: chosen.samples.map(\.id))
+        session.begin(words: words)
+        return session
     }
 
-    enum StyleError: Error {
-        case unnamed
-    }
-
-    /// Learns a style from pictures: exactly, from an original and its edit, or as a fingerprint
-    /// of one picture that is matched on each photo it goes on. Saves it and returns pictures
-    /// that show it at work.
-    func createStyle(name: String, edited: URL, original: URL?) async throws -> StyleResult {
-        guard !StyleCollection.cleanName(name).isEmpty else { throw StyleError.unnamed }
+    /// A working copy of a photo for the assistant to make a style on: the photo's file opened
+    /// afresh, with a conversation of its own in `folder` that starts from the photo as it was taken.
+    /// Nothing done to it reaches the photo, which is in the library and this is not.
+    func openCanvas(of source: PhotoDocument, in folder: URL) async throws -> PhotoEditor {
+        var canvas = source
+        canvas.id = "style-\(UUID().uuidString)"
+        let id = canvas.id
+        let url = library.originalURL(source)
         let engine = engine
-        let styles = styleStore
-        let latest = library.photos.first.map { (url: library.originalURL($0), state: $0.state) }
-        let preview = 900.0
-        return try await Rendering.run(for: "new style") {
-            try PhotoRenderer.with(edited, engine: engine, styles: styles) { look in
-                guard let wanted = look.pixels(of: look.original) else { throw LookFitting.Failure.empty }
-                var recipe = Style.Recipe.match(LookFitting.fingerprint(of: wanted))
-                var styled: CGImage?
-                var error: Double?
-                if let original {
-                    // A RAW original is developed Oscuru's neutral way, so the style is learned in Oscuru's terms.
-                    try PhotoRenderer.with(original, engine: engine, styles: styles) { source in
-                        guard let base = source.pixels(of: source.original) else { throw LookFitting.Failure.empty }
-                        let fit = try LookFitting.fit(original: base, edited: wanted)
-                        recipe = .fit(fit)
-                        error = fit.error
-                        styled = try? source.picture(of: fit.applied(to: source.original), edge: preview)
-                    }
-                }
-                guard let style = styles.save(name: name, recipe: recipe, picture: look.jpeg(of: look.original, edge: PhotoRenderer.styleEdge)) else {
-                    throw StyleError.unnamed
-                }
-                if styled == nil, let latest {
-                    styled = try? PhotoRenderer.with(latest.url, engine: engine, styles: styles) { photo in
-                        try photo.picture(of: photo.apply(style, to: latest.state), edge: preview)
-                    }
-                }
-                return StyleResult(style: style, styled: styled, reference: try? look.picture(of: look.original, edge: preview), error: error)
-            }
+        var info = try await Rendering.run(for: id) { try engine.open(id: id, url: url) }
+        info.fileName = source.name
+        info.defaults.framing = source.info.defaults.framing
+        info.frames = source.info.frames
+        let original = EditingState(defaults: info.defaults)
+        canvas.state = original
+        let transcript = try Transcript(folder: folder)
+        if await transcript.isEmpty { try await transcript.append(.edit(.init(kind: .original, state: original))) }
+        let renderer = PhotoRenderer(engine: engine, id: id, info: info, styles: styleStore)
+        let account = account
+        let scripted = scriptedModel
+        let (entries, updates) = await transcript.observe()
+        return PhotoEditor(
+            document: canvas, renderer: renderer, transcript: transcript, entries: entries, updates: updates, library: library, account: account
+        ) {
+            scripted ?? account.client()
         }
+    }
+
+    /// Lets go of a working copy: the assistant stops, and the photo's file closes.
+    func closeCanvas(_ canvas: PhotoEditor) {
+        canvas.stop()
+        canvas.detach()
+        let engine = engine
+        let session = canvas.renderer.id
+        Rendering.later(for: session) { engine.close(id: session) }
     }
 }
 

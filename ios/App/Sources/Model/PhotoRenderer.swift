@@ -59,8 +59,8 @@ final class PhotoRenderer: ScriptHost, @unchecked Sendable {
     }
 
     /// The photo's settings with a style in place.
-    func apply(_ style: Style, to state: EditingState) throws -> EditingState {
-        try style.applied(to: state, defaults: info.defaults, render: pixels(of:))
+    func apply(_ style: Style, to state: EditingState) -> EditingState {
+        style.applied(to: state, defaults: info.defaults)
     }
 
     // MARK: ScriptHost
@@ -85,10 +85,6 @@ final class PhotoRenderer: ScriptHost, @unchecked Sendable {
         return try? engine.jpeg(id: id, recipe: recipe(state), options: RenderOptions(maxEdge: Double(maxEdge), region: rect, depth: true))
     }
 
-    func pixels(of state: EditingState) -> PixelBuffer? {
-        try? engine.displayPixels(id: id, recipe: recipe(state))
-    }
-
     func frameReports(of state: EditingState) throws -> [Int: FrameReport]? {
         try engine.frameReports(id: id, recipe: recipe(state))
     }
@@ -98,7 +94,7 @@ final class PhotoRenderer: ScriptHost, @unchecked Sendable {
 
     /// The one way a photo's look becomes a style, for the person and the assistant alike.
     func saveStyle(name: String, state: EditingState) -> Bool {
-        styles.save(name: name, recipe: .look(Look(state: state, defaults: info.defaults)), picture: jpeg(of: state, edge: PhotoRenderer.styleEdge)) != nil
+        styles.save(name: name, look: Look(state: state, defaults: info.defaults), picture: jpeg(of: state, edge: PhotoRenderer.styleEdge)) != nil
     }
 
     func deleteStyle(name: String) -> Bool {

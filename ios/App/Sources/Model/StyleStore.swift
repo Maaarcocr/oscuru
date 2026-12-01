@@ -46,9 +46,9 @@ final class StyleStore: @unchecked Sendable {
     /// Saves a style under a name, replacing one of the same name, with a picture to show it by.
     /// Nil when the name is empty.
     @discardableResult
-    func save(name: String, recipe: Style.Recipe, picture: Data?) -> Style? {
+    func save(name: String, look: Look, picture: Data?) -> Style? {
         change { collection in
-            guard let saved = collection.save(name: name, recipe: recipe, id: UUID().uuidString, now: Date()) else { return nil }
+            guard let saved = collection.save(name: name, look: look, id: UUID().uuidString, now: Date()) else { return nil }
             // A style saved again under its name keeps its id: pictures of it are made again.
             revisions[saved.id, default: 0] += 1
             if let picture, let url = pictureURL(saved.id) {

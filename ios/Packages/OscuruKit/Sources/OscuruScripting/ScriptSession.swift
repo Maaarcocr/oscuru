@@ -114,7 +114,7 @@ final class ScriptSession {
         case "styles.list": return .array(host.styleNames().map { .string($0) })
         case "styles.get": return try savedStyle(argument(0)).json
         case "styles.apply":
-            draft = try savedStyle(argument(0)).applied(to: draft, defaults: defaults, render: host.pixels(of:))
+            draft = try savedStyle(argument(0)).applied(to: draft, defaults: defaults)
         case "styles.save":
             let wanted = try styleName(argument(0))
             guard host.saveStyle(name: wanted, state: draft) else { throw Failure(message: "The style could not be saved under the name \"\(wanted)\".") }

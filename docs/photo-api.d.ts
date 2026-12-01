@@ -46,8 +46,9 @@ interface PhotoEditor {
   show(which?: "current" | "before" | "original" | "mask" | "depth" | "frame", options?: { region?: Region; maxEdge?: number; mask?: string; frame?: number }): void;
 
   /**
-   * The person's saved styles: looks they can put on any photo. Some were learned from pictures
-   * in the app; applying one of those adapts it to this photo and changes only tone and colour.
+   * The person's saved styles: looks they can put on any photo. A style carries tone, colour,
+   * grain and halation, and white balance as a shift from as shot; each photo keeps its own
+   * exposure, crop, detail and local adjustments.
    */
   readonly styles: {
     /** Names of the saved styles. */
@@ -58,9 +59,9 @@ interface PhotoEditor {
      * on the photo, then `save` under a new name).
      */
     get(name: string): SavedStyle;
-    /** Applies a saved style to this photo: its look replaces the current tone and colour settings. Crop and detail stay. */
+    /** Applies a saved style to this photo: its look replaces the current tone and colour settings. Exposure, crop and detail stay. */
     apply(name: string): void;
-    /** Saves the photo's current look as a style. Saving under an existing name replaces it. */
+    /** Saves the photo's current look (everything but its exposure, crop, detail and local adjustments) as a style. Saving under an existing name replaces it. */
     save(name: string): void;
     delete(name: string): void;
   };
@@ -436,24 +437,13 @@ interface EditingState {
 }
 
 /**
- * A saved style, as it was made:
- *   "edit"    saved from a photo edited in Oscuru. `look` is the whole look: the global
- *             settings (exposure and contrast included; white balance as a shift from each
- *             photo's own as-shot value), curves, hsl, grading, grain and halation. Applying
- *             it sets exactly these.
- *   "pair"    learned in the app from an original and the person's edit of it. `fit` is three
- *             channel curves and a saturation; `error` is how far the original with them was
- *             from the edit, in 8-bit levels (under 3 is very close). Applying it sets these
- *             and keeps the photo's own exposure and white balance.
- *   "picture" learned from one picture of any scene. `fingerprint` is where that picture's
- *             red, green and blue fall at each of the `quantiles` (0 to 1, encoded), and how
- *             colourful it is. Applying it fits fresh curves to make each photo's spread of
- *             tones and colours match these, so what it does depends on the photo.
+ * A saved style: a look saved from a photo edited in Oscuru. `look` holds the global settings
+ * but exposure (each photo keeps its own), white balance as a shift from each photo's own
+ * as-shot value, curves, hsl, grading, grain and halation. Applying it sets exactly these.
  */
 interface SavedStyle {
   name: string;
-  kind: "edit" | "pair" | "picture";
-  look?: {
+  look: {
     global: Partial<GlobalAdjustments>;
     temperatureShift: number;
     tintShift: number;
@@ -463,8 +453,6 @@ interface SavedStyle {
     grain: GrainSettings;
     halation: HalationSettings;
   };
-  fit?: { curves: { red: CurvePoint[]; green: CurvePoint[]; blue: CurvePoint[] }; saturation: number; error?: number };
-  fingerprint?: { quantiles: number[]; red: number[]; green: number[]; blue: number[]; colourfulness: number };
 }
 
 /**

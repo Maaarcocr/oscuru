@@ -2,10 +2,10 @@ import Foundation
 
 /// The part of an edit that carries over to another photo: its look.
 ///
-/// Crop, detail and local adjustments belong to the photo they were made on and are left out;
-/// grain and halation are part of the look and carry over. White balance
-/// is kept as a shift from the as-shot value, so "a little warmer" stays a little warmer on a photo
-/// taken in different light.
+/// Crop, detail and local adjustments belong to the photo they were made on and are left out, and
+/// so is exposure: each photo needs its own. Grain and halation are part of the look and carry
+/// over. White balance is kept as a shift from the as-shot value, so "a little warmer" stays a
+/// little warmer on a photo taken in different light.
 public struct Look: Codable, Equatable, Sendable {
     public var global: [String: Double]
     public var temperatureShift: Double
@@ -16,12 +16,12 @@ public struct Look: Codable, Equatable, Sendable {
     public var grain: [String: Double]
     public var halation: [String: Double]
 
+    /// The photo's own: what a look leaves as it is. White balance travels as a shift instead.
+    static let ownGlobals: Set<String> = ["exposureEV", "temperature", "tint"]
+
     public init(state: EditingState, defaults: PhotoDefaults) {
         let base = EditingState(defaults: defaults)
-        var global = state.global
-        global["temperature"] = nil
-        global["tint"] = nil
-        self.global = global
+        self.global = state.global.filter { !Look.ownGlobals.contains($0.key) }
         temperatureShift = state.value("temperature") - base.value("temperature")
         tintShift = state.value("tint") - base.value("tint")
         curves = state.curves
@@ -31,11 +31,11 @@ public struct Look: Codable, Equatable, Sendable {
         halation = state.halation
     }
 
-    /// The photo's state with this look in place of its own. Its crop and detail settings stay.
+    /// The photo's state with this look in place of its own. Its exposure, crop and detail settings stay.
     public func applied(to state: EditingState, defaults: PhotoDefaults) -> EditingState {
         let base = EditingState(defaults: defaults)
         var result = state
-        for spec in Specs.global where spec.name != "temperature" && spec.name != "tint" {
+        for spec in Specs.global where !Look.ownGlobals.contains(spec.name) {
             result.global[spec.name] = min(spec.max, max(spec.min, global[spec.name] ?? spec.defaultValue))
         }
         let temperature = Specs.global[6]
@@ -51,56 +51,36 @@ public struct Look: Codable, Equatable, Sendable {
     }
 }
 
-/// A style: a look with a name, to put on any photo.
+/// A style: a look with a name, to put on any photo. The assistant makes them, from a photo it
+/// edited (`photo.styles.save`).
 public struct Style: Codable, Equatable, Sendable, Identifiable {
-    /// What a style is made of.
-    public enum Recipe: Equatable, Sendable {
-        /// The whole look of a photo edited in Oscuru: it replaces the photo's tone, colour, grain and halation.
-        case look(Look)
-        /// Tone and colour fitted from an original and its edit. Exposure and white balance stay the photo's own.
-        case fit(LookFit)
-        /// The fingerprint of one picture, matched afresh on each photo. Exposure and white balance stay the photo's own.
-        case match(StyleFingerprint)
-    }
-
     public var id: String
     public var name: String
     public var createdAt: Date
-    public var recipe: Recipe
+    public var look: Look
 
-    public init(id: String, name: String, createdAt: Date, recipe: Recipe) {
+    public init(id: String, name: String, createdAt: Date, look: Look) {
         self.id = id
         self.name = name
         self.createdAt = createdAt
-        self.recipe = recipe
+        self.look = look
     }
 
-    /// The photo's settings with this style in place. `render` gives the photo with the settings
-    /// it is handed as a small bitmap; only a style matched from one picture asks for it.
-    public func applied(to state: EditingState, defaults: PhotoDefaults, render: (EditingState) -> PixelBuffer?) throws -> EditingState {
-        switch recipe {
-        case .look(let look):
-            return look.applied(to: state, defaults: defaults)
-        case .fit(let fit):
-            return try fit.applied(to: state)
-        case .match(let fingerprint):
-            guard let pixels = render(LookFit.base(state, wholeFrame: false)) else { throw StateError("the photo could not be rendered to match the style") }
-            return try LookFitting.match(source: pixels, fingerprint: fingerprint).applied(to: state)
-        }
+    /// The photo's settings with this style in place.
+    public func applied(to state: EditingState, defaults: PhotoDefaults) -> EditingState {
+        look.applied(to: state, defaults: defaults)
     }
 
-    /// What the style is made of, as scripts read it (`photo.styles.get`): how it was made, and its
-    /// settings in the photo API's own terms.
+    /// What the style is made of, as scripts read it (`photo.styles.get`): its settings in the photo
+    /// API's own terms.
     public var json: JSONValue {
         func numbers(_ values: [String: Double]) -> JSONValue { .object(values.mapValues { .number($0) }) }
         func curves(_ curves: [String: [[Double]]]) -> JSONValue {
             .object(curves.mapValues { points in .array(points.map { .array($0.map { .number($0) }) }) })
         }
-        var members: [String: JSONValue] = ["name": .string(name)]
-        switch recipe {
-        case .look(let look):
-            members["kind"] = "edit"
-            members["look"] = [
+        return [
+            "name": .string(name),
+            "look": [
                 "global": numbers(look.global),
                 "temperatureShift": .number(look.temperatureShift),
                 "tintShift": .number(look.tintShift),
@@ -112,50 +92,8 @@ public struct Style: Codable, Equatable, Sendable, Identifiable {
                 ],
                 "grain": numbers(look.grain),
                 "halation": numbers(look.halation),
-            ]
-        case .fit(let fit):
-            members["kind"] = "pair"
-            members["fit"] = fit.json
-        case .match(let fingerprint):
-            members["kind"] = "picture"
-            members["fingerprint"] = [
-                "quantiles": .array(LookFitting.matchQuantiles.map { .number($0) }),
-                "red": .array((fingerprint.quantiles["red"] ?? []).map { .number($0) }),
-                "green": .array((fingerprint.quantiles["green"] ?? []).map { .number($0) }),
-                "blue": .array((fingerprint.quantiles["blue"] ?? []).map { .number($0) }),
-                "colourfulness": .number((fingerprint.colourfulness * 1000).rounded() / 1000),
-            ]
-        }
-        return .object(members)
-    }
-
-    // On disk a style is {id, name, createdAt} and one of look, fit or match.
-    private enum CodingKeys: String, CodingKey { case id, name, createdAt, look, fit, match }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(String.self, forKey: .id)
-        name = try container.decode(String.self, forKey: .name)
-        createdAt = try container.decode(Date.self, forKey: .createdAt)
-        if let fingerprint = try container.decodeIfPresent(StyleFingerprint.self, forKey: .match) {
-            recipe = .match(fingerprint)
-        } else if let fit = try container.decodeIfPresent(LookFit.self, forKey: .fit) {
-            recipe = .fit(fit)
-        } else {
-            recipe = .look(try container.decode(Look.self, forKey: .look))
-        }
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(id, forKey: .id)
-        try container.encode(name, forKey: .name)
-        try container.encode(createdAt, forKey: .createdAt)
-        switch recipe {
-        case .look(let look): try container.encode(look, forKey: .look)
-        case .fit(let fit): try container.encode(fit, forKey: .fit)
-        case .match(let fingerprint): try container.encode(fingerprint, forKey: .match)
-        }
+            ],
+        ]
     }
 }
 
@@ -177,15 +115,15 @@ public struct StyleCollection: Codable, Equatable, Sendable {
 
     /// Saves a style under a name. Returns nil when the name is empty.
     @discardableResult
-    public mutating func save(name: String, recipe: Style.Recipe, id: String, now: Date) -> Style? {
+    public mutating func save(name: String, look: Look, id: String, now: Date) -> Style? {
         let clean = StyleCollection.cleanName(name)
         guard !clean.isEmpty else { return nil }
         if let index = styles.firstIndex(where: { $0.name.lowercased() == clean.lowercased() }) {
             styles[index].name = clean
-            styles[index].recipe = recipe
+            styles[index].look = look
             return styles[index]
         }
-        let style = Style(id: id, name: clean, createdAt: now, recipe: recipe)
+        let style = Style(id: id, name: clean, createdAt: now, look: look)
         styles.append(style)
         return style
     }

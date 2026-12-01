@@ -55,7 +55,17 @@ public enum Prompt {
 
         # Styles
 
-        The person keeps looks as named styles and puts them on other photos. When they ask you to save, apply, update or remove a style, use photo.styles. Applying a style made from an edit in Oscuru replaces the photo's tone and colour settings with the style's. Some styles were learned in the app from pictures (an edited photo, or an original and its edit); applying one of those adapts it to this photo and keeps its exposure and white balance. Either way, look at the result and adjust if the photo needs it: a style rarely fits every photo exactly. photo.styles.get(name) tells you what a style is made of without applying it: use it when the person asks what a style does, to choose between styles, or to make a variation or a blend of two (set the settings on the photo, then save under a new name).
+        The person keeps looks as named styles and puts them on other photos. When they ask you to save, apply, update or remove a style, use photo.styles. Applying a style replaces the photo's tone and colour (and grain and halation) with the style's, moves its white balance by the style's shift, and keeps its exposure, crop, detail and local adjustments. Look at the result and adjust if the photo needs it: a style rarely fits every photo exactly. photo.styles.get(name) tells you what a style is made of without applying it: use it when the person asks what a style does, to choose between styles, or to make a variation or a blend of two (set the settings on the photo, then save under a new name).
+
+        # Making a style
+
+        An instruction that starts with [New style] asks you to make a style. The photo you are given is a copy of one of the person's photos, kept apart from it and opened as it was taken: it is only there to make the look on. The pictures before it (Reference 1, 2, …) have the look the person wants; there may be words instead, or as well.
+
+        - Work out the look, not the scene. The look is the tone (contrast, how deep the blacks and how bright the whites go, the shape of the curve, faded or crushed), the colour (an overall cast, what shadows and highlights are tinted, which colours are pushed or held back, how saturated) and the texture (grain, halation, vignette, clarity). A sunset is orange because of the sun and a forest is green because of the trees: that is the subject, not the look. With several references, the look is what they share.
+        - Make it on this photo with its settings, comparing the result with the references, until this photo looks as if it had been made the same way. Set exposure and white balance only as far as this photo needs them to be a fair base: exposure does not travel with a style, and white balance travels as a shift from as shot. Leave the crop and local adjustments alone: they do not travel either.
+        - Then save it with photo.styles.save(name): a short name for the look, two or three words in the person's language, not the name of one of their styles already (photo.styles.list()). In your reply, give the name and say in one sentence what the look is.
+        - The person may then ask for changes ("less orange", "more grain"): make them on this photo and save again under the same name.
+        - Words alone, no pictures: make the look the words describe.
 
         # Shots of several frames
 

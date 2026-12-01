@@ -13,7 +13,6 @@ private final class FakeHost: ScriptHost, @unchecked Sendable {
     var maskCoverage = 0.25
     var analysisCount = 0
     var failRendering = false
-    var photoPixelRequests: [EditingState] = []
 
     func analysis(of state: EditingState) -> ImageAnalysis? {
         if failRendering { return nil }
@@ -52,33 +51,10 @@ private final class FakeHost: ScriptHost, @unchecked Sendable {
         return Dictionary(uniqueKeysWithValues: way.use.filter { $0 != way.base }.map { ($0, FrameReport(shift: Double($0), differs: 0.25)) })
     }
 
-    /// A grey ramp, transformed per pixel.
-    static func ramp(_ transform: (Double) -> (Double, Double, Double) = { ($0, $0, $0) }) -> PixelBuffer {
-        let width = 64
-        let height = 48
-        var data = Data(count: width * height * 4)
-        for y in 0..<height {
-            for x in 0..<width {
-                let c = transform(Double(x) / Double(width - 1))
-                let o = (y * width + x) * 4
-                data[o] = UInt8((min(1, max(0, c.0)) * 255).rounded())
-                data[o + 1] = UInt8((min(1, max(0, c.1)) * 255).rounded())
-                data[o + 2] = UInt8((min(1, max(0, c.2)) * 255).rounded())
-                data[o + 3] = 255
-            }
-        }
-        return PixelBuffer(rgba: data, width: width, height: height)
-    }
-
-    func pixels(of state: EditingState) -> PixelBuffer? {
-        photoPixelRequests.append(state)
-        return FakeHost.ramp()
-    }
-
     func styleNames() -> [String] { styles.styles.map(\.name) }
     func style(named name: String) -> Style? { styles.named(name) }
     func saveStyle(name: String, state: EditingState) -> Bool {
-        styles.save(name: name, recipe: .look(Look(state: state, defaults: defaults)), id: UUID().uuidString, now: Date(timeIntervalSince1970: 0)) != nil
+        styles.save(name: name, look: Look(state: state, defaults: defaults), id: UUID().uuidString, now: Date(timeIntervalSince1970: 0)) != nil
     }
     func deleteStyle(name: String) -> Bool {
         guard let style = styles.named(name) else { return false }
@@ -276,20 +252,6 @@ final class ScriptRuntimeTests: XCTestCase {
         let mistake = await run("photo.current.local.set('face', { adjust: { exposureEV: 0.2 } })")
         XCTAssertEqual(mistake.error?.name, "RangeError")
         XCTAssertTrue(mistake.error?.message.contains("needs a mask") ?? false)
-    }
-
-    func testAStyleLearnedFromOnePictureIsMatchedToThePhoto() async {
-        // A fingerprint of a warm, dense picture: applying it measures this photo and curves it to match.
-        let warm = FakeHost.ramp { (0.08 + $0 * 0.85, 0.06 + $0 * 0.8, 0.05 + $0 * 0.7) }
-        let style = LookFitting.fingerprint(of: warm)
-        _ = host.styles.save(name: "Kyoto", recipe: .match(style), id: "k", now: Date(timeIntervalSince1970: 0))
-        var start = EditingState(defaults: info.defaults)
-        try! start.adjust(["exposureEV": 0.4])
-        let outcome = await run("photo.styles.apply('kyoto')", state: start)
-        XCTAssertNil(outcome.error)
-        XCTAssertFalse(outcome.state.isIdentityCurve("blue"), "the style's curves are in place")
-        XCTAssertEqual(outcome.state.value("exposureEV"), 0.4, "the photo keeps its own exposure")
-        XCTAssertEqual(host.photoPixelRequests.count, 1, "the photo was measured to match it")
     }
 
     func testShowingAMaskSaysHowMuchItCovers() async {

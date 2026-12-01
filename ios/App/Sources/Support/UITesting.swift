@@ -128,6 +128,18 @@ struct ScriptedModel: ModelClient {
             ChatResponse(id: "scripted", model: request.model, output: [words(text)], usage: Usage(promptTokens: 8100, completionTokens: 90, cost: 0.0171))
         }
 
+        // A style being made: the look on the copy it is made on, saved under a name of its own.
+        if instruction.hasPrefix("[New style]") {
+            if callsSoFar == 0 {
+                return call(
+                    """
+                    photo.current.adjust({ contrast: 12, vibrance: -10 });
+                    photo.current.grading.set("highlights", { hue: 40, saturation: 0.15 });
+                    photo.styles.save("Golden Hour");
+                    """, saying: "Warming the highlights and holding the colour back.")
+            }
+            return note("Golden Hour: warm highlights, quieter colour and a little more contrast.")
+        }
         if instruction.lowercased().contains("style") {
             if callsSoFar == 0 { return call("photo.styles.save(\"Dusk\");\nphoto.styles.list();", saying: "") }
             return note("Saved this look as the style “Dusk”. You can put it on any photo.")
