@@ -202,7 +202,7 @@ public struct Usage: Codable, Equatable, Sendable {
 }
 
 /// What the assistant asks the model: the conversation and the tools, in the OpenAI Chat Completions
-/// shape the transcript keeps (`Conversation.messages`) and Cloudflare's unified API takes for every
+/// shape the transcript keeps (`Conversation.messages`) and Cloudflare's AI Gateway takes for every
 /// provider's models. The server chooses the model, so the body names none.
 public struct ChatRequest: Sendable {
     /// The model's name as the server last gave it, for the records.

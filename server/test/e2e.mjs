@@ -1,9 +1,9 @@
 // End-to-end check against a local server started with `npx cf dev --mode test --port 8787`, which
-// trusts the test certificate authority used to sign fake App Store data and sends model requests
-// to the fake Cloudflare unified API this script runs on port 8788:
+// trusts the test certificate authority used to sign fake App Store data and, in place of the AI binding
+// (test/worker.ts), sends model requests and log lookups to the fake gateway this script runs on port 8788:
 //   node test/e2e.mjs [base URL, default http://127.0.0.1:8787]
-// Walks who someone is, buying credits, spending them on the assistant, refunds, and an answer the
-// app stopped reading.
+// Walks who someone is, buying credits, spending them on the assistant, the gateway saying no, refunds,
+// and an answer the app stopped reading.
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { createServer } from "node:http";
@@ -12,25 +12,35 @@ import { appTransaction, notification, payloadOf, purchase, signJWS } from "./ap
 const base = process.argv[2] ?? "http://127.0.0.1:8787";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// The fake Cloudflare API: the unified chat completions API streams Chat Completions chunks and names
-// the request's log entry in a header; AI Gateway's Logs API has the entry, with its cost, only once
-// the answer has ended and a moment has passed, as the real gateway writes it.
+// The fake gateway: a model request streams Chat Completions chunks and names its log entry in a header;
+// the log entry, with its cost, is there only once the answer has ended and a moment has passed, as the
+// real gateway writes it. Words in the request make it answer as the gateway does when it says no.
 const received = [];
 const logged = new Map(); // log id → { cost, asked }
 const chunk = (data) => `data: ${JSON.stringify({ id: "chatcmpl-test", object: "chat.completion.chunk", model: "gpt-6.2-sol", ...data })}\n\n`;
+const refusals = {
+  "our credit is gone": [402, { errors: [{ code: 2052, message: "Insufficient unified billing balance for this request. Your available balance is $0.01." }] }],
+  "over the spend limit": [429, { errors: [{ code: 2061, message: "Spend limit exceeded for this gateway" }] }],
+  "a bad request": [400, { errors: [{ code: 7003, message: "Model execution failed (User Input Error): tools.0: invalid schema" }] }],
+};
 const gateway = createServer((request, response) => {
-  const log = /^\/client\/v4\/accounts\/test\/ai-gateway\/gateways\/oscuru\/logs\/([^/]+)$/.exec(request.url);
+  const log = /^\/gateways\/oscuru\/logs\/([^/]+)$/.exec(request.url);
   if (log) {
     const entry = logged.get(log[1]);
     // Not written yet the first time it is asked for.
     if (!entry || entry.asked++ === 0 || entry.cost === undefined) return response.writeHead(404).end("{}");
     response.writeHead(200, { "content-type": "application/json" });
-    return response.end(JSON.stringify({ success: true, result: { id: log[1], cost: entry.cost, model: "gpt-6.2-sol", provider: "openai" } }));
+    return response.end(JSON.stringify({ success: true, result: { id: log[1], cost: entry.cost, model: "openai/gpt-6.2-sol", provider: "openai" } }));
   }
   let body = "";
   request.on("data", (part) => (body += part));
   request.on("end", async () => {
     received.push({ url: request.url, headers: request.headers, body: JSON.parse(body) });
+    const refusal = Object.entries(refusals).find(([words]) => body.includes(words));
+    if (refusal) {
+      response.writeHead(refusal[1][0], { "content-type": "application/json" });
+      return response.end(JSON.stringify(refusal[1][1]));
+    }
     const slow = body.includes("take your time");
     const id = `log-${received.length}`;
     logged.set(id, { asked: 0 });
@@ -114,16 +124,30 @@ try {
   close(charge.balance, 2.5 - COST);
   close(await balance(), 2.5 - COST);
   const sent = received.at(-1);
-  assert.equal(sent.url, "/client/v4/accounts/test/ai/v1/chat/completions");
+  assert.equal(sent.url, "/run");
   assert.equal(sent.body.model, "dynamic/oscuru", "the server chooses the model, whatever the app says");
-  assert.equal(sent.body.stream, true);
-  assert.deepEqual(sent.body.stream_options, { include_usage: true }, "the token counts come at the end");
-  assert.equal(sent.body.tools[0].function.name, "execute_edit_script");
-  assert.equal(sent.body.messages[0].content, "Make it warmer.");
-  assert.equal(sent.headers.authorization, "Bearer test-api-token", "Cloudflare's token, not the app transaction");
-  assert.equal(sent.headers["cf-aig-gateway-id"], "oscuru");
-  assert.equal(sent.headers["cf-aig-collect-log-payload"], "false");
-  assert.deepEqual(JSON.parse(sent.headers["cf-aig-metadata"]), { account: someone });
+  assert.equal(sent.body.inputs.model, undefined, "the app's choice does not go along");
+  assert.equal(sent.body.inputs.stream, true);
+  assert.deepEqual(sent.body.inputs.stream_options, { include_usage: true }, "the token counts come at the end");
+  assert.deepEqual(sent.body.inputs.prompt_cache_options, { mode: "implicit" }, "Cloudflare marks what the provider may cache");
+  assert.equal(sent.body.inputs.tools[0].function.name, "execute_edit_script");
+  assert.equal(sent.body.inputs.messages[0].content, "Make it warmer.");
+  assert.deepEqual(sent.body.options, { gateway: { id: "oscuru", metadata: { account: someone }, skipCache: true }, returnRawResponse: true });
+  assert.equal(sent.headers["cf-aig-collect-log-payload"], "false", "the photos stay out of the gateway's logs");
+  assert.equal(sent.headers.authorization, undefined, "never the app transaction, and no Cloudflare token: the binding is the account");
+
+  // 6b. When the gateway says no, nothing is charged, and what only Oscuru can fix is not put on the person.
+  const unchanged = await balance();
+  const noCredit = await ask("our credit is gone");
+  assert.equal(noCredit.status, 503, "Oscuru's credit with Cloudflare is not the person's");
+  assert.doesNotMatch((await noCredit.json()).error.message, /balance|unified/i);
+  const limited = await ask("over the spend limit");
+  assert.equal(limited.status, 429);
+  assert.match((await limited.json()).error.message, /limit/);
+  const bad = await ask("a bad request");
+  assert.equal(bad.status, 400);
+  assert.match((await bad.json()).error.message, /invalid schema/, "what the model's provider said about the request");
+  close(await balance(), unchanged);
 
   // 7. An answer the app stops reading is still charged in full: the server reads it to the end.
   const before = await balance();

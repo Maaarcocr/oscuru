@@ -26,7 +26,7 @@ The assistant never uses AI image generation and never invents content. It write
 
 ## How it's built
 
-A native iPhone app: Swift, SwiftUI, Core Image and JavaScriptCore; no web views, no React Native. One small server sells the credits, chooses the model and passes the assistant's requests to it: a Cloudflare Worker in front of Cloudflare's unified API and AI Gateway, which keeps only purchases and what each Apple ID spent.
+A native iPhone app: Swift, SwiftUI, Core Image and JavaScriptCore; no web views, no React Native. One small server sells the credits, chooses the model and passes the assistant's requests to it: a Cloudflare Worker in front of Cloudflare's AI Gateway, which keeps only purchases and what each Apple ID spent.
 
 ```
 ios/App                         SwiftUI app: library, the photo screen, styles, camera, settings

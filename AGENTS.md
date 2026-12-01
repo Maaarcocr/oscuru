@@ -2,7 +2,7 @@
 
 ## Project summary
 
-Oscuru is a native iPhone RAW photo editor (Swift, SwiftUI, Core Image, JavaScriptCore; iOS 27+). There are no manual editing controls: the person describes what they want and a remote model edits the photo by writing JavaScript for one tool, `execute_edit_script`. The phone runs the scripts and renders with its own engine. The model is reached through Oscuru's own small server (`server/`: a Cloudflare Worker in front of Cloudflare's unified API and AI Gateway), which chooses it, and is paid for with credits the person buys in the app and keeps with their Apple ID.
+Oscuru is a native iPhone RAW photo editor (Swift, SwiftUI, Core Image, JavaScriptCore; iOS 27+). There are no manual editing controls: the person describes what they want and a remote model edits the photo by writing JavaScript for one tool, `execute_edit_script`. The phone runs the scripts and renders with its own engine. The model is reached through Oscuru's own small server (`server/`: a Cloudflare Worker in front of Cloudflare's AI Gateway), which chooses it, and is paid for with credits the person buys in the app and keeps with their Apple ID.
 
 Status: first prototype (0.1).
 
@@ -61,4 +61,4 @@ python3 scripts/check-strings.py
 
 ## Git
 
-- Never commit signing material, API keys or tokens (the server's `AIG_TOKEN` is a Worker secret), or the generated `ios/Oscuru.xcodeproj`.
+- Never commit signing material, API keys or tokens (the server has none: it reaches Cloudflare through the Worker's AI binding, and the providers' keys live in AI Gateway), or the generated `ios/Oscuru.xcodeproj`.

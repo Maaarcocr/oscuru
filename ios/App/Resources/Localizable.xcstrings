@@ -1590,13 +1590,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The model did not accept the request. Try another model in Settings."
+            "value": "The model did not accept the request."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Il modello non ha accettato la richiesta. Prova un altro modello in Impostazioni."
+            "value": "Il modello non ha accettato la richiesta."
           }
         }
       }
