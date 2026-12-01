@@ -61,7 +61,7 @@ function page(lines, png) {
   h1 {
     position: absolute; left: 0; right: 0; top: 140px; margin: 0;
     display: flex; flex-direction: column; align-items: center;
-    font-weight: 700; font-size: 112px; line-height: 1.07; letter-spacing: -0.03em;
+    font-weight: 700; font-size: 112px; line-height: 1.07; letter-spacing: -0.022em;
   }
   h1 span { white-space: nowrap; }
   h1 span + span { color: ${accent}; }
