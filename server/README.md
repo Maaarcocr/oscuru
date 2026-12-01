@@ -108,11 +108,9 @@ gateway, Cloudflare's token, and that the gateway keeps what requests hold out o
 the app summarizes older messages: no more than the smallest window the route can pick, and it keeps requests short
 of the long-context prices some models charge.
 
-Not opening requests has a price: the server cannot see what a request asks for. Oscuru's app always asks for the
-route and the token counts. A copy changed to ask for another model pays that model's price. One that asks an OpenAI
-model for no token counts would get an answer Cloudflare cannot price, which the server cannot charge (it logs "no
-cost logged" as an error). Whether Cloudflare prices such an answer anyway is one of the checks below; if not, the
-Worker can refuse an Apple ID whose answer ended without token counts, since it already reads every answer to the end.
+Not opening requests has a price: the server cannot see what a request asks for. Oscuru's app always names the route.
+A copy changed to name another model pays that model's price. Token counts are not a gap: the answer reports them,
+and the gateway prices it, even when the request does not ask for them (checked on GPT-6.2 Sol, below).
 
 When the gateway says no, nothing is charged. What only Oscuru can fix (the server's token, a provider key,
 Cloudflare's credit, access to a model: 401, 402, 403) reaches the app as "not available right now", with the details
@@ -192,15 +190,20 @@ node test/e2e.mjs http://127.0.0.1:8787         # runs a fake Cloudflare API (ch
 CI runs all of it on every push (`Server tests` in `.github/workflows/ci.yml`). The test mode signs fake App Store
 data with a test-only certificate chain; deployed, the Worker trusts Apple's alone.
 
-## To check on the first real requests
+## Checked on the live gateway
 
-Cloudflare documents each of these, but not for exactly this path (a dynamic route, streamed):
+On 1 December 2026, with GPT-6.2 Sol as the route's model and Oscuru's OpenAI key (requests tagged `deploy-check`):
 
-- The answer comes as OpenAI Chat Completions chunks, and the response carries `cf-aig-log-id`.
-- The gateway's log entry for a request has its cost and no request or answer body.
-- The provider reads the start of each request from its cache from the second step of a conversation on:
-  `usage.prompt_tokens_details.cached_tokens` in the stream's last chunk.
-- Whether Cloudflare prices an OpenAI answer whose request asked for no token counts (above).
+- The answer comes as OpenAI Chat Completions chunks ending in `[DONE]`, and the response carries `cf-aig-log-id`.
+- The log entry is there as soon as the answer has ended, with the cost (a 3,000-token request: $0.0075), the
+  account, `byok: default` (paid with Oscuru's key) and no request or answer body.
+- Prompt caching: the next request with the same start read 2,973 of its 2,986 tokens from the cache
+  (`usage.prompt_tokens_details.cached_tokens`) and cost $0.0004, a twentieth. The first one wrote it
+  (`cache_write_tokens`), at a little more than the normal price.
+- A request that asks for no token counts still gets them, and its log has a cost.
+
+Still to see: the Worker's own token at work, which takes a request from the app (an Apple-signed app transaction).
+If Cloudflare refuses it, the app says the assistant is unavailable and the Worker's logs say why.
 
 ## Not done yet
 
