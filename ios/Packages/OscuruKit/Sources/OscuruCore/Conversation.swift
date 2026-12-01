@@ -165,7 +165,7 @@ public struct Conversation: Sendable {
 
     /// A picture's size for the limits, written out: from its record, or a typical size for
     /// records too old to say.
-    static func sentSize(_ ref: PictureRef) -> Int { ((ref.bytes ?? 250_000) + 2) / 3 * 4 }
+    static func sentSize(_ ref: PictureRef) -> Int { (ref.bytes + 2) / 3 * 4 }
 
     /// The pictures the next request carries: every one from the first kept record on. Where
     /// that record is gets worked out by going through the requests already made in order, so it

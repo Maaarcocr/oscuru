@@ -82,7 +82,7 @@ The assistant's loop follows [pi](https://github.com/earendil-works/pi) and pi-d
 
 **Talking while it works.** Words sent while the assistant works are written down at once as queued, and join the conversation between two steps, never between a script and its report. Leaving the photo does not stop the assistant: the photo stays open until it is done, and its thumbnail shows it is working.
 
-**Long conversations.** When the previous request used nearly all of the model's context (from the server's model list), or the provider says a request is too long, older records are summarized by the same model into goal, preferences, what was done and what is open, and the summary takes their place in requests. Roughly the latest 20,000 tokens stay word for word. The thread keeps everything.
+**Long conversations.** When the previous request used nearly all of the context the app allows (`OscuruServer.contextWindow`, within the window of any model the server would choose), or the provider says a request is too long, older records are summarized by the same model into goal, preferences, what was done and what is open, and the summary takes their place in requests. Roughly the latest 20,000 tokens stay word for word. The thread keeps everything.
 
 It depends on two small protocols, `ModelClient` and `AgentPort`. That is the seam for moving orchestration to a server later.
 

@@ -16,23 +16,6 @@ public struct Look: Codable, Equatable, Sendable {
     public var grain: [String: Double]
     public var halation: [String: Double]
 
-    enum CodingKeys: String, CodingKey {
-        case global, temperatureShift, tintShift, curves, hsl, grading, grain, halation
-    }
-
-    /// Looks saved before grain and halation existed have none.
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        global = try container.decode([String: Double].self, forKey: .global)
-        temperatureShift = try container.decode(Double.self, forKey: .temperatureShift)
-        tintShift = try container.decode(Double.self, forKey: .tintShift)
-        curves = try container.decode([String: [[Double]]].self, forKey: .curves)
-        hsl = try container.decode([String: [String: Double]].self, forKey: .hsl)
-        grading = try container.decode(Grading.self, forKey: .grading)
-        grain = try container.decodeIfPresent([String: Double].self, forKey: .grain) ?? EditingState.defaults(Specs.grain)
-        halation = try container.decodeIfPresent([String: Double].self, forKey: .halation) ?? EditingState.defaults(Specs.halation)
-    }
-
     public init(state: EditingState, defaults: PhotoDefaults) {
         let base = EditingState(defaults: defaults)
         var global = state.global

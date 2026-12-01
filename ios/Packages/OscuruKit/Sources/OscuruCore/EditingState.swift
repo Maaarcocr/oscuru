@@ -216,26 +216,6 @@ public struct EditingState: Codable, Equatable, Sendable {
         Dictionary(uniqueKeysWithValues: specs.map { ($0.name, $0.defaultValue) })
     }
 
-    enum CodingKeys: String, CodingKey {
-        case global, curves, hsl, grading, detail, grain, halation, local, crop, layout, frames
-    }
-
-    /// Reads a saved state. Photos saved before grain, halation and local adjustments existed have none.
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        global = try container.decode([String: Double].self, forKey: .global)
-        curves = try container.decode([String: [[Double]]].self, forKey: .curves)
-        hsl = try container.decode([String: [String: Double]].self, forKey: .hsl)
-        grading = try container.decode(Grading.self, forKey: .grading)
-        detail = try container.decode([String: Double].self, forKey: .detail)
-        grain = try container.decodeIfPresent([String: Double].self, forKey: .grain) ?? EditingState.defaults(Specs.grain)
-        halation = try container.decodeIfPresent([String: Double].self, forKey: .halation) ?? EditingState.defaults(Specs.halation)
-        local = try container.decodeIfPresent([LocalAdjustment].self, forKey: .local) ?? []
-        crop = try container.decode(Crop.self, forKey: .crop)
-        layout = try container.decodeIfPresent(CollageLayout.self, forKey: .layout)
-        frames = try container.decodeIfPresent(FrameMerge.self, forKey: .frames)
-    }
-
     /// The state of an untouched photo.
     public init(defaults: PhotoDefaults = PhotoDefaults()) {
         func start(_ value: Double, _ spec: ParamSpec) -> Double {

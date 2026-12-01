@@ -53,25 +53,6 @@ public struct MaskArea: Codable, Equatable, Sendable {
         }
     }
 
-    private enum CodingKeys: String, CodingKey { case type, x, y, width, height, angle, feather, from, to, points, exclude, strokes, size }
-
-    // Areas saved before outlines, brushes and objects existed have none of their fields.
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        type = try container.decode(String.self, forKey: .type)
-        x = try container.decodeIfPresent(Double.self, forKey: .x) ?? x
-        y = try container.decodeIfPresent(Double.self, forKey: .y) ?? y
-        width = try container.decodeIfPresent(Double.self, forKey: .width) ?? width
-        height = try container.decodeIfPresent(Double.self, forKey: .height) ?? height
-        angle = try container.decodeIfPresent(Double.self, forKey: .angle) ?? angle
-        feather = try container.decodeIfPresent(Double.self, forKey: .feather) ?? feather
-        from = try container.decodeIfPresent([Double].self, forKey: .from) ?? from
-        to = try container.decodeIfPresent([Double].self, forKey: .to) ?? to
-        points = try container.decodeIfPresent([[Double]].self, forKey: .points) ?? []
-        exclude = try container.decodeIfPresent([[Double]].self, forKey: .exclude) ?? []
-        strokes = try container.decodeIfPresent([[[Double]]].self, forKey: .strokes) ?? []
-        size = try container.decodeIfPresent(Double.self, forKey: .size) ?? size
-    }
 }
 
 /// A band of values from 0 to 1 that a mask keeps, with soft edges `feather` wide: tones by display
@@ -160,24 +141,6 @@ public struct Mask: Codable, Equatable, Sendable {
         if let color { members["color"] = color.json }
         if let depth { members["depth"] = depth.json }
         return .object(members)
-    }
-
-    private enum CodingKeys: String, CodingKey { case area, add, subtract, intersect, invert, luminance, color, depth, measure, grow, refine }
-
-    // Masks saved before areas could be combined have only an area, invert and ranges.
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        area = try container.decode(MaskArea.self, forKey: .area)
-        add = try container.decodeIfPresent([MaskArea].self, forKey: .add) ?? []
-        subtract = try container.decodeIfPresent([MaskArea].self, forKey: .subtract) ?? []
-        intersect = try container.decodeIfPresent([MaskArea].self, forKey: .intersect) ?? []
-        invert = try container.decodeIfPresent(Bool.self, forKey: .invert) ?? false
-        luminance = try container.decodeIfPresent(ValueRange.self, forKey: .luminance)
-        color = try container.decodeIfPresent(HueRange.self, forKey: .color)
-        depth = try container.decodeIfPresent(ValueRange.self, forKey: .depth)
-        measure = try container.decodeIfPresent(String.self, forKey: .measure) ?? "current"
-        grow = try container.decodeIfPresent(Double.self, forKey: .grow) ?? 0
-        refine = try container.decodeIfPresent(Double.self, forKey: .refine) ?? 0
     }
 
     static let maxAreas = 8

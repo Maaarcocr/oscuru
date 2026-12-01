@@ -6,10 +6,10 @@ public struct PictureRef: Codable, Equatable, Sendable {
     public var label: String
     public var file: String
     /// The JPEG's size, written when it was kept: which pictures a request carries is worked out
-    /// from these, so it never changes when files are deleted. Older records have none.
-    public var bytes: Int?
+    /// from these, so it never changes when files are deleted.
+    public var bytes: Int
 
-    public init(label: String, file: String, bytes: Int? = nil) {
+    public init(label: String, file: String, bytes: Int) {
         self.label = label
         self.file = file
         self.bytes = bytes

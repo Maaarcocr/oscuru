@@ -115,17 +115,6 @@ final class LocalAdjustmentTests: XCTestCase {
         XCTAssertTrue(state.local.isEmpty)
     }
 
-    func testStatesSavedBeforeTheseExistedStillOpen() throws {
-        var old = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(EditingState()))
-        guard var members = old.objectValue else { return XCTFail("not an object") }
-        members["grain"] = nil
-        members["halation"] = nil
-        members["local"] = nil
-        old = .object(members)
-        let decoded = try JSONDecoder().decode(EditingState.self, from: try JSONEncoder().encode(old))
-        XCTAssertEqual(decoded, EditingState())
-    }
-
     func testMasksJoinCutAndDrawByHand() throws {
         var state = EditingState()
         // Tap the tower, join its spire, cut the tree in front out with a brush, snap to the edges.
@@ -167,15 +156,6 @@ final class LocalAdjustmentTests: XCTestCase {
         assertError(try set(["area": .array([])]), contains: "1 to 8 areas")
         assertError(try set(["area": ["type": "frame"], "measure": "before"]), contains: "\"current\" or \"original\"")
         assertError(try set(["area": ["type": "frame"], "grow": 0.2]), contains: "grow")
-
-        // A mask saved before any of this opens as it was.
-        var old = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(Mask(area: MaskArea(type: "linear"))))
-        guard var members = old.objectValue, var area = members["area"]?.objectValue else { return XCTFail("not an object") }
-        for key in ["add", "subtract", "intersect", "measure", "grow", "refine"] { members[key] = nil }
-        for key in ["points", "exclude", "strokes", "size"] { area[key] = nil }
-        members["area"] = .object(area)
-        old = .object(members)
-        XCTAssertEqual(try JSONDecoder().decode(Mask.self, from: JSONEncoder().encode(old)), Mask(area: MaskArea(type: "linear")))
     }
 
     func testSnappingMovesAMasksEdgeOntoThePhotosEdge() {
@@ -215,16 +195,6 @@ final class LocalAdjustmentTests: XCTestCase {
         XCTAssertEqual(applied.grain["amount"], 25)
         XCTAssertEqual(applied.halation["amount"], 15)
         XCTAssertTrue(applied.local.isEmpty, "local adjustments belong to the photo they were made on")
-
-        // Filters saved before grain existed have none.
-        var json = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(look))
-        guard var members = json.objectValue else { return XCTFail("not an object") }
-        members["grain"] = nil
-        members["halation"] = nil
-        json = .object(members)
-        let old = try JSONDecoder().decode(Look.self, from: JSONEncoder().encode(json))
-        XCTAssertEqual(old.grain["amount"], 0)
-        XCTAssertEqual(old.halation["amount"], 0)
     }
 
     // MARK: Pipeline
