@@ -6,6 +6,9 @@ import StoreKit
 enum CreditPack {
     /// In the order they are shown.
     static let ids = ["com.rudilosso.oscuru.credits.250", "com.rudilosso.oscuru.credits.500", "com.rudilosso.oscuru.credits.1000"]
+
+    /// How many credits a pack gives: the number its product ID ends with.
+    static func credits(_ id: String) -> Int { Int(id.split(separator: ".").last ?? "") ?? 0 }
 }
 
 /// Who the person is, for Oscuru's server: the app transaction's signed form, and the Apple ID's

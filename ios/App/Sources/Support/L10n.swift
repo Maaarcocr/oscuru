@@ -347,6 +347,10 @@ enum L10n {
     static var creditsFooter: String { String(localized: "credits.footer") }
     static var creditsFailed: String { String(localized: "credits.failed") }
     static var creditsUnavailable: String { String(localized: "credits.unavailable") }
+    /// Under a pack's number: what it is a number of.
+    static var creditsUnit: String { String(localized: "credits.unit") }
+    /// A pack, read aloud: "250 credits for $4.99".
+    static func creditsPack(_ credits: String, _ price: String) -> String { String(localized: "credits.pack \(credits) \(price)") }
 
     /// US dollars of model use as credits: a hundred to the dollar, in whole credits.
     static func credits(_ dollars: Double) -> String {

@@ -171,13 +171,24 @@ final class OscuruUITests: XCTestCase {
         back(app)
         XCTAssertTrue(photo.waitForExistence(timeout: 30))
         element(app, "library.settings").tap()
-        // Credits: the balance the server keeps for this Apple ID, a hundred credits to the dollar, and the packs.
-        let balance = element(app, "settings.balance")
-        XCTAssertTrue(balance.waitForExistence(timeout: 30))
+        // Credits: the balance the server keeps for this Apple ID, a hundred credits to the dollar.
+        let credits = element(app, "settings.credits")
+        XCTAssertTrue(credits.waitForExistence(timeout: 30))
         XCTAssertTrue(
-            waitUntil(timeout: 10) { balance.label.contains("247") || ((balance.value as? String) ?? "").contains("247") || showing(app, "247") },
+            waitUntil(timeout: 10) { credits.label.contains("247") || ((credits.value as? String) ?? "").contains("247") || showing(app, "247") },
             "the balance shows as credits")
         capture("13-settings")
+        // The packs are a screen of their own: the balance, large, and a tile for each pack, priced by the
+        // App Store (its sandbox, here), or a note when it cannot say.
+        credits.tap()
+        let balance = element(app, "credits.balance")
+        XCTAssertTrue(balance.waitForExistence(timeout: 30))
+        XCTAssertTrue(waitUntil(timeout: 10) { balance.label.contains("247") || showing(app, "247") }, "with the balance")
+        _ = waitUntil(timeout: 30) { element(app, "credits.pack.250").exists || element(app, "credits.unavailable").exists }
+        sleep(1)
+        capture("13b-credits")
+        back(app)
+        XCTAssertTrue(credits.waitForExistence(timeout: 30), "back to Settings")
 
         // Frames, a feature of the camera, is turned on here (it may be on already, from an earlier run).
         // It is below the credits, further down the page than a screen may show.

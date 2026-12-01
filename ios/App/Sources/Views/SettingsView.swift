@@ -1,14 +1,9 @@
 import OscuruCore
-import StoreKit
 import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var verifying = false
-    @State private var problem: String?
-    /// The credit packs, once the App Store has said what they are: nil while it is asked.
-    @State private var packs: [Product]?
     /// Whether the camera offers frames: several RAW frames averaged into one shot.
     @AppStorage(Camera.framesKey) private var frames = false
     /// How much room the frames kept beside the photos take, once measured.
@@ -98,11 +93,6 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings.done")
                 }
             }
-            .alert(L10n.creditsFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
-                Button(L10n.ok, role: .cancel) {}
-            } message: {
-                Text(problem ?? "")
-            }
             .task { await account.refresh() }
         }
     }
@@ -121,83 +111,15 @@ struct SettingsView: View {
         }
     }
 
-    /// The credit left and the packs that buy more; before the App Store has said who the person
-    /// is, a way to ask it again.
+    /// The credit left; the packs that buy more are a screen of their own.
     private var credits: some View {
         Section {
-            if account.isVerified {
-                LabeledContent(L10n.creditsBalance, value: account.balance.map(L10n.credits) ?? "–")
-                    .accessibilityIdentifier("settings.balance")
-                if let packs, !packs.isEmpty {
-                    ForEach(packs) { pack in
-                        ProductView(pack)
-                            .productViewStyle(.compact)
-                    }
-                } else if packs != nil {
-                    Text(L10n.creditsUnavailable)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("settings.packsUnavailable")
-                } else {
-                    ProgressView()
-                }
-            } else {
-                Button(action: verify) {
-                    HStack {
-                        Text(L10n.creditsVerify)
-                        Spacer()
-                        if verifying { ProgressView() }
-                    }
-                }
-                .disabled(verifying)
-                .accessibilityIdentifier("settings.verify")
+            NavigationLink {
+                CreditsView()
+            } label: {
+                LabeledContent(L10n.creditsTitle, value: account.isVerified ? (account.balance.map(L10n.credits) ?? "–") : "–")
             }
-        } header: {
-            Text(L10n.creditsTitle)
-        } footer: {
-            Text(L10n.creditsFooter)
-        }
-        .task { await loadPacks() }
-        // A pack bought here goes to the server at once; anything else StoreKit hands over is
-        // delivered as it comes (`Account.deliverPurchases`).
-        .onInAppPurchaseCompletion { _, result in
-            await purchased(result)
-        }
-    }
-
-    /// The packs in their order, those the App Store knows.
-    private func loadPacks() async {
-        let found = (try? await Product.products(for: CreditPack.ids)) ?? []
-        packs = CreditPack.ids.compactMap { id in found.first { $0.id == id } }
-    }
-
-    private func purchased(_ result: Result<Product.PurchaseResult, Error>) async {
-        switch result {
-        case .success(.success(let purchase)):
-            do {
-                try await account.deliver(purchase)
-            } catch let error as ModelError {
-                problem = L10n.message(for: error)
-            } catch {
-                problem = error.localizedDescription
-            }
-        case .success:
-            // Cancelled, or waiting for approval: it arrives later if it is approved.
-            break
-        case .failure(let error):
-            problem = error.localizedDescription
-        }
-    }
-
-    private func verify() {
-        guard !verifying else { return }
-        verifying = true
-        Task {
-            defer { verifying = false }
-            do {
-                try await account.verify()
-            } catch {
-                problem = error.localizedDescription
-            }
+            .accessibilityIdentifier("settings.credits")
         }
     }
 

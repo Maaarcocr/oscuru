@@ -9,7 +9,7 @@ struct Composer: View {
     @FocusState.Binding var focused: Bool
     @State private var draft = ""
     @State private var showingStyles = false
-    @State private var showingSettings = false
+    @State private var showingCredits = false
     @State private var showingPrompts = false
 
     /// The App Store has said who the person is and they have credit.
@@ -36,7 +36,7 @@ struct Composer: View {
                     action
                 } else {
                     Button {
-                        showingSettings = true
+                        showingCredits = true
                     } label: {
                         Text(model.account.isVerified ? L10n.composerBuyCredits : L10n.composerVerify).frame(maxWidth: .infinity)
                     }
@@ -55,7 +55,7 @@ struct Composer: View {
         .onChange(of: focused) { _, typing in
             if typing { showingStyles = false }
         }
-        .sheet(isPresented: $showingSettings) { SettingsView() }
+        .sheet(isPresented: $showingCredits) { NavigationStack { CreditsView(standalone: true) } }
         .sheet(isPresented: $showingPrompts) { PromptsView() }
     }
 

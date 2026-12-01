@@ -1190,13 +1190,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Credits pay for the assistant: what it reads and writes, at the model’s own price. They belong to your Apple ID, so they are on every iPhone you sign in to, and they don’t expire."
+            "value": "Credits pay for the assistant. They belong to your Apple ID and never expire."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "I crediti pagano l’assistente: ciò che legge e scrive, al prezzo del modello. Appartengono al tuo ID Apple, quindi li trovi su ogni iPhone a cui accedi, e non scadono."
+            "value": "I crediti pagano l’assistente. Appartengono al tuo ID Apple e non scadono."
           }
         }
       }
@@ -1213,6 +1213,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "1 credito"
+          }
+        }
+      }
+    },
+    "credits.pack %@ %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ for %2$@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ a %2$@"
           }
         }
       }
@@ -1261,6 +1277,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Meno di 1 credito"
+          }
+        }
+      }
+    },
+    "credits.unit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "credits"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "crediti"
           }
         }
       }
