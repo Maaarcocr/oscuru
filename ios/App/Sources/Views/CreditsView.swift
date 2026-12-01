@@ -7,11 +7,8 @@ import SwiftUI
 struct CreditsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.purchase) private var purchase
     /// Opened on its own (from the composer) rather than from Settings: it then closes with Done.
     private let standalone: Bool
-    /// The packs in their order, once the App Store has said what they are: nil while it is asked.
-    @State private var packs: [Product]? = nil
     /// The pack being bought, while the App Store and the server handle it.
     @State private var buying: Product.ID? = nil
     @State private var verifying = false
@@ -54,7 +51,6 @@ struct CreditsView: View {
             Text(problem ?? "")
         }
         .task { await account.refresh() }
-        .task { await loadPacks() }
     }
 
     /// What is left, large: before the App Store has said who the person is, a dash.
@@ -76,66 +72,28 @@ struct CreditsView: View {
         .accessibilityIdentifier("credits.balance")
     }
 
-    /// The packs side by side: how many credits, in the app's words, and the App Store's price.
-    @ViewBuilder private var packRow: some View {
-        if let packs, !packs.isEmpty {
-            HStack(spacing: 10) {
-                ForEach(packs) { pack in tile(pack) }
+    /// The packs side by side, as StoreKit shows products (loading each, and saying when one is not
+    /// on sale), drawn as tiles: how many credits, in the app's words, and the App Store's price.
+    /// A bought pack goes to the server, which adds its credit; the balance follows. One that waits
+    /// for approval (Ask to Buy) arrives later, through `Account.deliverPurchases`.
+    private var packRow: some View {
+        HStack(spacing: 10) {
+            ForEach(CreditPack.ids, id: \.self) { id in
+                ProductView(id: id)
             }
-        } else if packs != nil {
-            Text(L10n.creditsUnavailable)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .accessibilityIdentifier("credits.unavailable")
-        } else {
-            ProgressView()
-                .frame(height: 132)
         }
-    }
-
-    private func tile(_ pack: Product) -> some View {
-        let credits = CreditPack.credits(pack.id)
-        return Button {
-            buy(pack)
-        } label: {
-            VStack(spacing: 2) {
-                Text(credits.formatted())
-                    .font(.system(.title2, design: .rounded, weight: .semibold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .foregroundStyle(.primary)
-                Text(L10n.creditsUnit)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                ZStack {
-                    if buying == pack.id {
-                        ProgressView().tint(.black)
-                    } else {
-                        Text(pack.displayPrice)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                    }
-                }
-                .foregroundStyle(Color.black)
-                .frame(maxWidth: .infinity, minHeight: 34)
-                .background(Color.accentColor, in: Capsule())
-                .padding(.top, 14)
+        .productViewStyle(CreditTile(buying: buying))
+        .onInAppPurchaseStart { product in buying = product.id }
+        .onInAppPurchaseCompletion { _, result in
+            do {
+                if case .success(let verification) = try result.get() { try await account.deliver(verification) }
+            } catch let error as ModelError {
+                problem = L10n.message(for: error)
+            } catch {
+                problem = error.localizedDescription
             }
-            .padding(.horizontal, 10)
-            .padding(.top, 18)
-            .padding(.bottom, 12)
-            .frame(maxWidth: .infinity)
-            .background(Color(white: 0.17), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            buying = nil
         }
-        .buttonStyle(.plain)
-        .disabled(buying != nil)
-        .opacity(buying == nil || buying == pack.id ? 1 : 0.5)
-        .accessibilityLabel(L10n.creditsPack(L10n.credits(Double(credits) / 100), pack.displayPrice))
-        .accessibilityIdentifier("credits.pack.\(credits)")
     }
 
     private var verifyButton: some View {
@@ -153,36 +111,6 @@ struct CreditsView: View {
         .accessibilityIdentifier("credits.verify")
     }
 
-    /// The packs in their order, those the App Store knows.
-    private func loadPacks() async {
-        let found = (try? await Product.products(for: CreditPack.ids)) ?? []
-        packs = CreditPack.ids.compactMap { id in found.first { $0.id == id } }
-    }
-
-    /// Buys a pack and hands it to the server, which adds its credit; the balance follows. One that
-    /// waits for approval (Ask to Buy) arrives later, through `Account.deliverPurchases`.
-    private func buy(_ pack: Product) {
-        guard buying == nil else { return }
-        buying = pack.id
-        Task {
-            defer { buying = nil }
-            do {
-                switch try await purchase(pack) {
-                case .success(let result):
-                    try await account.deliver(result)
-                case .userCancelled, .pending:
-                    break
-                @unknown default:
-                    break
-                }
-            } catch let error as ModelError {
-                problem = L10n.message(for: error)
-            } catch {
-                problem = error.localizedDescription
-            }
-        }
-    }
-
     private func verify() {
         guard !verifying else { return }
         verifying = true
@@ -194,5 +122,78 @@ struct CreditsView: View {
                 problem = error.localizedDescription
             }
         }
+    }
+}
+
+/// A pack, as a tile: how many credits, in the app's words, and the App Store's price, which buys it.
+private struct CreditTile: ProductViewStyle {
+    /// The pack being bought; the others wait.
+    let buying: Product.ID?
+
+    @ViewBuilder
+    func makeBody(configuration: Configuration) -> some View {
+        switch configuration.state {
+        case .success(let product):
+            let credits = CreditPack.credits(product.id)
+            Button {
+                configuration.purchase()
+            } label: {
+                tile {
+                    if buying == product.id {
+                        ProgressView().tint(.black)
+                    } else {
+                        Text(product.displayPrice)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                } credits: {
+                    Text(credits.formatted())
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(buying != nil)
+            .opacity(buying == nil || buying == product.id ? 1 : 0.5)
+            .accessibilityLabel(L10n.creditsPack(L10n.credits(Double(credits) / 100), product.displayPrice))
+            .accessibilityIdentifier("credits.pack.\(credits)")
+        case .loading:
+            tile {
+                ProgressView().tint(.black)
+            } credits: {
+                Text(verbatim: "–")
+            }
+        default:
+            Text(L10n.creditsUnavailable)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: 132)
+                .accessibilityIdentifier("credits.unavailable")
+        }
+    }
+
+    private func tile(@ViewBuilder price: () -> some View, @ViewBuilder credits: () -> some View) -> some View {
+        VStack(spacing: 2) {
+            credits()
+                .font(.system(.title2, design: .rounded, weight: .semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .foregroundStyle(.primary)
+            Text(L10n.creditsUnit)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            price()
+                .foregroundStyle(Color.black)
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .background(Color.accentColor, in: Capsule())
+                .padding(.top, 14)
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 18)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity)
+        .background(Color(white: 0.17), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }
