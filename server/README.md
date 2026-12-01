@@ -123,10 +123,10 @@ Workers Paid plan: reading a request with its pictures (up to about 16 MB) takes
    request's cost), as the Worker's secret `CF_API_TOKEN`: `npx cf workers secrets update`. Keep the gateway's logs
    on (the default).
 4. **Deploy**: `npx cf deploy`. The first deploy creates the D1 database `oscuru` (to pin it, put its ID in
-   `cloudflare.config.ts`). The Worker is at `https://oscuru-server.marcocr.workers.dev`, which the app calls
+   `cloudflare.config.ts`) and the custom domain `api.oscuru.com` on the `oscuru.com` zone, which the app calls
    (`OscuruServer.base`).
 5. **App Store Connect**: the three consumables above, and under **App Information > App Store Server
-   Notifications**, Version 2 for both Production and Sandbox: `https://oscuru-server.marcocr.workers.dev/apple/notifications`.
+   Notifications**, Version 2 for both Production and Sandbox: `https://api.oscuru.com/apple/notifications`.
 
 `.github/workflows/server.yml` deploys on every change to `server/` on main once the repository has the secrets
 `CLOUDFLARE_API_TOKEN` (Workers Scripts: Edit, D1: Edit) and `CLOUDFLARE_ACCOUNT_ID`.

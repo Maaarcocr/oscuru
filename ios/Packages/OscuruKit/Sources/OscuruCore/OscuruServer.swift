@@ -266,7 +266,7 @@ public struct ModelInfo: Equatable, Sendable, Identifiable {
 /// transaction StoreKit gives the app, signed by Apple, which says whose credits it is: the
 /// person's Apple ID, on any device.
 public struct OscuruServer: ModelClient {
-    public static let base = "https://oscuru-server.marcocr.workers.dev"
+    public static let base = "https://api.oscuru.com"
 
     let base: String
     /// The app transaction's signed form (JWS), or nil before StoreKit has given one.

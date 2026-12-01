@@ -627,8 +627,8 @@ final class OscuruServerTests: XCTestCase {
         let refused = await modelError { _ = try await client.redeem(transaction: "forged") }
         XCTAssertEqual(refused?.kind, .badRequest)
         XCTAssertEqual(recorder.requests.map(\.url), [
-            "https://oscuru-server.marcocr.workers.dev/v1/models", "https://oscuru-server.marcocr.workers.dev/v1/balance",
-            "https://oscuru-server.marcocr.workers.dev/v1/purchases", "https://oscuru-server.marcocr.workers.dev/v1/purchases",
+            "https://api.oscuru.com/v1/models", "https://api.oscuru.com/v1/balance",
+            "https://api.oscuru.com/v1/purchases", "https://api.oscuru.com/v1/purchases",
         ])
         XCTAssertEqual(JSONValue(text: String(decoding: recorder.requests[2].body ?? Data(), as: UTF8.self)), ["transaction": "purchase-jws"])
     }

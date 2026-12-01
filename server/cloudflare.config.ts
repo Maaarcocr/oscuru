@@ -12,7 +12,10 @@ export default defineConfig(({ mode }) => ({
     entrypoint: "src/index.ts",
     compatibilityDate: "2026-10-01",
     compatibilityFlags: ["nodejs_compat"],
-    workersDev: true,
+    // Our own domain: the app has it compiled in, so the server can move without an app release.
+    // Not in local test mode: the dev server would rewrite requests to it.
+    domains: mode === "test" ? [] : ["api.oscuru.com"],
+    workersDev: false,
     previewUrls: false,
     observability: { enabled: true },
     env: {

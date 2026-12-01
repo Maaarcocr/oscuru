@@ -166,7 +166,7 @@ final class StreamingTests: XCTestCase {
         ).pendingCalls
         XCTAssertEqual(calls, [ToolCall(id: "call-1", name: "execute_edit_script", arguments: "{\"code\":\"1\"}")])
         let sent = requests.all[0]
-        XCTAssertEqual(sent.url, "https://oscuru-server.marcocr.workers.dev/v1/chat/completions")
+        XCTAssertEqual(sent.url, "https://api.oscuru.com/v1/chat/completions")
         XCTAssertEqual(sent.headers["Authorization"], "Bearer app-transaction-jws")
         let body = try XCTUnwrap(JSONValue(text: String(decoding: sent.body ?? Data(), as: UTF8.self)))
         XCTAssertEqual(body["stream"], true)
