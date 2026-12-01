@@ -7,7 +7,7 @@ struct StyleTile: View {
     var isNew = false
     /// Changes when the picture should be made again.
     var version = ""
-    /// The picture: the one a style was learned from, or a photo with the style tried on.
+    /// The picture: the photo the style was made on, or a photo with the style tried on.
     var picture: (() async -> CGImage?)?
     @State private var image: CGImage?
 
