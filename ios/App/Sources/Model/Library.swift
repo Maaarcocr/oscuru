@@ -116,31 +116,12 @@ final class Library {
         }
     }
 
-    /// A new photo from the same original as `document`, with these settings: a part split off it.
-    func duplicate(_ document: PhotoDocument, state: EditingState, name: String) async throws -> PhotoDocument {
-        let source = folder(document.id)
-        let originalFile = document.originalFile
-        return try await create(name: name, framing: document.info.defaults.framing, frames: document.info.frames, state: { _ in state }) { folder in
-            // Copies on the phone's own disk are clones: they take no space, and originals never change.
-            try FileManager.default.copyItem(at: source.appending(path: originalFile), to: folder.appending(path: originalFile))
-            // What lies beside the original comes with it: a shot's frames and merges.
-            for beside in [FrameSet.folder, FrameSet.mergesFolder] {
-                let from = source.appending(path: beside, directoryHint: .isDirectory)
-                if FileManager.default.fileExists(atPath: from.path) {
-                    try FileManager.default.copyItem(at: from, to: folder.appending(path: beside, directoryHint: .isDirectory))
-                }
-            }
-            return originalFile
-        }
-    }
-
     /// The one way a photo comes into the library: `fill` puts its original (and anything beside it)
     /// into a new folder and returns the original's name; the photo is opened once to learn what it
-    /// is and draw its thumbnail with the settings `state` gives it (untouched, unless said otherwise).
-    /// A camera's `framing` is kept in its record and is where its settings start; its `frames` too.
+    /// is and draw its thumbnail, untouched. A camera's `framing` is kept in its record and is where
+    /// its settings start; its `frames` too.
     private func create(
-        name: String, framing: Crop? = nil, frames: Int? = nil, state: @escaping @Sendable (PhotoInfo) -> EditingState = { EditingState(defaults: $0.defaults) },
-        fill: @escaping @Sendable (URL) throws -> String
+        name: String, framing: Crop? = nil, frames: Int? = nil, fill: @escaping @Sendable (URL) throws -> String
     ) async throws -> PhotoDocument {
         let id = UUID().uuidString
         let folder = folder(id)
@@ -154,7 +135,7 @@ final class Library {
                     info.fileName = name
                     info.defaults.framing = framing
                     info.frames = frames
-                    let start = state(info)
+                    let start = EditingState(defaults: info.defaults)
                     let recipe = RenderRecipe(state: start, defaults: info.defaults)
                     let jpeg = try engine.jpeg(id: session, recipe: recipe, options: RenderOptions(maxEdge: PhotoRenderer.thumbnailEdge), quality: 0.8)
                     return (originalFile, info, start, jpeg)

@@ -53,8 +53,6 @@ public struct Turn: Codable, Identifiable, Equatable, Sendable {
         case style(String)
         /// An earlier version was made current again.
         case restore
-        /// The settings the photo came with: those of a part split off another.
-        case earlier
     }
 
     public enum Status: Codable, Equatable, Sendable {

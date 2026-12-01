@@ -64,16 +64,6 @@ interface PhotoEditor {
     save(name: string): void;
     delete(name: string): void;
   };
-
-  /**
-   * Makes new photos from parts of this one, for a carousel, a panorama in pieces, or several
-   * prints in one scan: each part becomes its own photo in the library, with this photo's settings
-   * as they are at that point in the script, cropped to the part (local adjustments move with it).
-   * This photo does not change. Give `{ columns, rows }` for equal parts read across then down
-   * (2 to 20 parts), or the regions themselves, as fractions of the frame as shown.
-   * The photos are made when the script ends without an error, and the reply lists them.
-   */
-  split(parts: { columns?: number; rows?: number } | Region[]): void;
 }
 
 interface PhotoDocument {

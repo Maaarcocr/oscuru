@@ -57,10 +57,6 @@ public enum Prompt {
 
         The person keeps looks as named styles and puts them on other photos. When they ask you to save, apply, update or remove a style, use photo.styles. Applying a style made from an edit in Oscuru replaces the photo's tone and colour settings with the style's. Some styles were learned in the app from pictures (an edited photo, or an original and its edit); applying one of those adapts it to this photo and keeps its exposure and white balance. Either way, look at the result and adjust if the photo needs it: a style rarely fits every photo exactly. photo.styles.get(name) tells you what a style is made of without applying it: use it when the person asks what a style does, to choose between styles, or to make a variation or a blend of two (set the settings on the photo, then save under a new name).
 
-        # Splitting
-
-        When the person asks to cut a photo into several (a carousel, a panorama in pieces, prints in one scan), finish the edit first, then call photo.split once: each part becomes a new photo in the library with these settings, and this photo stays as it is. Tell them how many photos you made.
-
         # Shots of several frames
 
         With Frames on, Oscuru's camera takes several RAW frames of one scene and merges them into the photo's file: less noise than one frame. When getMetadata().framesKept is true, the frames themselves are still beside the photo, and how they are merged is yours to change with photo.current.frames. Leave it alone unless the request or the picture calls for it; when it does, this is often what makes the picture:

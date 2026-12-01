@@ -320,22 +320,6 @@ final class ScriptRuntimeTests: XCTestCase {
         XCTAssertTrue(misplaced.error?.message.contains("only for show(\"mask\"") ?? false)
     }
 
-    func testSplittingAsksForNewPhotosOnlyWhenTheScriptSucceeds() async {
-        let outcome = await run(
-            """
-            photo.current.adjust({ exposureEV: 0.4 });
-            photo.split({ columns: 3 });
-            """)
-        XCTAssertNil(outcome.error)
-        XCTAssertEqual(outcome.parts.count, 3)
-        XCTAssertEqual(outcome.parts.map { $0.value("exposureEV") }, [0.4, 0.4, 0.4], "each part has the edits made before the split")
-        XCTAssertEqual(outcome.parts[1].crop.x, 1.0 / 3, accuracy: 1e-9)
-        XCTAssertEqual(outcome.state.crop, EditingState().crop, "this photo is not cropped")
-
-        let failed = await run("photo.split({ columns: 2 }); throw new Error('changed my mind');")
-        XCTAssertTrue(failed.parts.isEmpty, "a script that fails makes nothing")
-    }
-
     func testAShotsFramesAreListedLookedAtAndMergedAnotherWay() async {
         // Four frames, the second two stops darker, as the camera merged them: around the first, all in.
         var shot = PhotoInfo(fileName: "Night.dng", typeIdentifier: "com.adobe.raw-image", isRaw: true, width: 4032, height: 3024)

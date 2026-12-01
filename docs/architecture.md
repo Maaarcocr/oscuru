@@ -132,12 +132,6 @@ Above the composer of a photo that has no instruction yet are the person's promp
 
 `PhotoRenderer` is one photo open in the engine: every picture of it the app shows, saves or sends comes from there, and it is what scripts see of the app. An open photo's editor has one; `PhotoRenderer.with` opens one for as long as a piece of work needs it, for photos no editor has open. `AppModel.export` is the one way photos leave the app, from the photo screen and from a selection in the library alike (`ShareButton`): developed at full size as JPEGs, or the original files untouched, so a RAW stays RAW. `SaveButton` puts the developed JPEGs straight into the person's photo library (`AppModel.saveToPhotos`, add-only access), with their capture details, so Photos files them under when they were taken.
 
-## Splitting
-
-A split makes new photos from one in the library; each is then a photo like any other, with its own conversation.
-
-`photo.split` asks for new photos made of parts of this one. The script only records them (`ScriptOutcome.parts`): each is these settings with the crop narrowed to its part and local adjustments moved with it (`EditingState.part`). When the script has ended without an error, the editor makes them with `Library.duplicate`, which copies the original; on the phone's disk a copy is a clone, so it takes no space.
-
 ## Credits
 
 There is no sign-up. StoreKit gives the app an `AppTransaction` signed by Apple; its `appTransactionID` is the same for one Apple ID on every device and after reinstalling. Every request to the server carries the signed app transaction (`AppStoreIdentity`, `Account`), and the server keeps that Apple ID's credits: what it bought, less refunds, less what it spent. It keeps nothing else; the app is the source of truth for everything else (`server/README.md`).

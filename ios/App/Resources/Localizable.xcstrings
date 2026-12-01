@@ -3553,22 +3553,6 @@
         }
       }
     },
-    "thread.earlier": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Your earlier edits"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Le tue modifiche precedenti"
-          }
-        }
-      }
-    },
     "thread.looking": {
       "localizations": {
         "en": {

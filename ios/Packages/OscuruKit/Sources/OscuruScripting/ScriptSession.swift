@@ -11,8 +11,6 @@ final class ScriptSession {
     var draft: EditingState
     var logs: [String] = []
     var shown: [LabeledImage] = []
-    /// New photos asked for with `photo.split`, as their settings.
-    var parts: [EditingState] = []
     private var measured: (state: EditingState, analysis: ImageAnalysis)?
 
     static let maxLogLines = 200
@@ -110,13 +108,6 @@ final class ScriptSession {
                     }),
                 "highlightStops": .number((set.brightening(of: way) * 100).rounded() / 100),
             ]
-        case "split":
-            let regions = try FrameRegion.parts(argument(0))
-            guard parts.count + regions.count <= FrameRegion.maxParts else {
-                throw StateError("a script can split off at most \(FrameRegion.maxParts) photos in all")
-            }
-            let aspect = draft.frameAspect(photoWidth: request.info.width, photoHeight: request.info.height)
-            parts += try regions.map { try draft.part($0, frameAspect: aspect) }
         case "reset": try draft.reset(section: argument(0) == .null ? "all" : argument(0), defaults: defaults)
         case "revert": draft = request.state
         case "show": try show(which: argument(0), options: argument(1))

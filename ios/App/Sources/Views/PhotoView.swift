@@ -143,9 +143,6 @@ private struct TurnView: View {
             case .restore:
                 Caption(text: turn.result == editor.original ? L10n.backToOriginal : L10n.restored)
                 card
-            case .earlier:
-                Caption(text: L10n.earlierEdits)
-                card
             }
         }
     }

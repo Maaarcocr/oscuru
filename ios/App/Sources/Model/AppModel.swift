@@ -146,20 +146,15 @@ final class AppModel {
     /// Whether the assistant is working on this photo now.
     func isWorking(on id: String) -> Bool { editors[id]?.isWorking ?? false }
 
-    /// The photo's conversation. A new one starts from the original photo, and takes in the
-    /// settings the photo came with (a part split off another keeps its edits). After that the
+    /// The photo's conversation. A new one starts from the original photo; after that the
     /// conversation is the photo's history. Opened once, however many ask at the same time.
     private func openTranscript(for document: PhotoDocument, original: EditingState) async throws -> Transcript {
         if let opening = transcripts[document.id] { return try await opening.value }
         let folder = library.conversationFolder(document.id)
-        let state = document.state
         let opening = Task { () throws -> Transcript in
             let transcript = try Transcript(folder: folder)
             guard await transcript.isEmpty else { return transcript }
             try await transcript.append(.edit(.init(kind: .original, state: original)))
-            if Conversation(await transcript.entries).state != state {
-                try await transcript.append(.edit(.init(kind: .earlier, state: state)))
-            }
             return transcript
         }
         transcripts[document.id] = opening

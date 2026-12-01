@@ -113,7 +113,6 @@ public final class ScriptRuntime: @unchecked Sendable {
                 return outcome
             }
             outcome.changes = session.draft.changes(from: request.state)
-            outcome.parts = session.parts
             if let result, !result.isUndefined {
                 var text: String?
                 if let stringify = context.objectForKeyedSubscript("JSON")?.forProperty("stringify"), let json = stringify.call(withArguments: [result]), json.isString {
@@ -231,7 +230,7 @@ public final class ScriptRuntime: @unchecked Sendable {
             reset: bind("reset"),
             revert: bind("revert"),
           });
-          const photo = Object.freeze({ current, show: bind("show"), split: bind("split"), styles: group("styles", ["list", "get", "apply", "save", "delete"]) });
+          const photo = Object.freeze({ current, show: bind("show"), styles: group("styles", ["list", "get", "apply", "save", "delete"]) });
           const describe = (value) => {
             if (typeof value === "string") return value;
             if (value instanceof Error) return value.name + ": " + value.message;
