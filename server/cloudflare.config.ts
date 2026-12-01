@@ -17,7 +17,9 @@ export default defineConfig(({ mode }) => ({
     domains: mode === "test" ? [] : ["api.oscuru.com"],
     workersDev: false,
     previewUrls: false,
-    observability: { enabled: true },
+    // Our own error lines only, which name no one: no invocation logs, which would keep each
+    // request's details (its headers and where it came from) for days.
+    observability: { enabled: true, logs: { invocationLogs: false } },
     env: {
       // Purchases and what each Apple ID has spent. Created by the first deploy; the Worker makes its tables.
       DB: bindings.d1({ id: "ea3414bc-383f-4a98-82dd-472746eb19f4", name: "oscuru" }),

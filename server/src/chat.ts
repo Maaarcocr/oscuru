@@ -101,14 +101,14 @@ export async function handleChat(request: Request, env: Env, ctx: ExecutionConte
     .then(() => (logId ? loggedCost(env, logId) : null))
     .then(async (dollars): Promise<Charge | null> => {
       if (dollars === null) {
-        console.error("no cost logged; not charged", account, logId);
+        console.error("no cost logged; not charged", logId);
         return null;
       }
       const amount = Math.ceil(dollars * 1e6);
       return { cost: amount / 1e6, balance: (await charge(env.DB, account, amount)) / 1e6 };
     })
     .catch((problem): null => {
-      console.error("charging failed", account, logId, problem);
+      console.error("charging failed", logId, problem);
       return null;
     });
   ctx.waitUntil(charged);
