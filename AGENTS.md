@@ -36,7 +36,7 @@ Status: first prototype (0.1).
 - **The server chooses the model.** The person never picks one and the app never names one: the server puts the model in front of every request (`MODEL` in `server/cloudflare.config.ts`, an alias on Cloudflare's AI Gateway whose model is changed in its dashboard) and passes the rest on without opening it. One format for every provider, OpenAI's Responses format (`Responses.swift`), and nothing translates to or from it: the transcript keeps what the model returned as it came, `Conversation.input` writes each request in it, and `ChatStream` reads answers in it. `Agent.swift` knows nothing about rendering. No prices are kept anywhere: the server charges each request what Cloudflare's AI Gateway logs it as costing.
 - **English and Italian.** Every user-facing string goes through `ios/App/Sources/Support/L10n.swift` with both languages in `Localizable.xcstrings`; `scripts/check-strings.py` enforces it.
 - **Privacy.** No analytics, crash reporting or third-party SDKs.
-- Stock SwiftUI, plain code, few moving parts.
+- Stock SwiftUI and UIKit, plain code, few moving parts: before building something, use what the SDK already does (Home is the system's collection view, so choosing photos, finger runs and menus are UIKit's own). A screen that fights the system's components is reshaped to fit them, not the other way round.
 
 ## Commands
 

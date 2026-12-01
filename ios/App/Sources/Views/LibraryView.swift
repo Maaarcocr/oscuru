@@ -64,30 +64,50 @@ struct LibraryView: View {
     }
 
     private var screen: some View {
-        Group {
-            if photos.isEmpty {
-                VStack(spacing: 0) {
-                    styleStrip
-                    ContentUnavailableView(L10n.libraryEmptyTitle, systemImage: "photo.on.rectangle.angled", description: Text(L10n.libraryEmptyMessage))
-                        .frame(maxHeight: .infinity)
-                }
-            } else {
-                // The styles stay while selecting, so the photos never move under the finger.
-                PhotoGrid(photos: photos, selection: $selection, busy: busy, open: { path = [$0] }) {
-                    styleStrip
-                } actions: { photo in
-                    pressMenu(photo)
-                }
-            }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
+        LibraryCollection(
+            model: model, photos: photos, styles: model.styles,
+            styleVersions: Dictionary(model.styles.map { ($0.id, model.styleStore.version(of: $0.id)) }, uniquingKeysWith: { first, _ in first }),
+            selection: $selection, applying: applying,
+            working: busy.union(photos.filter { model.isWorking(on: $0.id) }.map(\.id)),
+            act: act
+        )
+        .ignoresSafeArea()
         .background(Color.black.ignoresSafeArea())
         .navigationTitle(Text(verbatim: "Oscuru"))
-        .toolbar { toolbar }
+        .toolbar {
+            toolbar
+            bottomBar
+        }
         .navigationDestination(for: String.self) { id in
             if let document = model.library.document(id) {
                 PhotoView(document: document)
             }
+        }
+    }
+
+    /// What a style or a photo asks for, by a tap or from its menu.
+    private func act(_ action: LibraryAction) {
+        switch action {
+        case .open(let id):
+            path = [id]
+        case .newStyle:
+            creatingStyle = true
+        case .useStyle(let style):
+            applying = style
+            selection = []
+        case .renameStyle(let style):
+            styleName = style.name
+            renaming = style
+        case .deleteStyle(let style):
+            model.styleStore.delete(id: style.id)
+        case .share(let ids, let original):
+            sharing = ShareRequest(photos: ids, original: original)
+        case .save(let ids):
+            saving = SaveRequest(photos: ids)
+        case .select(let ids):
+            selection = Set(ids)
+        case .delete(let ids):
+            deleting = ids
         }
     }
 
@@ -175,52 +195,6 @@ struct LibraryView: View {
 
     // MARK: Styles
 
-    /// Your styles, and the way to make one from pictures. Tap a style, then the photos it goes on.
-    /// While selecting they rest, dimmed, except the style being put on.
-    private var styleStrip: some View {
-        let selecting = selection != nil
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 12) {
-                Button {
-                    creatingStyle = true
-                } label: {
-                    StyleTile(title: L10n.newStyle, isNew: true)
-                }
-                .buttonStyle(.plain)
-                .disabled(selecting)
-                .opacity(selecting ? 0.35 : 1)
-                .accessibilityIdentifier("library.newStyle")
-                ForEach(model.styles) { style in
-                    Button {
-                        applying = style
-                        selection = []
-                    } label: {
-                        StyleTile(title: style.name, version: model.styleStore.version(of: style.id)) { [store = model.styleStore] in
-                            guard let url = store.pictureURL(style.id) else { return nil }
-                            return await Task.detached { UIImage(contentsOfFile: url.path)?.cgImage }.value
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(photos.isEmpty || selecting)
-                    .opacity(!selecting || applying?.id == style.id ? 1 : 0.35)
-                    .accessibilityLabel(style.name)
-                    .accessibilityIdentifier("library.style")
-                    .contextMenu {
-                        Button(L10n.rename, systemImage: "pencil") {
-                            styleName = style.name
-                            renaming = style
-                        }
-                        Button(L10n.delete, systemImage: "trash", role: .destructive) { model.styleStore.delete(id: style.id) }
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-        }
-        .padding(.top, 4)
-        .padding(.bottom, 16)
-        .animation(.snappy(duration: 0.2), value: selecting)
-    }
-
     private func apply(_ style: Style) {
         guard !chosen.isEmpty, !styling else { return }
         styling = true
@@ -233,25 +207,6 @@ struct LibraryView: View {
 
     /// Photos being shared or saved from their menu, which show that they are.
     private var busy: Set<String> { Set((sharing?.photos ?? []) + (saving?.photos ?? [])) }
-
-    /// What a photo offers when it is pressed, in the system's menu with the photo large above it:
-    /// what the selection bar does, for this one photo, and choosing it to choose more.
-    @ViewBuilder
-    private func pressMenu(_ photo: PhotoDocument) -> some View {
-        Menu {
-            ShareChoices(photos: [photo.id], request: $sharing)
-        } label: {
-            Label(L10n.share, systemImage: "square.and.arrow.up")
-        }
-        Button(L10n.saveToPhotos, systemImage: "square.and.arrow.down") { saving = SaveRequest(photos: [photo.id]) }
-            .accessibilityIdentifier("photo.menu.save")
-        if selection == nil {
-            Button(L10n.select, systemImage: "checkmark.circle") { selection = [photo.id] }
-                .accessibilityIdentifier("photo.menu.select")
-        }
-        Button(L10n.delete, systemImage: "trash", role: .destructive) { deleting = [photo.id] }
-            .accessibilityIdentifier("photo.menu.delete")
-    }
 
     private func endSelecting() {
         selection = nil
@@ -300,102 +255,65 @@ struct LibraryView: View {
 
     private static let camera = "camera"
 
-    /// The camera, or while selecting: what to do with the chosen photos.
-    @ViewBuilder
-    private var bottomBar: some View {
-        if selection == nil {
-            cameraButton
-        } else if let applying {
-            styleBar(applying)
-        } else {
-            selectionBar
-        }
-    }
-
-    /// The way to take a photo: at the bottom, where the composer is in a conversation and the
-    /// shutter is in the camera, which grows out of it.
-    private var cameraButton: some View {
-        Button {
-            showingCamera = true
-        } label: {
-            Image(systemName: "camera.fill")
-                .font(.system(size: 22, weight: .semibold))
-                .frame(width: 44, height: 44)
-        }
-        .buttonStyle(.glassProminent)
-        .buttonBorderShape(.circle)
-        .controlSize(.extraLarge)
-        .matchedTransitionSource(id: LibraryView.camera, in: transition)
-        .accessibilityLabel(L10n.camera)
-        .accessibilityIdentifier("library.camera")
-        .frame(maxWidth: .infinity)
-        .padding(.top, 8)
-        .padding(.bottom, 4)
-    }
-
     private var chosenCount: String { chosen.isEmpty ? L10n.selectPhotos : L10n.selectedCount(chosen.count) }
 
-    /// A style was tapped: what it goes on, and Apply.
-    private func styleBar(_ style: Style) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(style.name)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Text(chosenCount)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-            Spacer()
-            if styling {
-                ProgressView().frame(width: 44, height: 44)
-            } else {
-                Button(L10n.apply) { apply(style) }
+    /// The camera, at the bottom, where the composer is in a conversation and the shutter is in the
+    /// camera, which grows out of it. While choosing: what to do with the chosen photos; while a
+    /// style is put on, the style and Apply.
+    @ToolbarContentBuilder
+    private var bottomBar: some ToolbarContent {
+        if selection == nil {
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) {
+                Button(L10n.camera, systemImage: "camera.fill") { showingCamera = true }
                     .buttonStyle(.glassProminent)
-                    .controlSize(.large)
-                    .disabled(chosen.isEmpty)
-                    .accessibilityIdentifier("library.applyStyle")
+                    .accessibilityIdentifier("library.camera")
             }
-        }
-        .padding(.horizontal, 20)
-        .padding(.top, 8)
-        .padding(.bottom, 4)
-    }
-
-    /// While selecting: share and save on the left, how many are chosen in the middle, delete on the
-    /// right.
-    private var selectionBar: some View {
-        HStack {
-            ShareButton(photos: chosen)
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-            SaveButton(photos: chosen)
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-            Spacer()
-            Text(chosenCount)
-                .font(.subheadline.weight(.semibold))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+            .matchedTransitionSource(id: LibraryView.camera, in: transition)
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+        } else if let applying {
+            ToolbarItem(placement: .bottomBar) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(applying.name)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Text(chosenCount)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("library.chosenCount")
-            Spacer()
-            Button(role: .destructive) {
-                deleting = chosen
-            } label: {
-                Image(systemName: "trash").font(.body.weight(.semibold)).frame(width: 30, height: 30)
             }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .tint(.red)
-            .disabled(chosen.isEmpty)
-            .accessibilityLabel(L10n.delete)
-            .accessibilityIdentifier("library.delete")
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) {
+                if styling {
+                    ProgressView()
+                } else {
+                    Button(L10n.apply) { apply(applying) }
+                        .buttonStyle(.glassProminent)
+                        .disabled(chosen.isEmpty)
+                        .accessibilityIdentifier("library.applyStyle")
+                }
+            }
+        } else {
+            ToolbarItem(placement: .bottomBar) { ShareButton(photos: chosen) }
+            ToolbarItem(placement: .bottomBar) { SaveButton(photos: chosen) }
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) {
+                Text(chosenCount)
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .accessibilityIdentifier("library.chosenCount")
+            }
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) {
+                Button(L10n.delete, systemImage: "trash", role: .destructive) { deleting = chosen }
+                    .disabled(chosen.isEmpty)
+                    .accessibilityIdentifier("library.delete")
+            }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 4)
     }
 
     // MARK: Adding photos
