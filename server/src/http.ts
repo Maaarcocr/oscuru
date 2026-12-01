@@ -6,7 +6,7 @@ export interface Env extends AppleEnv {
   CF_API: string;
   /** A Cloudflare API token that may call models (Workers AI: Read, AI Gateway: Run) and read AI Gateway's logs (AI Gateway: Read). */
   CF_API_TOKEN: string;
-  /** The AI Gateway the requests go through: its routes, its provider keys, its logs (with each request's cost). */
+  /** The AI Gateway the requests go through: its provider keys, its logs (with each request's cost). */
   GATEWAY_ID: string;
   /** The model the app is told to use (GET /v1/models): a route on the gateway, which picks the model itself. */
   MODEL: string;

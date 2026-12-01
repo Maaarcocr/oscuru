@@ -2,8 +2,8 @@ import { balance, charge } from "./store";
 import { type Env, error } from "./http";
 
 // POST /v1/chat/completions: the assistant's requests, passed on to AI Gateway as they come. The app
-// writes the whole request in the OpenAI Chat Completions shape: as the model, the route the server
-// names (GET /v1/models), which picks the model and its fallbacks in the gateway; the token counts
+// writes the whole request in the OpenAI Chat Completions shape: as the model, the one the server
+// names (GET /v1/models); the token counts
 // the gateway prices the answer from; prompt caching. The Worker does not open it. It checks who is
 // asking and that they have credit, tags the request with their account, tells the gateway to keep
 // the photos out of its logs, and streams the request on and the answer back.

@@ -7,7 +7,7 @@ charges what the gateway logged the answer as costing. The app is the source of 
 conversations and the usage record never leave the phone except as the requests themselves.
 
 ```
-Oscuru ── app transaction (Apple-signed) ──▶ Worker ──▶ AI Gateway (route dynamic/oscuru) ──▶ Claude, GPT, …
+Oscuru ── app transaction (Apple-signed) ──▶ Worker ──▶ AI Gateway ──▶ the model the server names (GPT-6.2 Sol)
   │                                            │ credit left? otherwise 402
   │                                            │ the request and the answer streamed through, unopened
   │                                            │ charges what the gateway logged the answer as costing
@@ -20,7 +20,7 @@ Cloudflare does everything about the models; the server only knows who someone i
 
 | AI Gateway does | How the server uses it |
 | --- | --- |
-| Chooses the model, falls back to another, retries, splits traffic between models (a dynamic route) | The server tells the app to use the route `dynamic/oscuru` (`MODEL`); changing models is a change in the dashboard, not a deploy or an app release |
+| Retries a failed request (gateway setting), and routes between models (dynamic routes) | Not routes, for now: through one, OpenAI refuses requests with tools or pictures (below). The server names the model itself (`MODEL`); changing it is a deploy, not an app release |
 | Takes one OpenAI Chat Completions shape for every provider and turns it into each provider's own | The app speaks only that shape |
 | Holds the providers' keys (BYOK), or bills the providers itself (Unified Billing) | No provider keys anywhere in the code |
 | Prices every request at the live price of the model that answered, and logs it with its `cost` | The server charges that figure; it keeps no prices |
@@ -40,7 +40,7 @@ What Cloudflare has that the server leaves out, and why:
   packs (an App Store subscription), a spend limit split by `account` would be all the metering there is, and this
   server would need neither D1 nor the logs: that is how Ragiuneri's server works.
 - **Auto Router** (`cloudflare/auto`) picks a model for each request by cost; the assistant needs one that writes
-  good scripts every time, which the route pins.
+  good scripts every time, which the server's choice pins.
 - **OpenTelemetry export** would push each request's cost to the server instead of the server reading it, but it
   sends the whole prompt and answer along (the photos too) and needs a shared secret.
 - **The AI binding** (`env.AI.run`) needs no token, but it is for a Worker that writes its own requests: it takes a
@@ -83,7 +83,7 @@ use, as Cloudflare prices it (below). The app shows a hundred credits to the dol
   ends, so the server asks again for about half a minute. The app gets the charge and the balance left as one last
   line of the stream, `{"type":"charge"}`, if it is known within five seconds; it is charged either way. A request
   Cloudflare logs no cost for (no log ID, or a model it cannot price) is not charged, and the Worker logs it as an
-  error: watch for it when changing the route. Cloudflare calls its cost an estimate from the token counts.
+  error: watch for it when changing the model. Cloudflare calls its cost an estimate from the token counts.
 - A request starts while there is any credit, so the last one can take the balance a little below zero. An answer
   the app stops reading is still read to the end, so the model finishes and the gateway logs all of it.
 
@@ -97,18 +97,19 @@ consumable named `com.rudilosso.oscuru.credits.<credits>`, a line in `PACKS`, an
 passes it on to Cloudflare's chat completions endpoint (`/ai/v1/chat/completions`) without opening it. The app
 writes the whole request (`ChatRequest.json` in `OscuruServer.swift`):
 
-- as the model, the route the server names in `GET /v1/models` (`MODEL`, `dynamic/oscuru`). The route is set up in
-  the gateway's dashboard: which model, what to fall back to, a share of requests to another. Changing it needs no
-  deploy and no app release. The person never chooses a model.
+- as the model, the one the server names in `GET /v1/models` (`MODEL` in `cloudflare.config.ts`, now
+  `openai/gpt-6.2-sol`). The app asks for it at launch, after each run and when Settings or Credits opens, so changing
+  it is a deploy, never an app release. The person never chooses a model.
 - the token counts the gateway prices the answer from (`stream_options.include_usage`), and prompt caching.
 
 The Worker adds what the app cannot be trusted with: the account the request is charged to (`cf-aig-metadata`), the
 gateway, Cloudflare's token, and that the gateway keeps what requests hold out of its logs
 (`cf-aig-collect-log-payload: false`; it keeps the model, tokens and cost). `CONTEXT_WINDOW` (200,000 tokens) is when
-the app summarizes older messages: no more than the smallest window the route can pick, and it keeps requests short
+the app summarizes older messages: no more than the model's window, and it keeps requests short
 of the long-context prices some models charge.
 
-Not opening requests has a price: the server cannot see what a request asks for. Oscuru's app always names the route.
+Not opening requests has a price: the server cannot see what a request asks for. Oscuru's app always names the model
+the server gave it.
 A copy changed to name another model pays that model's price. Token counts are not a gap: the answer reports them,
 and the gateway prices it, even when the request does not ask for them (checked on GPT-6.2 Sol, below).
 
@@ -158,13 +159,14 @@ limit to watch is 100,000 requests a day (each step of the assistant is one).
 1. **AI Gateway** `oscuru`, in the dashboard (**AI > AI Gateway**) or with `cf ai-gateway`. Authentication is on for
    new gateways, and so are logs: keep them on, the cost is read from them. How the providers are paid:
    - **Provider keys (BYOK)**, under the gateway's **Provider Keys**, with the alias `default`: OpenAI's for GPT
-     (the route's model), and Anthropic's too if the route ever uses Claude. The providers bill Oscuru directly, with no limit on requests from Cloudflare and no
-     fee. Cloudflare's dynamic-route documentation asks for these, and Ragiuneri pays this way.
+     (the model in use), and Anthropic's too if the server ever names Claude. The providers bill Oscuru directly, with no limit on requests from Cloudflare and no
+     fee. Ragiuneri pays this way.
    - **Unified Billing**: credits loaded into the Cloudflare account, which pays the providers (5% on top of what is
      loaded). Cloudflare serves at most 200 such requests a minute per gateway: fine for testing, not for a launch.
      When the credit runs out, requests fail (the app says the assistant is unavailable).
-2. **The route**: in the gateway, **Routing**, a dynamic route named `oscuru`: the model to use and what to fall back
-   to. For now it is GPT-6.2 Sol alone. Change it there whenever.
+2. **The model**: `MODEL` in `cloudflare.config.ts`. The gateway also has a dynamic route `oscuru` (GPT-6.2 Sol alone),
+   unused for now: through it OpenAI refuses requests with tools or pictures (below). Retries, if wanted, are a gateway
+   setting.
 3. **The Worker's token**: a Cloudflare API token that may call models (Workers AI: Read, AI Gateway: Run) and read
    the gateway's logs (AI Gateway: Read), as the Worker's secret `CF_API_TOKEN`. The one in use is the account token
    "oscuru-server: models and AI Gateway logs"; a new one goes in with `npx cf workers secrets update`. A first deploy
@@ -192,7 +194,7 @@ data with a test-only certificate chain; deployed, the Worker trusts Apple's alo
 
 ## Checked on the live gateway
 
-On 1 December 2026, with GPT-6.2 Sol as the route's model and Oscuru's OpenAI key (requests tagged `deploy-check`):
+On 1 December 2026, with GPT-6.2 Sol and Oscuru's OpenAI key (requests tagged `deploy-check`):
 
 - The answer comes as OpenAI Chat Completions chunks ending in `[DONE]`, and the response carries `cf-aig-log-id`.
 - The log entry is there as soon as the answer has ended, with the cost (a 3,000-token request: $0.0075), the
@@ -201,9 +203,10 @@ On 1 December 2026, with GPT-6.2 Sol as the route's model and Oscuru's OpenAI ke
   (`usage.prompt_tokens_details.cached_tokens`) and cost $0.0004, a twentieth. The first one wrote it
   (`cache_write_tokens`), at a little more than the normal price.
 - A request that asks for no token counts still gets them, and its log has a cost.
-
-Still to see: the Worker's own token at work, which takes a request from the app (an Apple-signed app transaction).
-If Cloudflare refuses it, the app says the assistant is unavailable and the Worker's logs say why.
+- Through the dynamic route `dynamic/oscuru`, any request with tools or a picture is refused: 400, "Model execution
+  failed (Error)", code 7003, while text alone goes through. The same requests naming `openai/gpt-6.2-sol` directly
+  go through, and the model calls `execute_edit_script`. So the server names the model directly.
+- The Worker's own token works: a request from the app (build 59) reached the provider through it.
 
 ## Not done yet
 

@@ -120,7 +120,7 @@ private func within<T: Sendable>(_ seconds: Double = 20, _ body: @escaping @Send
     }
 }
 
-private let request = ChatRequest(model: "dynamic/oscuru", messages: [["role": "user", "content": "hi"]], tools: [Prompt.tool])
+private let request = ChatRequest(model: "openai/gpt-6.2-sol", messages: [["role": "user", "content": "hi"]], tools: [Prompt.tool])
 
 final class StreamingTests: XCTestCase {
 
@@ -170,7 +170,7 @@ final class StreamingTests: XCTestCase {
         XCTAssertEqual(sent.headers["Authorization"], "Bearer app-transaction-jws")
         let body = try XCTUnwrap(JSONValue(text: String(decoding: sent.body ?? Data(), as: UTF8.self)))
         XCTAssertEqual(body["stream"], true)
-        XCTAssertEqual(body["model"], "dynamic/oscuru", "the server's route, which picks the model")
+        XCTAssertEqual(body["model"], "openai/gpt-6.2-sol", "the model the server named, sent as it is")
         XCTAssertEqual(body["stream_options"], ["include_usage": true])
         XCTAssertNil(body["max_tokens"], "no limit of the app's own")
         XCTAssertEqual(body["tools"], [Prompt.tool])

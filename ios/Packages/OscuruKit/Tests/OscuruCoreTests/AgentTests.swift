@@ -544,7 +544,7 @@ final class OscuruServerTests: XCTestCase {
     func testAChatRequestCarriesTheAppTransactionTheToolAndNoLimits() async throws {
         let recorder = Recorder([(200, answer)])
         let client = OscuruServer(base: "http://127.0.0.1:8787", token: "jws", transport: recorder.transport)
-        let response = try await client.chat(ChatRequest(model: "dynamic/oscuru", messages: [["role": "user", "content": "hi"]], tools: [Prompt.tool]))
+        let response = try await client.chat(ChatRequest(model: "openai/gpt-6.2-sol", messages: [["role": "user", "content": "hi"]], tools: [Prompt.tool]))
         XCTAssertEqual(response.message["content"], "Done.")
         XCTAssertEqual(response.model, "gpt-6.2-sol")
         XCTAssertEqual(response.usage, Usage(promptTokens: 10, completionTokens: 5, cost: 0.0021))
@@ -552,7 +552,7 @@ final class OscuruServerTests: XCTestCase {
         XCTAssertEqual(request.url, "http://127.0.0.1:8787/v1/chat/completions")
         XCTAssertEqual(request.headers["Authorization"], "Bearer jws")
         let body = try XCTUnwrap(JSONValue(text: String(decoding: request.body ?? Data(), as: UTF8.self)))
-        XCTAssertEqual(body["model"], "dynamic/oscuru", "the server's route, which picks the model")
+        XCTAssertEqual(body["model"], "openai/gpt-6.2-sol", "the model the server named, sent as it is")
         XCTAssertNil(body["max_tokens"])
         XCTAssertEqual(body["stream"], true, "the server streams every answer, read whole here")
         XCTAssertEqual(body["stream_options"], ["include_usage": true], "the token counts the request is priced from")
@@ -614,14 +614,14 @@ final class OscuruServerTests: XCTestCase {
 
     func testTheModelBalanceAndPurchases() async throws {
         let recorder = Recorder(json: [
-            (200, ["data": [["id": "dynamic/oscuru", "context_window": 200_000]]]),
+            (200, ["data": [["id": "openai/gpt-6.2-sol", "context_window": 200_000]]]),
             (200, ["balance": 2.5]),
             (200, ["balance": 7.5]),
             (400, ["type": "error", "error": ["type": "invalid_request_error", "message": "The purchase is not signed by Apple for Oscuru."]]),
         ])
         let client = OscuruServer(token: "jws", transport: recorder.transport)
         let model = try await client.model()
-        XCTAssertEqual(model, ModelInfo(id: "dynamic/oscuru", contextLength: 200_000))
+        XCTAssertEqual(model, ModelInfo(id: "openai/gpt-6.2-sol", contextLength: 200_000))
         let balance = try await client.balance()
         XCTAssertEqual(balance, 2.5)
         let redeemed = try await client.redeem(transaction: "purchase-jws")

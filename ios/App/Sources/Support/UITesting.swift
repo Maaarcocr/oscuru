@@ -20,7 +20,7 @@ enum UITesting {
         if request.url.hasSuffix("/v1/balance") {
             body = ["balance": 2.47]
         } else if request.url.hasSuffix("/v1/models") {
-            body = ["data": [["id": "dynamic/oscuru", "context_window": 200_000]]]
+            body = ["data": [["id": "openai/gpt-6.2-sol", "context_window": 200_000]]]
         } else {
             return HTTPResponse(status: 404, body: Data())
         }

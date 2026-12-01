@@ -206,8 +206,8 @@ public struct Usage: Codable, Equatable, Sendable {
 /// provider's models. Oscuru's server passes it on as it is, without opening it, so everything the
 /// gateway needs is here.
 public struct ChatRequest: Sendable {
-    /// What the server names as the model (`GET /v1/models`): its route on AI Gateway, which picks
-    /// the model itself and its fallbacks. The app never chooses one.
+    /// What the server names as the model (`GET /v1/models`), on Cloudflare's AI Gateway. The app
+    /// never chooses one.
     public var model: String
     public var messages: [JSONValue]
     public var tools: [JSONValue]
@@ -280,8 +280,8 @@ public struct ModelInfo: Equatable, Sendable, Identifiable {
 /// person's Apple ID, on any device.
 public struct OscuruServer: ModelClient {
     public static let base = "https://api.oscuru.com"
-    /// The model the server names until it has said: its route on AI Gateway.
-    public static let model = "dynamic/oscuru"
+    /// The model the server names, until it has said.
+    public static let model = "openai/gpt-6.2-sol"
 
     let base: String
     /// The app transaction's signed form (JWS), or nil before StoreKit has given one.

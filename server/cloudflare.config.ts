@@ -26,11 +26,12 @@ export default defineConfig(({ mode }) => ({
       CF_API: bindings.text(mode === "test" ? "http://127.0.0.1:8788/client/v4/accounts/test" : "https://api.cloudflare.com/client/v4/accounts/a2047fb96c8e91b553464cd17db67b97"),
       // A token that may call models (Workers AI: Read, AI Gateway: Run) and read the gateway's logs (AI Gateway: Read).
       CF_API_TOKEN: mode === "test" ? bindings.text("test-api-token") : bindings.secret(),
-      // The gateway requests go through: its routes, its provider keys, its logs.
+      // The gateway requests go through: its provider keys, its logs.
       GATEWAY_ID: bindings.text("oscuru"),
-      // The model the app is told to use (GET /v1/models): the gateway's route, which picks the model
-      // and its fallbacks in the dashboard, with no deploy and no app release.
-      MODEL: bindings.text("dynamic/oscuru"),
+      // The model the app is told to use (GET /v1/models), named directly: a change here is a deploy, never
+      // an app release. Not the gateway's dynamic route: through a route, OpenAI refuses any request with
+      // tools or pictures (400 "Model execution failed", checked 1 December 2026), and the assistant needs both.
+      MODEL: bindings.text("openai/gpt-6.2-sol"),
       // When the app summarizes older messages: no more than the smallest window MODEL can mean.
       CONTEXT_WINDOW: bindings.text("200000"),
       APPLE_TEST_ROOT_CA: mode === "test" && bindings.text(TEST_ROOT_CA),

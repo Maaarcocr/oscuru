@@ -65,10 +65,10 @@ const call = (path, init = {}, bearer = token) =>
   fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json", ...init.headers } });
 const post = (path, value, bearer) => call(path, { method: "POST", body: JSON.stringify(value) }, bearer);
 const balance = async () => (await (await call("/v1/balance")).json()).balance;
-// What the app sends: the whole request, as OscuruServer.swift writes it, the route the server names as the model.
+// What the app sends: the whole request, as OscuruServer.swift writes it, with the model the server names.
 const ask = (words = "Make it warmer.", fields = {}) =>
   post("/v1/chat/completions", {
-    model: "dynamic/oscuru",
+    model: "openai/gpt-6.2-sol",
     messages: [{ role: "user", content: words }],
     stream: true,
     stream_options: { include_usage: true },
@@ -81,7 +81,7 @@ const COST = 0.007;
 
 try {
   // 1. The model the server uses (its own choice), and how much a request may hold, with no sign-in needed.
-  assert.deepEqual(await (await fetch(`${base}/v1/models`)).json(), { data: [{ id: "dynamic/oscuru", context_window: 200_000 }] });
+  assert.deepEqual(await (await fetch(`${base}/v1/models`)).json(), { data: [{ id: "openai/gpt-6.2-sol", context_window: 200_000 }] });
 
   // 2. Who someone is: their Apple ID for this app, signed by Apple, and nothing else.
   assert.equal((await fetch(`${base}/v1/balance`)).status, 401, "no app transaction");
@@ -123,7 +123,7 @@ try {
   const sent = received.at(-1);
   assert.equal(sent.url, "/client/v4/accounts/test/ai/v1/chat/completions");
   assert.deepEqual(sent.body, {
-    model: "dynamic/oscuru",
+    model: "openai/gpt-6.2-sol",
     messages: [{ role: "user", content: "Make it warmer." }],
     stream: true,
     stream_options: { include_usage: true },
