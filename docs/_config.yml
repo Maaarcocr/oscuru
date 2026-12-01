@@ -3,6 +3,7 @@
 # the repository, and is left out of the site.
 title: Oscuru
 exclude:
+  - app-store.md
   - architecture.md
   - expo.md
   - photo-api.d.ts

@@ -8,13 +8,13 @@ Your photos, their edits and your conversations with the assistant are kept on y
 
 ## The assistant
 
-The assistant is a language model Oscuru chooses, made by OpenAI or Anthropic. Before the first time you ask it for something, Oscuru asks whether it may send what follows, and sends nothing until you allow it. When you ask it for something, Oscuru sends it, through Oscuru's server and Cloudflare's AI Gateway, to that model:
+The assistant is a language model Oscuru chooses, made by OpenAI or Anthropic (now OpenAI's). Before the first time you ask it for something, Oscuru asks whether it may send what follows, and sends nothing until you allow it. When you ask it for something, Oscuru sends it, through Oscuru's server and Cloudflare's AI Gateway, to that model:
 
 - your words,
-- smaller copies of the photo (and of anything you attach),
-- the photo's settings and what it says about itself, such as camera, lens and exposure.
+- smaller copies of the photo (and of any pictures you give it, such as those a style is made from),
+- the photo's settings and what it says about itself, such as camera, lens and exposure (never where it was taken).
 
-Oscuru's server and the gateway pass this on without keeping it; the gateway's logs keep only which model answered, how many tokens it took and what it cost. The model's maker handles it under its own privacy policy. Oscuru sends nothing to them when you are not using the assistant.
+Oscuru's server and the gateway pass this on without keeping it. The gateway keeps, for a few days, a record of each request without your words or pictures: which model answered, how many tokens it took and what it cost, under your account's identifier (below), which is how your credits are charged. The model's maker receives nothing that says whose request it is. OpenAI does not keep it to use later or train its models on it, but may keep it for up to 30 days to detect abuse, under [its own terms](https://platform.openai.com/docs/guides/your-data), then deletes it. Oscuru sends nothing to the model when you are not using the assistant.
 
 ## Your credits
 

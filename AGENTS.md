@@ -47,6 +47,7 @@ UPDATE_API_DOCS=1 swift test --package-path ios/Packages/OscuruKit   # after cha
 python3 scripts/check-strings.py
 (cd ios && xcodegen generate)
 ./scripts/test-ios.sh                                    # macOS: UI tests in English and Italian
+./scripts/app-store-screenshots.sh                      # macOS: the App Store's captures; node scripts/app-store/compose.js captions them
 (cd server && npm ci && npm run check && npm test)      # the server (Node 22.18+); end-to-end run in server/README.md
 ```
 
@@ -58,6 +59,7 @@ python3 scripts/check-strings.py
 - Change what Core Image does: `OscuruEngineTests` (they pin table layouts, colour spaces, directions, RAW decoding).
 - Change the scripting environment or the photo API: `OscuruScriptingTests`.
 - New user-facing flows: extend `OscuruUITests` (it runs against a sample photo and a played-back model, `-ui-testing`), finding elements by accessibility identifier.
+- A change to a screen the App Store shows: run the App Store screenshots workflow (`AppStoreScreenshots`, on the photos in `ios/Tests/Showcase`; words in `scripts/app-store/captions.json`), and see `docs/app-store.md`.
 
 ## Git
 
