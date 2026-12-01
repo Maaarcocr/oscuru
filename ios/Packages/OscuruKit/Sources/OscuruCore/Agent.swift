@@ -96,11 +96,15 @@ public struct RetryPolicy: Sendable {
 /// when the person stops it (cancelling the task), or when a request fails for good.
 public enum Agent {
     /// The record for words that start a run: they go to the model with the photo's context and
-    /// its pictures, so it starts from what the person sees.
-    public static func instruction(_ text: String, context: AgentContext, pictures: [PictureRef]) -> TranscriptEntry.User {
+    /// its pictures, so it starts from what the person sees. `attached` of the pictures, the first
+    /// ones, are the person's own; `intent` goes before the words for the model only (such as
+    /// "[New style]", which the prompt explains).
+    public static func instruction(_ text: String, context: AgentContext, pictures: [PictureRef], attached: Int = 0, intent: String? = nil) -> TranscriptEntry.User {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let preface = pictures.isEmpty ? "\n\n[No picture could be rendered. Work from the statistics, and say so in your note.]" : ""
-        return TranscriptEntry.User(text: words, prompt: "\(words)\n\n[Photo context]\n\(context.json.text())\(preface)", pictures: pictures)
+        let preface = pictures.count <= attached ? "\n\n[No picture could be rendered. Work from the statistics, and say so in your note.]" : ""
+        let opening = intent.map { "\($0) " } ?? ""
+        return TranscriptEntry.User(
+            text: words, prompt: "\(opening)\(words)\n\n[Photo context]\n\(context.json.text())\(preface)", pictures: pictures, attached: attached > 0 ? attached : nil)
     }
 
     /// The record for words sent while the assistant works: they join between two steps.

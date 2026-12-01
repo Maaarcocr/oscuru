@@ -929,6 +929,22 @@
         }
       }
     },
+    "composer.attach": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attach Pictures"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allega immagini"
+          }
+        }
+      }
+    },
     "composer.buyCredits": {
       "localizations": {
         "en": {
@@ -3025,98 +3041,18 @@
         }
       }
     },
-    "style.addPictures": {
+    "style.fromPictures": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Add Pictures"
+            "value": "Make a style with the look of these pictures."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aggiungi immagini"
-          }
-        }
-      }
-    },
-    "style.change": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ask for a change"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Chiedi una modifica"
-          }
-        }
-      }
-    },
-    "style.failed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The style could not be made"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Impossibile creare lo stile"
-          }
-        }
-      }
-    },
-    "style.intro": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show the assistant the look you want: pictures with it, from anywhere, or a few words. It makes the style on one of your photos, without changing it, and shows it on two more. It costs a few credits."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mostra all’assistente il look che vuoi: immagini che ce l’hanno, da dove vuoi, o qualche parola. Crea lo stile su una delle tue foto, senza modificarla, e lo mostra su altre due. Costa qualche credito."
-          }
-        }
-      }
-    },
-    "style.make": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Make Style"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Crea stile"
-          }
-        }
-      }
-    },
-    "style.making": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Making your style…"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sto creando il tuo stile…"
+            "value": "Crea uno stile con il look di queste immagini."
           }
         }
       }
@@ -3153,38 +3089,6 @@
         }
       }
     },
-    "style.onYourPhotos": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The style on two more of your photos"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Lo stile su altre due tue foto"
-          }
-        }
-      }
-    },
-    "style.references %lld": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reference pictures: %lld"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Immagini di riferimento: %lld"
-          }
-        }
-      }
-    },
     "style.remove": {
       "localizations": {
         "en": {
@@ -3201,66 +3105,18 @@
         }
       }
     },
-    "style.request.pictures": {
+    "style.welcome": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Make a style with the look of these pictures."
+            "value": "Let’s make a style. Show me the look you want: attach pictures that have it, from anywhere, or describe it in a few words, like “warm faded film, deep blacks”, or both. I’ll make it on this copy of one of your photos, which stays as it is, then name it and save it with your styles. After that, ask me for any changes. It costs a few credits."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Crea uno stile con il look di queste immagini."
-          }
-        }
-      }
-    },
-    "style.request.picturesAndWords %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Make a style with the look of these pictures. %@"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Crea uno stile con il look di queste immagini. %@"
-          }
-        }
-      }
-    },
-    "style.request.words %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Make a style: %@"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Crea uno stile: %@"
-          }
-        }
-      }
-    },
-    "style.words": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Or describe it: warm faded film, deep blacks…"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Oppure descrivilo: pellicola calda e sbiadita, neri profondi…"
+            "value": "Creiamo uno stile. Mostrami il look che vuoi: allega immagini che ce l’hanno, da dove vuoi, o descrivilo in poche parole, come “pellicola calda e sbiadita, neri profondi”, o entrambe le cose. Lo creo su questa copia di una delle tue foto, che resta com’è, poi gli do un nome e lo salvo tra i tuoi stili. Dopo, chiedimi le modifiche che vuoi. Costa qualche credito."
           }
         }
       }
@@ -3453,6 +3309,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Recupera il cielo"
+          }
+        }
+      }
+    },
+    "thread.attachments %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attached pictures: %lld"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Immagini allegate: %lld"
           }
         }
       }

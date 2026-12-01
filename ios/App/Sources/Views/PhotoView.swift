@@ -21,6 +21,14 @@ struct PhotoView: View {
         }
         .navigationTitle((document.name as NSString).deletingPathExtension)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if editor != nil {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    SaveButton(photos: [document.id])
+                    ShareButton(photos: [document.id])
+                }
+            }
+        }
         .task {
             guard editor == nil else { return }
             do {
@@ -39,9 +47,12 @@ struct PhotoView: View {
     }
 }
 
-/// The thread, with the composer below it and Share above. Tapping a version opens it full screen.
-private struct ThreadView: View {
+/// A conversation with the assistant about a photo, with the composer below it: a photo's, and
+/// the one a style is made in (`attaching`: pictures go with the words). Tapping a version opens
+/// it full screen.
+struct ThreadView: View {
     let editor: PhotoEditor
+    var attaching = false
     @State private var viewing: Viewed?
     @FocusState private var composing: Bool
 
@@ -96,18 +107,12 @@ private struct ThreadView: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                Composer(editor: editor, focused: $composing)
+                Composer(editor: editor, focused: $composing, attaching: attaching)
             }
             // Kept clear of the top edge so the thread stops at the title bar instead of sliding under it.
             .padding(.top, 1)
         }
         .background(Color.black)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                SaveButton(photos: [editor.document.id])
-                ShareButton(photos: [editor.document.id])
-            }
-        }
         .sensoryFeedback(.success, trigger: editor.completedRuns)
         .fullScreenCover(item: $viewing) { item in
             PhotoViewer(editor: editor, item: item)
@@ -134,7 +139,17 @@ private struct TurnView: View {
             case .original:
                 Caption(text: L10n.originalCaption(editor.info))
                 card
+                // How the conversation opens, in the assistant's words, when it does.
+                ForEach(Array(turn.messages.enumerated()), id: \.offset) { _, message in
+                    Text(message)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("thread.welcome")
+                }
             case .instruction(let text):
+                if !turn.pictures.isEmpty {
+                    Attachments(pictures: turn.pictures, editor: editor)
+                }
                 Bubble(text: text)
                 reply
             case .style(let name):
@@ -244,6 +259,43 @@ private struct Bubble: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.leading, 56)
             .textSelection(.enabled)
+    }
+}
+
+/// The pictures the person attached to their words, on the right above them.
+private struct Attachments: View {
+    let pictures: [PictureRef]
+    let editor: PhotoEditor
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Spacer(minLength: 56)
+            ForEach(pictures, id: \.file) { picture in
+                Attachment(picture: picture, editor: editor)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L10n.attachedPictures(pictures.count))
+        .accessibilityIdentifier("thread.attachments")
+    }
+
+    private struct Attachment: View {
+        let picture: PictureRef
+        let editor: PhotoEditor
+        @State private var image: UIImage?
+
+        var body: some View {
+            Color(white: 0.12)
+                .overlay {
+                    if let image { Image(uiImage: image).resizable().scaledToFill() }
+                }
+                .frame(width: 72, height: 72)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .task(id: picture.file) {
+                    let data = editor.attachment(picture)
+                    image = await Task.detached { data.flatMap(UIImage.init(data:)) }.value
+                }
+        }
     }
 }
 

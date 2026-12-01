@@ -64,6 +64,8 @@ public struct Turn: Codable, Identifiable, Equatable, Sendable {
 
     public var id: String
     public var kind: Kind
+    /// The pictures the person attached to the instruction.
+    public var pictures: [PictureRef] = []
     /// What the assistant said that is not a step's note: once it has finished, its reply.
     public var messages: [String] = []
     public var steps: [Step] = []
@@ -72,9 +74,13 @@ public struct Turn: Codable, Identifiable, Equatable, Sendable {
     public var status: Status = .done
     public var cost: Double?
 
-    public init(id: String, kind: Kind, messages: [String] = [], steps: [Step] = [], result: EditingState? = nil, status: Status = .done, cost: Double? = nil) {
+    public init(
+        id: String, kind: Kind, pictures: [PictureRef] = [], messages: [String] = [], steps: [Step] = [], result: EditingState? = nil, status: Status = .done,
+        cost: Double? = nil
+    ) {
         self.id = id
         self.kind = kind
+        self.pictures = pictures
         self.messages = messages
         self.steps = steps
         self.result = result
@@ -116,10 +122,11 @@ extension Conversation {
                 turns.append(Turn(id: entry.id, kind: edit.kind, result: edit.state))
                 current = nil
             case .user(let user):
-                turns.append(Turn(id: entry.id, kind: .instruction(user.text)))
+                turns.append(Turn(id: entry.id, kind: .instruction(user.text), pictures: Array(user.pictures.prefix(user.attached ?? 0))))
                 current = turns.count - 1
             case .assistant(let assistant):
-                guard let index = current else { continue }
+                // Words before any instruction open the conversation: they go with the turn before them.
+                guard let index = current ?? (assistant.calls.isEmpty ? turns.indices.last : nil) else { continue }
                 spend(assistant.usage, assistant.model)
                 let said = assistant.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 let calls = assistant.calls

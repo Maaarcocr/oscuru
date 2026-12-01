@@ -97,24 +97,24 @@ final class OscuruUITests: XCTestCase {
         capture("08-styles")
         element(app, "composer.styles").tap()
 
-        // Home: the style is there, with the way to make one from pictures.
+        // Home: the style is there, with the way to make one.
         back(app)
         XCTAssertTrue(photo.waitForExistence(timeout: 30))
         XCTAssertTrue(element(app, "library.style").waitForExistence(timeout: 30))
         capture("09-library")
-        // A new style, from words here (pictures come from the system's picker): the assistant makes it
-        // on a copy of one of the photos, names it and saves it, and it joins the others on Home.
+        // A new style is a conversation: the assistant says how it makes one, and the person answers,
+        // here in words (pictures come from the system's picker). It makes it on a copy of one of the
+        // photos, names it and saves it, and it joins the others on Home.
         element(app, "library.newStyle").tap()
-        let words = element(app, "style.words")
+        XCTAssertTrue(element(app, "thread.welcome").waitForExistence(timeout: 30), "the assistant opens the conversation")
+        let words = element(app, "composer.field")
         XCTAssertTrue(words.waitForExistence(timeout: 30))
         sleep(1)
         capture("09-new-style")
         words.tap()
         words.typeText("Warm golden light, soft contrast")
-        element(app, "style.make").tap()
-        XCTAssertTrue(element(app, "style.canvas").waitForExistence(timeout: 30), "the style is being made")
-        capture("09a-style-making")
-        XCTAssertTrue(element(app, "style.reply").waitForExistence(timeout: 90), "the assistant says what it made")
+        element(app, "composer.send").tap()
+        XCTAssertTrue(element(app, "thread.reply").waitForExistence(timeout: 90), "the assistant says what it made")
         sleep(2)
         capture("09b-style-made")
         element(app, "style.done").tap()

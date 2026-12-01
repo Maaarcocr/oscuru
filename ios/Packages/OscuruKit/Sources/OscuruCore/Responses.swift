@@ -21,8 +21,22 @@ enum Responses {
         ["type": "function_call_output", "call_id": .string(call), "output": .string(payload.text())]
     }
 
-    /// The model's words: every piece of text in what it returned.
-    static func words(_ output: [JSONValue]) -> String { parts("output_text", output).compactMap { $0["text"]?.stringValue }.joined() }
+    /// The model's words: every piece of text in what it returned, and words written in its place
+    /// (`TranscriptEntry.Assistant.said`).
+    static func words(_ output: [JSONValue]) -> String {
+        output.compactMap { item -> String? in
+            if item["type"] == "message" {
+                return (item["content"]?.arrayValue ?? []).filter { $0["type"] == "output_text" }.compactMap { $0["text"]?.stringValue }.joined()
+            }
+            return item["role"] == "assistant" ? item["content"]?.stringValue : nil
+        }.joined()
+    }
+
+    /// Words in the assistant's voice that the model did not write: a message with only a role
+    /// and text, which the model reads as something it said.
+    static func said(_ words: String) -> JSONValue {
+        ["role": "assistant", "content": .string(words)]
+    }
 
     /// What the model said instead of answering, when it declined.
     static func refusal(_ output: [JSONValue]) -> String { parts("refusal", output).compactMap { $0["refusal"]?.stringValue }.joined() }

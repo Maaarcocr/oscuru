@@ -1,13 +1,19 @@
 import OscuruCore
+import PhotosUI
 import SwiftUI
 
 /// Where the person says what they want. Beside the words: their styles, to try on this photo or
-/// to save its look as one; and Stop while the assistant works.
+/// to save its look as one, or, in a conversation that makes a style (`attaching`), pictures with
+/// the look they want; and Stop while the assistant works.
 struct Composer: View {
     @Environment(AppModel.self) private var model
     let editor: PhotoEditor
     @FocusState.Binding var focused: Bool
+    var attaching = false
     @State private var draft = ""
+    /// Pictures to send with the words: chosen in the system's picker, made small.
+    @State private var items: [PhotosPickerItem] = []
+    @State private var attached: [Picked] = []
     @State private var showingStyles = false
     @State private var showingCredits = false
     @State private var showingConsent = false
@@ -18,16 +24,31 @@ struct Composer: View {
     /// The App Store has said who the person is and they have credit.
     private var canUse: Bool { model.account.canUseAssistant }
 
+    /// A picture to send: small for the screen, and as a JPEG for the assistant. `item` is where it
+    /// was chosen in the picker; UI tests give theirs without one.
+    private struct Picked: Identifiable {
+        let id = UUID()
+        let item: PhotosPickerItem?
+        let image: UIImage
+        let jpeg: Data
+    }
+
+    /// The most pictures sent at once.
+    static let maxPictures = 5
+
     var body: some View {
         VStack(spacing: 10) {
+            if !attached.isEmpty {
+                attachments
+            }
             if showingStyles {
                 StyleStrip(editor: editor)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else if canUse, !editor.hasInstructions, !editor.isWorking {
+            } else if canUse, !attaching, !editor.hasInstructions, !editor.isWorking {
                 prompts
             }
             HStack(alignment: .bottom, spacing: 8) {
-                stylesButton
+                if attaching { attachButton } else { stylesButton }
                 if canUse {
                     TextField(editor.isWorking ? L10n.composerWhileWorking : L10n.composerPlaceholder, text: $draft, axis: .vertical)
                         .lineLimit(1...6)
@@ -73,6 +94,95 @@ struct Composer: View {
             }
         }
         .sheet(isPresented: $showingPrompts) { PromptsView() }
+        .onChange(of: items) { _, chosen in load(chosen) }
+        .task { await given() }
+    }
+
+    /// The pictures going with the words, each with a way to take it off.
+    private var attachments: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(attached) { picture in
+                    Image(uiImage: picture.image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 64, height: 64)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(alignment: .topTrailing) {
+                            Button {
+                                remove(picture)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 18))
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(Color.white, Color.black.opacity(0.6))
+                            }
+                            .padding(3)
+                            .accessibilityLabel(L10n.removePicture)
+                        }
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("composer.attachment")
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+    }
+
+    /// Pictures from the person's library to go with the words.
+    private var attachButton: some View {
+        PhotosPicker(selection: $items, maxSelectionCount: Composer.maxPictures, matching: .images, preferredItemEncoding: .current) {
+            Image(systemName: "photo.badge.plus")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 42, height: 42)
+                .background(Color(white: 0.15), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(editor.isWorking)
+        .accessibilityLabel(L10n.attachPictures)
+        .accessibilityIdentifier("composer.attach")
+    }
+
+    /// The pictures as chosen in the picker: those already here stay, new ones are made small.
+    private func load(_ chosen: [PhotosPickerItem]) {
+        Task {
+            var loaded = attached.filter { $0.item == nil }
+            for item in chosen {
+                if let kept = attached.first(where: { $0.item == item }) {
+                    loaded.append(kept)
+                    continue
+                }
+                guard let photo = try? await item.loadTransferable(type: PickedPhoto.self) else { continue }
+                let made = await Task.detached {
+                    defer { try? FileManager.default.removeItem(at: photo.url) }
+                    return Composer.small(photo.url)
+                }.value
+                if let made { loaded.append(Picked(item: item, image: made.image, jpeg: made.jpeg)) }
+            }
+            withAnimation(.snappy) { attached = loaded }
+        }
+    }
+
+    private func remove(_ picture: Picked) {
+        withAnimation(.snappy) {
+            if let item = picture.item { items.removeAll { $0 == item } } else { attached.removeAll { $0.id == picture.id } }
+        }
+    }
+
+    /// A picture made small, for the screen and as a JPEG for the assistant.
+    nonisolated private static func small(_ file: URL) -> (image: UIImage, jpeg: Data)? {
+        guard let image = Thumbnails.image(at: file, maxPixel: 1024), let jpeg = image.jpegData(compressionQuality: 0.85) else { return nil }
+        return (image, jpeg)
+    }
+
+    /// The pictures a UI test attaches, which it cannot choose in the system's picker.
+    private func given() async {
+        guard attaching, UITesting.isActive, attached.isEmpty else { return }
+        let files = UITesting.styleReferences()
+        guard !files.isEmpty else { return }
+        let made = await Task.detached { files.compactMap { Composer.small($0) } }.value
+        attached = made.map { Picked(item: nil, image: $0.image, jpeg: $0.jpeg) }
     }
 
     /// The person's prompts, for a first instruction: a tap sends one's words. The first button is
@@ -128,7 +238,7 @@ struct Composer: View {
     /// it works join its work between two steps.
     @ViewBuilder
     private var action: some View {
-        let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attached.isEmpty
         if editor.isWorking, empty {
             Button {
                 editor.stop()
@@ -164,10 +274,17 @@ struct Composer: View {
             showingConsent = true
             return
         }
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pictures = attached.map(\.jpeg)
         draft = ""
         focused = false
         showingStyles = false
-        editor.send(text)
+        attached = []
+        items = []
+        let references = pictures.enumerated().map { index, jpeg in
+            LabeledImage(label: "Reference \(index + 1) of \(pictures.count), with the look to make:", jpeg: jpeg)
+        }
+        editor.send(words.isEmpty ? L10n.styleFromPictures : words, references: references)
     }
 }
 

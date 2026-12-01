@@ -295,22 +295,21 @@ final class AppModel {
 
     // MARK: Making a style
 
-    /// Starts the assistant making a style from `pictures` (JPEGs of the look the person wants) and
-    /// `words`, on a working copy of one of their photos (`StyleSession`). Nil without photos to make
-    /// it on.
-    func makeStyle(from pictures: [Data], words: String) async throws -> StyleSession? {
-        guard let chosen = StyleSession.photos(from: library.photos) else { return nil }
+    /// A conversation for making a style, on a working copy of the newest RAW photo (which has the
+    /// most latitude; else the newest photo). It opens with the assistant saying how it can help.
+    /// Nil without photos.
+    func makeStyle() async throws -> StyleSession? {
+        guard let source = library.photos.first(where: { $0.info.isRaw }) ?? library.photos.first else { return nil }
         let folder = FileManager.default.temporaryDirectory.appending(path: "Style \(UUID().uuidString)", directoryHint: .isDirectory)
-        let canvas = try await openCanvas(of: chosen.canvas, in: folder)
-        let session = StyleSession(model: self, canvas: canvas, folder: folder, references: pictures, samples: chosen.samples.map(\.id))
-        session.begin(words: words)
-        return session
+        let canvas = try await openCanvas(of: source, in: folder, opening: L10n.styleWelcome)
+        canvas.intent = "[New style]"
+        return StyleSession(model: self, canvas: canvas, folder: folder)
     }
 
     /// A working copy of a photo for the assistant to make a style on: the photo's file opened
     /// afresh, with a conversation of its own in `folder` that starts from the photo as it was taken.
     /// Nothing done to it reaches the photo, which is in the library and this is not.
-    func openCanvas(of source: PhotoDocument, in folder: URL) async throws -> PhotoEditor {
+    func openCanvas(of source: PhotoDocument, in folder: URL, opening: String? = nil) async throws -> PhotoEditor {
         var canvas = source
         canvas.id = "style-\(UUID().uuidString)"
         let id = canvas.id
@@ -323,7 +322,10 @@ final class AppModel {
         let original = EditingState(defaults: info.defaults)
         canvas.state = original
         let transcript = try Transcript(folder: folder)
-        if await transcript.isEmpty { try await transcript.append(.edit(.init(kind: .original, state: original))) }
+        if await transcript.isEmpty {
+            try await transcript.append(.edit(.init(kind: .original, state: original)))
+            if let opening { try await transcript.append(.assistant(.said(opening))) }
+        }
         let renderer = PhotoRenderer(engine: engine, id: id, info: info, styles: styleStore)
         let account = account
         let scripted = scriptedModel

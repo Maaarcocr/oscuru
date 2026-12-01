@@ -56,24 +56,23 @@ final class AppStoreScreenshots: XCTestCase {
         capture("04-version")
         element(app, "viewer.close").tap()
 
-        // A style made from pictures with a look the person loves, and words.
+        // A style, in a conversation: pictures with a look the person loves, and a few words.
         back(app)
         let newStyle = element(app, "library.newStyle")
         XCTAssertTrue(newStyle.waitForExistence(timeout: 30))
         newStyle.tap()
-        let words = element(app, "style.words")
-        XCTAssertTrue(words.waitForExistence(timeout: 30))
+        XCTAssertTrue(element(app, "thread.welcome").waitForExistence(timeout: 30), "the assistant opens the conversation")
         XCTAssertTrue(
-            waitUntil(timeout: 30) { app.descendants(matching: .any).matching(identifier: "style.picture").count >= 3 }, "the pictures are there to make it from")
+            waitUntil(timeout: 30) { app.descendants(matching: .any).matching(identifier: "composer.attachment").count >= 3 }, "the pictures are attached")
+        let words = element(app, "composer.field")
         words.tap()
         words.typeText(say("Warm, low sun and soft contrast", "Sole basso e caldo, contrasto morbido"))
-        // The keyboard goes, as a finger pulling the page down puts it away.
-        app.scrollViews.firstMatch.swipeDown()
+        // The keyboard goes, as a finger pulling the conversation down puts it away.
+        element(app, "thread").swipeDown()
         sleep(1)
         capture("05-new-style")
-        element(app, "style.make").tap()
-        XCTAssertTrue(element(app, "style.canvas").waitForExistence(timeout: 30), "the style is being made")
-        XCTAssertTrue(element(app, "style.reply").waitForExistence(timeout: 120), "the assistant says what it made")
+        element(app, "composer.send").tap()
+        XCTAssertTrue(element(app, "thread.reply").waitForExistence(timeout: 120), "the assistant says what it made")
         sleep(3)
         capture("06-style")
         element(app, "style.done").tap()

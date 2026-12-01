@@ -231,9 +231,13 @@ final class PhotoEditor {
 
     // MARK: The assistant
 
-    /// Gives the assistant an instruction, with any `references` (pictures from elsewhere, such as
-    /// the ones a style is made from) before the photo. While it works, the words join its work
-    /// between two of its steps instead: nothing has to wait for it to finish.
+    /// What the first instruction says to the model before its words, such as "[New style]" in a
+    /// conversation that makes a style.
+    var intent: String?
+
+    /// Gives the assistant an instruction, with any `references` (pictures the person attached,
+    /// such as the ones a style is made from) before the photo. While it works, the words join its
+    /// work between two of its steps instead: nothing has to wait for it to finish.
     func send(_ instruction: String, references: [LabeledImage] = []) {
         let text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, account.canUseAssistant, account.assistantAllowed else { return }
@@ -242,6 +246,7 @@ final class PhotoEditor {
             return
         }
         sending = text
+        let intent = hasInstructions ? nil : intent
         let port = EditorPort(editor: self)
         let transcript = transcript
         start {
@@ -250,8 +255,13 @@ final class PhotoEditor {
             var pictures: [PictureRef] = []
             for image in references { pictures.append(try await transcript.store(image)) }
             for image in await port.openingImages() { pictures.append(try await transcript.store(image)) }
-            try await transcript.append(.user(Agent.instruction(text, context: context, pictures: pictures)))
+            try await transcript.append(.user(Agent.instruction(text, context: context, pictures: pictures, attached: references.count, intent: intent)))
         }
+    }
+
+    /// A picture the person attached, as it was kept; nil once it has been let go.
+    func attachment(_ picture: PictureRef) -> Data? {
+        transcript.picture(picture)
     }
 
     func stop() {

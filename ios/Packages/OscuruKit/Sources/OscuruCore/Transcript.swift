@@ -61,12 +61,15 @@ public struct TranscriptEntry: Codable, Equatable, Sendable, Identifiable {
         /// What the model gets: the words and, when they start a run, the photo's context.
         public var prompt: String
         public var pictures: [PictureRef]
+        /// How many of the pictures, from the first, the person attached; the rest are of the photo.
+        public var attached: Int?
         public var queued: Bool
 
-        public init(text: String, prompt: String, pictures: [PictureRef] = [], queued: Bool = false) {
+        public init(text: String, prompt: String, pictures: [PictureRef] = [], attached: Int? = nil, queued: Bool = false) {
             self.text = text
             self.prompt = prompt
             self.pictures = pictures
+            self.attached = attached
             self.queued = queued
         }
     }
@@ -87,6 +90,12 @@ public struct TranscriptEntry: Codable, Equatable, Sendable, Identifiable {
         public var calls: [ToolCall] { Responses.calls(output) }
 
         public var text: String { Responses.words(output) }
+
+        /// Words written for the assistant rather than by the model, such as how a conversation
+        /// opens: shown, and sent to the model, as its own.
+        public static func said(_ words: String) -> Assistant {
+            Assistant(output: [Responses.said(words)], model: "", usage: nil)
+        }
     }
 
     public struct ToolResult: Codable, Equatable, Sendable {
