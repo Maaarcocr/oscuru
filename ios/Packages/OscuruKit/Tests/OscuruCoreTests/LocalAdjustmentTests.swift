@@ -149,7 +149,7 @@ final class LocalAdjustmentTests: XCTestCase {
 
         // Mistakes say what to do.
         func set(_ mask: JSONValue) throws { try state.setLocal(name: "x", settings: ["mask": mask]) }
-        assertError(try set(["area": ["type": "object"]]), contains: "points must be a list of 1 to 16")
+        assertError(try set(["area": ["type": "object"]]), contains: "points must be a list of 1 to 13")
         assertError(try set(["area": ["type": "object", "points": [[1.2, 0.5]]]]), contains: "points[0][0]")
         assertError(try set(["area": ["type": "outline", "points": [[0, 0], [1, 1]]]]), contains: "3 to 400")
         assertError(try set(["area": ["type": "brush", "strokes": []]]), contains: "1 to 40 strokes")

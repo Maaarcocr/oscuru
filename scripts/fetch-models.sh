@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Fetches the on-device models the assistant's masks use, in Apple's Core ML conversions on Hugging
-# Face (Apache-2.0), each pinned to one revision and checked against known checksums. They only find
-# what is in a photo; they never generate pixels.
-#   - Segment Anything 2.1 tiny (apple/coreml-sam2.1-tiny, about 77 MB): selects an object by tapping it.
+# Fetches the on-device model the assistant's depth ranges use, in Apple's Core ML conversion on
+# Hugging Face (Apache-2.0), pinned to one revision and checked against known checksums. It only finds
+# what is in a photo; it never generates pixels.
 #   - Depth Anything V2 small, 8-bit (apple/coreml-depth-anything-v2-small, about 25 MB): how far each
 #     part of a photo is, for depth ranges.
+# (Selecting an object by tapping it is Vision's own, which iOS downloads when first wanted.)
 #
 # The packages go to ios/ModelSources. On macOS they are also compiled into ios/Models, which the app
 # bundles. Both folders are ignored by git. Safe to run again: files that are already there and
@@ -14,17 +14,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOURCES="$ROOT/ios/ModelSources"
 COMPILED="$ROOT/ios/Models"
 
-SEGMENTATION=(
-  "dd72aa75e3f2f92d0653696bf4d8350d87690d92b116b34912fe640f2b116e08 SAM2_1TinyImageEncoderFLOAT16.mlpackage/Manifest.json"
-  "6cbc50301ee3ff4a9366083f9647e1f06762759542d8dd0fac394ebc3682cce7 SAM2_1TinyImageEncoderFLOAT16.mlpackage/Data/com.apple.CoreML/model.mlmodel"
-  "eab96eb8ff35720c79eedc0cac2a4ef32d685f9c994c39736027078528c48a97 SAM2_1TinyImageEncoderFLOAT16.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
-  "0c0f9b80f0445017dac52f81e93aeb50b9c2c9918708c882df4a65671fda2bd4 SAM2_1TinyPromptEncoderFLOAT16.mlpackage/Manifest.json"
-  "3a83c167d8bd63e80f86349a78c2ab0527ce97eca1f848a4ce57fe5351241fa3 SAM2_1TinyPromptEncoderFLOAT16.mlpackage/Data/com.apple.CoreML/model.mlmodel"
-  "af466cf28ef8838f409c2bfd8cc0049b9efbf9db335d60a57dbfc5160af883f2 SAM2_1TinyPromptEncoderFLOAT16.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
-  "dc6121b61ac560498080d55f9d5fb293cdb305f942a85adb5b71dc8e9d14a8aa SAM2_1TinyMaskDecoderFLOAT16.mlpackage/Manifest.json"
-  "4601f302d4c6936e15de3a22089c2afe1fa009ef703f82147ff829b4be677577 SAM2_1TinyMaskDecoderFLOAT16.mlpackage/Data/com.apple.CoreML/model.mlmodel"
-  "f5a8635981199fa1199007ed6798c61a326288548b74553b3c2ddb932fcdc8de SAM2_1TinyMaskDecoderFLOAT16.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
-)
 DEPTH=(
   "5530317f2a7c4318b34efd9855694480a78122d8be89e703278b0f7b9337dbdc DepthAnythingV2SmallF16P8.mlpackage/Manifest.json"
   "da3f4c6a8be93a439b1bc56ba57074c09f270b3d28052d798bc106d1259e5a1d DepthAnythingV2SmallF16P8.mlpackage/Data/com.apple.CoreML/model.mlmodel"
@@ -59,7 +48,6 @@ fetch() {
   done
 }
 
-fetch "apple/coreml-sam2.1-tiny" "39ae0a8a83e5e6cd196e804bf7cccc5f8171f306" "${SEGMENTATION[@]}"
 fetch "apple/coreml-depth-anything-v2-small" "cfef6f6f2a70783dedc0bfae40cecbc2052285d3" "${DEPTH[@]}"
 echo "Model sources: $SOURCES"
 

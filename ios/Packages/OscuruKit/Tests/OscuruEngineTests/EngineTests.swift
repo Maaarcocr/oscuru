@@ -905,9 +905,11 @@ final class EngineTests: XCTestCase {
     XCTAssertLessThan(greys.at(128, 185).g, 90, "the ground at the bottom is near")
   }
 
-  func testTappingAnObjectSelectsItAndNothingElse() throws {
-    guard let models = models(with: Segmenter.names.decoder) else { throw XCTSkip("the segmentation models have not been fetched (scripts/fetch-models.sh)") }
-    let tapping = Engine(useSoftwareRenderer: true, models: models)
+  func testTappingAnObjectSelectsItAndNothingElse() async throws {
+    guard #available(macOS 27, *) else { throw XCTSkip("Vision selects objects from macOS 27") }
+    // Vision fetches its model the first time; a Mac that cannot have it skips.
+    guard await ObjectSelection.prepare() else { throw XCTSkip("Vision's segmentation model is not on this Mac") }
+    let tapping = Engine(useSoftwareRenderer: true)
     // A dark blue disc on the left and a red square on the right, on light grey.
     let url = try makePNG("things.png", width: 512, height: 384) { x, y in
       let dx = Double(x - 154)

@@ -368,8 +368,8 @@ interface Mask {
 type MaskArea = ObjectArea | SubjectArea | PeopleArea | RadialArea | LinearArea | FrameArea | OutlineArea | BrushArea;
 
 /**
- * The object at these points, segmented by an on-device model: tap one or a few points on the thing
- * you mean ([x, y], 0 to 1), and points on what must not be part of it in `exclude` (16 points in all).
+ * The object at these points, selected by Vision on the device: tap one or a few points on the thing
+ * you mean ([x, y], 0 to 1), and points on what must not be part of it in `exclude` (13 points in all).
  * One point in the middle of a distinct object is usually enough; add a point on a part it missed,
  * or an exclude point on what it took that it should not. Check the result with photo.show("mask").
  */

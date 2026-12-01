@@ -53,10 +53,10 @@ public final class PhotoSession {
   private var searched: Set<String> = []
   /// The photo as Vision sees it: developed as opened, small.
   private var analysisPicture: CGImage?
-  /// The segmentation model's reading of the photo as framed (`key`), kept for further selections.
-  private var selectionEncoding: (key: String, encoding: Segmenter.Encoding)?
-  /// Objects selected so far, by framing and points.
-  private var selections: [String: Segmenter.Logits] = [:]
+  /// Vision's reading of the photo as framed (`key`), kept for further selections in it.
+  private var selectionReading: (key: String, reading: AnyObject)?
+  /// Objects selected so far, by framing and points: their masks.
+  private var selections: [String: CGImage] = [:]
   /// How far each part of the photo is, estimated once, on the whole uncropped picture.
   private var depthMap: DepthMap?
   private var estimatedDepth = false
@@ -282,7 +282,7 @@ public final class PhotoSession {
     original?.developed = nil
     sources = []
     analysisPicture = nil
-    selectionEncoding = nil
+    selectionReading = nil
   }
 
   /// The DNG a way of merging gives, made if it is not there.
@@ -390,23 +390,24 @@ public final class PhotoSession {
   }
 
   /// The object at `points` (without what is at `exclude`) in the photo framed as `framing` says,
-  /// as the model's logits. The picture is read once per framing; each selection is kept. Nil when
-  /// the model cannot run.
-  func selection(points: [[Double]], exclude: [[Double]], framing: String, segmenter: Segmenter, picture: () -> CGImage?) -> Segmenter.Logits? {
+  /// as a grey mask over the picture. Vision reads the picture once per framing; each selection is
+  /// kept. Nil when nothing is there or Vision cannot run.
+  @available(iOS 27, macOS 27, *)
+  func selection(points: [[Double]], exclude: [[Double]], framing: String, picture: () -> CGImage?) -> CGImage? {
     let key = "\(framing)|\(points)|\(exclude)"
-    if let logits = selections[key] { return logits }
-    let encoding: Segmenter.Encoding
-    if let saved = selectionEncoding, saved.key == framing {
-      encoding = saved.encoding
+    if let mask = selections[key] { return mask }
+    let reading: ObjectSelection.Reading
+    if let saved = selectionReading, saved.key == framing, let kept = saved.reading as? ObjectSelection.Reading {
+      reading = kept
     } else {
-      guard let image = picture(), let encoded = try? segmenter.encode(image) else { return nil }
-      selectionEncoding = (framing, encoded)
-      encoding = encoded
+      guard let image = picture() else { return nil }
+      reading = ObjectSelection.Reading(image)
+      selectionReading = (framing, reading)
     }
-    guard let logits = try? segmenter.select(encoding, points: points, exclude: exclude) else { return nil }
+    guard let mask = ObjectSelection.select(in: reading, points: points, exclude: exclude) else { return nil }
     if selections.count > 32 { selections.removeAll() }
-    selections[key] = logits
-    return logits
+    selections[key] = mask
+    return mask
   }
 
   /// How far each part of the photo is, over the whole picture as opened (before any crop, so a

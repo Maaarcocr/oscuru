@@ -144,7 +144,8 @@ public struct Mask: Codable, Equatable, Sendable {
     }
 
     static let maxAreas = 8
-    static let maxObjectPoints = 16
+    /// As many as Vision's object selection takes (`ObjectSelection.maxPoints`).
+    static let maxObjectPoints = 13
     static let maxOutlinePoints = 400
     static let maxStrokes = 40
     static let maxStrokePoints = 400

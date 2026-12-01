@@ -1,5 +1,6 @@
 import LockedCameraCapture
 import OscuruCore
+import OscuruEngine
 import SwiftUI
 
 @main
@@ -44,6 +45,10 @@ struct OscuruApp: App {
                 // Credits bought and not yet on the server, now and as they come, for as long as the app runs.
                 .task {
                     if !UITesting.isActive { await model.account.deliverPurchases() }
+                }
+                // Vision's model for selecting an object by tapping it, fetched once, before it is wanted.
+                .task(priority: .background) {
+                    if !UITesting.isActive { await ObjectSelection.prepare() }
                 }
         }
     }

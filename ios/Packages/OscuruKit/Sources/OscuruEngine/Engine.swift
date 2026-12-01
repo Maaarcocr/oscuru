@@ -64,17 +64,15 @@ public final class Engine: @unchecked Sendable {
   /// Renders up to this long edge share one developed image per photo.
   static let previewEdge: Double = 2048
 
-  /// Where the on-device models are (see `Segmenter`, `DepthEstimator`); nil when this build has none.
+  /// Where the on-device models are (see `DepthEstimator`); nil when this build has none.
   private let models: URL?
   /// Guards loading the models.
   private let modelLock = NSLock()
-  private var loadedSegmenter: Segmenter?
   private var loadedDepthEstimator: DepthEstimator?
-  /// When loading each last failed: tried again a little later, not on every render, and not never.
-  private var segmenterFailed: Date?
+  /// When loading it last failed: tried again a little later, not on every render, and not never.
   private var depthEstimatorFailed: Date?
 
-  /// `models` is the folder holding the models that tapping an object and depth ranges need.
+  /// `models` is the folder holding the model depth ranges need.
   public init(useSoftwareRenderer: Bool = false, models: URL? = nil) {
     self.models = models
     var options: [CIContextOption: Any] = [
@@ -169,16 +167,6 @@ public final class Engine: @unchecked Sendable {
   /// part of the frame (developed at whatever size the part needs).
   static func isLarge(_ options: RenderOptions) -> Bool {
     options.maxEdge <= 0 || options.maxEdge > previewEdge || options.region != nil
-  }
-
-  private var segmenter: Segmenter? {
-    modelLock.withLock {
-      if loadedSegmenter == nil, let models, Engine.mayRetry(segmenterFailed) {
-        loadedSegmenter = try? Segmenter(folder: models)
-        segmenterFailed = loadedSegmenter == nil ? Date() : nil
-      }
-      return loadedSegmenter
-    }
   }
 
   private var depthEstimator: DepthEstimator? {
@@ -492,11 +480,11 @@ public final class Engine: @unchecked Sendable {
         + "|\(recipe.rotation)|\(recipe.angle)|\(recipe.cropX)|\(recipe.cropY)|\(recipe.cropWidth)|\(recipe.cropHeight)"
       let found: (MaskArea) -> CIImage? = { area in
         if area.type == "object" {
-          guard let segmenter = self.segmenter else { return nil }
-          let logits = session.selection(
-            points: area.points, exclude: area.exclude, framing: geometryKey, segmenter: segmenter,
+          guard #available(iOS 27, macOS 27, *) else { return nil }
+          let mask = session.selection(
+            points: area.points, exclude: area.exclude, framing: geometryKey,
             picture: { self.selectionPicture(session: session, recipe: recipe, fullFrame: options.fullFrame) })
-          return logits.map { Effects.objectMask($0, frame: frameExtent) }
+          return mask.map { Effects.objectMask($0, frame: frameExtent) }
         }
         let kind = area.type
         if let mask = framed[kind] { return mask }
@@ -601,7 +589,7 @@ public final class Engine: @unchecked Sendable {
     return image.cropped(to: rect).atOrigin()
   }
 
-  /// What the segmentation model looks at: the photo as opened, small, framed as it is now.
+  /// What Vision selects objects in: the photo as opened, small, framed as it is now.
   private func selectionPicture(session: PhotoSession, recipe: RenderRecipe, fullFrame: Bool) -> CGImage? {
     guard let picture = session.analysisImage(context: context) else { return nil }
     let framed = geometry(CIImage(cgImage: picture), recipe: recipe, fullFrame: fullFrame)
