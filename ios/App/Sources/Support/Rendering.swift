@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Where the app's work with the engine runs: off Swift's few worker threads, in a lane per photo.
 /// A render waits for its photo (the engine draws a photo one thing at a time); on a worker thread
@@ -12,11 +13,11 @@ enum Rendering {
 
     /// Runs `work` in its turn among the work on `photo` (any name that stands for one), and returns what it gives.
     static func run<T: Sendable>(for photo: String, _ work: @escaping @Sendable () throws -> T) async throws -> T {
-        let dropped = Flag()
+        let dropped = OSAllocatedUnfairLock(initialState: false)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 lanes.add(photo) {
-                    if dropped.isSet {
+                    if dropped.withLock({ $0 }) {
                         continuation.resume(throwing: CancellationError())
                     } else {
                         continuation.resume(with: Result { try work() })
@@ -24,7 +25,7 @@ enum Rendering {
                 }
             }
         } onCancel: {
-            dropped.set()
+            dropped.withLock { $0 = true }
         }
     }
 
@@ -65,12 +66,5 @@ enum Rendering {
                 }
             }
         }
-    }
-
-    private final class Flag: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value = false
-        var isSet: Bool { lock.withLock { value } }
-        func set() { lock.withLock { value = true } }
     }
 }

@@ -3,6 +3,7 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
 import Vision
+import os
 
 /// The object at the points given, found by Vision's iterative segmentation on the device: a seed
 /// point, then points that are part of it and points that are not. It only finds what is there; it
@@ -57,20 +58,16 @@ public enum ObjectSelection {
   /// Runs Vision's asynchronous work from the engine's own threads, which renders wait on (never from
   /// Swift's shared ones, which it would hold up).
   private static func waiting<T: Sendable>(_ work: @escaping @Sendable () async -> T?) -> T? {
-    let result = Waited<T>()
+    let result = OSAllocatedUnfairLock<T?>(initialState: nil)
     let done = DispatchSemaphore(value: 0)
     Task.detached {
-      result.value = await work()
+      let value = await work()
+      result.withLock { $0 = value }
       done.signal()
     }
     done.wait()
-    return result.value
+    return result.withLock { $0 }
   }
-}
-
-/// What a wait for asynchronous work came back with.
-private final class Waited<T>: @unchecked Sendable {
-  var value: T?
 }
 
 extension Effects {

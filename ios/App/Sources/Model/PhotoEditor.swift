@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Observation
+import os
 import OscuruCore
 import OscuruEngine
 import OscuruScripting
@@ -435,12 +436,12 @@ private struct EditorPort: AgentPort {
         }
         let renderer = editor.renderer
         let (state, before) = await editor.snapshot()
-        let cancel = CancelFlag()
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
         let request = ScriptRequest(code: code, state: state, info: renderer.info, before: before)
         let outcome = await withTaskCancellationHandler {
-            await editor.run(request, isCancelled: { cancel.isSet })
+            await editor.run(request, isCancelled: { cancelled.withLock { $0 } })
         } onCancel: {
-            cancel.set()
+            cancelled.withLock { $0 = true }
         }
 
         var payload: [String: JSONValue] = [
@@ -469,22 +470,5 @@ private struct EditorPort: AgentPort {
             images += await picture(after, "After, as the photo is now:")
         }
         return ToolExecution(payload: .object(payload), images: images, state: changed ? after : nil)
-    }
-}
-
-private final class CancelFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = false
-
-    var isSet: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
-    }
-
-    func set() {
-        lock.lock()
-        value = true
-        lock.unlock()
     }
 }
