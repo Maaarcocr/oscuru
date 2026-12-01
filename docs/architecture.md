@@ -32,7 +32,7 @@ The loop has no limits: no cap on scripts, no spending limit, no timeout on requ
 
 ## Editing state
 
-`EditingState` holds the whole development as plain data: global adjustments, four curves, eight HSL ranges, three-way grading, detail, grain, halation, local adjustments, crop. A local adjustment is a named mask (areas joined together, with others cut out or intersected: an object selected by tapping points, the subject or people, a radial or linear area, the whole frame, or an outline or brush strokes drawn by hand; optionally inverted, narrowed to a luminance or hue range measured on the photo as it is or as developed before tone and colour, grown or shrunk, and snapped to edges) with exposure, contrast, highlights, shadows, white balance shift, saturation, clarity and dehaze for inside it. Positions are fractions of the cropped frame, so they match the pictures the model sees. Every change goes through a function that validates it, so an invalid state cannot exist, and the same checks serve scripts, saved documents and filters. Ranges and descriptions live in one table per group (`Specs`); the API documentation given to the model is generated from them.
+`EditingState` holds the whole development as plain data: global adjustments, four curves, eight HSL ranges, three-way grading, detail, grain, halation, local adjustments, crop. A local adjustment is a named mask (areas joined together, with others cut out or intersected: an object selected by tapping points, the subject or people, a radial or linear area, the whole frame, or an outline or brush strokes drawn by hand; optionally inverted, narrowed to a luminance or hue range measured on the photo as it is or as developed before tone and colour, grown or shrunk, and snapped to edges) with exposure, contrast, highlights, shadows, white balance shift, saturation, clarity and dehaze for inside it. Positions are fractions of the cropped frame, so they match the pictures the model sees. Every change goes through a function that validates it, so an invalid state cannot exist, and the same checks serve scripts, saved documents and styles. Ranges and descriptions live in one table per group (`Specs`); the API documentation given to the model is generated from them.
 
 The transcript is the photo's history (see Agent): the photo's settings now are the latest it recorded, and every version in it can be shown again and restored. Everything that changes the photo (a script, a style, restoring a version) goes through `PhotoEditor.set` and is written there. `doc.json` keeps a copy of the current settings so the library can show and export photos without opening their conversations.
 
@@ -148,7 +148,7 @@ Credits are consumables bought on the Credits screen (`CreditsView`: the balance
 
 ## Storage
 
-Each photo has a folder in the app's documents: the copied original, `doc.json` (what the engine reported, and a copy of the photo's settings now), a thumbnail, and `conversation/` (the transcript and the pictures the model was last sent). A thread saved by an earlier version (`thread.json`) is read once into the transcript. Styles, settings and the usage record are JSON files next to them.
+Each photo has a folder in the app's documents: the copied original, `doc.json` (what the engine reported, and a copy of the photo's settings now), a thumbnail, and `conversation/` (the transcript and the pictures the model was last sent). Styles, settings and the usage record are JSON files next to them.
 
 ## Tests
 

@@ -165,7 +165,7 @@ enum L10n {
     }
     static func appliedStyle(_ name: String) -> String { String(localized: "thread.style \(name)") }
     static var restored: String { String(localized: "thread.restore") }
-    static var backToOriginal: String { String(localized: "thread.startOver") }
+    static var backToOriginal: String { String(localized: "thread.backToOriginal") }
     static var earlierEdits: String { String(localized: "thread.earlier") }
     static var looking: String { String(localized: "thread.looking") }
     static var stopped: String { String(localized: "thread.stopped") }
@@ -191,7 +191,7 @@ enum L10n {
         case .applied: return title
         case .running: return "\(title) · \(String(localized: "script.running"))"
         case .unchanged: return "\(title) · \(String(localized: "script.unchanged"))"
-        case .failed, .stale: return "\(title) · \(String(localized: "script.failed"))"
+        case .failed: return "\(title) · \(String(localized: "script.failed"))"
         case .stopped: return "\(title) · \(String(localized: "script.cutOff"))"
         }
     }

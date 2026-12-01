@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import OscuruCore
-import Security
 import StoreKit
 
 /// Who pays for the assistant and with what: the person's Apple ID, its credits on Oscuru's server,
@@ -112,14 +111,6 @@ final class Account {
     func deliverPurchases() async {
         for await purchase in StoreKit.Transaction.unfinished { try? await deliver(purchase) }
         for await purchase in StoreKit.Transaction.updates { try? await deliver(purchase) }
-    }
-
-    /// Removes the OpenRouter key an earlier version kept in the keychain, which outlives the app.
-    static func forgetOpenRouterKey() {
-        for name in ["openrouter-key", "openrouter-user"] {
-            let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.rudilosso.oscuru", kSecAttrAccount as String: name]
-            SecItemDelete(query as CFDictionary)
-        }
     }
 
     // MARK: Usage

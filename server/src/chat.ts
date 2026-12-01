@@ -12,9 +12,6 @@ import { type Env, error } from "./http";
 // out from the tokens the answer reports at the prices of the model that answered. The server knows no
 // prices. Once the answer has ended it reads the request's log entry and charges that cost; the app
 // gets one more line at the very end with the charge and the balance left.
-//
-// POST /v1/chat/completions is the same for TestFlight build 59, which writes Chat Completions requests
-// and names the model itself (GET /v1/models): passed on as they come. To go when that build has.
 
 /** How long the app's answer waits, after it has ended, for the charge to be known. It is made either way. */
 const TELL_WITHIN = 5000;
@@ -24,9 +21,6 @@ export interface Charge {
   cost: number;
   balance: number;
 }
-
-/** The request format the app wrote: OpenAI's Responses format, or (build 59) Chat Completions. */
-export type Format = "responses" | "chat/completions";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -79,12 +73,12 @@ export async function withSettings(request: Request, settings: object): Promise<
   return readable;
 }
 
-export async function handleChat(request: Request, env: Env, ctx: ExecutionContext, account: string, format: Format): Promise<Response> {
+export async function handleChat(request: Request, env: Env, ctx: ExecutionContext, account: string): Promise<Response> {
   if ((await balance(env.DB, account)) <= 0) return error(402, "billing_error", "Out of credits.");
-  const body = format === "responses" ? await withSettings(request, settings(env)) : request.body;
+  const body = await withSettings(request, settings(env));
   if (!body) return error(400, "invalid_request_error", "The request is not a JSON object.");
 
-  const upstream = await fetch(`${env.CF_API}/ai/v1/${format}`, {
+  const upstream = await fetch(`${env.CF_API}/ai/v1/responses`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${env.CF_API_TOKEN}`,
@@ -102,7 +96,7 @@ export async function handleChat(request: Request, env: Env, ctx: ExecutionConte
   // Two copies of the answer: one for the app, and one read here to the end even if the app goes
   // away meanwhile, so the model finishes and the gateway logs the whole of what it cost.
   const [toApp, toEnd] = upstream.body.tee();
-  const logId = upstream.headers.get("cf-aig-log-id") ?? upstream.headers.get("cf-aig-request-id");
+  const logId = upstream.headers.get("cf-aig-log-id");
   const charged = readToEnd(toEnd)
     .then(() => (logId ? loggedCost(env, logId) : null))
     .then(async (dollars): Promise<Charge | null> => {

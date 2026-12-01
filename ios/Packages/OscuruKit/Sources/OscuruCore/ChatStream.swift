@@ -141,11 +141,8 @@ struct ChatStream {
         let calls = calls
         if !calls.isEmpty {
             message["tool_calls"] = .array(
-                calls.enumerated().map { index, call in
-                    [
-                        "id": .string(call.id), "type": "function", "index": .number(Double(index)),
-                        "function": ["name": .string(call.name), "arguments": .string(call.arguments)],
-                    ]
+                calls.map { call in
+                    ["id": .string(call.id), "type": "function", "function": ["name": .string(call.name), "arguments": .string(call.arguments)]]
                 })
         }
         return .object(message)

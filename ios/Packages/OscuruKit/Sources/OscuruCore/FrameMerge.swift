@@ -111,52 +111,13 @@ public struct FrameMerge: Codable, Equatable, Sendable {
             return .object(members)
         }
 
-        static let keys = ["base", "use", "align", "alignOn", "combine", "scale", "caution", "movement"]
-
-        // Saved before align and combine existed, a way had a movement: one of four of their pairs.
-        private enum CodingKeys: String, CodingKey { case base, use, align, alignOn, combine, scale, caution, movement }
-
-        public init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            base = try container.decode(Int.self, forKey: .base)
-            use = try container.decode([Int].self, forKey: .use)
-            caution = try container.decodeIfPresent(Double.self, forKey: .caution) ?? 0.5
-            scale = try container.decodeIfPresent(Int.self, forKey: .scale) ?? 1
-            alignOn = try container.decodeIfPresent(Rect.self, forKey: .alignOn)
-            if let combine = try container.decodeIfPresent(Combine.self, forKey: .combine) {
-                self.combine = combine
-                align = try container.decodeIfPresent(Align.self, forKey: .align) ?? Way.align(for: combine)
-            } else {
-                (align, combine) = Way.legacy(try container.decodeIfPresent(String.self, forKey: .movement) ?? "freeze")
-            }
-        }
-
-        public func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encode(base, forKey: .base)
-            try container.encode(use, forKey: .use)
-            try container.encode(align, forKey: .align)
-            try container.encodeIfPresent(alignOn, forKey: .alignOn)
-            try container.encode(combine, forKey: .combine)
-            try container.encode(scale, forKey: .scale)
-            try container.encode(caution, forKey: .caution)
-        }
+        static let keys = ["base", "use", "align", "alignOn", "combine", "scale", "caution"]
 
         /// The lining up that goes with a way of combining, when none is asked for: piece by piece
         /// to keep one moment or pick the sharpest, by the camera for the rest (so what moved stays
         /// where it was in each frame, to be blurred, removed or drawn).
         static func align(for combine: Combine) -> Align {
             combine == .robust || combine == .sharpest ? .tiles : .camera
-        }
-
-        /// What a movement of an earlier version is in these terms.
-        static func legacy(_ movement: String) -> (Align, Combine) {
-            switch movement {
-            case "blur": return (.camera, .mean)
-            case "remove": return (.camera, .median)
-            case "trails": return (.camera, .brightest)
-            default: return (.tiles, .robust)
-            }
         }
 
         /// Changes the settings given, checking each against a shot of `count` frames.
@@ -189,12 +150,6 @@ public struct FrameMerge: Codable, Equatable, Sendable {
             if let value = members["base"], value != .null { next.base = try frame("\(path).base", value) }
             guard next.use.contains(next.base) else {
                 throw StateError("\(path).base is frame \(next.base), which is not among the frames used (\(next.use.map(String.init).joined(separator: ", "))): set base to one of them, or add it to use")
-            }
-            if let value = members["movement"], value != .null {
-                guard let name = value.stringValue, ["freeze", "blur", "remove", "trails"].contains(name) else {
-                    throw StateError("\(path).movement is no longer a setting: use combine (and align)")
-                }
-                (next.align, next.combine) = Way.legacy(name)
             }
             if let value = members["combine"], value != .null {
                 next.combine = try choice("\(path).combine", value, Combine.self)

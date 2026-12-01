@@ -3633,6 +3633,22 @@
         }
       }
     },
+    "thread.backToOriginal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back to the original"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tornata all’originale"
+          }
+        }
+      }
+    },
     "thread.continue": {
       "localizations": {
         "en": {
@@ -3773,22 +3789,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mostra script"
-          }
-        }
-      }
-    },
-    "thread.startOver": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Back to the original"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tornata all’originale"
           }
         }
       }

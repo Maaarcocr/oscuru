@@ -199,12 +199,6 @@ final class FrameMergingTests: XCTestCase {
         XCTAssertEqual(panned.frames?.way.scale, 2)
         XCTAssertThrowsError(try panned.setFrames(["scale": 3], count: 4))
         XCTAssertThrowsError(try panned.setFrames(["alignOn": ["x": 0.9, "y": 0.4, "width": 0.2, "height": 0.2]], count: 4))
-        // A way an earlier version saved, with a movement, reads as align and combine.
-        let saved = try JSONDecoder().decode(FrameMerge.Way.self, from: Data(#"{"base":2,"use":[1,2],"movement":"trails","caution":0.5}"#.utf8))
-        XCTAssertEqual(saved, FrameMerge.Way(base: 2, use: [1, 2], align: .camera, combine: .brightest))
-        var legacy = state
-        try legacy.setFrames(["movement": "remove"], count: 4)
-        XCTAssertEqual(legacy.frames?.way.combine, .median)
         // The base must be one of the frames used, and frames must be of the shot.
         XCTAssertThrowsError(try state.setFrames(["use": [1, 4]], count: 4)) { XCTAssertTrue("\($0)".contains("not among the frames used")) }
         XCTAssertThrowsError(try state.setFrames(["base": 5], count: 4))

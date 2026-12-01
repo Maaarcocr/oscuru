@@ -140,7 +140,7 @@ private struct TurnView: View {
             case .style(let name):
                 Caption(text: L10n.appliedStyle(name))
                 card
-            case .restore, .startOver:
+            case .restore:
                 Caption(text: turn.result == editor.original ? L10n.backToOriginal : L10n.restored)
                 card
             case .earlier:
@@ -389,7 +389,7 @@ private struct StepView: View {
         case .running: return "hourglass"
         case .applied: return "checkmark.circle.fill"
         case .unchanged: return "eye"
-        case .failed, .stale: return "exclamationmark.triangle.fill"
+        case .failed: return "exclamationmark.triangle.fill"
         case .stopped: return "stop.circle"
         }
     }
@@ -397,7 +397,7 @@ private struct StepView: View {
     private var tint: Color {
         switch step.outcome {
         case .applied: return .green
-        case .failed, .stale: return .orange
+        case .failed: return .orange
         default: return .secondary
         }
     }

@@ -21,7 +21,7 @@ public enum TranscriptExport {
     /// One thing that happened in a conversation.
     public struct Step: Equatable, Sendable {
         public var at: Date
-        /// "message", "request", "script", "failure", "summary", "stop", "resume", "edit" or "imported".
+        /// "message", "request", "script", "failure", "summary", "stop", "resume" or "edit".
         public var kind: String
         /// How long it took: the time since the record before it (less the wait before a failed
         /// request was tried again). Nil for what takes no time (a message, a stop).
@@ -145,8 +145,6 @@ public enum TranscriptExport {
             case .edit(let edit):
                 step.kind = "edit"
                 step.note = String(describing: edit.kind)
-            case .imported:
-                step.kind = "imported"
             case .placed:
                 previous = (entry.date, 0)
                 continue
@@ -241,13 +239,12 @@ public enum TranscriptExport {
     static func record(_ entry: TranscriptEntry) -> JSONValue? {
         guard let data = try? Transcript.encoder.encode(entry), var record = try? JSONDecoder().decode(JSONValue.self, from: data).objectValue else { return nil }
         if var body = record["data"]?.objectValue, var message = body["message"]?.objectValue {
-            // Sealed reasoning as the model returned it (`output`), and as earlier versions kept it.
-            for (list, key) in [("output", "encrypted_content"), ("reasoning_details", "data")] {
-                guard let kept = message[list]?.arrayValue else { continue }
-                message[list] = .array(
-                    kept.map { item in
-                        guard var members = item.objectValue, let opaque = members[key]?.stringValue, opaque.count > 200 else { return item }
-                        members[key] = .string("[\(opaque.count) characters]")
+            // Sealed reasoning, as the model returned it.
+            if let returned = message["output"]?.arrayValue {
+                message["output"] = .array(
+                    returned.map { item in
+                        guard var members = item.objectValue, let sealed = members["encrypted_content"]?.stringValue, sealed.count > 200 else { return item }
+                        members["encrypted_content"] = .string("[\(sealed.count) characters]")
                         return .object(members)
                     })
             }

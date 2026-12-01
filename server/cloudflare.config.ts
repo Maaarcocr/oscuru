@@ -21,8 +21,8 @@ export default defineConfig(({ mode }) => ({
     env: {
       // Purchases and what each Apple ID has spent. Created by the first deploy; the Worker makes its tables.
       DB: bindings.d1({ id: "ea3414bc-383f-4a98-82dd-472746eb19f4", name: "oscuru" }),
-      // Cloudflare's API for the account: the chat completions endpoint requests are passed on to, and
-      // AI Gateway's logs, which say what each request cost.
+      // Cloudflare's API for the account: the endpoint requests are passed on to (/ai/v1/responses, for
+      // every provider's models), and AI Gateway's logs, which say what each request cost.
       CF_API: bindings.text(mode === "test" ? "http://127.0.0.1:8788/client/v4/accounts/test" : "https://api.cloudflare.com/client/v4/accounts/a2047fb96c8e91b553464cd17db67b97"),
       // A token that may call models (Workers AI: Read, AI Gateway: Run) and read the gateway's logs (AI Gateway: Read).
       CF_API_TOKEN: mode === "test" ? bindings.text("test-api-token") : bindings.secret(),
@@ -32,8 +32,6 @@ export default defineConfig(({ mode }) => ({
       // of models, and how one is picked) is changed in Cloudflare's dashboard, with no deploy and no app
       // release. Any name AI Gateway knows works here ("openai/gpt-6.2-sol", "cloudflare/auto").
       MODEL: bindings.text("custom/oscuru"),
-      // For TestFlight build 59 (GET /v1/models): when it summarizes older messages.
-      CONTEXT_WINDOW: bindings.text("200000"),
       APPLE_TEST_ROOT_CA: mode === "test" && bindings.text(TEST_ROOT_CA),
     },
   },

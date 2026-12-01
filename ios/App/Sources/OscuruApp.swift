@@ -12,7 +12,6 @@ struct OscuruApp: App {
         if UITesting.isActive {
             _model = State(initialValue: AppModel(root: UITesting.root, identity: UITesting.identity, transport: UITesting.transport, scriptedModel: ScriptedModel()))
         } else {
-            Account.forgetOpenRouterKey()
             // A server of one's own for trying things out (`npx cf dev` in server/), set in Xcode's scheme.
             let server = ProcessInfo.processInfo.environment["OSCURU_SERVER_URL"] ?? OscuruServer.base
             _model = State(

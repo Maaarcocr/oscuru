@@ -157,17 +157,10 @@ final class LookFittingTests: XCTestCase {
         for style in [pair, single, classic] {
             XCTAssertEqual(try JSONDecoder().decode(Style.self, from: JSONEncoder().encode(style)), style)
         }
-        // Earlier versions saved a placeholder look beside a fit or a match: the fit or match is what counts.
-        var json = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(single))
-        guard var members = json.objectValue else { return XCTFail("not an object") }
-        members["look"] = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(classicLook))
-        json = .object(members)
-        XCTAssertEqual(try JSONDecoder().decode(Style.self, from: JSONEncoder().encode(json)), single)
-        // And the list is read from the file it always was.
+        // And so does the list.
         var collection = StyleCollection()
         collection.save(name: "Classic", recipe: .look(classicLook), id: "c", now: Date(timeIntervalSince1970: 0))
-        let saved = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(collection))
-        XCTAssertEqual(saved["filters"]?.arrayValue?.count, 1)
+        XCTAssertEqual(try JSONDecoder().decode(StyleCollection.self, from: JSONEncoder().encode(collection)), collection)
     }
 
     private func edited() throws -> EditingState {

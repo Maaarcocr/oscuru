@@ -209,13 +209,6 @@ final class Library {
         write(document)
     }
 
-    /// The thread saved by versions before the transcript, if there is one: what the person saw
-    /// and what the model had been told.
-    func loadThread(_ id: String) -> TranscriptEntry.Imported? {
-        guard let data = try? Data(contentsOf: folder(id).appending(path: "thread.json")) else { return nil }
-        return try? JSONDecoder().decode(TranscriptEntry.Imported.self, from: data)
-    }
-
     /// Where the photo's conversation with the assistant is kept (see `Transcript`).
     func conversationFolder(_ id: String) -> URL { folder(id).appending(path: "conversation", directoryHint: .isDirectory) }
 

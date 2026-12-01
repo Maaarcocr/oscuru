@@ -12,13 +12,12 @@ import { appTransaction, notification, payloadOf, purchase, signJWS } from "./ap
 const base = process.argv[2] ?? "http://127.0.0.1:8787";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// The fake Cloudflare API: the Responses endpoint streams the events OpenAI's Responses format sends (and the
-// Chat Completions endpoint, for TestFlight build 59, its chunks) and names the request's log entry in a header;
-// AI Gateway's Logs API has the entry, with its cost, only once the answer has ended and a moment has passed, as
-// the real gateway writes it. Words in the request make it answer as the gateway does when it says no.
+// The fake Cloudflare API: the Responses endpoint streams the events OpenAI's Responses format sends and names
+// the request's log entry in a header; AI Gateway's Logs API has the entry, with its cost, only once the answer
+// has ended and a moment has passed, as the real gateway writes it. Words in the request make it answer as the
+// gateway does when it says no.
 const received = [];
 const logged = new Map(); // log id → { cost, asked }
-const chunk = (data) => `data: ${JSON.stringify({ id: "chatcmpl-test", object: "chat.completion.chunk", model: "gpt-6.2-sol", ...data })}\n\n`;
 const event = (data) => `event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`;
 const refusals = {
   "our credit is gone": [402, { errors: [{ code: 2052, message: "Insufficient unified billing balance for this request. Your available balance is $0.01." }] }],
@@ -48,25 +47,15 @@ const gateway = createServer((request, response) => {
     logged.set(id, { asked: 0 });
     response.writeHead(200, { "content-type": "text/event-stream", "cf-aig-log-id": id });
     const pieces = slow ? 8 : 1;
-    if (request.url.endsWith("/ai/v1/responses")) {
-      const answer = { id: "resp-test", model: "gpt-6.2-sol", status: "in_progress", output: [] };
-      response.write(event({ type: "response.created", response: answer }));
-      for (let index = 0; index < pieces; index++) {
-        response.write(event({ type: "response.output_text.delta", item_id: "msg-test", output_index: 0, content_index: 0, delta: "Warmer. " }));
-        if (slow) await sleep(250);
-      }
-      const words = { type: "message", id: "msg-test", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Warmer. ".repeat(pieces) }] };
-      response.write(event({ type: "response.output_item.done", output_index: 0, item: words }));
-      response.end(event({ type: "response.completed", response: { ...answer, status: "completed", output: [words], usage: { input_tokens: 21_000, output_tokens: slow ? 500 : 300 } } }));
-    } else {
-      for (let index = 0; index < pieces; index++) {
-        response.write(chunk({ choices: [{ index: 0, delta: { content: "Warmer. " } }] }));
-        if (slow) await sleep(250);
-      }
-      response.write(chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }));
-      response.write(chunk({ choices: [], usage: { prompt_tokens: 21_000, completion_tokens: slow ? 500 : 300 } }));
-      response.end("data: [DONE]\n\n");
+    const answer = { id: "resp-test", model: "gpt-6.2-sol", status: "in_progress", output: [] };
+    response.write(event({ type: "response.created", response: answer }));
+    for (let index = 0; index < pieces; index++) {
+      response.write(event({ type: "response.output_text.delta", item_id: "msg-test", output_index: 0, content_index: 0, delta: "Warmer. " }));
+      if (slow) await sleep(250);
     }
+    const words = { type: "message", id: "msg-test", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Warmer. ".repeat(pieces) }] };
+    response.write(event({ type: "response.output_item.done", output_index: 0, item: words }));
+    response.end(event({ type: "response.completed", response: { ...answer, status: "completed", output: [words], usage: { input_tokens: 21_000, output_tokens: slow ? 500 : 300 } } }));
     // What Cloudflare works out the request cost, at its prices: the server knows none.
     logged.get(id).cost = slow ? 0.009 : 0.007;
   });
@@ -144,15 +133,10 @@ try {
   assert.equal((await call("/v1/responses", { method: "POST", body: "[1,2,3]" })).status, 400);
   assert.equal(received.length, before5, "nothing refused reached the gateway");
 
-  // TestFlight build 59 asks which model to name, and its Chat Completions requests go on as they come.
-  assert.deepEqual(await (await fetch(`${base}/v1/models`)).json(), { data: [{ id: "custom/oscuru", context_window: 200_000 }] });
-  const old = { model: "custom/oscuru", messages: [{ role: "user", content: "Make it warmer." }], stream: true, stream_options: { include_usage: true } };
-  const chunks = await (await post("/v1/chat/completions", old)).text();
-  assert.match(chunks, /"content":"Warmer. "/);
-  assert.match(chunks, /data: \{"type":"charge"/);
-  assert.equal(received.at(-1).url, "/client/v4/accounts/test/ai/v1/chat/completions");
-  assert.equal(received.at(-1).text, JSON.stringify(old), "not opened on the way");
-  close(await balance(), 2.5 - 2 * COST);
+  // Only the Responses endpoint is served.
+  assert.equal((await fetch(`${base}/v1/models`)).status, 404);
+  assert.equal((await post("/v1/chat/completions", { messages: [] })).status, 404);
+  assert.equal(received.length, before5, "nothing refused reached the gateway");
 
   // 5b. When the gateway says no, nothing is charged, and what only Oscuru can fix is not put on the person.
   const unchanged = await balance();

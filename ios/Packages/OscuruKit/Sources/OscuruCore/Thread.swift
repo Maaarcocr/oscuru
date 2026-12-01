@@ -22,8 +22,6 @@ public struct Step: Codable, Equatable, Sendable {
         case failed(String)
         /// It never finished: the person stopped the assistant or the app closed first.
         case stopped
-        /// Only in threads saved by earlier versions: refused because the photo had changed.
-        case stale
     }
 
     public var code: String
@@ -55,15 +53,8 @@ public struct Turn: Codable, Identifiable, Equatable, Sendable {
         case style(String)
         /// An earlier version was made current again.
         case restore
-        /// Edits made before the photo had a thread.
+        /// The settings the photo came with: those of a part split off another.
         case earlier
-        /// Only in threads saved by earlier versions: back to the original, now a restore like any other.
-        case startOver
-
-        // A style keeps the name it was first saved under.
-        private enum CodingKeys: String, CodingKey {
-            case original, instruction, style = "filter", restore, earlier, startOver
-        }
     }
 
     public enum Status: Codable, Equatable, Sendable {
@@ -123,16 +114,6 @@ extension Conversation {
 
         for entry in placed {
             switch entry.body {
-            case .imported(let thread):
-                for var turn in thread.turns {
-                    // A turn still working when the app closed was cut off.
-                    if turn.status == .working { turn.status = .stopped }
-                    for index in turn.steps.indices where turn.steps[index].outcome == .running {
-                        turn.steps[index].outcome = .stopped
-                    }
-                    turns.append(turn)
-                }
-                current = nil
             case .edit(let edit):
                 turns.append(Turn(id: entry.id, kind: edit.kind, result: edit.state))
                 current = nil

@@ -120,15 +120,22 @@ private func within<T: Sendable>(_ seconds: Double = 20, _ body: @escaping @Send
     }
 }
 
-/// A conversation as the transcript keeps it: the instructions, the person's words with a picture, an
-/// answer kept from an earlier version (words and a call, nothing sealed), and the script's report.
+/// What the model returned for the answer in `request`: its reasoning, sealed; its words; a call.
+private let returned: [JSONValue] = [
+    ["type": "reasoning", "id": "rs_0", "summary": [], "encrypted_content": "gAAAAAB-sealed-0"],
+    ["type": "message", "id": "msg_0", "role": "assistant", "status": "completed", "content": [["type": "output_text", "text": "Looking."]]],
+    ["type": "function_call", "id": "fc_0", "call_id": "call-0", "name": "execute_edit_script", "arguments": "{\"code\":\"0\"}", "status": "completed"],
+]
+
+/// A conversation as the transcript keeps it: the instructions, the person's words with a picture, the
+/// model's answer, and the script's report.
 private let request = ChatRequest(
     model: OscuruServer.model,
     messages: [
         ["role": "system", "content": "You are the photo editor."],
         ["role": "user", "content": [["type": "text", "text": "Make it warmer."], ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,AAAA"]]]],
         [
-            "role": "assistant", "content": "Looking.",
+            "role": "assistant", "content": "Looking.", "output": .array(returned),
             "tool_calls": [["id": "call-0", "type": "function", "function": ["name": "execute_edit_script", "arguments": "{\"code\":\"0\"}"]]],
         ],
         ["role": "tool", "tool_call_id": "call-0", "content": "{\"applied\":true}"],
@@ -196,11 +203,11 @@ final class StreamingTests: XCTestCase {
         XCTAssertEqual(message["content"], "Working on it.")
         XCTAssertEqual(message["output"], [sealed, words, call], "what the model returned, as it came")
         let calls = Conversation(
-            [TranscriptEntry(id: "a", date: Date(), body: .assistant(.init(message: Agent.normalized(message), model: response.model, usage: response.usage)))]
+            [TranscriptEntry(id: "a", date: Date(), body: .assistant(.init(message: message, model: response.model, usage: response.usage)))]
         ).pendingCalls
         XCTAssertEqual(calls, [ToolCall(id: "call-1", name: "execute_edit_script", arguments: "{\"code\":\"1\"}")])
         // What it returned goes back unchanged with the next request, sealed reasoning and all.
-        XCTAssertEqual(ChatRequest.items(Agent.normalized(message)), [sealed, words, call])
+        XCTAssertEqual(ChatRequest.items(message), [sealed, words, call])
     }
 
     func testARequestIsTheConversationInTheResponsesFormatAndNamesNoModel() async throws {
@@ -216,14 +223,15 @@ final class StreamingTests: XCTestCase {
         XCTAssertEqual(body["tools"], [Prompt.tool])
         XCTAssertEqual(body["tool_choice"], "auto")
         XCTAssertEqual(body["parallel_tool_calls"], false)
-        XCTAssertEqual(body["input"], [
+        var input: [JSONValue] = [
             // The instructions are a message: that is what the provider caches.
             ["role": "system", "content": [["type": "input_text", "text": "You are the photo editor."]]],
             ["role": "user", "content": [["type": "input_text", "text": "Make it warmer."], ["type": "input_image", "image_url": "data:image/jpeg;base64,AAAA"]]],
-            ["role": "assistant", "content": [["type": "output_text", "text": "Looking."]]],
-            ["type": "function_call", "call_id": "call-0", "name": "execute_edit_script", "arguments": "{\"code\":\"0\"}"],
-            ["type": "function_call_output", "call_id": "call-0", "output": "{\"applied\":true}"],
-        ])
+        ]
+        // The answer, as the model returned it.
+        input += returned
+        input.append(["type": "function_call_output", "call_id": "call-0", "output": "{\"applied\":true}"])
+        XCTAssertEqual(body["input"], .array(input))
         // Without tools (a summary), no tool settings.
         XCTAssertEqual(Set(ChatRequest(model: "m", messages: [["role": "user", "content": "hi"]], tools: []).json.objectValue?.keys.map { $0 } ?? []), ["input", "stream"])
     }

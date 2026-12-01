@@ -146,8 +146,7 @@ public struct Style: Codable, Equatable, Sendable, Identifiable {
         return .object(members)
     }
 
-    // On disk a style is {id, name, createdAt} and one of look, fit or match. Files written by
-    // earlier versions also carry a placeholder look beside a fit or match.
+    // On disk a style is {id, name, createdAt} and one of look, fit or match.
     private enum CodingKeys: String, CodingKey { case id, name, createdAt, look, fit, match }
 
     public init(from decoder: Decoder) throws {
@@ -181,9 +180,6 @@ public struct Style: Codable, Equatable, Sendable, Identifiable {
 /// replaces that style.
 public struct StyleCollection: Codable, Equatable, Sendable {
     public private(set) var styles: [Style] = []
-
-    // The list keeps the name it was first saved under.
-    private enum CodingKeys: String, CodingKey { case styles = "filters" }
 
     public init() {}
 

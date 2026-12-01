@@ -136,7 +136,7 @@ final class AgentTests: XCTestCase {
         let transcript = try Transcript(folder: folder)
         try await instruct(transcript)
         var members = toolCall("call-0", code: "1").objectValue!
-        members["reasoning_details"] = [["type": "reasoning.encrypted", "data": "opaque"]]
+        members["output"] = [["type": "reasoning", "encrypted_content": "opaque"]]
         let first = JSONValue.object(members)
         var replies: [FakeModel.Reply] = [{ _ in first }]
         for index in 1..<40 { replies.append { _ in toolCall("call-\(index)", code: "1") } }
@@ -160,7 +160,7 @@ final class AgentTests: XCTestCase {
             later.messages.count < earlier.messages.count || Array(later.messages.prefix(earlier.messages.count)) != earlier.messages
         }
         XCTAssertEqual(changed.count, 1)
-        XCTAssertEqual(last.messages.first { $0["role"] == "assistant" }?["reasoning_details"], [["type": "reasoning.encrypted", "data": "opaque"]])
+        XCTAssertEqual(last.messages.first { $0["role"] == "assistant" }?["output"], [["type": "reasoning", "encrypted_content": "opaque"]])
     }
 
     func testARefusalEndsTheRunAndWhatItCostIsKept() async throws {
@@ -434,26 +434,6 @@ final class AgentTests: XCTestCase {
         XCTAssertEqual(seen8.last?.messages, ["Done."])
     }
 
-    func testThreadsSavedBeforeTheTranscriptKeepTheirTurnsAndConversation() async throws {
-        let transcript = try Transcript(folder: folder)
-        let old = Turn(id: "t1", kind: .instruction("Warmer"), steps: [Step(code: "1", outcome: .running)], status: .working)
-        let picture: JSONValue = ["role": "user", "content": [["type": "text", "text": "Pictures"], ["type": "image_url", "image_url": ["url": "data:x"]]]]
-        try await transcript.append(.imported(.init(turns: [Turn(id: "original", kind: .original, result: EditingState()), old], conversation: [
-            ["role": "system", "content": "old prompt"], ["role": "user", "content": "Warmer"], picture, ["role": "assistant", "content": "Warmer now."],
-        ])))
-        let thread = await turns(transcript)
-        XCTAssertEqual(thread.map(\.id), ["original", "t1"])
-        XCTAssertEqual(thread[1].status, .stopped)
-        XCTAssertEqual(thread[1].steps[0].outcome, .stopped)
-        try await instruct(transcript, "Cooler")
-        let model = FakeModel([{ _ in note("Cooler.") }])
-        try await run(transcript, model)
-        let messages = model.requests[0].messages
-        XCTAssertEqual(messages.filter { $0["role"] == "system" }.count, 1)
-        XCTAssertEqual(messages[1]["content"], "Warmer")
-        XCTAssertEqual(images(messages), 1, "only the new opening picture")
-    }
-
     func testTheTranscriptIsThePhotosHistory() async throws {
         let transcript = try Transcript(folder: folder)
         var styled = EditingState()
@@ -478,16 +458,6 @@ final class AgentTests: XCTestCase {
         XCTAssertEqual(conversation.state?.value("contrast"), 2)
         XCTAssertEqual(conversation.stateBeforeRun?.value("contrast"), 2)
         XCTAssertEqual(conversation.pendingCalls.map(\.id), ["c3"])
-    }
-
-    func testRecordsWrittenByEarlierVersionsStillRead() throws {
-        // A style used to be called a filter, and going back to the original had a kind of its own.
-        func kind(_ json: String) throws -> Turn.Kind { try JSONDecoder().decode(Turn.Kind.self, from: Data(json.utf8)) }
-        XCTAssertEqual(try kind(#"{"filter":{"_0":"Dusk"}}"#), .style("Dusk"))
-        XCTAssertEqual(try kind(#"{"startOver":{}}"#), .startOver)
-        XCTAssertEqual(try kind(#"{"instruction":{"_0":"Warmer"}}"#), .instruction("Warmer"))
-        XCTAssertEqual(String(decoding: try JSONEncoder().encode(Turn.Kind.style("Dusk")), as: UTF8.self), #"{"filter":{"_0":"Dusk"}}"#)
-        XCTAssertEqual(try JSONDecoder().decode(Step.Outcome.self, from: Data(#"{"stale":{}}"#.utf8)), .stale)
     }
 
     func testRecordsReadBackAsTheyWereWritten() async throws {

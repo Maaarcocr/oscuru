@@ -114,8 +114,6 @@ public struct Conversation: Sendable {
                 lastPrompt = nil
             case .edit(let edit):
                 state = edit.state
-            case .imported(let thread):
-                state = thread.turns.last { $0.result != nil }?.result ?? state
             case .placed:
                 break
             }
@@ -311,10 +309,6 @@ public struct Conversation: Sendable {
                 guard automatic else { continue }
                 held.append(["role": "user", "content": .string(Conversation.resumedNote)])
                 if pending.isEmpty { closeRound() }
-            case .imported(let thread):
-                closeRound()
-                // Saved before the transcript: its pictures are older than any sent now.
-                out += thread.conversation.filter { $0["role"] != "system" }.map(Conversation.withoutPictures)
             case .failure, .stop, .compaction, .edit, .placed:
                 break
             }
@@ -323,9 +317,4 @@ public struct Conversation: Sendable {
         return out
     }
 
-    static func withoutPictures(_ message: JSONValue) -> JSONValue {
-        guard var members = message.objectValue, let parts = members["content"]?.arrayValue else { return message }
-        members["content"] = .array(parts.map { $0["type"] == "image_url" ? ["type": "text", "text": .string(removedPictureNote)] : $0 })
-        return .object(members)
-    }
 }

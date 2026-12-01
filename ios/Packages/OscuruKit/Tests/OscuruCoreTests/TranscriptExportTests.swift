@@ -14,7 +14,7 @@ final class TranscriptExportTests: XCTestCase {
         let call: JSONValue = [
             "role": "assistant", "content": .null,
             "tool_calls": [["id": "c1", "type": "function", "function": ["name": .string(Prompt.toolName), "arguments": #"{"code":"photo.current.adjust({ exposure: 0.3 })"}"#]]],
-            "reasoning_details": [["type": "reasoning.encrypted", "data": .string(String(repeating: "x", count: 5000))]],
+            "output": [["type": "reasoning", "encrypted_content": .string(String(repeating: "x", count: 5000))]],
         ]
         let entries = [
             entry(0, .user(.init(text: "Make it moody", prompt: "Make it moody"))),
@@ -42,7 +42,7 @@ final class TranscriptExportTests: XCTestCase {
         XCTAssertEqual(document["photos"]?.arrayValue?.first?["steps"]?.arrayValue?.count, 5)
         let records = try XCTUnwrap(document["photos"]?.arrayValue?.first?["records"]?.arrayValue)
         XCTAssertEqual(records.count, 5)
-        XCTAssertEqual(records[1]["data"]?["message"]?["reasoning_details"]?.arrayValue?.first?["data"], "[5000 characters]", "opaque reasoning is cut")
+        XCTAssertEqual(records[1]["data"]?["message"]?["output"]?.arrayValue?.first?["encrypted_content"], "[5000 characters]", "sealed reasoning is cut")
     }
 
     func testATranscriptIsReadWithoutTouchingIt() async throws {

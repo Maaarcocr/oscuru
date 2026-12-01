@@ -82,11 +82,6 @@ public enum Compaction {
                 var report = result.payload.text()
                 if report.count > reportCharacters { report = String(report.prefix(reportCharacters)) + "… [cut]" }
                 lines.append("[Script report]\n\(report)")
-            case .imported(let thread):
-                for message in thread.conversation where message["role"] == "user" || message["role"] == "assistant" {
-                    let said = Agent.text(of: message).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !said.isEmpty { lines.append(message["role"] == "user" ? "[Person]\n\(said)" : "[Colourist]\n\(said)") }
-                }
             case .failure, .stop, .resume, .compaction, .edit, .placed:
                 break
             }

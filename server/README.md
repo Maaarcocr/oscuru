@@ -127,19 +127,14 @@ in the Worker's logs, so nobody is told they are out of credits when Oscuru is. 
 provider's) reaches it as a limit. Anything else, a request the model's provider turns down above all, goes through
 with the provider's words.
 
-**TestFlight build 59** writes Chat Completions requests and names the model itself: `GET /v1/models` tells it
-which (the same alias), and `POST /v1/chat/completions` passes its requests on as they come. They work, without
-prompt caching (below). Both go when that build has.
-
 | Method and path | Purpose |
 | --- | --- |
 | `POST /v1/responses` | The assistant's requests, streamed, charged to the caller (402 without credit) |
-| `GET /v1/models`, `POST /v1/chat/completions` | The same for TestFlight build 59, until it is gone |
 | `GET /v1/balance` | `{ "balance": <US dollars> }` |
 | `POST /v1/purchases` | `{ "transaction": <JWS from StoreKit> }`; returns the balance |
 | `POST /apple/notifications` | App Store Server Notifications V2 |
 
-Every `/v1` request but `/v1/models` carries `Authorization: Bearer <the app transaction's JWS>`. Errors have one
+Every `/v1` request carries `Authorization: Bearer <the app transaction's JWS>`. Errors have one
 shape: `{ "type": "error", "error": { "type", "message" } }`.
 
 ## Storage
@@ -197,7 +192,7 @@ limit to watch is 100,000 requests a day (each step of the assistant is one).
 npm ci
 npm run check && npm test                       # types; reading the logged cost, the gateway's errors, purchases
 npx cf dev --mode test --port 8787              # trusts test/apple-test-ca, passes model requests on to port 8788
-node test/e2e.mjs http://127.0.0.1:8787         # runs a fake Cloudflare API (chat completions and logs) on 8788 and walks everything above
+node test/e2e.mjs http://127.0.0.1:8787         # runs a fake Cloudflare API (the Responses endpoint and logs) on 8788 and walks everything above
 ```
 
 CI runs all of it on every push (`Server tests` in `.github/workflows/ci.yml`). The test mode signs fake App Store
@@ -212,7 +207,7 @@ What the assistant's requests need, and where they get it:
 | | Tools | Pictures | Prompt cache |
 | --- | --- | --- | --- |
 | Responses format, by the alias or the model's name (`/ai/v1/responses`): **what the server uses** | yes | yes | yes |
-| Chat Completions format, by the alias or the model's name (`/ai/v1/chat/completions`): build 59 | yes | yes | no |
+| Chat Completions format, by the alias or the model's name (`/ai/v1/chat/completions`) | yes | yes | no |
 | Chat Completions format through a dynamic route | no | no | yes (text alone) |
 
 - **OpenAI lets GPT-6.2 Sol call tools only in the Responses format.** Asked in Chat Completions, OpenAI itself
@@ -231,7 +226,7 @@ What the assistant's requests need, and where they get it:
   counts), and the response carries `cf-aig-log-id`.
 - The log entry is there as soon as the answer has ended, with the cost, the account, `byok: default` (paid with
   Oscuru's key) and no request or answer body.
-- The Worker's own token works: a request from the app (build 59) reached the provider through it.
+- The Worker's own token works: requests from the app on TestFlight reached the provider through it.
 
 Not checked: models other than OpenAI's through the same format (Cloudflare documents it for Claude; the gateway
 has no Anthropic key yet).

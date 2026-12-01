@@ -161,7 +161,7 @@ public enum Agent {
                     let response = try await client.chat(request)
                     attempt = 0
                     // Kept even after a stop: it was paid for, and Continue runs its scripts.
-                    try await transcript.append(.assistant(.init(message: normalized(response.message), model: response.model, usage: response.usage)))
+                    try await transcript.append(.assistant(.init(message: response.message, model: response.model, usage: response.usage)))
                 } catch {
                     if Task.isCancelled || error is CancellationError { continue }
                     let failure = error as? ModelError ?? ModelError(.network, String(describing: error))
@@ -198,16 +198,6 @@ public enum Agent {
         try await transcript.append(
             .compaction(.init(summary: summary, firstKept: conversation.placed[cut.index].id, tokensBefore: cut.tokensBefore, usage: response.usage, model: response.model)))
         return true
-    }
-
-    /// The assistant message as it goes back to the model: exactly as it came, in the shape the
-    /// API expects. Some providers attach reasoning that must return unchanged with the reports.
-    static func normalized(_ message: JSONValue) -> JSONValue {
-        var assistant = message.objectValue ?? [:]
-        assistant["role"] = "assistant"
-        if assistant["content"] == nil { assistant["content"] = .null }
-        if (assistant["tool_calls"]?.arrayValue ?? []).isEmpty { assistant["tool_calls"] = nil }
-        return .object(assistant)
     }
 
     static func execute(_ call: ToolCall, port: AgentPort) async -> ToolExecution {

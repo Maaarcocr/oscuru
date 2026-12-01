@@ -236,24 +236,13 @@ public struct ChatRequest: Sendable {
     /// One of the transcript's messages as the Responses format has it. The instructions go as a
     /// message like any other (the provider caches messages; a separate instructions field it does
     /// not). An answer goes back as the model returned it, its sealed reasoning included (`output`,
-    /// kept by `ChatStream.message`); one kept before that, or brought in from elsewhere, is put
-    /// together from its words and its calls.
+    /// kept by `ChatStream.message`).
     static func items(_ message: JSONValue) -> [JSONValue] {
         switch message["role"]?.stringValue {
         case "tool":
             return [["type": "function_call_output", "call_id": message["tool_call_id"] ?? "", "output": .string(Agent.text(of: message))]]
         case "assistant":
-            if let returned = message["output"]?.arrayValue, !returned.isEmpty { return returned }
-            var items: [JSONValue] = []
-            let words = Agent.text(of: message)
-            if !words.isEmpty { items.append(["role": "assistant", "content": [["type": "output_text", "text": .string(words)]]]) }
-            for call in message["tool_calls"]?.arrayValue ?? [] {
-                items.append([
-                    "type": "function_call", "call_id": call["id"] ?? "", "name": call["function"]?["name"] ?? "",
-                    "arguments": call["function"]?["arguments"] ?? "{}",
-                ])
-            }
-            return items
+            return message["output"]?.arrayValue ?? []
         case let role:
             let parts: [JSONValue]
             if let text = message["content"]?.stringValue {

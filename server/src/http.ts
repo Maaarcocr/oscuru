@@ -10,8 +10,6 @@ export interface Env extends AppleEnv {
   GATEWAY_ID: string;
   /** The model every request is given (chat.ts): a name AI Gateway knows, by default an alias on the gateway. */
   MODEL: string;
-  /** Tokens a request may hold before the app summarizes older messages: the smallest window MODEL can mean. */
-  CONTEXT_WINDOW: string;
 }
 
 /** An error in one shape, `{ type, error: { type, message } }`, so the app reads every error the same way. */

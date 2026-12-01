@@ -51,10 +51,8 @@ public struct TranscriptEntry: Codable, Equatable, Sendable, Identifiable {
         case resume(automatic: Bool)
         /// Older messages, summarized so the conversation fits the model's context.
         case compaction(Compaction)
-        /// A change to the photo the person made: a style, a restored version, starting over.
+        /// A change to the photo the person made: a style, a restored version.
         case edit(Edit)
-        /// A thread saved before the transcript existed, kept as it was.
-        case imported(Imported)
     }
 
     public struct User: Codable, Equatable, Sendable {
@@ -74,7 +72,7 @@ public struct TranscriptEntry: Codable, Equatable, Sendable, Identifiable {
     }
 
     public struct Assistant: Codable, Equatable, Sendable {
-        /// The message as it came: some providers attach reasoning that must go back unchanged.
+        /// The answer as `ChatStream.message` keeps it: what the model returned goes back unchanged.
         public var message: JSONValue
         public var model: String
         public var usage: Usage?
@@ -165,17 +163,6 @@ public struct TranscriptEntry: Codable, Equatable, Sendable, Identifiable {
         }
     }
 
-    public struct Imported: Codable, Equatable, Sendable {
-        public var turns: [Turn]
-        /// The messages the model had been sent, as they were saved.
-        public var conversation: [JSONValue]
-
-        public init(turns: [Turn], conversation: [JSONValue]) {
-            self.turns = turns
-            self.conversation = conversation
-        }
-    }
-
     public init(id: String, date: Date, body: Body) {
         self.id = id
         self.date = date
@@ -199,7 +186,6 @@ public struct TranscriptEntry: Codable, Equatable, Sendable, Identifiable {
         case "resume": body = .resume(automatic: try container.decode(Bool.self, forKey: .data))
         case "compaction": body = .compaction(try container.decode(Compaction.self, forKey: .data))
         case "edit": body = .edit(try container.decode(Edit.self, forKey: .data))
-        case "imported": body = .imported(try container.decode(Imported.self, forKey: .data))
         case let other: throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown record type \(other)")
         }
     }
@@ -218,7 +204,6 @@ public struct TranscriptEntry: Codable, Equatable, Sendable, Identifiable {
         case .resume(let automatic): try container.encode("resume", forKey: .type); try container.encode(automatic, forKey: .data)
         case .compaction(let value): try container.encode("compaction", forKey: .type); try container.encode(value, forKey: .data)
         case .edit(let value): try container.encode("edit", forKey: .type); try container.encode(value, forKey: .data)
-        case .imported(let value): try container.encode("imported", forKey: .type); try container.encode(value, forKey: .data)
         }
     }
 }

@@ -50,7 +50,7 @@ final class AppModel {
         engine = Engine(models: Bundle.main.url(forResource: "Models", withExtension: nil))
         library = Library(root: root.appending(path: "photos", directoryHint: .isDirectory), engine: engine)
         account = Account(identity: identity, folder: root, base: server, transport: transport, stream: stream, defaults: UITesting.isActive ? nil : .standard)
-        styleStore = StyleStore(file: root.appending(path: "filters.json"))
+        styleStore = StyleStore(file: root.appending(path: "styles.json"))
         prompts = PromptStore(defaults: UITesting.isActive ? nil : .standard)
         styles = styleStore.styles
         self.scriptedModel = scriptedModel
@@ -146,22 +146,17 @@ final class AppModel {
     /// Whether the assistant is working on this photo now.
     func isWorking(on id: String) -> Bool { editors[id]?.isWorking ?? false }
 
-    /// The photo's conversation. A new one starts from the original photo, or from the thread an
-    /// earlier version saved, and takes in any edits it has not heard of. After that the
+    /// The photo's conversation. A new one starts from the original photo, and takes in the
+    /// settings the photo came with (a part split off another keeps its edits). After that the
     /// conversation is the photo's history. Opened once, however many ask at the same time.
     private func openTranscript(for document: PhotoDocument, original: EditingState) async throws -> Transcript {
         if let opening = transcripts[document.id] { return try await opening.value }
         let folder = library.conversationFolder(document.id)
-        let saved = library.loadThread(document.id)
         let state = document.state
         let opening = Task { () throws -> Transcript in
             let transcript = try Transcript(folder: folder)
             guard await transcript.isEmpty else { return transcript }
-            if let saved {
-                try await transcript.append(.imported(saved))
-            } else {
-                try await transcript.append(.edit(.init(kind: .original, state: original)))
-            }
+            try await transcript.append(.edit(.init(kind: .original, state: original)))
             if Conversation(await transcript.entries).state != state {
                 try await transcript.append(.edit(.init(kind: .earlier, state: state)))
             }
