@@ -112,7 +112,8 @@ Description, English:
 > Oscuru is a RAW camera and photo editor that you talk to. Say what you want, "make it cinematic
 > and bring back the sky", and its assistant edits the photo the way a colourist would: exposure,
 > curves, colour, local adjustments, step by step. You see each step it takes, every version is
-> kept, and the original is never touched.
+> kept, and the original is never touched. Nothing is generated or painted in: it develops what
+> your camera recorded.
 >
 > Make a style from pictures you love, or describe one in words: the assistant makes the look on a
 > copy of one of your photos, names it and saves it. Put it on as many photos as you like, in one
@@ -131,7 +132,8 @@ Description, Italiano:
 > Oscuru è una fotocamera RAW e un editor di foto con cui parli. Scrivi cosa vuoi, "rendila
 > cinematografica e recupera il cielo", e il suo assistente modifica la foto come farebbe un
 > colorist: esposizione, curve, colore, regolazioni locali, passo dopo passo. Vedi ogni passaggio
-> che compie, ogni versione resta e l'originale non viene mai toccato.
+> che compie, ogni versione resta e l'originale non viene mai toccato. Non genera né dipinge
+> nulla: sviluppa ciò che la tua fotocamera ha registrato.
 >
 > Crea uno stile dalle foto che ami, o descrivilo a parole: l'assistente crea il look su una copia
 > di una delle tue foto, gli dà un nome e lo salva. Applicalo a tutte le foto che vuoi, in un colpo
