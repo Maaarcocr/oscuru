@@ -18,7 +18,8 @@ largest iPhone simulator in each language, on real photos (`ios/Tests/Showcase`,
 License) with the played-back model, and `scripts/app-store/compose.js` puts the words of
 `scripts/app-store/captions.json` above each. The order and the words are changed there.
 
-The app's icon comes with the build (`AppIcon`, 1024 × 1024, no transparency): nothing to upload.
+The app's icon comes with the build (`AppIcon`, 1024 × 1024, no transparency, with dark and tinted
+versions; its source is `ios/App/Icon`): nothing to upload.
 
 ## In-app purchases
 
