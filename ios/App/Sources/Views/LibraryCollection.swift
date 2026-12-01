@@ -203,13 +203,15 @@ final class LibraryController: UIViewController, UICollectionViewDelegate {
         return section
     }
 
-    /// A day: its header, then its photos, three squares a row with hairline gaps.
+    /// A day: its header, then its photos, three squares a row with hairline gaps. Each row is drawn
+    /// out exactly: three squares, a gap between each.
     private static func daySection(_ environment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection {
         let side = (environment.container.effectiveContentSize.width - 2 * gap) / 3
-        let square = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .fractionalHeight(1)))
-        let row = NSCollectionLayoutGroup.horizontal(
-            layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(side)), repeatingSubitem: square, count: 3)
-        row.interItemSpacing = .fixed(gap)
+        let row = NSCollectionLayoutGroup.custom(
+            layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(side))
+        ) { _ in
+            (0..<3).map { column in NSCollectionLayoutGroupCustomItem(frame: CGRect(x: CGFloat(column) * (side + gap), y: 0, width: side, height: side)) }
+        }
         let section = NSCollectionLayoutSection(group: row)
         section.interGroupSpacing = gap
         section.boundarySupplementaryItems = [
