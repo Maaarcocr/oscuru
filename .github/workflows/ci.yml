@@ -91,6 +91,10 @@ jobs:
               exit 1
             }
           tail -2 release-build.log
+      - name: The string catalog's generated symbols
+        run: |
+          find ios/DerivedData-Release -name '*.swift' -path '*DerivedSources*' | grep -i -E 'symbol|string' | head -5
+          find ios/DerivedData-Release -name '*.swift' -path '*DerivedSources*' | grep -i -E 'symbol|string' | head -1 | xargs -I{} sed -n '1,400p' {} || true
       - name: Run the UI tests in English and Italian
         run: |
           ./scripts/test-ios.sh > ui-tests.log 2>&1 || {

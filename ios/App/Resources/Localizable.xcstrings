@@ -15,7 +15,8 @@
             "value": "Diaframma"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.auto": {
       "localizations": {
@@ -31,7 +32,8 @@
             "value": "Auto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.auto.hint": {
       "localizations": {
@@ -47,7 +49,8 @@
             "value": "Riaffida questo valore alla fotocamera."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.automatic": {
       "localizations": {
@@ -63,7 +66,8 @@
             "value": "automatico"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.bracket": {
       "localizations": {
@@ -79,7 +83,8 @@
             "value": "Bracketing"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.denied.message": {
       "localizations": {
@@ -95,7 +100,8 @@
             "value": "Consenti a Oscuru di usare la fotocamera in Impostazioni per scattare foto RAW."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.denied.title": {
       "localizations": {
@@ -111,7 +117,8 @@
             "value": "L’accesso alla fotocamera è disattivato"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.exposure": {
       "localizations": {
@@ -127,7 +134,8 @@
             "value": "Esposizione"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.failed": {
       "localizations": {
@@ -143,7 +151,8 @@
             "value": "Impossibile scattare la foto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.focus": {
       "localizations": {
@@ -159,7 +168,8 @@
             "value": "Messa a fuoco"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.frames": {
       "localizations": {
@@ -175,7 +185,8 @@
             "value": "Fotogrammi"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.framesFailed": {
       "localizations": {
@@ -191,7 +202,8 @@
             "value": "Non è stato possibile fare la media dei fotogrammi: ne è stato tenuto uno."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.guides": {
       "localizations": {
@@ -207,7 +219,8 @@
             "value": "Griglia e livella"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.highlightsBlown": {
       "localizations": {
@@ -223,7 +236,8 @@
             "value": "Alte luci bruciate"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.histogram": {
       "localizations": {
@@ -239,7 +253,8 @@
             "value": "Istogramma"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.holdStill": {
       "localizations": {
@@ -255,7 +270,8 @@
             "value": "Resta fermo"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.interval": {
       "localizations": {
@@ -271,7 +287,8 @@
             "value": "Ogni"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.lastShot": {
       "localizations": {
@@ -287,7 +304,8 @@
             "value": "Apri l’ultima foto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.meter": {
       "localizations": {
@@ -303,7 +321,8 @@
             "value": "Esposimetro"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.mode.proRAW.hint": {
       "localizations": {
@@ -319,7 +338,8 @@
             "value": "Apple ProRAW a piena risoluzione, elaborato da Apple. Pizzica per lo zoom tra gli obiettivi."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.mode.zero": {
       "localizations": {
@@ -335,7 +355,8 @@
             "value": "Nessuna elaborazione"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.mode.zero.hint": {
       "localizations": {
@@ -351,7 +372,8 @@
             "value": "RAW di un solo scatto, direttamente dal sensore. Ogni obiettivo al suo zoom."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.noRAW": {
       "localizations": {
@@ -367,7 +389,8 @@
             "value": "Questo obiettivo non scatta in RAW. Provane un altro."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.openSettings": {
       "localizations": {
@@ -383,7 +406,8 @@
             "value": "Apri Impostazioni"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.proRAW.setHint": {
       "localizations": {
@@ -399,7 +423,8 @@
             "value": "Con tempo o ISO impostati a mano, Apple scatta esattamente così e salta gran parte della sua fusione."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.setByHand": {
       "localizations": {
@@ -415,7 +440,8 @@
             "value": "impostato a mano"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.shutter": {
       "localizations": {
@@ -431,7 +457,8 @@
             "value": "Scatta"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.time": {
       "localizations": {
@@ -447,7 +474,8 @@
             "value": "Tempo di posa"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.title": {
       "localizations": {
@@ -463,7 +491,8 @@
             "value": "Fotocamera"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.unavailable.message": {
       "localizations": {
@@ -479,7 +508,8 @@
             "value": "Questo iPhone non dà alle app i dati RAW delle sue fotocamere. Puoi comunque aggiungere le foto che hai già."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.unavailable.title": {
       "localizations": {
@@ -495,7 +525,8 @@
             "value": "Nessuna fotocamera RAW"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.viewfinder": {
       "localizations": {
@@ -511,7 +542,8 @@
             "value": "Mirino. Tocca per mettere a fuoco; scorri in su o in giù per cambiare l’esposizione."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "camera.zoom": {
       "localizations": {
@@ -527,7 +559,8 @@
             "value": "Zoom"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "capture.failed": {
       "localizations": {
@@ -543,7 +576,8 @@
             "value": "Sblocca l'iPhone per scattare con Oscuru."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "capture.open": {
       "localizations": {
@@ -559,7 +593,8 @@
             "value": "Apri Oscuru"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "change.crop": {
       "localizations": {
@@ -575,7 +610,8 @@
             "value": "Ritaglio"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "change.frames": {
       "localizations": {
@@ -591,7 +627,8 @@
             "value": "Fotogrammi fusi"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "change.grading": {
       "localizations": {
@@ -607,7 +644,8 @@
             "value": "Grading"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "change.grain": {
       "localizations": {
@@ -623,7 +661,8 @@
             "value": "Grana"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "change.halation": {
       "localizations": {
@@ -639,7 +678,8 @@
             "value": "Alone"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "change.local": {
       "localizations": {
@@ -655,7 +695,8 @@
             "value": "Locale:"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "change.localNone": {
       "localizations": {
@@ -671,7 +712,8 @@
             "value": "Regolazioni locali rimosse"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "color.aqua": {
       "localizations": {
@@ -687,7 +729,8 @@
             "value": "Acqua"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "color.blue": {
       "localizations": {
@@ -703,7 +746,8 @@
             "value": "Blu"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "color.green": {
       "localizations": {
@@ -719,7 +763,8 @@
             "value": "Verdi"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "color.magenta": {
       "localizations": {
@@ -735,7 +780,8 @@
             "value": "Magenta"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "color.orange": {
       "localizations": {
@@ -751,7 +797,8 @@
             "value": "Arancioni"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "color.purple": {
       "localizations": {
@@ -767,7 +814,8 @@
             "value": "Viola"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "color.red": {
       "localizations": {
@@ -783,7 +831,8 @@
             "value": "Rossi"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "color.yellow": {
       "localizations": {
@@ -799,7 +848,8 @@
             "value": "Gialli"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "common.cancel": {
       "localizations": {
@@ -815,7 +865,8 @@
             "value": "Annulla"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "common.close": {
       "localizations": {
@@ -831,7 +882,8 @@
             "value": "Chiudi"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "common.delete": {
       "localizations": {
@@ -847,7 +899,8 @@
             "value": "Elimina"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "common.done": {
       "localizations": {
@@ -863,7 +916,8 @@
             "value": "Fine"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "common.ok": {
       "localizations": {
@@ -879,7 +933,8 @@
             "value": "OK"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "common.rename": {
       "localizations": {
@@ -895,7 +950,8 @@
             "value": "Rinomina"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "common.save": {
       "localizations": {
@@ -911,7 +967,8 @@
             "value": "Salva"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "common.settings": {
       "localizations": {
@@ -927,7 +984,8 @@
             "value": "Impostazioni"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "composer.attach": {
       "localizations": {
@@ -943,7 +1001,8 @@
             "value": "Allega immagini"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "composer.buyCredits": {
       "localizations": {
@@ -959,7 +1018,8 @@
             "value": "Acquista crediti per iniziare"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "composer.placeholder": {
       "localizations": {
@@ -975,7 +1035,8 @@
             "value": "Descrivi il look che vuoi"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "composer.send": {
       "localizations": {
@@ -991,7 +1052,8 @@
             "value": "Invia"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "composer.stop": {
       "localizations": {
@@ -1007,7 +1069,8 @@
             "value": "Ferma"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "composer.verify": {
       "localizations": {
@@ -1023,7 +1086,8 @@
             "value": "Verifica con l’App Store per iniziare"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "composer.working": {
       "localizations": {
@@ -1039,7 +1103,8 @@
             "value": "Aggiungi a quello che sta facendo"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "consent.allow": {
       "localizations": {
@@ -1055,7 +1120,8 @@
             "value": "Consenti"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "consent.body": {
       "localizations": {
@@ -1071,7 +1137,8 @@
             "value": "Ogni volta che chiedi qualcosa all’assistente, Oscuru invia le tue parole, anteprime della foto, le sue impostazioni e i dati di scatto, e le immagini che gli dai per uno stile, a un modello di intelligenza artificiale di OpenAI o di Anthropic, tramite il server di Oscuru e Cloudflare. Il server di Oscuru non conserva nulla; chi produce il modello li tratta secondo la propria informativa sulla privacy. Quando non usi l’assistente non viene inviato nulla."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "consent.notNow": {
       "localizations": {
@@ -1087,7 +1154,8 @@
             "value": "Non ora"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "consent.title": {
       "localizations": {
@@ -1103,7 +1171,8 @@
             "value": "L’assistente deve vedere la foto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "control.camera": {
       "localizations": {
@@ -1119,7 +1188,8 @@
             "value": "Fotocamera Oscuru"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "control.camera.description": {
       "localizations": {
@@ -1135,7 +1205,8 @@
             "value": "Apre la fotocamera RAW di Oscuru."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "credits.balance": {
       "localizations": {
@@ -1151,7 +1222,8 @@
             "value": "Saldo"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "credits.count %@": {
       "localizations": {
@@ -1167,7 +1239,8 @@
             "value": "%@ crediti"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "credits.failed": {
       "localizations": {
@@ -1183,7 +1256,8 @@
             "value": "Crediti"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "credits.footer": {
       "localizations": {
@@ -1199,7 +1273,8 @@
             "value": "I crediti pagano l’assistente. Appartengono al tuo ID Apple e non scadono."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "credits.one": {
       "localizations": {
@@ -1215,7 +1290,8 @@
             "value": "1 credito"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "credits.pack %@ %@": {
       "localizations": {
@@ -1231,7 +1307,8 @@
             "value": "%1$@ a %2$@"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "credits.title": {
       "localizations": {
@@ -1247,7 +1324,8 @@
             "value": "Crediti"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "credits.unavailable": {
       "localizations": {
@@ -1263,7 +1341,8 @@
             "value": "Al momento non è possibile caricare i pacchetti di crediti dall’App Store."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "credits.underOne": {
       "localizations": {
@@ -1279,7 +1358,8 @@
             "value": "Meno di 1 credito"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "credits.unit": {
       "localizations": {
@@ -1295,7 +1375,8 @@
             "value": "crediti"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "credits.verify": {
       "localizations": {
@@ -1311,7 +1392,8 @@
             "value": "Verifica con l’App Store"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "curve.blue": {
       "localizations": {
@@ -1327,7 +1409,8 @@
             "value": "Curva del blu"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "curve.green": {
       "localizations": {
@@ -1343,7 +1426,8 @@
             "value": "Curva del verde"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "curve.red": {
       "localizations": {
@@ -1359,7 +1443,8 @@
             "value": "Curva del rosso"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "curve.rgb": {
       "localizations": {
@@ -1375,7 +1460,8 @@
             "value": "Curva tonale"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "diagnostics.assistants": {
       "localizations": {
@@ -1391,7 +1477,8 @@
             "value": "Assistenti"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "diagnostics.engine": {
       "localizations": {
@@ -1407,7 +1494,8 @@
             "value": "Disegno"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "diagnostics.engineIdle": {
       "localizations": {
@@ -1423,7 +1511,8 @@
             "value": "Non si sta disegnando niente."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "diagnostics.log": {
       "localizations": {
@@ -1439,7 +1528,8 @@
             "value": "Registro"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "diagnostics.noPhotos": {
       "localizations": {
@@ -1455,7 +1545,8 @@
             "value": "Nessuna foto è aperta."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "diagnostics.nothingSlow": {
       "localizations": {
@@ -1471,7 +1562,8 @@
             "value": "Niente ha richiesto più di un secondo."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "diagnostics.now": {
       "localizations": {
@@ -1487,7 +1579,8 @@
             "value": "Adesso"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "diagnostics.share": {
       "localizations": {
@@ -1503,7 +1596,8 @@
             "value": "Condividi rapporto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "diagnostics.slow": {
       "localizations": {
@@ -1519,7 +1613,8 @@
             "value": "Disegni lenti di recente"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "diagnostics.title": {
       "localizations": {
@@ -1535,7 +1630,8 @@
             "value": "Diagnostica"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "error.credits": {
       "localizations": {
@@ -1551,7 +1647,8 @@
             "value": "Hai finito i crediti. Acquistane altri in Impostazioni, poi tocca Continua."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "error.key": {
       "localizations": {
@@ -1567,7 +1664,8 @@
             "value": "L’App Store non ha potuto confermare questa copia di Oscuru. Verificala in Impostazioni."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "error.network": {
       "localizations": {
@@ -1583,7 +1681,8 @@
             "value": "Nessuna connessione all’assistente."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "error.rate": {
       "localizations": {
@@ -1599,7 +1698,8 @@
             "value": "Troppe richieste in questo momento. Aspetta un attimo e riprova."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "error.refused": {
       "localizations": {
@@ -1615,7 +1715,8 @@
             "value": "Il modello ha rifiutato questa richiesta. Prova a chiederlo in un altro modo."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "error.request": {
       "localizations": {
@@ -1631,7 +1732,8 @@
             "value": "Il modello non ha accettato la richiesta."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "error.server": {
       "localizations": {
@@ -1647,7 +1749,8 @@
             "value": "Il modello ha avuto un problema nel rispondere. Riprova."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.add": {
       "localizations": {
@@ -1663,7 +1766,8 @@
             "value": "Aggiungi una foto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.apply": {
       "localizations": {
@@ -1679,7 +1783,8 @@
             "value": "Applica"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.delete %@": {
       "localizations": {
@@ -1695,7 +1800,8 @@
             "value": "Eliminare %@ foto?"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.delete.message": {
       "localizations": {
@@ -1711,7 +1817,8 @@
             "value": "Vengono rimosse da Oscuru con le loro conversazioni. Le copie in Foto o in File non vengono toccate."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.deleteOne": {
       "localizations": {
@@ -1727,7 +1834,8 @@
             "value": "Eliminare 1 foto?"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.deselectAll": {
       "localizations": {
@@ -1743,7 +1851,8 @@
             "value": "Deseleziona tutto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.deselectDay": {
       "localizations": {
@@ -1759,7 +1868,8 @@
             "value": "Deseleziona"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.empty.message": {
       "localizations": {
@@ -1775,7 +1885,8 @@
             "value": "Scatta una foto: Oscuru tiene esattamente ciò che ha visto il sensore, senza elaborazioni. Oppure aggiungi con + le foto che hai già. Poi di’ come le vuoi."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.empty.title": {
       "localizations": {
@@ -1791,7 +1902,8 @@
             "value": "Ancora nessuna foto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.fromFiles": {
       "localizations": {
@@ -1807,7 +1919,8 @@
             "value": "Da File"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.fromPhotos": {
       "localizations": {
@@ -1823,7 +1936,8 @@
             "value": "Da Foto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.importFailed": {
       "localizations": {
@@ -1839,7 +1953,8 @@
             "value": "Impossibile aggiungere questa foto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.select": {
       "localizations": {
@@ -1855,7 +1970,8 @@
             "value": "Seleziona"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.selectAll": {
       "localizations": {
@@ -1871,7 +1987,8 @@
             "value": "Seleziona tutto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.selectPhotos": {
       "localizations": {
@@ -1887,7 +2004,8 @@
             "value": "Seleziona le foto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.selected %@": {
       "localizations": {
@@ -1903,7 +2021,8 @@
             "value": "%@ foto selezionate"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.selectedOne": {
       "localizations": {
@@ -1919,7 +2038,8 @@
             "value": "1 foto selezionata"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.today": {
       "localizations": {
@@ -1935,7 +2055,8 @@
             "value": "Oggi"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.working": {
       "localizations": {
@@ -1951,7 +2072,8 @@
             "value": "L'assistente sta lavorando a questa foto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "library.yesterday": {
       "localizations": {
@@ -1967,7 +2089,8 @@
             "value": "Ieri"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "param.blacks": {
       "localizations": {
@@ -1983,7 +2106,8 @@
             "value": "Neri"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "param.clarity": {
       "localizations": {
@@ -1999,7 +2123,8 @@
             "value": "Chiarezza"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "param.colorNoiseReduction": {
       "localizations": {
@@ -2015,7 +2140,8 @@
             "value": "Riduzione rumore colore"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "param.contrast": {
       "localizations": {
@@ -2031,7 +2157,8 @@
             "value": "Contrasto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "param.dehaze": {
       "localizations": {
@@ -2047,7 +2174,8 @@
             "value": "Rimuovi foschia"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "param.exposure": {
       "localizations": {
@@ -2063,7 +2191,8 @@
             "value": "Esposizione"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "param.highlights": {
       "localizations": {
@@ -2079,7 +2208,8 @@
             "value": "Luci"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "param.noiseReduction": {
       "localizations": {
@@ -2095,7 +2225,8 @@
             "value": "Riduzione rumore"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "param.saturation": {
       "localizations": {
@@ -2111,7 +2242,8 @@
             "value": "Saturazione"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "param.shadows": {
       "localizations": {
@@ -2127,7 +2259,8 @@
             "value": "Ombre"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "param.sharpening": {
       "localizations": {
@@ -2143,7 +2276,8 @@
             "value": "Nitidezza"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "param.temperature": {
       "localizations": {
@@ -2159,7 +2293,8 @@
             "value": "Temperatura"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "param.texture": {
       "localizations": {
@@ -2175,7 +2310,8 @@
             "value": "Texture"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "param.tint": {
       "localizations": {
@@ -2191,7 +2327,8 @@
             "value": "Tinta"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "param.vibrance": {
       "localizations": {
@@ -2207,7 +2344,8 @@
             "value": "Vividezza"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "param.vignette": {
       "localizations": {
@@ -2223,7 +2361,8 @@
             "value": "Vignettatura"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "param.whites": {
       "localizations": {
@@ -2239,7 +2378,8 @@
             "value": "Bianchi"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "photo.before": {
       "localizations": {
@@ -2255,7 +2395,8 @@
             "value": "Prima"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "photo.before.hint": {
       "localizations": {
@@ -2271,7 +2412,8 @@
             "value": "Tieni premuto per vedere la versione precedente."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "photo.unreadable": {
       "localizations": {
@@ -2287,7 +2429,8 @@
             "value": "Impossibile aprire questa foto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "privacy.body": {
       "localizations": {
@@ -2303,7 +2446,8 @@
             "value": "Oscuru non ha account né analytics. Foto e modifiche restano su questo iPhone. Quando usi l’assistente, anteprime della foto, le sue impostazioni e i dati di scatto passano dal server di Oscuru, che non le conserva, al modello di intelligenza artificiale che Oscuru usa (di OpenAI o di Anthropic, tramite Cloudflare), che le tratta secondo l’informativa sulla privacy di chi lo produce. Il server di Oscuru conserva solo i tuoi crediti: i pacchetti acquistati e quanto hai speso, con un identificativo che l’App Store dà a Oscuru per il tuo ID Apple."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "privacy.title": {
       "localizations": {
@@ -2319,7 +2463,8 @@
             "value": "Privacy"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "prompts.add": {
       "localizations": {
@@ -2335,7 +2480,8 @@
             "value": "Aggiungi un prompt"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "prompts.edit": {
       "localizations": {
@@ -2351,7 +2497,8 @@
             "value": "Modifica i prompt"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "prompts.footer": {
       "localizations": {
@@ -2367,7 +2514,8 @@
             "value": "Stanno sopra il campo del messaggio di una foto fino alla sua prima istruzione: un tocco ne invia uno. Toccane uno per cambiarlo, fallo scorrere per eliminarlo oppure tocca Modifica per cambiarne l’ordine."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "prompts.new": {
       "localizations": {
@@ -2383,7 +2531,8 @@
             "value": "Nuovo prompt"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "prompts.placeholder": {
       "localizations": {
@@ -2399,7 +2548,8 @@
             "value": "Che cosa deve fare l’assistente?"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "prompts.title": {
       "localizations": {
@@ -2415,7 +2565,8 @@
             "value": "Prompt"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "prompts.titleHeader": {
       "localizations": {
@@ -2431,7 +2582,8 @@
             "value": "Titolo"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "prompts.titlePlaceholder": {
       "localizations": {
@@ -2447,7 +2599,8 @@
             "value": "Facoltativo: compare sul pulsante"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "prompts.wordsHeader": {
       "localizations": {
@@ -2463,7 +2616,8 @@
             "value": "Che cosa invia"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "property.amount": {
       "localizations": {
@@ -2479,7 +2633,8 @@
             "value": "quantità"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "property.balance": {
       "localizations": {
@@ -2495,7 +2650,8 @@
             "value": "bilanciamento"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "property.blending": {
       "localizations": {
@@ -2511,7 +2667,8 @@
             "value": "fusione"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "property.hue": {
       "localizations": {
@@ -2527,7 +2684,8 @@
             "value": "tonalità"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "property.luminance": {
       "localizations": {
@@ -2543,7 +2701,8 @@
             "value": "luminanza"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "property.radius": {
       "localizations": {
@@ -2559,7 +2718,8 @@
             "value": "raggio"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "property.roughness": {
       "localizations": {
@@ -2575,7 +2735,8 @@
             "value": "ruvidità"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "property.saturation": {
       "localizations": {
@@ -2591,7 +2752,8 @@
             "value": "saturazione"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "property.size": {
       "localizations": {
@@ -2607,7 +2769,8 @@
             "value": "dimensione"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "property.threshold": {
       "localizations": {
@@ -2623,7 +2786,8 @@
             "value": "soglia"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "range.highlights": {
       "localizations": {
@@ -2639,7 +2803,8 @@
             "value": "luci"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "range.midtones": {
       "localizations": {
@@ -2655,7 +2820,8 @@
             "value": "mezzitoni"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "range.shadows": {
       "localizations": {
@@ -2671,7 +2837,8 @@
             "value": "ombre"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "save.denied": {
       "localizations": {
@@ -2687,7 +2854,8 @@
             "value": "Consenti a Oscuru di aggiungere foto in Impostazioni, poi riprova."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "save.done": {
       "localizations": {
@@ -2703,7 +2871,8 @@
             "value": "Salvataggio in Foto completato"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "save.failed": {
       "localizations": {
@@ -2719,7 +2888,8 @@
             "value": "Impossibile salvare in Foto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "save.title": {
       "localizations": {
@@ -2735,7 +2905,8 @@
             "value": "Salva in Foto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "script.cutOff": {
       "localizations": {
@@ -2751,7 +2922,8 @@
             "value": "non finito"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "script.failed": {
       "localizations": {
@@ -2767,7 +2939,8 @@
             "value": "Script fallito, nulla è cambiato"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "script.running": {
       "localizations": {
@@ -2783,7 +2956,8 @@
             "value": "Sto eseguendo uno script…"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "script.unchanged": {
       "localizations": {
@@ -2799,7 +2973,8 @@
             "value": "Ha guardato, non ha cambiato nulla"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "settings.discardFrames %@": {
       "localizations": {
@@ -2815,7 +2990,8 @@
             "value": "Elimina i fotogrammi conservati (%@)"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "settings.discardFrames.confirm": {
       "localizations": {
@@ -2831,7 +3007,8 @@
             "value": "Elimina"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "settings.discardFrames.message": {
       "localizations": {
@@ -2847,7 +3024,8 @@
             "value": "I fotogrammi di ogni scatto vengono eliminati per liberare spazio. Ogni foto resta fusa com’è ora e non potrà più essere fusa in un altro modo."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "settings.discardFrames.title": {
       "localizations": {
@@ -2863,7 +3041,8 @@
             "value": "Eliminare i fotogrammi conservati?"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "settings.exportConversations": {
       "localizations": {
@@ -2879,7 +3058,8 @@
             "value": "Esporta conversazioni"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "settings.exportConversations.footer": {
       "localizations": {
@@ -2895,7 +3075,8 @@
             "value": "La conversazione con l'assistente di ogni foto in un unico file, con la durata di ogni passaggio. Le immagini non sono incluse."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "settings.frames": {
       "localizations": {
@@ -2911,7 +3092,8 @@
             "value": "Fotogrammi"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "settings.frames.footer": {
       "localizations": {
@@ -2927,7 +3109,8 @@
             "value": "Aggiunge alla fotocamera, senza elaborazione, il valore dei fotogrammi: a ×8 scatta otto fotogrammi RAW e li fonde in un solo file RAW con meno rumore. Accanto alla ghiera, Bracketing li scatta a esposizioni più scure e più chiare, e Ogni lascia del tempo tra l’uno e l’altro. I fotogrammi restano con la foto, così l’assistente può fonderli in un altro modo. Resta fermo mentre scatta."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "share.developed": {
       "localizations": {
@@ -2943,7 +3126,8 @@
             "value": "JPEG"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "share.developed.footer": {
       "localizations": {
@@ -2959,7 +3143,8 @@
             "value": "Con le tue modifiche, a piena risoluzione."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "share.failed": {
       "localizations": {
@@ -2975,7 +3160,8 @@
             "value": "Impossibile preparare le foto"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "share.original": {
       "localizations": {
@@ -2991,7 +3177,8 @@
             "value": "Originale"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "share.original.footer": {
       "localizations": {
@@ -3007,7 +3194,8 @@
             "value": "Come scattato o aggiunto: un RAW resta RAW."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "share.title": {
       "localizations": {
@@ -3023,7 +3211,8 @@
             "value": "Condividi"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "step.title %@": {
       "localizations": {
@@ -3039,7 +3228,8 @@
             "value": "Passo %@"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "style.fromPictures": {
       "localizations": {
@@ -3055,7 +3245,8 @@
             "value": "Crea uno stile con il look di queste immagini."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "style.needsPhotos": {
       "localizations": {
@@ -3071,7 +3262,8 @@
             "value": "Aggiungi prima una foto: gli stili si creano sulle tue foto."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "style.new": {
       "localizations": {
@@ -3087,7 +3279,8 @@
             "value": "Nuovo stile"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "style.remove": {
       "localizations": {
@@ -3103,7 +3296,8 @@
             "value": "Rimuovi"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "style.welcome": {
       "localizations": {
@@ -3119,7 +3313,8 @@
             "value": "Creiamo uno stile. Mostrami il look che vuoi: allega immagini che ce l’hanno, da dove vuoi, o descrivilo in poche parole, come “pellicola calda e sbiadita, neri profondi”, o entrambe le cose. Lo creo su questa copia di una delle tue foto, che resta com’è, poi gli do un nome e lo salvo tra i tuoi stili. Dopo, chiedimi le modifiche che vuoi. Costa qualche credito."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "styles.empty": {
       "localizations": {
@@ -3135,7 +3330,8 @@
             "value": "Salva un look che ti piace, poi mettilo su qualsiasi foto."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "styles.name": {
       "localizations": {
@@ -3151,7 +3347,8 @@
             "value": "Dai un nome a questo stile"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "styles.saveLook": {
       "localizations": {
@@ -3167,7 +3364,8 @@
             "value": "Salva look"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "styles.title": {
       "localizations": {
@@ -3183,7 +3381,8 @@
             "value": "Stili"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "suggest.cinematic": {
       "localizations": {
@@ -3199,7 +3398,8 @@
             "value": "Rendila cinematografica"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "suggest.cinematic.label": {
       "localizations": {
@@ -3215,7 +3415,8 @@
             "value": "Cinematografica"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "suggest.mono": {
       "localizations": {
@@ -3231,7 +3432,8 @@
             "value": "Bianco e nero deciso"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "suggest.mono.label": {
       "localizations": {
@@ -3247,7 +3449,8 @@
             "value": "Bianco e nero"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "suggest.natural": {
       "localizations": {
@@ -3263,7 +3466,8 @@
             "value": "Colori naturali, incarnati fedeli"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "suggest.natural.label": {
       "localizations": {
@@ -3279,7 +3483,8 @@
             "value": "Colori naturali"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "suggest.sky": {
       "localizations": {
@@ -3295,7 +3500,8 @@
             "value": "Recupera il cielo, schiarisci il primo piano"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "suggest.sky.label": {
       "localizations": {
@@ -3311,7 +3517,8 @@
             "value": "Recupera il cielo"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "thread.attachments %lld": {
       "localizations": {
@@ -3327,7 +3534,8 @@
             "value": "Immagini allegate: %lld"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "thread.backToOriginal": {
       "localizations": {
@@ -3343,7 +3551,8 @@
             "value": "Tornata all’originale"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "thread.continue": {
       "localizations": {
@@ -3359,7 +3568,8 @@
             "value": "Continua"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "thread.looking": {
       "localizations": {
@@ -3375,7 +3585,8 @@
             "value": "Sto guardando la foto…"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "thread.oneStep": {
       "localizations": {
@@ -3391,7 +3602,8 @@
             "value": "1 passo"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "thread.original": {
       "localizations": {
@@ -3407,7 +3619,8 @@
             "value": "Originale"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "thread.queued": {
       "localizations": {
@@ -3423,7 +3636,8 @@
             "value": "Letto dopo il passo in corso"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "thread.reconnecting": {
       "localizations": {
@@ -3439,7 +3653,8 @@
             "value": "Riconnessione…"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "thread.restore": {
       "localizations": {
@@ -3455,7 +3670,8 @@
             "value": "Ripresa una versione precedente"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "thread.script": {
       "localizations": {
@@ -3471,7 +3687,8 @@
             "value": "Mostra script"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "thread.steps %@": {
       "localizations": {
@@ -3487,7 +3704,8 @@
             "value": "%@ passi"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "thread.stopped": {
       "localizations": {
@@ -3503,7 +3721,8 @@
             "value": "Fermato. La foto tiene le modifiche fatte finora."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "thread.storageProblem %@": {
       "localizations": {
@@ -3519,7 +3738,8 @@
             "value": "Impossibile salvare la conversazione: %@"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "thread.style %@": {
       "localizations": {
@@ -3535,7 +3755,8 @@
             "value": "Applicato «%@»"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "thread.summarizing": {
       "localizations": {
@@ -3551,7 +3772,8 @@
             "value": "Riassumo i messaggi precedenti…"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "usage.footer": {
       "localizations": {
@@ -3567,7 +3789,8 @@
             "value": "Quanto è costato l’assistente da questo iPhone, in crediti."
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "usage.month": {
       "localizations": {
@@ -3583,7 +3806,8 @@
             "value": "Questo mese"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "usage.title": {
       "localizations": {
@@ -3599,7 +3823,8 @@
             "value": "Spesa"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "usage.today": {
       "localizations": {
@@ -3615,7 +3840,8 @@
             "value": "Oggi"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "usage.total": {
       "localizations": {
@@ -3631,7 +3857,8 @@
             "value": "In totale"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "viewer.restore": {
       "localizations": {
@@ -3647,7 +3874,8 @@
             "value": "Riprendi"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     }
   },
   "version": "1.0"
