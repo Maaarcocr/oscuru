@@ -54,7 +54,7 @@ public final class PhotoSession {
   /// The photo as Vision sees it: developed as opened, small.
   private var analysisPicture: CGImage?
   /// Vision's reading of the photo as framed (`key`), kept for further selections in it.
-  private var selectionReading: (key: String, reading: AnyObject)?
+  private var selectionReading: (key: String, reading: ObjectSelection.Reading)?
   /// Objects selected so far, by framing and points: their masks.
   private var selections: [String: CGImage] = [:]
   /// How far each part of the photo is, estimated once, on the whole uncropped picture.
@@ -392,13 +392,12 @@ public final class PhotoSession {
   /// The object at `points` (without what is at `exclude`) in the photo framed as `framing` says,
   /// as a grey mask over the picture. Vision reads the picture once per framing; each selection is
   /// kept. Nil when nothing is there or Vision cannot run.
-  @available(iOS 27, macOS 27, *)
   func selection(points: [[Double]], exclude: [[Double]], framing: String, picture: () -> CGImage?) -> CGImage? {
     let key = "\(framing)|\(points)|\(exclude)"
     if let mask = selections[key] { return mask }
     let reading: ObjectSelection.Reading
-    if let saved = selectionReading, saved.key == framing, let kept = saved.reading as? ObjectSelection.Reading {
-      reading = kept
+    if let saved = selectionReading, saved.key == framing {
+      reading = saved.reading
     } else {
       guard let image = picture() else { return nil }
       reading = ObjectSelection.Reading(image)

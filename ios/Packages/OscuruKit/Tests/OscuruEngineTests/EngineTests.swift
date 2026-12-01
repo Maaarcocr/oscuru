@@ -906,7 +906,6 @@ final class EngineTests: XCTestCase {
   }
 
   func testTappingAnObjectSelectsItAndNothingElse() async throws {
-    guard #available(macOS 27, *) else { throw XCTSkip("Vision selects objects from macOS 27") }
     // Vision fetches its model the first time; a Mac that cannot have it skips.
     guard await ObjectSelection.prepare() else { throw XCTSkip("Vision's segmentation model is not on this Mac") }
     let tapping = Engine(useSoftwareRenderer: true)

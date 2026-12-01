@@ -480,7 +480,6 @@ public final class Engine: @unchecked Sendable {
         + "|\(recipe.rotation)|\(recipe.angle)|\(recipe.cropX)|\(recipe.cropY)|\(recipe.cropWidth)|\(recipe.cropHeight)"
       let found: (MaskArea) -> CIImage? = { area in
         if area.type == "object" {
-          guard #available(iOS 27, macOS 27, *) else { return nil }
           let mask = session.selection(
             points: area.points, exclude: area.exclude, framing: geometryKey,
             picture: { self.selectionPicture(session: session, recipe: recipe, fullFrame: options.fullFrame) })

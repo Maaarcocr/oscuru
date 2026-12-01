@@ -23,7 +23,8 @@ targets.append(.testTarget(name: "OscuruScriptingTests", dependencies: ["OscuruS
 
 let package = Package(
     name: "OscuruKit",
-    platforms: [.iOS(.v26), .macOS(.v26)],
+    // The app's own: iOS 27 (and macOS 27 for the engine's tests). Written out, as Swift 6.2 has no .v27.
+    platforms: [.iOS("27.0"), .macOS("27.0")],
     products: products,
     targets: targets,
     swiftLanguageModes: [.v6]

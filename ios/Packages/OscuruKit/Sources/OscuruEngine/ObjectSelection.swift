@@ -7,7 +7,6 @@ import Vision
 /// The object at the points given, found by Vision's iterative segmentation on the device: a seed
 /// point, then points that are part of it and points that are not. It only finds what is there; it
 /// never makes pixels. Vision downloads its model the first time it is wanted (`prepare`).
-@available(iOS 27, macOS 27, *)
 public enum ObjectSelection {
   /// The most points, to include and to leave out, Vision takes for one object.
   public static let maxPoints = 13
