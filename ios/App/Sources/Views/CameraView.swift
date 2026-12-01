@@ -775,7 +775,7 @@ private struct LastShot: View {
         .task(id: camera.lastPhotoID) {
             guard let id = camera.lastPhotoID else { return }
             let url = model.library.thumbnailURL(id)
-            let loaded = await Task.detached { UIImage(contentsOfFile: url.path) }.value
+            let loaded = await Task.detached { UIImage(contentsOfFile: url.path)?.preparingForDisplay() }.value
             withAnimation(.spring(duration: 0.35)) { image = loaded }
         }
     }

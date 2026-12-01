@@ -588,7 +588,8 @@ private struct Thumbnail: View {
             .animation(.easeInOut(duration: 0.3), value: working)
             .task(id: stamp) {
                 let url = url
-                image = await Task.detached { UIImage(contentsOfFile: url.path) }.value
+                // Decoded here, not when it is first drawn.
+                image = await Task.detached { UIImage(contentsOfFile: url.path)?.preparingForDisplay() }.value
             }
     }
 }

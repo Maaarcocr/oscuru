@@ -293,7 +293,7 @@ private struct Attachments: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .task(id: picture.file) {
                     let data = editor.attachment(picture)
-                    image = await Task.detached { data.flatMap(UIImage.init(data:)) }.value
+                    image = await Task.detached { data.flatMap(UIImage.init(data:))?.preparingForDisplay() }.value
                 }
         }
     }
