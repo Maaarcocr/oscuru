@@ -246,7 +246,7 @@ final class PhotoEditor {
             return
         }
         sending = text
-        let intent = hasInstructions ? nil : intent
+        let intent = hasInstructions ? nil : self.intent
         let port = EditorPort(editor: self)
         let transcript = transcript
         start {
