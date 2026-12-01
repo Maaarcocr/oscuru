@@ -143,7 +143,7 @@ A balance is what was bought, less refunds, less what was spent. What each accou
 day, is in the gateway's analytics and User Insights (by `account`), so the server keeps no history of its own.
 
 ```sh
-q() { npx cf d1 query <the database's ID, from cf d1 list> --sql "$1"; }
+q() { npx cf d1 query ea3414bc-383f-4a98-82dd-472746eb19f4 --sql "$1"; }
 q "SELECT account, SUM(credit) / 1e6 AS bought FROM purchases WHERE refunded_at IS NULL GROUP BY account"
 q "SELECT id, spent / 1e6 AS spent FROM accounts ORDER BY updated_at DESC LIMIT 20"
 q "SELECT (SELECT SUM(credit) FROM purchases WHERE refunded_at IS NULL) / 1e6 - (SELECT SUM(spent) FROM accounts) / 1e6 AS owed"
@@ -167,9 +167,11 @@ limit to watch is 100,000 requests a day (each step of the assistant is one).
      When the credit runs out, requests fail (the app says the assistant is unavailable).
 2. **The route**: in the gateway, **Routing**, a dynamic route named `oscuru`: the model to use and what to fall back
    to (Claude Sonnet 5.5, then GPT-6.2 Sol). Change it there whenever.
-3. **The Worker's token**: a Cloudflare API token that may call models (Workers AI: Read) and read the gateway's logs
-   (AI Gateway: Read), as the Worker's secret `CF_API_TOKEN`: `npx cf workers secrets update`.
-4. **Deploy**: `npx cf deploy`. The first deploy creates the D1 database `oscuru` (its ID is then pinned in
+3. **The Worker's token**: a Cloudflare API token that may call models (Workers AI: Read, AI Gateway: Run) and read
+   the gateway's logs (AI Gateway: Read), as the Worker's secret `CF_API_TOKEN`. The one in use is the account token
+   "oscuru-server: models and AI Gateway logs"; a new one goes in with `npx cf workers secrets update`. A first deploy
+   needs it up front: `npx cf deploy --secrets-file <file with CF_API_TOKEN=...>`.
+4. **Deploy**: `npx cf deploy`. The first deploy created the D1 database `oscuru` (its ID is pinned in
    `cloudflare.config.ts`) and the custom domain `api.oscuru.com` on the `oscuru.com` zone, which the app calls
    (`OscuruServer.base`).
 5. **App Store Connect**: the three consumables above, and under **App Information > App Store Server

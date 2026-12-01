@@ -19,12 +19,12 @@ export default defineConfig(({ mode }) => ({
     previewUrls: false,
     observability: { enabled: true },
     env: {
-      // Purchases and what each Apple ID has spent. Created on the first deploy; the Worker makes its tables.
-      DB: bindings.d1({ name: "oscuru" }),
+      // Purchases and what each Apple ID has spent. Created by the first deploy; the Worker makes its tables.
+      DB: bindings.d1({ id: "ea3414bc-383f-4a98-82dd-472746eb19f4", name: "oscuru" }),
       // Cloudflare's API for the account: the chat completions endpoint requests are passed on to, and
       // AI Gateway's logs, which say what each request cost.
       CF_API: bindings.text(mode === "test" ? "http://127.0.0.1:8788/client/v4/accounts/test" : "https://api.cloudflare.com/client/v4/accounts/a2047fb96c8e91b553464cd17db67b97"),
-      // A token that may call models (Workers AI: Read) and read the gateway's logs (AI Gateway: Read).
+      // A token that may call models (Workers AI: Read, AI Gateway: Run) and read the gateway's logs (AI Gateway: Read).
       CF_API_TOKEN: mode === "test" ? bindings.text("test-api-token") : bindings.secret(),
       // The gateway requests go through: its routes, its provider keys, its logs.
       GATEWAY_ID: bindings.text("oscuru"),

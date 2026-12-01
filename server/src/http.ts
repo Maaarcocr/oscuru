@@ -4,7 +4,7 @@ export interface Env extends AppleEnv {
   DB: D1Database;
   /** Cloudflare's API for the account: api.cloudflare.com/client/v4/accounts/<account>. */
   CF_API: string;
-  /** A Cloudflare API token that may call models (Workers AI: Read) and read AI Gateway's logs (AI Gateway: Read). */
+  /** A Cloudflare API token that may call models (Workers AI: Read, AI Gateway: Run) and read AI Gateway's logs (AI Gateway: Read). */
   CF_API_TOKEN: string;
   /** The AI Gateway the requests go through: its routes, its provider keys, its logs (with each request's cost). */
   GATEWAY_ID: string;
