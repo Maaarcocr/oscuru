@@ -159,14 +159,14 @@ limit to watch is 100,000 requests a day (each step of the assistant is one).
 
 1. **AI Gateway** `oscuru`, in the dashboard (**AI > AI Gateway**) or with `cf ai-gateway`. Authentication is on for
    new gateways, and so are logs: keep them on, the cost is read from them. How the providers are paid:
-   - **Provider keys (BYOK)**, under the gateway's **Provider Keys**, with the alias `default`: Anthropic's for
-     Claude, OpenAI's for GPT. The providers bill Oscuru directly, with no limit on requests from Cloudflare and no
+   - **Provider keys (BYOK)**, under the gateway's **Provider Keys**, with the alias `default`: OpenAI's for GPT
+     (the route's model), and Anthropic's too if the route ever uses Claude. The providers bill Oscuru directly, with no limit on requests from Cloudflare and no
      fee. Cloudflare's dynamic-route documentation asks for these, and Ragiuneri pays this way.
    - **Unified Billing**: credits loaded into the Cloudflare account, which pays the providers (5% on top of what is
      loaded). Cloudflare serves at most 200 such requests a minute per gateway: fine for testing, not for a launch.
      When the credit runs out, requests fail (the app says the assistant is unavailable).
 2. **The route**: in the gateway, **Routing**, a dynamic route named `oscuru`: the model to use and what to fall back
-   to (Claude Sonnet 5.5, then GPT-6.2 Sol). Change it there whenever.
+   to. For now it is GPT-6.2 Sol alone. Change it there whenever.
 3. **The Worker's token**: a Cloudflare API token that may call models (Workers AI: Read, AI Gateway: Run) and read
    the gateway's logs (AI Gateway: Read), as the Worker's secret `CF_API_TOKEN`. The one in use is the account token
    "oscuru-server: models and AI Gateway logs"; a new one goes in with `npx cf workers secrets update`. A first deploy
@@ -198,7 +198,7 @@ Cloudflare documents each of these, but not for exactly this path (a dynamic rou
 
 - The answer comes as OpenAI Chat Completions chunks, and the response carries `cf-aig-log-id`.
 - The gateway's log entry for a request has its cost and no request or answer body.
-- Claude reads the start of each request from its cache from the second step of a conversation on:
+- The provider reads the start of each request from its cache from the second step of a conversation on:
   `usage.prompt_tokens_details.cached_tokens` in the stream's last chunk.
 - Whether Cloudflare prices an OpenAI answer whose request asked for no token counts (above).
 
