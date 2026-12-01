@@ -7,10 +7,37 @@ import UniformTypeIdentifiers
 /// What UI tests run against (`-ui-testing`): a library in a temporary folder with one sample
 /// photo, an Apple ID that is already known and has credit, and a model that plays back a short
 /// conversation. Nothing touches the network or the App Store.
+///
+/// The App Store's screenshots are taken on real photos instead (`showcase`).
 enum UITesting {
     static var isActive: Bool { ProcessInfo.processInfo.arguments.contains("-ui-testing") }
 
     static let root: URL = FileManager.default.temporaryDirectory.appending(path: "oscuru-ui-testing-\(UUID().uuidString)", directoryHint: .isDirectory)
+
+    /// The photos the App Store's screenshots are taken on (OSCURU_SHOWCASE, set by that test; the
+    /// folder is Tests/Showcase): `library` has the photos the library starts with, `references` the
+    /// pictures a new style is made from, and `viewfinder.jpg` is what the camera sees.
+    static let showcase: URL? = ProcessInfo.processInfo.environment["OSCURU_SHOWCASE"].map { URL(filePath: $0, directoryHint: .isDirectory) }
+
+    /// The photos the library starts with, oldest first: the showcase's, by name, else copies of the sample.
+    static func startingPhotos() -> [(url: URL, name: String)] {
+        guard let showcase else {
+            guard let sample = samplePhoto() else { return [] }
+            return Array(repeating: (url: sample, name: "Lake at dusk.jpg"), count: photoCount)
+        }
+        return pictures(in: showcase.appending(path: "library", directoryHint: .isDirectory)).map { (url: $0, name: $0.lastPathComponent) }
+    }
+
+    /// The pictures a new style starts with, as if chosen in the system's picker (which a test
+    /// cannot reach): the showcase's references, else none.
+    static func styleReferences() -> [URL] {
+        showcase.map { pictures(in: $0.appending(path: "references", directoryHint: .isDirectory)) } ?? []
+    }
+
+    private static func pictures(in folder: URL) -> [URL] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension.lowercased() == "jpg" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
 
     /// How many copies of the sample photo the library starts with: one, unless a test asks for
     /// more (`-ui-testing-photos 9`) to choose several at once.
@@ -34,7 +61,18 @@ enum UITesting {
     }
 
     /// A landscape drawn in code: sky, sun, hills, water. Enough tone and colour to see an edit.
+    /// With the showcase, the camera's photo instead. Either way a file of its own, which a shot
+    /// takes away.
     static func samplePhoto() -> URL? {
+        if let viewfinder = showcase?.appending(path: "viewfinder.jpg") {
+            let copy = FileManager.default.temporaryDirectory.appending(path: "Viewfinder \(UUID().uuidString).jpg")
+            do {
+                try FileManager.default.copyItem(at: viewfinder, to: copy)
+                return copy
+            } catch {
+                return nil
+            }
+        }
         let width = 1200
         let height = 800
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
@@ -76,7 +114,9 @@ enum UITesting {
     static func sampleStatistics() -> FrameStatistics? {
         let width = 240
         let height = 320
-        guard let url = samplePhoto(), let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+        guard let url = samplePhoto() else { return nil }
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
             let image = CGImageSourceCreateImageAtIndex(source, 0, nil), let space = CGColorSpace(name: CGColorSpace.sRGB),
             let context = CGContext(
                 data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
@@ -98,8 +138,12 @@ struct FixedIdentity: Identity {
 }
 
 /// A model that edits like a colourist would, from a script: one look at the photo, two scripts
-/// (the second refines the first), then a closing note.
+/// (the second refines the first), then a closing note. It answers in the app's language, as the
+/// real one answers in the person's.
 struct ScriptedModel: ModelClient {
+    private let italian = Bundle.main.preferredLocalizations.first == "it"
+    private func say(_ english: String, _ italiano: String) -> String { italian ? italiano : english }
+
     func chat(_ request: ChatRequest) async throws -> ChatResponse {
         // Slow enough that the test can say something more while it works.
         try await Task.sleep(for: .milliseconds(2500))
@@ -130,19 +174,25 @@ struct ScriptedModel: ModelClient {
 
         // A style being made: the look on the copy it is made on, saved under a name of its own.
         if instruction.hasPrefix("[New style]") {
+            let name = say("Golden Hour", "Ora d’oro")
             if callsSoFar == 0 {
                 return call(
                     """
-                    photo.current.adjust({ contrast: 12, vibrance: -10 });
-                    photo.current.grading.set("highlights", { hue: 40, saturation: 0.15 });
-                    photo.styles.save("Golden Hour");
-                    """, saying: "Warming the highlights and holding the colour back.")
+                    photo.current.adjust({ contrast: 12, vibrance: -8 });
+                    photo.current.grading.set("highlights", { hue: 42, saturation: 0.22 });
+                    photo.current.grading.set("midtones", { hue: 36, saturation: 0.08 });
+                    photo.current.grading.set("shadows", { hue: 28, saturation: 0.06 });
+                    photo.styles.save("\(name)");
+                    """, saying: say("Warming the light and holding the colour back.", "Scaldo la luce e trattengo un po’ il colore."))
             }
-            return note("Golden Hour: warm highlights, quieter colour and a little more contrast.")
+            return note(
+                say(
+                    "\(name): warm, low sun in the highlights, quieter colour and a little more contrast.",
+                    "\(name): sole basso e caldo nelle luci, colori più quieti e un po’ più di contrasto."))
         }
         if instruction.lowercased().contains("style") {
             if callsSoFar == 0 { return call("photo.styles.save(\"Dusk\");\nphoto.styles.list();", saying: "") }
-            return note("Saved this look as the style “Dusk”. You can put it on any photo.")
+            return note(say("Saved this look as the style “Dusk”. You can put it on any photo.", "Ho salvato questo look come stile “Dusk”. Puoi metterlo su qualsiasi foto."))
         }
         switch callsSoFar {
         case 0:
@@ -163,18 +213,23 @@ struct ScriptedModel: ModelClient {
                 image.grading.set("highlights", { hue: 40, saturation: 0.1 });
                 const after = image.getStatistics();
                 ({ clippingBefore: before.highlightClipping, clippingAfter: after.highlightClipping });
-                """, saying: "Starting with a restrained cinematic grade.")
+                """, saying: say("Starting with a restrained cinematic grade.", "Comincio con un look cinematografico misurato."))
         case 1:
             return call(
                 """
                 photo.current.hsl.adjust("blue", { saturation: -10, luminance: -6 });
                 photo.current.adjust({ vignette: -18 });
                 photo.show("current", { region: { x: 0.5, y: 0.2, width: 0.4, height: 0.4 } });
-                """, saying: "The sky is back. Calming the blues a little and checking the sun up close.")
+                """,
+                saying: say(
+                    "The sky is back. Calming the blues a little and checking the light up close.",
+                    "Il cielo è tornato. Calmo un po’ i blu e controllo la luce da vicino."))
         default:
             return note(
-                "I pulled the highlights down to bring the sky back, opened the shadows, and added a gentle S-curve. Shadows lean cool and highlights warm for the cinematic feel, with the blues held back so it stays natural."
-            )
+                say(
+                    "I pulled the highlights down to bring the sky back, opened the shadows, and added a gentle S-curve. Shadows lean cool and highlights warm for the cinematic feel, with the blues held back so it stays natural.",
+                    "Ho abbassato le alte luci per riportare il cielo, aperto le ombre e aggiunto una leggera curva a S. Ombre fredde e luci calde per l’effetto cinematografico, con i blu trattenuti perché resti naturale."
+                ))
         }
     }
 }

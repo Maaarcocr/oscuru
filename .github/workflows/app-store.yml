@@ -1,0 +1,76 @@
+name: App Store screenshots
+# The screenshots the App Store listing shows, in English and Italian: captured on the largest
+# iPhone simulator from real photos (ios/Tests/Showcase), then captioned at 1320 × 2868. Run it from
+# the Actions tab when the app changes how it looks; it also runs when what it is made from changes.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, "claude/**"]
+    paths:
+      - ios/Tests/**
+      - ios/App/Sources/Support/UITesting.swift
+      - scripts/app-store-screenshots.sh
+      - scripts/app-store/**
+      - .github/workflows/app-store.yml
+permissions:
+  contents: read
+concurrency:
+  group: app-store-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  capture:
+    name: Capture on the 6.9-inch iPhone (en + it)
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Project generator
+        run: brew install xcodegen
+      - name: Capture
+        run: |
+          ./scripts/app-store-screenshots.sh > screenshots.log 2>&1 || {
+            grep -E 'error:|XCTAssert|failed|Failing tests|Skipped' screenshots.log | sort -u | head -60
+            tail -40 screenshots.log
+            exit 1
+          }
+          tail -3 screenshots.log
+      - name: Save the captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-store-captures
+          path: ios/build/app-store
+          if-no-files-found: warn
+      - name: Save the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-store-log
+          path: screenshots.log
+          if-no-files-found: ignore
+
+  compose:
+    name: Captions, 1320 × 2868
+    needs: capture
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-store-captures
+          path: captures
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Browser
+        working-directory: scripts/app-store
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Compose
+        run: node scripts/app-store/compose.js captures app-store
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-store-screenshots
+          path: app-store

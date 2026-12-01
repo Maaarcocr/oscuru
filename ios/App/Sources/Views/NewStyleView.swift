@@ -17,12 +17,19 @@ struct NewStyleView: View {
     @State private var showingConsent = false
     @State private var showingCredits = false
 
-    /// A picture the look comes from: small for the screen, and as a JPEG for the assistant.
+    /// A picture the look comes from: small for the screen, and as a JPEG for the assistant. `item`
+    /// is where it was chosen in the picker; UI tests give theirs without one.
     private struct Picked: Identifiable {
         let id = UUID()
-        let item: PhotosPickerItem
+        let item: PhotosPickerItem?
         let image: UIImage
         let jpeg: Data
+    }
+
+    /// A picture made small, for the screen and as a JPEG for the assistant.
+    nonisolated private static func small(_ file: URL) -> (image: UIImage, jpeg: Data)? {
+        guard let image = Thumbnails.image(at: file, maxPixel: 1024), let jpeg = image.jpegData(compressionQuality: 0.85) else { return nil }
+        return (image, jpeg)
     }
 
     /// The most pictures one style is made from.
@@ -70,6 +77,7 @@ struct NewStyleView: View {
             }
         }
         .onChange(of: items) { _, chosen in load(chosen) }
+        .task { await given() }
         .onDisappear { session?.close() }
     }
 
@@ -93,7 +101,9 @@ struct NewStyleView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .overlay(alignment: .topTrailing) {
                                 Button {
-                                    withAnimation(.snappy) { items.removeAll { $0 == picked.item } }
+                                    withAnimation(.snappy) {
+                                        if let item = picked.item { items.removeAll { $0 == item } } else { pictures.removeAll { $0.id == picked.id } }
+                                    }
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
                                         .font(.system(size: 22))
@@ -103,6 +113,8 @@ struct NewStyleView: View {
                                 .padding(6)
                                 .accessibilityLabel(L10n.removePicture)
                             }
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("style.picture")
                             .transition(.scale.combined(with: .opacity))
                     }
                     if pictures.count < Self.maxPictures {
@@ -166,22 +178,30 @@ struct NewStyleView: View {
     /// The pictures as chosen in the picker: those already here stay, new ones are made small.
     private func load(_ chosen: [PhotosPickerItem]) {
         Task {
-            var loaded: [Picked] = []
+            var loaded = pictures.filter { $0.item == nil }
             for item in chosen {
                 if let kept = pictures.first(where: { $0.item == item }) {
                     loaded.append(kept)
                     continue
                 }
                 guard let photo = try? await item.loadTransferable(type: PickedPhoto.self) else { continue }
-                let made = await Task.detached { () -> (UIImage, Data)? in
+                let made = await Task.detached {
                     defer { try? FileManager.default.removeItem(at: photo.url) }
-                    guard let image = Thumbnails.image(at: photo.url, maxPixel: 1024), let jpeg = image.jpegData(compressionQuality: 0.85) else { return nil }
-                    return (image, jpeg)
+                    return NewStyleView.small(photo.url)
                 }.value
-                if let made { loaded.append(Picked(item: item, image: made.0, jpeg: made.1)) }
+                if let made { loaded.append(Picked(item: item, image: made.image, jpeg: made.jpeg)) }
             }
             withAnimation(.snappy) { pictures = loaded }
         }
+    }
+
+    /// The pictures a UI test makes its style from, which it cannot choose in the system's picker.
+    private func given() async {
+        guard UITesting.isActive, pictures.isEmpty else { return }
+        let files = UITesting.styleReferences()
+        guard !files.isEmpty else { return }
+        let made = await Task.detached { files.compactMap { NewStyleView.small($0) } }.value
+        withAnimation(.snappy) { pictures = made.map { Picked(item: nil, image: $0.image, jpeg: $0.jpeg) } }
     }
 
     /// Hands the pictures and words to the assistant, once the person has let it see their photos
