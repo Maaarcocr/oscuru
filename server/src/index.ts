@@ -4,7 +4,7 @@ import { type Env, error } from "./http";
 import { balance, record, setRefunded, setRefundedById } from "./store";
 
 // Oscuru's server: credits for the assistant, bought in the app, and the assistant's requests to the
-// model the server chooses, through AI Gateway (the Worker's AI binding). The app is the source of
+// model the server names, passed on to AI Gateway as they come. The app is the source of
 // truth for everything else; the server keeps only purchases and what each Apple ID has spent (store.ts).
 //
 // Who someone is: their Apple ID for this app, proven by the app transaction StoreKit gives the

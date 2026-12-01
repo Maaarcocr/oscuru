@@ -49,8 +49,9 @@ final class Account {
     /// has not come yet). Without credit the server would answer 402.
     var canUseAssistant: Bool { isVerified && (balance ?? 1) > 0 }
 
-    /// The model's name for the records, as the server last gave it.
-    var modelName: String { model?.id ?? "oscuru" }
+    /// The model the server names (its route on AI Gateway), sent with every request; its usual one
+    /// until the server has said.
+    var modelName: String { model?.id ?? OscuruServer.model }
 
     /// How many tokens a request may hold before older messages are summarized, as the server says.
     var contextWindow: Int? { model?.contextLength }

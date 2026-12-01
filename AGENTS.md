@@ -33,7 +33,7 @@ Status: first prototype (0.1).
 - **The transcript is the conversation.** A photo's thread and what the model is told are read from its append-only `Transcript`; nothing is kept beside it, and every step is written before it is shown. The loop starts from whatever the transcript says, so it can always pick up where it stopped (see `docs/architecture.md`, Agent).
 - **Scripts reach only `photo` and `console`.** All of the API goes through the single native bridge in `ScriptRuntime`.
 - **The original file is never written.** Neither are a shot's kept frames; a merge of them is a file of its own.
-- **The server chooses the model.** The person never picks one, and the app never names one: the server sets it on every request (an AI Gateway dynamic route, changed in Cloudflare's dashboard). One wire format for every provider, OpenAI's Chat Completions, the shape the transcript keeps: only `OscuruServer.swift` and `ChatStream.swift` know it, and `Agent.swift` knows nothing about rendering. No prices are kept anywhere: the server charges each request what Cloudflare's AI Gateway logs it as costing.
+- **The server chooses the model.** The person never picks one: the app sends every request to the route the server names (an AI Gateway dynamic route, changed in Cloudflare's dashboard), and the server passes requests on without opening them. One wire format for every provider, OpenAI's Chat Completions, the shape the transcript keeps: only `OscuruServer.swift` and `ChatStream.swift` know it, and `Agent.swift` knows nothing about rendering. No prices are kept anywhere: the server charges each request what Cloudflare's AI Gateway logs it as costing.
 - **English and Italian.** Every user-facing string goes through `ios/App/Sources/Support/L10n.swift` with both languages in `Localizable.xcstrings`; `scripts/check-strings.py` enforces it.
 - **Privacy.** No analytics, crash reporting or third-party SDKs.
 - Stock SwiftUI, plain code, few moving parts.
@@ -61,4 +61,4 @@ python3 scripts/check-strings.py
 
 ## Git
 
-- Never commit signing material, API keys or tokens (the server has none: it reaches Cloudflare through the Worker's AI binding, and the providers' keys live in AI Gateway), or the generated `ios/Oscuru.xcodeproj`.
+- Never commit signing material, API keys or tokens (the server's Cloudflare token is a Worker secret, and the providers' keys live in AI Gateway), or the generated `ios/Oscuru.xcodeproj`.

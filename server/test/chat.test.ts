@@ -1,47 +1,47 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { appendCharge, loggedCost, upstreamError } from "../src/chat";
 import type { Env } from "../src/http";
 
+const env = { CF_API: "https://api.example/client/v4/accounts/acct", GATEWAY_ID: "oscuru", CF_API_TOKEN: "token" } as Env;
 const noWait = async () => {};
 
-/** An AI binding whose gateway answers log lookups with these replies in turn (a number: not written yet), and keeps what it was asked. */
-function logs(...replies: (Partial<AiGatewayLog> | number)[]) {
-  const asked: string[] = [];
-  const gateway = (id: string) => ({
-    async getLog(logId: string) {
-      asked.push(`${id}/${logId}`);
-      const reply = replies.shift() ?? 404;
-      if (typeof reply === "number") throw new Error(`Log Not Found: ${logId}`);
-      return reply;
-    },
+/** Answers the Logs API with these replies in turn (a number: that status), and keeps what it was asked. */
+function logs(...replies: (object | number)[]) {
+  const asked: { url: string; auth: string | null }[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    asked.push({ url, auth: new Headers(init.headers).get("authorization") });
+    const reply = replies.shift() ?? 404;
+    return typeof reply === "number" ? new Response("{}", { status: reply }) : Response.json(reply);
   });
-  return { env: { GATEWAY_ID: "oscuru", AI: { gateway } } as unknown as Env, asked };
+  return asked;
 }
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("loggedCost", () => {
   it("reads the cost Cloudflare logged for the request", async () => {
-    const { env, asked } = logs({ id: "log-1", cost: 0.0123, tokens_in: 21_000, tokens_out: 300 });
+    const asked = logs({ success: true, result: { id: "log-1", cost: 0.0123, tokens_in: 21_000, tokens_out: 300 } });
     expect(await loggedCost(env, "log-1", noWait)).toBe(0.0123);
-    expect(asked).toEqual(["oscuru/log-1"]);
+    expect(asked).toEqual([{ url: "https://api.example/client/v4/accounts/acct/ai-gateway/gateways/oscuru/logs/log-1", auth: "Bearer token" }]);
   });
 
   it("asks again until the log is written, waiting longer each time", async () => {
     const waits: number[] = [];
-    const { env } = logs(404, { id: "log-2" }, { id: "log-2", cost: 0.004 });
+    logs(404, { success: true, result: { id: "log-2" } }, { success: true, result: { id: "log-2", cost: 0.004 } });
     expect(await loggedCost(env, "log-2", async (ms) => void waits.push(ms))).toBe(0.004);
     expect(waits).toEqual([500, 1000]);
   });
 
   it("gives up after about half a minute without a cost", async () => {
     const waits: number[] = [];
-    const { env, asked } = logs();
+    const asked = logs();
     expect(await loggedCost(env, "log-3", async (ms) => void waits.push(ms))).toBeNull();
     expect(asked.length).toBe(12);
     expect(waits.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(30_000);
   });
 
   it("does not take a cost that is not one", async () => {
-    const { env } = logs({ cost: -1 }, { cost: "0.01" as unknown as number }, { cost: 0.002 });
+    logs({ result: { cost: -1 } }, { result: { cost: "0.01" } }, { result: { cost: 0.002 } });
     expect(await loggedCost(env, "log-4", noWait)).toBe(0.002);
   });
 });
@@ -83,7 +83,7 @@ describe("upstreamError", () => {
     expect(await answered(400, { errors: [{ code: 7003, message: "Model execution failed (User Input Error): bad tool" }] })).toMatchObject({
       message: "Model execution failed (User Input Error): bad tool",
     });
-    expect(await answered(500, { internalCode: 2002, name: "AiError", description: "Model execution failed (Error)" })).toMatchObject({
+    expect(await answered(500, { errors: [{ code: 2002, message: "Model execution failed (Error)" }] })).toMatchObject({
       status: 500,
       message: "Model execution failed (Error)",
     });

@@ -1,21 +1,18 @@
 import { balance, charge } from "./store";
 import { type Env, error } from "./http";
 
-// POST /v1/chat/completions: the assistant's requests, in the OpenAI Chat Completions shape. They go
-// through the Worker's AI binding to AI Gateway, signed in as Oscuru's Cloudflare account (no API
-// token), to the model the server chooses: MODEL, by default the gateway's dynamic route, which picks
-// the model and its fallbacks and turns the request into each provider's own shape. The app never
-// names one. The request goes on once the account has credit, and the answer streams back unchanged.
+// POST /v1/chat/completions: the assistant's requests, passed on to AI Gateway as they come. The app
+// writes the whole request in the OpenAI Chat Completions shape: as the model, the route the server
+// names (GET /v1/models), which picks the model and its fallbacks in the gateway; the token counts
+// the gateway prices the answer from; prompt caching. The Worker does not open it. It checks who is
+// asking and that they have credit, tags the request with their account, tells the gateway to keep
+// the photos out of its logs, and streams the request on and the answer back.
 //
 // What a request cost is Cloudflare's own figure: AI Gateway logs every request with its cost, worked
 // out from the tokens the answer reports at the prices of the model that answered. The server knows no
 // prices. Once the answer has ended it reads the request's log entry and charges that cost; the app
 // gets one more line at the very end with the charge and the balance left.
-//
-// Only messages and the app's own function tools go through, streamed. Nothing else a request could
-// ask for (no other tools, no settings that change the price).
 
-const FIELDS = new Set(["model", "messages", "tools", "tool_choice", "parallel_tool_calls", "stream", "stream_options"]);
 /** How long the app's answer waits, after it has ended, for the charge to be known. It is made either way. */
 const TELL_WITHIN = 5000;
 
@@ -28,45 +25,20 @@ export interface Charge {
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export async function handleChat(request: Request, env: Env, ctx: ExecutionContext, account: string): Promise<Response> {
-  let body: Record<string, unknown>;
-  try {
-    body = await request.json();
-  } catch {
-    return error(400, "invalid_request_error", "The request is not JSON.");
-  }
-  if (!body || typeof body !== "object" || Array.isArray(body)) return error(400, "invalid_request_error", "The request is not a JSON object.");
-  const unsupported = Object.keys(body).find((key) => !FIELDS.has(key));
-  if (unsupported) return error(400, "invalid_request_error", `"${unsupported}" is not supported.`);
-  if (body.stream !== true) return error(400, "invalid_request_error", "Requests must be streamed.");
-  const tools = Array.isArray(body.tools) ? body.tools : [];
-  if (tools.some((tool) => !tool || typeof tool !== "object" || (tool as { type?: unknown }).type !== "function")) {
-    return error(400, "invalid_request_error", "Only the app's own tools are supported.");
-  }
   if ((await balance(env.DB, account)) <= 0) return error(402, "billing_error", "Out of credits.");
 
-  // Whatever model the app names stays here: the server's goes as the binding's first argument.
-  const { model: _named, ...asked } = body;
-  const upstream = (await env.AI.run(
-    env.MODEL,
-    {
-      ...asked,
-      stream: true,
-      // The token counts at the end of the stream are what the gateway works the cost out from.
-      stream_options: { include_usage: true },
-      // Each step of a conversation starts the same way as the last (instructions, tools, the steps so
-      // far). Cloudflare marks that start for the providers that cache only what is marked (Claude), so
-      // the next step reads it from the provider's cache at a fraction of the price. OpenAI's models
-      // cache by themselves.
-      prompt_cache_options: { mode: "implicit" },
-    },
-    {
-      gateway: { id: env.GATEWAY_ID, metadata: { account }, skipCache: true },
+  const upstream = await fetch(`${env.CF_API}/ai/v1/chat/completions`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${env.CF_API_TOKEN}`,
+      "content-type": "application/json",
+      "cf-aig-gateway-id": env.GATEWAY_ID,
+      "cf-aig-metadata": JSON.stringify({ account }),
       // The photos stay out of the gateway's logs, which keep the model, tokens and cost.
-      extraHeaders: { "cf-aig-collect-log-payload": "false" },
-      // The answer as it comes, error or not, with the headers that name its log entry.
-      returnRawResponse: true,
+      "cf-aig-collect-log-payload": "false",
     },
-  )) as unknown as Response;
+    body: request.body,
+  });
   // Nothing was generated, so nothing is charged.
   if (!upstream.ok || !upstream.body) return upstreamError(upstream);
 
@@ -89,10 +61,12 @@ export async function handleChat(request: Request, env: Env, ctx: ExecutionConte
       return null;
     });
   ctx.waitUntil(charged);
-  return new Response(toApp.pipeThrough(appendCharge(Promise.race([charged, sleep(TELL_WITHIN).then(() => null)]))), {
-    status: 200,
-    headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" },
-  });
+  // A streamed answer ends with one more event, the charge; an answer that came whole is left whole.
+  const contentType = upstream.headers.get("content-type") ?? "application/json";
+  const body = contentType.includes("text/event-stream")
+    ? toApp.pipeThrough(appendCharge(Promise.race([charged, sleep(TELL_WITHIN).then(() => null)])))
+    : toApp;
+  return new Response(body, { status: 200, headers: { "content-type": contentType, "cache-control": "no-cache" } });
 }
 
 async function readToEnd(stream: ReadableStream<Uint8Array>): Promise<void> {
@@ -105,18 +79,21 @@ async function readToEnd(stream: ReadableStream<Uint8Array>): Promise<void> {
 }
 
 /**
- * What Cloudflare logged a request as costing, in US dollars (the binding's `getLog`). The gateway
+ * What Cloudflare logged a request as costing, in US dollars (AI Gateway's Logs API). The gateway
  * writes the entry once the answer has ended, so it is asked again, more slowly each time, for
  * about half a minute; null if no cost came.
  */
 export async function loggedCost(env: Env, logId: string, wait = sleep): Promise<number | null> {
-  const gateway = env.AI.gateway(env.GATEWAY_ID);
+  const url = `${env.CF_API}/ai-gateway/gateways/${encodeURIComponent(env.GATEWAY_ID)}/logs/${encodeURIComponent(logId)}`;
   for (let attempt = 1; attempt <= 12; attempt++) {
     try {
-      const { cost } = await gateway.getLog(logId);
-      if (typeof cost === "number" && Number.isFinite(cost) && cost >= 0) return cost;
+      const response = await fetch(url, { headers: { authorization: `Bearer ${env.CF_API_TOKEN}` } });
+      if (response.ok) {
+        const cost = ((await response.json()) as { result?: { cost?: unknown } })?.result?.cost;
+        if (typeof cost === "number" && Number.isFinite(cost) && cost >= 0) return cost;
+      }
     } catch {
-      // Not written yet (the binding throws AiGatewayLogNotFound), or not reached: asked again below.
+      // Asked again below.
     }
     if (attempt < 12) await wait(Math.min(500 * attempt, 3000));
   }
@@ -125,10 +102,10 @@ export async function loggedCost(env: Env, logId: string, wait = sleep): Promise
 
 /**
  * The error to answer with when the gateway or the model's provider says no, in the shape the app
- * reads (`error.message`). What only Oscuru can fix (Cloudflare's credit for the models, a provider
- * key, access to the model) is not the person's doing, so the app hears only that the assistant is
- * unavailable; the details go to the Worker's logs. A limit (a spend limit on the gateway, its
- * request rate) reads as one.
+ * reads (`error.message`). What only Oscuru can fix (the server's token, a provider key, Cloudflare's
+ * credit, access to the model) is not the person's doing, so the app hears only that the assistant
+ * is unavailable; the details go to the Worker's logs. A limit (the gateway's request rate, a
+ * provider's) reads as one.
  */
 export async function upstreamError(upstream: Response): Promise<Response> {
   const text = await upstream.text();
@@ -144,9 +121,9 @@ export async function upstreamError(upstream: Response): Promise<Response> {
   return error(upstream.status, "api_error", message);
 }
 
-/** An error's words, whichever shape it came in: the provider's, Cloudflare's API's, or the binding's own. */
+/** An error's words, whichever shape it came in: the provider's, or Cloudflare's API's. */
 function messageOf(text: string): string {
-  let json: { error?: { message?: unknown } | string; errors?: { message?: unknown }[]; description?: unknown } | null = null;
+  let json: { error?: { message?: unknown } | string; errors?: { message?: unknown }[] } | null = null;
   try {
     json = JSON.parse(text);
   } catch {
@@ -156,7 +133,6 @@ function messageOf(text: string): string {
     (typeof json?.error === "object" && typeof json.error?.message === "string" && json.error.message) ||
     (typeof json?.error === "string" && json.error) ||
     (typeof json?.errors?.[0]?.message === "string" && json.errors[0].message) ||
-    (typeof json?.description === "string" && json.description) ||
     text.slice(0, 500)
   );
 }

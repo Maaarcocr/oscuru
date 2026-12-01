@@ -203,9 +203,11 @@ public struct Usage: Codable, Equatable, Sendable {
 
 /// What the assistant asks the model: the conversation and the tools, in the OpenAI Chat Completions
 /// shape the transcript keeps (`Conversation.messages`) and Cloudflare's AI Gateway takes for every
-/// provider's models. The server chooses the model, so the body names none.
+/// provider's models. Oscuru's server passes it on as it is, without opening it, so everything the
+/// gateway needs is here.
 public struct ChatRequest: Sendable {
-    /// The model's name as the server last gave it, for the records.
+    /// What the server names as the model (`GET /v1/models`): its route on AI Gateway, which picks
+    /// the model itself and its fallbacks. The app never chooses one.
     public var model: String
     public var messages: [JSONValue]
     public var tools: [JSONValue]
@@ -218,7 +220,18 @@ public struct ChatRequest: Sendable {
 
     /// The request body, streamed. Nothing here caps the answer: no token limit, no step limit.
     public var json: JSONValue {
-        var body: [String: JSONValue] = ["messages": .array(messages), "stream": true]
+        var body: [String: JSONValue] = [
+            "model": .string(model),
+            "messages": .array(messages),
+            "stream": true,
+            // The token counts at the end of the stream, which Cloudflare prices the request from:
+            // without them it could not be charged.
+            "stream_options": ["include_usage": true],
+            // Each step starts the way the last did (instructions, tools, the steps so far). The
+            // gateway marks that start for the providers that cache only what is marked (Claude), so
+            // the next step reads it from the cache; OpenAI's models cache by themselves.
+            "prompt_cache_options": ["mode": "implicit"],
+        ]
         if !tools.isEmpty {
             body["tools"] = .array(tools)
             body["tool_choice"] = "auto"
@@ -267,6 +280,8 @@ public struct ModelInfo: Equatable, Sendable, Identifiable {
 /// person's Apple ID, on any device.
 public struct OscuruServer: ModelClient {
     public static let base = "https://api.oscuru.com"
+    /// The model the server names until it has said: its route on AI Gateway.
+    public static let model = "dynamic/oscuru"
 
     let base: String
     /// The app transaction's signed form (JWS), or nil before StoreKit has given one.

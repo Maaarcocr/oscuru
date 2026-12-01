@@ -148,7 +148,7 @@ final class AgentTests: XCTestCase {
         XCTAssertEqual(executed, 40)
         let last = model.requests.last!
         XCTAssertNil(last.json["max_tokens"])
-        XCTAssertNil(last.json["model"], "the server chooses the model")
+        XCTAssertEqual(last.json["model"], "claude-sonnet-5-5", "what the server named, sent as it is")
         XCTAssertEqual(last.json["tool_choice"], "auto")
         // 81 pictures in all: past the most a request may carry, the older ones became notes, all at once.
         let limits = Conversation.PictureLimits.standard
@@ -552,9 +552,11 @@ final class OscuruServerTests: XCTestCase {
         XCTAssertEqual(request.url, "http://127.0.0.1:8787/v1/chat/completions")
         XCTAssertEqual(request.headers["Authorization"], "Bearer jws")
         let body = try XCTUnwrap(JSONValue(text: String(decoding: request.body ?? Data(), as: UTF8.self)))
-        XCTAssertNil(body["model"], "the server chooses the model")
+        XCTAssertEqual(body["model"], "dynamic/oscuru", "the server's route, which picks the model")
         XCTAssertNil(body["max_tokens"])
         XCTAssertEqual(body["stream"], true, "the server streams every answer, read whole here")
+        XCTAssertEqual(body["stream_options"], ["include_usage": true], "the token counts the request is priced from")
+        XCTAssertEqual(body["prompt_cache_options"], ["mode": "implicit"])
         XCTAssertEqual(body["parallel_tool_calls"], false)
         XCTAssertEqual(body["messages"], [["role": "user", "content": "hi"]])
         // A request without tools sends no tool settings.
