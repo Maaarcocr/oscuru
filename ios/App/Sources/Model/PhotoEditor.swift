@@ -35,7 +35,9 @@ final class PhotoEditor {
     @ObservationIgnored private var runSteps = 0
     /// Whether a run ended without its answer and Continue can pick it up: worked out each time,
     /// so it shows as soon as credits are bought.
-    var canContinue: Bool { !isWorking && account.canUseAssistant && (conversation.canContinue || conversation.wasInterrupted) }
+    var canContinue: Bool {
+        !isWorking && account.canUseAssistant && account.assistantAllowed && (conversation.canContinue || conversation.wasInterrupted)
+    }
     /// Why the thread could not be written, if it could not.
     private(set) var storageProblem: String?
     /// Goes up each time the assistant answers an instruction.
@@ -233,7 +235,7 @@ final class PhotoEditor {
     /// of its steps instead: nothing has to wait for it to finish.
     func send(_ instruction: String) {
         let text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, account.canUseAssistant else { return }
+        guard !text.isEmpty, account.canUseAssistant, account.assistantAllowed else { return }
         guard !isWorking else {
             write(.user(Agent.steer(text)))
             return
@@ -264,7 +266,7 @@ final class PhotoEditor {
     /// Carries on with work the app was closed during, as soon as the photo is open again. Work
     /// that keeps getting cut off is left for Continue instead of starting again forever.
     func resumeIfInterrupted() {
-        guard !isWorking, account.canUseAssistant, conversation.wasInterrupted else { return }
+        guard !isWorking, account.canUseAssistant, account.assistantAllowed, conversation.wasInterrupted else { return }
         guard conversation.automaticResumes < 3 else {
             write(.stop)
             return

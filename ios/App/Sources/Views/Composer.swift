@@ -10,6 +10,9 @@ struct Composer: View {
     @State private var draft = ""
     @State private var showingStyles = false
     @State private var showingCredits = false
+    @State private var showingConsent = false
+    /// An instruction waiting for the person to allow what the assistant sends.
+    @State private var waiting: String?
     @State private var showingPrompts = false
 
     /// The App Store has said who the person is and they have credit.
@@ -56,6 +59,19 @@ struct Composer: View {
             if typing { showingStyles = false }
         }
         .sheet(isPresented: $showingCredits) { NavigationStack { CreditsView(standalone: true) } }
+        .sheet(isPresented: $showingConsent) {
+            ConsentSheet {
+                model.account.allowAssistant()
+                showingConsent = false
+                if let text = waiting {
+                    waiting = nil
+                    send(text)
+                }
+            } notNow: {
+                waiting = nil
+                showingConsent = false
+            }
+        }
         .sheet(isPresented: $showingPrompts) { PromptsView() }
     }
 
@@ -141,6 +157,13 @@ struct Composer: View {
     }
 
     private func send(_ text: String) {
+        // Nothing goes to the AI model before the person has said it may: asked once, here.
+        guard model.account.assistantAllowed else {
+            waiting = text
+            focused = false
+            showingConsent = true
+            return
+        }
         draft = ""
         focused = false
         showingStyles = false

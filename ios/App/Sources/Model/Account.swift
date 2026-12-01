@@ -24,6 +24,14 @@ final class Account {
     private(set) var model: ModelInfo?
     private(set) var ledger = UsageLedger()
 
+    /// Whether the person has allowed what the assistant needs: their words and pictures of the
+    /// photo going to the AI model (Apple asks apps to have this before sharing personal data with
+    /// an AI made by someone else). Asked once, before the first instruction; kept on this iPhone.
+    private(set) var assistantAllowed: Bool
+    private static let assistantAllowedKey = "assistant.allowed"
+    /// Where that is kept; nil keeps it in memory only (UI tests ask every launch).
+    private let defaults: UserDefaults?
+
     private let identity: Identity
     private let folder: URL?
     private let base: String
@@ -31,9 +39,14 @@ final class Account {
     /// Streams the model's answers; nil where answers come whole (the UI tests' scripted model).
     private let stream: HTTPStreamTransport?
 
-    init(identity: Identity, folder: URL?, base: String = OscuruServer.base, transport: @escaping HTTPTransport, stream: HTTPStreamTransport? = nil) {
+    init(
+        identity: Identity, folder: URL?, base: String = OscuruServer.base, transport: @escaping HTTPTransport, stream: HTTPStreamTransport? = nil,
+        defaults: UserDefaults? = nil
+    ) {
         self.identity = identity
         self.folder = folder
+        self.defaults = defaults
+        assistantAllowed = defaults?.bool(forKey: Account.assistantAllowedKey) ?? false
         self.base = base
         self.transport = transport
         self.stream = stream
@@ -44,6 +57,12 @@ final class Account {
 
     /// Whether the App Store has said who the person is.
     var isVerified: Bool { token != nil }
+
+    /// The person said yes to what the assistant sends.
+    func allowAssistant() {
+        assistantAllowed = true
+        defaults?.set(true, forKey: Account.assistantAllowedKey)
+    }
 
     /// Whether the assistant can be asked now: the person is known and has credit (or the balance
     /// has not come yet). Without credit the server would answer 402.

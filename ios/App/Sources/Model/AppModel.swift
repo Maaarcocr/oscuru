@@ -49,7 +49,7 @@ final class AppModel {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         engine = Engine(models: Bundle.main.url(forResource: "Models", withExtension: nil))
         library = Library(root: root.appending(path: "photos", directoryHint: .isDirectory), engine: engine)
-        account = Account(identity: identity, folder: root, base: server, transport: transport, stream: stream)
+        account = Account(identity: identity, folder: root, base: server, transport: transport, stream: stream, defaults: UITesting.isActive ? nil : .standard)
         styleStore = StyleStore(file: root.appending(path: "filters.json"))
         prompts = PromptStore(defaults: UITesting.isActive ? nil : .standard)
         styles = styleStore.styles

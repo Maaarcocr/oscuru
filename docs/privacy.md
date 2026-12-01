@@ -8,7 +8,7 @@ Your photos, their edits and your conversations with the assistant are kept on y
 
 ## The assistant
 
-The assistant is a language model Oscuru chooses, made by OpenAI or Anthropic. When you ask it for something, Oscuru sends it, through Oscuru's server and Cloudflare's AI Gateway, to that model:
+The assistant is a language model Oscuru chooses, made by OpenAI or Anthropic. Before the first time you ask it for something, Oscuru asks whether it may send what follows, and sends nothing until you allow it. When you ask it for something, Oscuru sends it, through Oscuru's server and Cloudflare's AI Gateway, to that model:
 
 - your words,
 - smaller copies of the photo (and of anything you attach),

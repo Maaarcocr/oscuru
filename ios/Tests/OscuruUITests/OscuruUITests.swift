@@ -50,6 +50,11 @@ final class OscuruUITests: XCTestCase {
         field.typeText("Make it cinematic and recover the sky")
         capture("03-typing")
         element(app, "composer.send").tap()
+        // Before anything goes to the AI model the person is asked, once; the instruction waits for the answer.
+        let allow = element(app, "consent.allow")
+        XCTAssertTrue(allow.waitForExistence(timeout: 15), "asked before the photo goes to the AI model")
+        capture("03b-consent")
+        allow.tap()
         XCTAssertTrue(element(app, "composer.stop").waitForExistence(timeout: 30))
         capture("04-working")
         // Words sent while it works join its work between two steps.

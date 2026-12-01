@@ -340,6 +340,12 @@ enum L10n {
         }
     }
 
+    // MARK: Consent
+    static var consentTitle: String { String(localized: "consent.title") }
+    static var consentBody: String { String(localized: "consent.body") }
+    static var consentAllow: String { String(localized: "consent.allow") }
+    static var consentNotNow: String { String(localized: "consent.notNow") }
+
     // MARK: Credits
     static var creditsTitle: String { String(localized: "credits.title") }
     static var creditsBalance: String { String(localized: "credits.balance") }

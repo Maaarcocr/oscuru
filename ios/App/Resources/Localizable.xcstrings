@@ -1105,6 +1105,70 @@
         }
       }
     },
+    "consent.allow": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Consenti"
+          }
+        }
+      }
+    },
+    "consent.body": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Each time you ask the assistant something, Oscuru sends your words, previews of the photo, its settings and its capture details to an AI model made by OpenAI or Anthropic, through Oscuru’s server and Cloudflare. Oscuru’s server keeps none of it; the model’s maker handles it under its own privacy policy. Nothing is sent when you are not using the assistant."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ogni volta che chiedi qualcosa all’assistente, Oscuru invia le tue parole, anteprime della foto, le sue impostazioni e i dati di scatto a un modello di intelligenza artificiale di OpenAI o di Anthropic, tramite il server di Oscuru e Cloudflare. Il server di Oscuru non conserva nulla; chi produce il modello li tratta secondo la propria informativa sulla privacy. Quando non usi l’assistente non viene inviato nulla."
+          }
+        }
+      }
+    },
+    "consent.notNow": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Now"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non ora"
+          }
+        }
+      }
+    },
+    "consent.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Assistant Needs to See Your Photo"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’assistente deve vedere la foto"
+          }
+        }
+      }
+    },
     "control.camera": {
       "localizations": {
         "en": {
