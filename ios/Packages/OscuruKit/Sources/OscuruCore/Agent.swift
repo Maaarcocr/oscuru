@@ -95,12 +95,6 @@ public struct RetryPolicy: Sendable {
 /// Nothing here limits how long that takes or what it costs. It ends when the model answers,
 /// when the person stops it (cancelling the task), or when a request fails for good.
 public enum Agent {
-    /// The words in a message, without its pictures.
-    public static func text(of message: JSONValue) -> String {
-        if let text = message["content"]?.stringValue { return text }
-        return (message["content"]?.arrayValue ?? []).compactMap { $0["type"] == "text" ? $0["text"]?.stringValue : nil }.joined()
-    }
-
     /// The record for words that start a run: they go to the model with the photo's context and
     /// its pictures, so it starts from what the person sees.
     public static func instruction(_ text: String, context: AgentContext, pictures: [PictureRef]) -> TranscriptEntry.User {
@@ -156,12 +150,12 @@ public enum Agent {
                     if Task.isCancelled { continue }
                 }
                 await onEvent(.requesting)
-                let request = ChatRequest(model: model, messages: conversation.messages(system: Prompt.system, picture: transcript.picture), tools: [Prompt.tool])
+                let request = ChatRequest(model: model, input: conversation.input(system: Prompt.system, picture: transcript.picture), tools: [Prompt.tool])
                 do {
                     let response = try await client.chat(request)
                     attempt = 0
                     // Kept even after a stop: it was paid for, and Continue runs its scripts.
-                    try await transcript.append(.assistant(.init(message: response.message, model: response.model, usage: response.usage)))
+                    try await transcript.append(.assistant(.init(output: response.output, model: response.model, usage: response.usage)))
                 } catch {
                     if Task.isCancelled || error is CancellationError { continue }
                     let failure = error as? ModelError ?? ModelError(.network, String(describing: error))
@@ -193,7 +187,7 @@ public enum Agent {
     public static func summarize(_ conversation: Conversation, transcript: Transcript, client: ModelClient, model: String) async throws -> Bool {
         guard let cut = Compaction.cut(conversation) else { return false }
         let response = try await client.chat(Compaction.request(conversation, cut: cut.index, model: model))
-        let summary = text(of: response.message).trimmingCharacters(in: .whitespacesAndNewlines)
+        let summary = Responses.words(response.output).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !summary.isEmpty else { throw ModelError(.invalidResponse, "The model wrote an empty summary") }
         try await transcript.append(
             .compaction(.init(summary: summary, firstKept: conversation.placed[cut.index].id, tokensBefore: cut.tokensBefore, usage: response.usage, model: response.model)))

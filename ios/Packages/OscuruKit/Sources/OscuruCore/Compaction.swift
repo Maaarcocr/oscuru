@@ -16,7 +16,7 @@ public enum Compaction {
     static func tokens(of entry: TranscriptEntry) -> Int {
         switch entry.body {
         case .user(let user): return user.prompt.count / 4 + user.pictures.count * pictureTokens
-        case .assistant(let assistant): return assistant.message.text().count / 4
+        case .assistant(let assistant): return JSONValue.array(assistant.output).text().count / 4
         case .toolResult(let result): return result.payload.text().count / 4 + result.pictures.count * pictureTokens
         default: return 0
         }
@@ -98,6 +98,7 @@ public enum Compaction {
                 + "\n\nThe earlier summary covers what came before this conversation. Fold what still matters from it into yours."
         }
         prompt += "\n\nWrite the summary now."
-        return ChatRequest(model: model, messages: [["role": "system", "content": .string(instructions)], ["role": "user", "content": .string(prompt)]], tools: [])
+        return ChatRequest(
+            model: model, input: [Responses.message("system", [Responses.text(instructions)]), Responses.message("user", [Responses.text(prompt)])], tools: [])
     }
 }

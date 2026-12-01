@@ -98,24 +98,26 @@ struct ScriptedModel: ModelClient {
         // The latest instruction: its words come before the photo's context.
         var turnStart = 0
         var instruction = ""
-        for (index, message) in request.messages.enumerated() {
-            let text = message["content"]?.arrayValue?.first?["text"]?.stringValue ?? ""
-            guard message["role"] == "user", let marker = text.range(of: "[Photo context]\n") else { continue }
+        for (index, item) in request.input.enumerated() {
+            let text = item["content"]?.arrayValue?.first?["text"]?.stringValue ?? ""
+            guard item["role"] == "user", let marker = text.range(of: "[Photo context]\n") else { continue }
             turnStart = index
             instruction = String(text[..<marker.lowerBound])
         }
-        let callsSoFar = request.messages[turnStart...].filter { $0["role"] == "tool" }.count
+        let callsSoFar = request.input[turnStart...].filter { $0["type"] == "function_call_output" }.count
 
+        // What it returns, as a model returns it in the Responses format: its words, then its call.
+        func words(_ text: String) -> JSONValue {
+            ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": .string(text)]]]
+        }
         func call(_ code: String, saying: String) -> ChatResponse {
             let arguments: JSONValue = ["code": .string(code)]
-            let message: JSONValue = [
-                "role": "assistant", "content": .string(saying),
-                "tool_calls": [["id": .string("call-\(turnStart)-\(callsSoFar)"), "type": "function", "function": ["name": .string(Prompt.toolName), "arguments": .string(arguments.text())]]],
-            ]
-            return ChatResponse(id: "scripted", model: request.model, message: message, usage: Usage(promptTokens: 6200, completionTokens: 310, cost: 0.0154))
+            let call: JSONValue = ["type": "function_call", "call_id": .string("call-\(turnStart)-\(callsSoFar)"), "name": .string(Prompt.toolName), "arguments": .string(arguments.text())]
+            return ChatResponse(
+                id: "scripted", model: request.model, output: saying.isEmpty ? [call] : [words(saying), call], usage: Usage(promptTokens: 6200, completionTokens: 310, cost: 0.0154))
         }
         func note(_ text: String) -> ChatResponse {
-            ChatResponse(id: "scripted", model: request.model, message: ["role": "assistant", "content": .string(text)], usage: Usage(promptTokens: 8100, completionTokens: 90, cost: 0.0171))
+            ChatResponse(id: "scripted", model: request.model, output: [words(text)], usage: Usage(promptTokens: 8100, completionTokens: 90, cost: 0.0171))
         }
 
         if instruction.lowercased().contains("style") {

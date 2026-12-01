@@ -72,26 +72,21 @@ public struct TranscriptEntry: Codable, Equatable, Sendable, Identifiable {
     }
 
     public struct Assistant: Codable, Equatable, Sendable {
-        /// The answer as `ChatStream.message` keeps it: what the model returned goes back unchanged.
-        public var message: JSONValue
+        /// What the model returned, as it came (`Responses`): its reasoning, sealed; its words; its
+        /// calls to the tool. The next request sends it back unchanged.
+        public var output: [JSONValue]
         public var model: String
         public var usage: Usage?
 
-        public init(message: JSONValue, model: String, usage: Usage?) {
-            self.message = message
+        public init(output: [JSONValue], model: String, usage: Usage?) {
+            self.output = output
             self.model = model
             self.usage = usage
         }
 
-        public var calls: [ToolCall] {
-            (message["tool_calls"]?.arrayValue ?? []).map { call in
-                ToolCall(
-                    id: call["id"]?.stringValue ?? "", name: call["function"]?["name"]?.stringValue ?? "",
-                    arguments: call["function"]?["arguments"]?.stringValue ?? "{}")
-            }
-        }
+        public var calls: [ToolCall] { Responses.calls(output) }
 
-        public var text: String { Agent.text(of: message) }
+        public var text: String { Responses.words(output) }
     }
 
     public struct ToolResult: Codable, Equatable, Sendable {

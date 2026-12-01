@@ -5,7 +5,7 @@ import XCTest
 
 /// A model that plays back prepared replies and records every request it receives.
 private final class FakeModel: ModelClient, @unchecked Sendable {
-    typealias Reply = @Sendable (ChatRequest) throws -> JSONValue
+    typealias Reply = @Sendable (ChatRequest) throws -> [JSONValue]
     private let lock = NSLock()
     private var replies: [Reply]
     private(set) var requests: [ChatRequest] = []
@@ -26,19 +26,28 @@ private final class FakeModel: ModelClient, @unchecked Sendable {
         let reply = take(request)
         if delay > .zero { try await Task.sleep(for: delay) }
         guard let reply else { throw ModelError(.badRequest, "the fake model ran out of replies") }
-        return ChatResponse(id: "gen", model: request.model, message: try reply(request), usage: Usage(promptTokens: 1000, completionTokens: 100, cost: 0.01))
+        return ChatResponse(id: "gen", model: request.model, output: try reply(request), usage: Usage(promptTokens: 1000, completionTokens: 100, cost: 0.01))
     }
 }
 
-private func toolCall(_ id: String, code: String, name: String = Prompt.toolName, arguments: String? = nil) -> JSONValue {
+/// The model's words, as an item of what it returns.
+private func said(_ text: String) -> JSONValue { ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": .string(text)]]] }
+
+/// What the model returns when it runs a script: a word, then the call.
+private func toolCall(_ id: String, code: String, name: String = Prompt.toolName, arguments: String? = nil) -> [JSONValue] {
     let args = arguments ?? JSONValue.object(["code": .string(code)]).text()
-    return [
-        "role": "assistant", "content": "Working on it.",
-        "tool_calls": [["id": .string(id), "type": "function", "function": ["name": .string(name), "arguments": .string(args)]]],
-    ]
+    return [said("Working on it."), ["type": "function_call", "call_id": .string(id), "name": .string(name), "arguments": .string(args)]]
 }
 
-private func note(_ text: String) -> JSONValue { ["role": "assistant", "content": .string(text)] }
+private func note(_ text: String) -> [JSONValue] { [said(text)] }
+
+/// The words in one item of a request: a message's text, or a script's report.
+private func words(_ item: JSONValue) -> String {
+    item["output"]?.stringValue ?? (item["content"]?.arrayValue ?? []).compactMap { $0["text"]?.stringValue }.joined()
+}
+
+/// The reports of scripts in a request.
+private func reports(_ input: [JSONValue]) -> [JSONValue] { input.filter { $0["type"] == "function_call_output" } }
 
 /// The phone, in memory: each script bumps contrast by one and returns before/after pictures.
 private actor FakePort: AgentPort {
@@ -92,7 +101,7 @@ final class AgentTests: XCTestCase {
     }
 
     private func parts(_ message: JSONValue) -> [JSONValue] { message["content"]?.arrayValue ?? [] }
-    private func images(_ messages: [JSONValue]) -> Int { messages.flatMap(parts).filter { $0["type"] == "image_url" }.count }
+    private func images(_ input: [JSONValue]) -> Int { input.flatMap(parts).filter { $0["type"] == "input_image" }.count }
     private func turns(_ transcript: Transcript, working: Bool = false) async -> [Turn] {
         Conversation(await transcript.entries).turns(working: working, price: { usage, _ in usage.cost ?? 0 }, failure: { $0.message })
     }
@@ -104,20 +113,22 @@ final class AgentTests: XCTestCase {
         try await run(transcript, model)
 
         let first = model.requests[0]
-        XCTAssertEqual(first.messages[0]["role"], "system")
-        XCTAssertTrue(first.messages[0]["content"]?.stringValue?.contains("interface PhotoDocument") ?? false)
+        XCTAssertEqual(first.input[0]["role"], "system")
+        XCTAssertTrue(words(first.input[0]).contains("interface PhotoDocument"))
         XCTAssertEqual(first.tools.count, 1)
-        let opening = parts(first.messages[1])
+        let opening = parts(first.input[1])
         let text = opening[0]["text"]?.stringValue ?? ""
         XCTAssertTrue(text.hasPrefix("Make it cinematic\n\n[Photo context]\n"))
         XCTAssertTrue(text.contains("\"savedStyles\":[\"Dusk\"]"))
         XCTAssertEqual(opening[1]["text"], "The photo as it is now:")
-        XCTAssertEqual(opening[2]["image_url"]?["url"]?.stringValue, "data:image/jpeg;base64,\(Data([0xFF, 0xD8, 1]).base64EncodedString())")
+        XCTAssertEqual(opening[2], ["type": "input_image", "image_url": .string("data:image/jpeg;base64,\(Data([0xFF, 0xD8, 1]).base64EncodedString())")])
 
-        // The report, then the pictures before and after.
-        let second = model.requests[1].messages
-        XCTAssertEqual(second[second.count - 2]["tool_call_id"], "call-1")
-        XCTAssertEqual(JSONValue(text: second[second.count - 2]["content"]?.stringValue ?? "")?["applied"], true)
+        // What the model returned, the report, then the pictures before and after.
+        let second = model.requests[1].input
+        XCTAssertEqual(Array(second[2..<4]), toolCall("call-1", code: "photo.current.adjust({ contrast: 1 })"))
+        XCTAssertEqual(second[second.count - 2]["type"], "function_call_output")
+        XCTAssertEqual(second[second.count - 2]["call_id"], "call-1")
+        XCTAssertEqual(JSONValue(text: words(second[second.count - 2]))?["applied"], true)
         XCTAssertEqual(parts(second[second.count - 1]).compactMap { $0["text"]?.stringValue }, ["[Pictures from the phone for the script above.]", "Before:", "After:"])
 
         // The thread, from the same records.
@@ -135,9 +146,8 @@ final class AgentTests: XCTestCase {
     func testThereIsNoLimitAndTheAssistantMessageGoesBackUnchanged() async throws {
         let transcript = try Transcript(folder: folder)
         try await instruct(transcript)
-        var members = toolCall("call-0", code: "1").objectValue!
-        members["output"] = [["type": "reasoning", "encrypted_content": "opaque"]]
-        let first = JSONValue.object(members)
+        // The model's reasoning comes sealed, and goes back as it came.
+        let first: [JSONValue] = [["type": "reasoning", "encrypted_content": "opaque"]] + toolCall("call-0", code: "1")
         var replies: [FakeModel.Reply] = [{ _ in first }]
         for index in 1..<40 { replies.append { _ in toolCall("call-\(index)", code: "1") } }
         replies.append { _ in note("Finally happy.") }
@@ -152,15 +162,16 @@ final class AgentTests: XCTestCase {
         XCTAssertEqual(last.json["tool_choice"], "auto")
         // 81 pictures in all: past the most a request may carry, the older ones became notes, all at once.
         let limits = Conversation.PictureLimits.standard
-        XCTAssertLessThanOrEqual(images(last.messages), limits.maxCount)
-        XCTAssertGreaterThanOrEqual(images(last.messages), limits.keptCount)
-        XCTAssertEqual(images(last.messages) + last.messages.flatMap(parts).filter { $0["text"]?.stringValue == Conversation.removedPictureNote }.count, 81)
+        XCTAssertLessThanOrEqual(images(last.input), limits.maxCount)
+        XCTAssertGreaterThanOrEqual(images(last.input), limits.keptCount)
+        XCTAssertEqual(images(last.input) + last.input.flatMap(parts).filter { $0["text"]?.stringValue == Conversation.removedPictureNote }.count, 81)
         // Every request repeats the one before it word for word, so the prompt cache serves it, but for that one cut.
         let changed = zip(model.requests, model.requests.dropFirst()).filter { earlier, later in
-            later.messages.count < earlier.messages.count || Array(later.messages.prefix(earlier.messages.count)) != earlier.messages
+            later.input.count < earlier.input.count || Array(later.input.prefix(earlier.input.count)) != earlier.input
         }
         XCTAssertEqual(changed.count, 1)
-        XCTAssertEqual(last.messages.first { $0["role"] == "assistant" }?["output"], [["type": "reasoning", "encrypted_content": "opaque"]])
+        let start = try XCTUnwrap(last.input.firstIndex(of: first[0]))
+        XCTAssertEqual(Array(last.input[start..<start + first.count]), first, "what the model returned goes back unchanged")
     }
 
     func testARefusalEndsTheRunAndWhatItCostIsKept() async throws {
@@ -189,10 +200,10 @@ final class AgentTests: XCTestCase {
         try await run(transcript, model, port)
         let executed = await port.executedCount()
         XCTAssertEqual(executed, 0)
-        let tools = model.requests[2].messages.filter { $0["role"] == "tool" }
-        XCTAssertEqual(tools.map { $0["tool_call_id"] }, ["c1", "c2"])
-        XCTAssertTrue(tools[0]["content"]?.stringValue?.contains("Unknown tool") ?? false)
-        XCTAssertTrue(tools[1]["content"]?.stringValue?.contains("not a valid JSON object") ?? false)
+        let tools = reports(model.requests[2].input)
+        XCTAssertEqual(tools.map { $0["call_id"] }, ["c1", "c2"])
+        XCTAssertTrue(words(tools[0]).contains("Unknown tool"))
+        XCTAssertTrue(words(tools[1]).contains("not a valid JSON object"))
     }
 
     func testADroppedConnectionIsRetriedAfterAPauseAndTheFailedAttemptsAreLeftOut() async throws {
@@ -206,7 +217,7 @@ final class AgentTests: XCTestCase {
         try await run(transcript, model, sleeps: sleeps)
         XCTAssertEqual(sleeps.delays, [2, 4])
         XCTAssertEqual(model.requests.count, 3)
-        XCTAssertEqual(model.requests[2].messages, model.requests[0].messages, "the same request, nothing of the failures in it")
+        XCTAssertEqual(model.requests[2].input, model.requests[0].input, "the same request, nothing of the failures in it")
         let thread = await turns(transcript)
         XCTAssertEqual(thread[0].status, .done)
         XCTAssertEqual(thread[0].messages, ["Done."])
@@ -254,7 +265,7 @@ final class AgentTests: XCTestCase {
         let thread = await turns(transcript)
         XCTAssertEqual(thread[0].status, .done)
         XCTAssertEqual(thread[0].messages, ["Now it works."])
-        XCTAssertEqual(model.requests[0].messages.filter { $0["role"] == "user" }.count, 1)
+        XCTAssertEqual(model.requests[0].input.filter { $0["role"] == "user" }.count, 1)
     }
 
     func testStoppingKeepsTheConversationAndALaterInstructionCarriesOn() async throws {
@@ -275,17 +286,17 @@ final class AgentTests: XCTestCase {
         XCTAssertEqual(seen2[0].status, .stopped)
 
         // Stopped while its script waited to run: the next request says it never ran.
-        try await transcript.append(.assistant(.init(message: toolCall("c9", code: "1"), model: "m", usage: nil)))
+        try await transcript.append(.assistant(.init(output: toolCall("c9", code: "1"), model: "m", usage: nil)))
         try await transcript.append(.stop)
         try await instruct(transcript, "Try again, warmer")
         conversation = Conversation(await transcript.entries)
         XCTAssertEqual(conversation.next, .answer)
         let later = FakeModel([{ _ in note("Warmer now.") }])
         try await run(transcript, later)
-        let messages = later.requests[0].messages
-        XCTAssertEqual(messages.filter { $0["role"] == "user" }.compactMap { parts($0).first?["text"]?.stringValue?.components(separatedBy: "\n").first }, ["Go", "Try again, warmer"])
-        let notRun = messages.first { $0["tool_call_id"] == "c9" }
-        XCTAssertEqual(JSONValue(text: notRun?["content"]?.stringValue ?? "")?["status"], "not_run")
+        let input = later.requests[0].input
+        XCTAssertEqual(input.filter { $0["role"] == "user" }.compactMap { parts($0).first?["text"]?.stringValue?.components(separatedBy: "\n").first }, ["Go", "Try again, warmer"])
+        let notRun = try XCTUnwrap(reports(input).first { $0["call_id"] == "c9" })
+        XCTAssertEqual(JSONValue(text: words(notRun))?["status"], "not_run")
         let seen3 = await turns(transcript)
         XCTAssertEqual(seen3.map(\.status), [.stopped, .done])
     }
@@ -294,7 +305,7 @@ final class AgentTests: XCTestCase {
         do {
             let transcript = try Transcript(folder: folder)
             try await instruct(transcript)
-            try await transcript.append(.assistant(.init(message: toolCall("c1", code: "1"), model: "m", usage: nil)))
+            try await transcript.append(.assistant(.init(output: toolCall("c1", code: "1"), model: "m", usage: nil)))
             // The app closes here, in the middle of a line.
             let handle = try FileHandle(forWritingTo: transcript.file)
             try handle.seekToEnd()
@@ -315,8 +326,8 @@ final class AgentTests: XCTestCase {
         try await run(transcript, model, port)
         let executed = await port.executedCount()
         XCTAssertEqual(executed, 1, "the script the model asked for runs")
-        let messages = model.requests[0].messages
-        XCTAssertEqual(messages.last?["content"]?.stringValue, Conversation.resumedNote, "told after the round, not between a call and its report")
+        let input = model.requests[0].input
+        XCTAssertEqual(words(input.last ?? .null), Conversation.resumedNote, "told after the round, not between a call and its report")
         let seen5 = await turns(transcript)
         XCTAssertEqual(seen5[0].messages, ["Finished."])
         // And the file reads back whole.
@@ -328,7 +339,7 @@ final class AgentTests: XCTestCase {
     func testMessagesSentWhileItWorksJoinBetweenSteps() async throws {
         let transcript = try Transcript(folder: folder)
         try await instruct(transcript)
-        try await transcript.append(.assistant(.init(message: toolCall("c1", code: "1"), model: "m", usage: nil)))
+        try await transcript.append(.assistant(.init(output: toolCall("c1", code: "1"), model: "m", usage: nil)))
         try await transcript.append(.user(Agent.steer("Keep the sky blue")))
         var conversation = Conversation(await transcript.entries)
         XCTAssertEqual(conversation.queued.count, 1)
@@ -337,9 +348,9 @@ final class AgentTests: XCTestCase {
 
         let model = FakeModel([{ _ in note("Kept the sky blue.") }])
         try await run(transcript, model)
-        let roles = model.requests[0].messages.map { $0["role"]?.stringValue ?? "" }
-        XCTAssertEqual(roles, ["system", "user", "assistant", "tool", "user", "user"])
-        XCTAssertEqual(model.requests[0].messages.last?["content"]?.arrayValue?.first?["text"], "Keep the sky blue")
+        let kinds = model.requests[0].input.map { $0["role"]?.stringValue ?? $0["type"]?.stringValue ?? "" }
+        XCTAssertEqual(kinds, ["system", "user", "assistant", "function_call", "function_call_output", "user", "user"])
+        XCTAssertEqual(model.requests[0].input.last?["content"]?.arrayValue?.first?["text"], "Keep the sky blue")
         conversation = Conversation(await transcript.entries)
         XCTAssertTrue(conversation.queued.isEmpty)
         let thread = await turns(transcript)
@@ -355,11 +366,11 @@ final class AgentTests: XCTestCase {
         try await instruct(transcript, "Second")
         let model = FakeModel([{ _ in note("Second done.") }])
         try await run(transcript, model)
-        let messages = model.requests[0].messages
+        let input = model.requests[0].input
         // Both openings and the script's before and after: nothing let go, nothing changed.
-        XCTAssertEqual(images(messages), 4)
-        let earlier = first.requests[1].messages
-        XCTAssertEqual(Array(messages.prefix(earlier.count)), earlier)
+        XCTAssertEqual(images(input), 4)
+        let earlier = first.requests[1].input
+        XCTAssertEqual(Array(input.prefix(earlier.count)), earlier)
         await transcript.prune(keepingNewerThan: -1)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.appending(path: "pictures").path).count, 4, "every picture is still sent")
     }
@@ -381,9 +392,9 @@ final class AgentTests: XCTestCase {
         var requests: [[JSONValue]] = []
         for (index, entry) in entries.enumerated() {
             guard case .assistant = entry.body else { continue }
-            requests.append(Conversation(Array(entries[..<index]), pictureLimits: limits).messages(system: "s", picture: transcript.picture))
+            requests.append(Conversation(Array(entries[..<index]), pictureLimits: limits).input(system: "s", picture: transcript.picture))
         }
-        func sent(_ messages: [JSONValue]) -> Int { messages.flatMap(parts).filter { $0["type"] == "image_url" }.count }
+        func sent(_ input: [JSONValue]) -> Int { input.flatMap(parts).filter { $0["type"] == "input_image" }.count }
         var cuts = 0
         for (earlier, later) in zip(requests, requests.dropFirst()) {
             if Array(later.prefix(earlier.count)) != earlier { cuts += 1 }
@@ -394,30 +405,30 @@ final class AgentTests: XCTestCase {
         for messages in requests { XCTAssertLessThanOrEqual(sent(messages), 10) }
         // The pictures of the latest step always go.
         let last = try XCTUnwrap(requests.last)
-        XCTAssertEqual(last.last.map(parts)?.filter { $0["type"] == "image_url" }.count, 2)
+        XCTAssertEqual(last.last.map(parts)?.filter { $0["type"] == "input_image" }.count, 2)
     }
 
     func testALongConversationIsSummarizedAndTheModelSeesTheSummaryInstead() async throws {
         let transcript = try Transcript(folder: folder)
         for index in 0..<4 {
             try await instruct(transcript, "Instruction \(index) " + String(repeating: "word ", count: 6000))
-            try await transcript.append(.assistant(.init(message: note("Answer \(index)"), model: "m", usage: Usage(promptTokens: 150_000, completionTokens: 10, cost: 0.5))))
+            try await transcript.append(.assistant(.init(output: note("Answer \(index)"), model: "m", usage: Usage(promptTokens: 150_000, completionTokens: 10, cost: 0.5))))
         }
         try await instruct(transcript, "Now make it black and white")
         let model = FakeModel([
             { request in
                 XCTAssertTrue(request.tools.isEmpty)
-                XCTAssertTrue(request.messages[1]["content"]?.stringValue?.contains("Instruction 0") ?? false)
+                XCTAssertTrue(words(request.input[1]).contains("Instruction 0"))
                 return note("## Goal\nA moody look.")
             },
             { _ in note("Black and white.") },
         ])
         try await run(transcript, model, window: 160_000)
         XCTAssertEqual(model.requests.count, 2)
-        let messages = model.requests[1].messages
-        XCTAssertTrue(messages[1]["content"]?.stringValue?.hasPrefix(Conversation.summaryPreface) ?? false)
-        XCTAssertFalse(messages.contains { Agent.text(of: $0).contains("Instruction 0") }, "summarized")
-        XCTAssertTrue(messages.contains { Agent.text(of: $0).contains("Now make it black and white") })
+        let input = model.requests[1].input
+        XCTAssertTrue(words(input[1]).hasPrefix(Conversation.summaryPreface))
+        XCTAssertFalse(input.contains { words($0).contains("Instruction 0") }, "summarized")
+        XCTAssertTrue(input.contains { words($0).contains("Now make it black and white") })
         // The thread is still all there.
         let seen7 = await turns(transcript)
         XCTAssertEqual(seen7.count, 5)
@@ -453,7 +464,7 @@ final class AgentTests: XCTestCase {
 
         // A script cut off before its report leaves the photo as the transcript last recorded it.
         try await instruct(transcript, "More")
-        try await transcript.append(.assistant(.init(message: toolCall("c3", code: "1"), model: "m", usage: nil)))
+        try await transcript.append(.assistant(.init(output: toolCall("c3", code: "1"), model: "m", usage: nil)))
         conversation = Conversation(await transcript.entries)
         XCTAssertEqual(conversation.state?.value("contrast"), 2)
         XCTAssertEqual(conversation.stateBeforeRun?.value("contrast"), 2)
@@ -514,8 +525,8 @@ final class OscuruServerTests: XCTestCase {
     func testAChatRequestCarriesTheAppTransactionTheToolAndNoLimits() async throws {
         let recorder = Recorder([(200, answer)])
         let client = OscuruServer(base: "http://127.0.0.1:8787", token: "jws", transport: recorder.transport)
-        let response = try await client.chat(ChatRequest(model: OscuruServer.model, messages: [["role": "user", "content": "hi"]], tools: [Prompt.tool]))
-        XCTAssertEqual(response.message["content"], "Done.")
+        let response = try await client.chat(ChatRequest(model: OscuruServer.model, input: [["role": "user", "content": "hi"]], tools: [Prompt.tool]))
+        XCTAssertEqual(Responses.words(response.output), "Done.")
         XCTAssertEqual(response.model, "gpt-6.2-sol")
         XCTAssertEqual(response.usage, Usage(promptTokens: 10, completionTokens: 5, cost: 0.0021))
         let request = recorder.requests[0]
@@ -526,16 +537,16 @@ final class OscuruServerTests: XCTestCase {
         XCTAssertNil(body["max_output_tokens"])
         XCTAssertEqual(body["stream"], true, "the server streams every answer, read whole here")
         XCTAssertEqual(body["parallel_tool_calls"], false)
-        XCTAssertEqual(body["input"], [["role": "user", "content": [["type": "input_text", "text": "hi"]]]])
+        XCTAssertEqual(body["input"], [["role": "user", "content": "hi"]], "as the request has it")
         // A request without tools sends no tool settings.
-        XCTAssertNil(ChatRequest(model: "m", messages: [], tools: []).json["tool_choice"])
+        XCTAssertNil(ChatRequest(model: "m", input: [], tools: []).json["tool_choice"])
     }
 
     func testStatusCodesBecomeErrorKindsWithTheServersMessage() async {
         for (status, kind) in [(401, ModelError.Kind.unauthorized), (402, .payment), (429, .rateLimit), (400, .badRequest), (529, .server)] {
             let recorder = Recorder(json: [(status, ["type": "error", "error": ["type": "x", "message": "because"]])])
             do {
-                _ = try await OscuruServer(token: "jws", transport: recorder.transport).chat(ChatRequest(model: "m", messages: [], tools: []))
+                _ = try await OscuruServer(token: "jws", transport: recorder.transport).chat(ChatRequest(model: "m", input: [], tools: []))
                 XCTFail("expected an error for \(status)")
             } catch let error as ModelError {
                 XCTAssertEqual(error.kind, kind)
@@ -550,7 +561,7 @@ final class OscuruServerTests: XCTestCase {
     func testFailuresAreClassedForTheLoopNotRetriedHere() async throws {
         let offline = Recorder([])
         do {
-            _ = try await OscuruServer(token: "jws", transport: offline.transport).chat(ChatRequest(model: "m", messages: [], tools: []))
+            _ = try await OscuruServer(token: "jws", transport: offline.transport).chat(ChatRequest(model: "m", input: [], tools: []))
             XCTFail("expected an error")
         } catch let error as ModelError {
             XCTAssertEqual(error.kind, .network)
@@ -570,7 +581,7 @@ final class OscuruServerTests: XCTestCase {
     func testAnErrorInTheStreamIsAnError() async {
         let recorder = Recorder([(200, #"data: {"error":{"code":502,"message":"Provider disconnected unexpectedly"}}"#)])
         do {
-            _ = try await OscuruServer(token: "jws", transport: recorder.transport).chat(ChatRequest(model: "m", messages: [], tools: []))
+            _ = try await OscuruServer(token: "jws", transport: recorder.transport).chat(ChatRequest(model: "m", input: [], tools: []))
             XCTFail("expected an error")
         } catch let error as ModelError {
             XCTAssertEqual(error.kind, .server)

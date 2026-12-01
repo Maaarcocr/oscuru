@@ -217,11 +217,12 @@ What the assistant's requests need, and where they get it:
   Completions request into a Responses one, so tools work, but nothing is read from the cache: the instructions land
   in OpenAI's `instructions` field, which it does not cache, and the rest is written to the cache on every request
   and never read.
-- **In the Responses format everything works.** The app's own requests (its instructions, 12,900 tokens; a
-  picture; its tool), built by its own code and sent as the server sends them: the model wrote a script; the step
-  after it read 12,931 of 13,101 tokens from the cache and cost $0.0019 where the first cost $0.033; a second
-  instruction read 13,098 of 13,133. What the model returned (a sealed reasoning item, the call, its words) goes
-  back unchanged and is accepted with nothing stored on OpenAI's side.
+- **In the Responses format everything works.** The app's own requests, written by its own code from a transcript
+  on disk as the assistant writes them and sent as the server sends them (its instructions and a picture, 13,368
+  tokens; its tool): the model wrote a script; the step after it (the script's report, the pictures before and
+  after) read 13,365 of 13,540 tokens from the cache and cost $0.0019 where the first cost $0.034; a second
+  instruction read 13,537 of 13,574 ($0.0016). What the model returned (a sealed reasoning item, the call, its
+  words) goes back unchanged and is accepted with nothing stored on OpenAI's side.
 - Answers come as the Responses format's events (`response.output_item.done`, `response.completed` with the token
   counts), and the response carries `cf-aig-log-id`.
 - The log entry is there as soon as the answer has ended, with the cost, the account, `byok: default` (paid with

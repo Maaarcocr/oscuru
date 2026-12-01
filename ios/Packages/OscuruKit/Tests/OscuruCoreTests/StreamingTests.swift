@@ -127,19 +127,17 @@ private let returned: [JSONValue] = [
     ["type": "function_call", "id": "fc_0", "call_id": "call-0", "name": "execute_edit_script", "arguments": "{\"code\":\"0\"}", "status": "completed"],
 ]
 
-/// A conversation as the transcript keeps it: the instructions, the person's words with a picture, the
-/// model's answer, and the script's report.
-private let request = ChatRequest(
-    model: OscuruServer.model,
-    messages: [
-        ["role": "system", "content": "You are the photo editor."],
-        ["role": "user", "content": [["type": "text", "text": "Make it warmer."], ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,AAAA"]]]],
-        [
-            "role": "assistant", "content": "Looking.", "output": .array(returned),
-            "tool_calls": [["id": "call-0", "type": "function", "function": ["name": "execute_edit_script", "arguments": "{\"code\":\"0\"}"]]],
-        ],
-        ["role": "tool", "tool_call_id": "call-0", "content": "{\"applied\":true}"],
-    ], tools: [Prompt.tool])
+/// A request as the conversation writes it: the instructions (a message: that is what the provider
+/// caches), the person's words with a picture, what the model returned, and the script's report.
+private let request: ChatRequest = {
+    var input: [JSONValue] = [
+        ["role": "system", "content": [["type": "input_text", "text": "You are the photo editor."]]],
+        ["role": "user", "content": [["type": "input_text", "text": "Make it warmer."], ["type": "input_image", "image_url": "data:image/jpeg;base64,AAAA"]]],
+    ]
+    input += returned
+    input.append(["type": "function_call_output", "call_id": "call-0", "output": "{\"applied\":true}"])
+    return ChatRequest(model: OscuruServer.model, input: input, tools: [Prompt.tool])
+}()
 
 /// One event of the stream, with the name line that comes before its data.
 private func event(_ body: JSONValue) -> [String] { ["event: \(body["type"]?.stringValue ?? "")", data(body), ""] }
@@ -198,16 +196,13 @@ final class StreamingTests: XCTestCase {
         XCTAssertEqual(response.model, "gpt-6.2-sol", "the model that answered, whichever the server chose")
         XCTAssertEqual(response.usage, Usage(promptTokens: 12000, completionTokens: 80, cost: 0.0123), "what the server charged, read past the end")
         XCTAssertEqual(balances.all, [2.4877])
-        let message = response.message
-        XCTAssertEqual(message["role"], "assistant")
-        XCTAssertEqual(message["content"], "Working on it.")
-        XCTAssertEqual(message["output"], [sealed, words, call], "what the model returned, as it came")
-        let calls = Conversation(
-            [TranscriptEntry(id: "a", date: Date(), body: .assistant(.init(message: message, model: response.model, usage: response.usage)))]
-        ).pendingCalls
-        XCTAssertEqual(calls, [ToolCall(id: "call-1", name: "execute_edit_script", arguments: "{\"code\":\"1\"}")])
+        XCTAssertEqual(response.output, [sealed, words, call], "what the model returned, as it came")
+        let kept = TranscriptEntry.Assistant(output: response.output, model: response.model, usage: response.usage)
+        XCTAssertEqual(kept.text, "Working on it.")
+        XCTAssertEqual(Conversation([TranscriptEntry(id: "a", date: Date(), body: .assistant(kept))]).pendingCalls, [ToolCall(id: "call-1", name: "execute_edit_script", arguments: "{\"code\":\"1\"}")])
         // What it returned goes back unchanged with the next request, sealed reasoning and all.
-        XCTAssertEqual(ChatRequest.items(message), [sealed, words, call])
+        let next = Conversation([TranscriptEntry(id: "a", date: Date(), body: .assistant(kept))]).input(system: "s", picture: { _ in nil })
+        XCTAssertEqual(Array(next[1..<4]), [sealed, words, call])
     }
 
     func testARequestIsTheConversationInTheResponsesFormatAndNamesNoModel() async throws {
@@ -223,17 +218,9 @@ final class StreamingTests: XCTestCase {
         XCTAssertEqual(body["tools"], [Prompt.tool])
         XCTAssertEqual(body["tool_choice"], "auto")
         XCTAssertEqual(body["parallel_tool_calls"], false)
-        var input: [JSONValue] = [
-            // The instructions are a message: that is what the provider caches.
-            ["role": "system", "content": [["type": "input_text", "text": "You are the photo editor."]]],
-            ["role": "user", "content": [["type": "input_text", "text": "Make it warmer."], ["type": "input_image", "image_url": "data:image/jpeg;base64,AAAA"]]],
-        ]
-        // The answer, as the model returned it.
-        input += returned
-        input.append(["type": "function_call_output", "call_id": "call-0", "output": "{\"applied\":true}"])
-        XCTAssertEqual(body["input"], .array(input))
+        XCTAssertEqual(body["input"], .array(request.input), "the conversation as it is written, with nothing changed on the way")
         // Without tools (a summary), no tool settings.
-        XCTAssertEqual(Set(ChatRequest(model: "m", messages: [["role": "user", "content": "hi"]], tools: []).json.objectValue?.keys.map { $0 } ?? []), ["input", "stream"])
+        XCTAssertEqual(Set(ChatRequest(model: "m", input: [["role": "user", "content": "hi"]], tools: []).json.objectValue?.keys.map { $0 } ?? []), ["input", "stream"])
     }
 
     func testWordsAloneComeWithNoCallsAndTheItemsOfTheLastEventCount() async throws {
@@ -243,9 +230,9 @@ final class StreamingTests: XCTestCase {
         let lines = event(["type": "response.completed", "response": whole])
         let words = client(streaming(lines))
         let response = try await within { try await words.chat(request) }
-        XCTAssertEqual(response.message["content"], "Done.")
-        XCTAssertEqual(response.message["output"], [final])
-        XCTAssertNil(response.message["tool_calls"])
+        XCTAssertEqual(response.output, [final])
+        XCTAssertEqual(Responses.words(response.output), "Done.")
+        XCTAssertTrue(Responses.calls(response.output).isEmpty)
         XCTAssertNil(response.usage)
     }
 
@@ -345,7 +332,7 @@ final class StreamingTests: XCTestCase {
         let clock = FakeClock()
         let thinking = client(streaming(answer, after: 600, clock: clock), watch: clock.watch())
         let response = try await within { try await thinking.chat(request) }
-        XCTAssertEqual(response.message["content"], "Working on it.")
+        XCTAssertEqual(Responses.words(response.output), "Working on it.")
         XCTAssertGreaterThanOrEqual(clock.count, 600)
     }
 
@@ -357,7 +344,7 @@ final class StreamingTests: XCTestCase {
         let lines = (0..<40).map { _ in ": keep-alive" } + answer
         let talking = client(streaming(lines, after: 10, clock: alive), watch: alive.watch(lastDisruption: changed))
         let response = try await within { try await talking.chat(request) }
-        XCTAssertEqual(response.message["content"], "Working on it.")
+        XCTAssertEqual(Responses.words(response.output), "Working on it.")
 
         let dead = FakeClock()
         let silent = client(streaming([], clock: dead, never: true), watch: dead.watch(lastDisruption: changed))

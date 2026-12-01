@@ -238,17 +238,14 @@ public enum TranscriptExport {
     /// reader) cut down to its length.
     static func record(_ entry: TranscriptEntry) -> JSONValue? {
         guard let data = try? Transcript.encoder.encode(entry), var record = try? JSONDecoder().decode(JSONValue.self, from: data).objectValue else { return nil }
-        if var body = record["data"]?.objectValue, var message = body["message"]?.objectValue {
-            // Sealed reasoning, as the model returned it.
-            if let returned = message["output"]?.arrayValue {
-                message["output"] = .array(
-                    returned.map { item in
-                        guard var members = item.objectValue, let sealed = members["encrypted_content"]?.stringValue, sealed.count > 200 else { return item }
-                        members["encrypted_content"] = .string("[\(sealed.count) characters]")
-                        return .object(members)
-                    })
-            }
-            body["message"] = .object(message)
+        // Sealed reasoning, as the model returned it.
+        if var body = record["data"]?.objectValue, let returned = body["output"]?.arrayValue {
+            body["output"] = .array(
+                returned.map { item in
+                    guard var members = item.objectValue, let sealed = members["encrypted_content"]?.stringValue, sealed.count > 200 else { return item }
+                    members["encrypted_content"] = .string("[\(sealed.count) characters]")
+                    return .object(members)
+                })
             record["data"] = .object(body)
         }
         return .object(record)

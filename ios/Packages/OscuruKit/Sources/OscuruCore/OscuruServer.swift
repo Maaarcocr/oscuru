@@ -201,21 +201,20 @@ public struct Usage: Codable, Equatable, Sendable {
     }
 }
 
-/// What the assistant asks the model: the conversation and the tools. The transcript keeps the
-/// conversation as messages (`Conversation.messages`); on the wire it is OpenAI's Responses format,
-/// which Cloudflare's AI Gateway takes for every provider's models. Oscuru's server passes it on
-/// without opening it, and puts in front what is its own to decide: the model, and how the provider
-/// caches and keeps the request.
+/// What the assistant asks the model: the conversation (`Conversation.input`) and the tools, in OpenAI's
+/// Responses format (`Responses`), which Cloudflare's AI Gateway takes for every provider's models.
+/// Oscuru's server passes it on without opening it, and puts in front what is its own to decide: the
+/// model, and how the provider caches and keeps the request.
 public struct ChatRequest: Sendable {
     /// A name for the records until an answer says which model gave it. The server chooses the
     /// model; the request names none.
     public var model: String
-    public var messages: [JSONValue]
+    public var input: [JSONValue]
     public var tools: [JSONValue]
 
-    public init(model: String, messages: [JSONValue], tools: [JSONValue]) {
+    public init(model: String, input: [JSONValue], tools: [JSONValue]) {
         self.model = model
-        self.messages = messages
+        self.input = input
         self.tools = tools
     }
 
@@ -223,7 +222,7 @@ public struct ChatRequest: Sendable {
     /// Every request repeats the one before it and adds to it, so the provider reads what it has
     /// seen from its prompt cache.
     public var json: JSONValue {
-        var body: [String: JSONValue] = ["input": .array(messages.flatMap(ChatRequest.items)), "stream": true]
+        var body: [String: JSONValue] = ["input": .array(input), "stream": true]
         if !tools.isEmpty {
             body["tools"] = .array(tools)
             body["tool_choice"] = "auto"
@@ -232,46 +231,19 @@ public struct ChatRequest: Sendable {
         }
         return .object(body)
     }
-
-    /// One of the transcript's messages as the Responses format has it. The instructions go as a
-    /// message like any other (the provider caches messages; a separate instructions field it does
-    /// not). An answer goes back as the model returned it, its sealed reasoning included (`output`,
-    /// kept by `ChatStream.message`).
-    static func items(_ message: JSONValue) -> [JSONValue] {
-        switch message["role"]?.stringValue {
-        case "tool":
-            return [["type": "function_call_output", "call_id": message["tool_call_id"] ?? "", "output": .string(Agent.text(of: message))]]
-        case "assistant":
-            return message["output"]?.arrayValue ?? []
-        case let role:
-            let parts: [JSONValue]
-            if let text = message["content"]?.stringValue {
-                parts = [["type": "input_text", "text": .string(text)]]
-            } else {
-                parts = (message["content"]?.arrayValue ?? []).compactMap { part in
-                    switch part["type"]?.stringValue {
-                    case "text": return ["type": "input_text", "text": part["text"] ?? ""]
-                    case "image_url": return ["type": "input_image", "image_url": part["image_url"]?["url"] ?? ""]
-                    default: return nil
-                    }
-                }
-            }
-            return [["role": .string(role ?? "user"), "content": .array(parts)]]
-        }
-    }
 }
 
 public struct ChatResponse: Sendable {
     public var id: String
     public var model: String
-    /// The assistant message exactly as returned, so anything the provider needs sent back survives.
-    public var message: JSONValue
+    /// What the model returned, exactly as it came (`Responses`): kept, and sent back with the next request.
+    public var output: [JSONValue]
     public var usage: Usage?
 
-    public init(id: String, model: String, message: JSONValue, usage: Usage?) {
+    public init(id: String, model: String, output: [JSONValue], usage: Usage?) {
         self.id = id
         self.model = model
-        self.message = message
+        self.output = output
         self.usage = usage
     }
 }

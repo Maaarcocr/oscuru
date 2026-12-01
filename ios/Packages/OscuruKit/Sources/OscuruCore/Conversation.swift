@@ -1,7 +1,7 @@
 import Foundation
 
 /// A transcript read for what it means now: the order the model saw things in, messages still
-/// waiting to be read, what the assistant has to do next, and the messages for its next request.
+/// waiting to be read, what the assistant has to do next, and what its next request holds.
 /// Everything here is worked out from the records alone, so after the app closes, reading the
 /// transcript again puts the work exactly where it was.
 public struct Conversation: Sendable {
@@ -246,44 +246,40 @@ public struct Conversation: Sendable {
         "error": ["message": "This script did not run: you were stopped, or the app closed, before it started. Nothing was applied."],
     ]
 
-    /// The messages for the next request, in the Chat Completions shape. A failed attempt is left
-    /// out; a script that never reported gets a report saying so; pictures that were let go (or
-    /// whose file is gone) get a note. Everything a request holds is in the next one unchanged,
-    /// as long as no pictures are let go, so the provider's prompt cache keeps serving it.
-    public func messages(system: String, picture: (PictureRef) -> Data?) -> [JSONValue] {
+    /// What the next request holds (`Responses`): the instructions as its first message (the provider
+    /// caches messages, not a separate instructions field), then the conversation, with what the model
+    /// returned as it came. A failed attempt is left out; a script that never reported gets a report
+    /// saying so; pictures that were let go (or whose file is gone) get a note. Everything a request
+    /// holds is in the next one unchanged, as long as no pictures are let go, so the provider's prompt
+    /// cache keeps serving it.
+    public func input(system: String, picture: (PictureRef) -> Data?) -> [JSONValue] {
         var sent: [String: Data] = [:]
         for entry in placed[min(start, placed.count)...] {
             for ref in Conversation.pictures(of: entry) where keptPictures.contains(ref.file) {
                 if let jpeg = picture(ref) { sent[ref.file] = jpeg }
             }
         }
-        var out: [JSONValue] = [["role": "system", "content": .string(system)]]
-        if let summary { out.append(["role": "user", "content": .string("\(Conversation.summaryPreface)\n\n\(summary.summary)")]) }
+        var out: [JSONValue] = [Responses.message("system", [Responses.text(system)])]
+        if let summary { out.append(Responses.message("user", [Responses.text("\(Conversation.summaryPreface)\n\n\(summary.summary)")])) }
 
         var pending: [ToolCall] = []
         var roundPictures: [PictureRef] = []
         var held: [JSONValue] = []
-        func parts(_ text: String, _ pictures: [PictureRef]) -> JSONValue {
-            var parts: [JSONValue] = [["type": "text", "text": .string(text)]]
+        func said(_ text: String, _ pictures: [PictureRef]) -> JSONValue {
+            var parts = [Responses.text(text)]
             for ref in pictures {
-                parts.append(["type": "text", "text": .string(ref.label)])
-                if let jpeg = sent[ref.file] {
-                    parts.append(["type": "image_url", "image_url": ["url": .string("data:image/jpeg;base64,\(jpeg.base64EncodedString())")]])
-                } else {
-                    parts.append(["type": "text", "text": .string(Conversation.removedPictureNote)])
-                }
+                parts.append(Responses.text(ref.label))
+                parts.append(sent[ref.file].map { Responses.picture(jpeg: $0) } ?? Responses.text(Conversation.removedPictureNote))
             }
-            return .array(parts)
+            return Responses.message("user", parts)
         }
         // A round ends once every script has reported: then its pictures, then anything that
         // waited for it (a message must not come between a call and its report).
         func closeRound() {
-            for call in pending {
-                out.append(["role": "tool", "tool_call_id": .string(call.id), "content": .string(Conversation.notRunPayload.text())])
-            }
+            for call in pending { out.append(Responses.report(call: call.id, Conversation.notRunPayload)) }
             pending = []
             if !roundPictures.isEmpty {
-                out.append(["role": "user", "content": parts(Conversation.picturesNote, roundPictures)])
+                out.append(said(Conversation.picturesNote, roundPictures))
                 roundPictures = []
             }
             out += held
@@ -294,20 +290,20 @@ public struct Conversation: Sendable {
             switch entry.body {
             case .user(let user):
                 closeRound()
-                out.append(["role": "user", "content": parts(user.prompt, user.pictures)])
+                out.append(said(user.prompt, user.pictures))
             case .assistant(let assistant):
                 closeRound()
-                out.append(assistant.message)
+                out += assistant.output
                 pending = assistant.calls
             case .toolResult(let result):
                 guard pending.contains(where: { $0.id == result.call }) else { continue }
                 pending.removeAll { $0.id == result.call }
-                out.append(["role": "tool", "tool_call_id": .string(result.call), "content": .string(result.payload.text())])
+                out.append(Responses.report(call: result.call, result.payload))
                 roundPictures += result.pictures
                 if pending.isEmpty { closeRound() }
             case .resume(let automatic):
                 guard automatic else { continue }
-                held.append(["role": "user", "content": .string(Conversation.resumedNote)])
+                held.append(Responses.message("user", [Responses.text(Conversation.resumedNote)]))
                 if pending.isEmpty { closeRound() }
             case .failure, .stop, .compaction, .edit, .placed:
                 break

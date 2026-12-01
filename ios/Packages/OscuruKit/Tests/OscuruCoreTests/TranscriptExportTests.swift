@@ -11,19 +11,18 @@ final class TranscriptExportTests: XCTestCase {
             count += 1
             return TranscriptEntry(id: "e\(count)", date: start.addingTimeInterval(after), body: body)
         }
-        let call: JSONValue = [
-            "role": "assistant", "content": .null,
-            "tool_calls": [["id": "c1", "type": "function", "function": ["name": .string(Prompt.toolName), "arguments": #"{"code":"photo.current.adjust({ exposure: 0.3 })"}"#]]],
-            "output": [["type": "reasoning", "encrypted_content": .string(String(repeating: "x", count: 5000))]],
+        let call: [JSONValue] = [
+            ["type": "reasoning", "encrypted_content": .string(String(repeating: "x", count: 5000))],
+            ["type": "function_call", "call_id": "c1", "name": .string(Prompt.toolName), "arguments": #"{"code":"photo.current.adjust({ exposure: 0.3 })"}"#],
         ]
         let entries = [
             entry(0, .user(.init(text: "Make it moody", prompt: "Make it moody"))),
             // The model took 40 seconds to ask for a script; the phone took 6 to run and report it, 2 of them in the script.
-            entry(40, .assistant(.init(message: call, model: "m", usage: Usage(promptTokens: 1000, completionTokens: 50, cost: 0.02)))),
+            entry(40, .assistant(.init(output: call, model: "m", usage: Usage(promptTokens: 1000, completionTokens: 50, cost: 0.02)))),
             entry(46, .toolResult(.init(call: "c1", payload: ["status": "ok", "durationMs": 2000]))),
             // A request failed after 5 seconds, waited 4, and then took 20.
             entry(51, .failure(.init(kind: .server, message: "Overloaded", status: 529, retrying: true, delay: 4))),
-            entry(75, .assistant(.init(message: ["role": "assistant", "content": "Done: moodier."], model: "m", usage: Usage(promptTokens: 1200, completionTokens: 20, cost: 0.03)))),
+            entry(75, .assistant(.init(output: [["type": "message", "role": "assistant", "content": [["type": "output_text", "text": "Done: moodier."]]]], model: "m", usage: Usage(promptTokens: 1200, completionTokens: 20, cost: 0.03)))),
         ]
         let steps = TranscriptExport.steps(of: entries)
         XCTAssertEqual(steps.map(\.kind), ["message", "request", "script", "failure", "request"])
@@ -42,7 +41,7 @@ final class TranscriptExportTests: XCTestCase {
         XCTAssertEqual(document["photos"]?.arrayValue?.first?["steps"]?.arrayValue?.count, 5)
         let records = try XCTUnwrap(document["photos"]?.arrayValue?.first?["records"]?.arrayValue)
         XCTAssertEqual(records.count, 5)
-        XCTAssertEqual(records[1]["data"]?["message"]?["output"]?.arrayValue?.first?["encrypted_content"], "[5000 characters]", "sealed reasoning is cut")
+        XCTAssertEqual(records[1]["data"]?["output"]?.arrayValue?.first?["encrypted_content"], "[5000 characters]", "sealed reasoning is cut")
     }
 
     func testATranscriptIsReadWithoutTouchingIt() async throws {

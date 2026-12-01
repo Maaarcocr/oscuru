@@ -99,23 +99,6 @@ struct ChatStream {
         }
     }
 
-    /// The model's words: every piece of text in what it returned.
-    var content: String { parts("output_text").compactMap { $0["text"]?.stringValue }.joined() }
-
-    /// What the model said instead of answering, when it declined.
-    var refusal: String { parts("refusal").compactMap { $0["refusal"]?.stringValue }.joined() }
-
-    private func parts(_ type: String) -> [JSONValue] {
-        items.filter { $0["type"] == "message" }.flatMap { $0["content"]?.arrayValue ?? [] }.filter { $0["type"]?.stringValue == type }
-    }
-
-    /// The calls to the tool, in order: the id its report answers to, and the arguments as JSON text.
-    var calls: [(id: String, name: String, arguments: String)] {
-        items.filter { $0["type"] == "function_call" }.map {
-            (id: $0["call_id"]?.stringValue ?? "", name: $0["name"]?.stringValue ?? "", arguments: $0["arguments"]?.stringValue ?? "")
-        }
-    }
-
     /// Whether what came is a whole answer: the stream said how it ended.
     var isComplete: Bool { status != nil }
 
@@ -128,31 +111,17 @@ struct ChatStream {
 
     /// Whether the model declined: its provider's filters stopped it, or it said so instead of answering.
     var wasRefused: Bool {
-        incompleteReason == "content_filter" || (!refusal.isEmpty && content.isEmpty && calls.isEmpty)
-    }
-
-    /// The answer as the transcript keeps it (`Conversation`): the words and the calls to the tool in the
-    /// places the thread reads them from, and under `output` what the model returned, as it came, which
-    /// is what the next request sends back (`ChatRequest.items`).
-    var message: JSONValue {
-        let words = content
-        var message: [String: JSONValue] = ["role": "assistant", "content": words.isEmpty ? .null : .string(words), "output": .array(items)]
-        if !refusal.isEmpty { message["refusal"] = .string(refusal) }
-        let calls = calls
-        if !calls.isEmpty {
-            message["tool_calls"] = .array(
-                calls.map { call in
-                    ["id": .string(call.id), "type": "function", "function": ["name": .string(call.name), "arguments": .string(call.arguments)]]
-                })
-        }
-        return .object(message)
+        incompleteReason == "content_filter" || (!Responses.refusal(items).isEmpty && Responses.words(items).isEmpty && Responses.calls(items).isEmpty)
     }
 
     /// The answer, or why there is none. A refusal is a failure the person sees, and it was paid for;
     /// what was written before it is left out.
     func response() throws -> ChatResponse {
-        if wasRefused { throw ModelError(.refused, refusal.isEmpty ? "The model declined to answer this." : refusal, usage: charged) }
-        return ChatResponse(id: id, model: model, message: message, usage: charged)
+        if wasRefused {
+            let refusal = Responses.refusal(items)
+            throw ModelError(.refused, refusal.isEmpty ? "The model declined to answer this." : refusal, usage: charged)
+        }
+        return ChatResponse(id: id, model: model, output: items, usage: charged)
     }
 }
 
