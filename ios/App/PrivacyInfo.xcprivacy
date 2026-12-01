@@ -6,10 +6,12 @@
 	<false/>
 	<key>NSPrivacyTrackingDomains</key>
 	<array/>
-	<!-- When the person uses the assistant, previews of their photo go through Oscuru's server to
-	     the model it uses: not kept by the server, not linked to an identity. The server keeps the person's
-	     credits (the packs bought, what was spent) under the identifier the App Store gives the app
-	     for their Apple ID (appTransactionID). Nothing is used for tracking. -->
+	<!-- As docs/app-store.md declares it. When the person uses the assistant, their words and smaller
+	     copies of the photo go through Oscuru's server, which keeps none of it, to the model's maker,
+	     which may keep them up to 30 days against abuse, with nothing that says whose they are. The
+	     server keeps the person's credits (the packs bought, what was spent) and the gateway a record
+	     of each request, under the identifier the App Store gives the app for their Apple ID
+	     (appTransactionID). Nothing is used for tracking. -->
 	<key>NSPrivacyCollectedDataTypes</key>
 	<array>
 		<dict>
@@ -48,8 +50,51 @@
 				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
 			</array>
 		</dict>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeOtherUserContent</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeProductInteraction</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
 	</array>
+	<!-- The app keeps its own settings in UserDefaults, and reads and sets the dates and sizes of
+	     files in its own container (its caches of developed pictures, and the transcript's pictures). -->
 	<key>NSPrivacyAccessedAPITypes</key>
-	<array/>
+	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>CA92.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>
