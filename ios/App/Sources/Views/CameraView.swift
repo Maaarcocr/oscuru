@@ -91,8 +91,8 @@ struct CameraView: View {
                 withAnimation(.easeOut(duration: 0.25)) { blink = false }
             }
         }
-        .alert(L10n.cameraFailed, isPresented: Binding(get: { camera.problem != nil }, set: { if !$0 { camera.problem = nil } })) {
-            Button(L10n.ok, role: .cancel) {}
+        .alert(.cameraFailed, isPresented: Binding(get: { camera.problem != nil }, set: { if !$0 { camera.problem = nil } })) {
+            Button(.commonOk, role: .cancel) {}
         } message: {
             Text(camera.problem ?? "")
         }
@@ -109,7 +109,7 @@ struct CameraView: View {
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
-            .accessibilityLabel(L10n.close)
+            .accessibilityLabel(.commonClose)
             .accessibilityIdentifier("camera.close")
             Spacer()
             modeSwitch
@@ -121,7 +121,7 @@ struct CameraView: View {
         .frame(height: 52)
         .overlay(alignment: .bottom) {
             // While the frames of a shot are being taken, what to do; otherwise what a choice just made means.
-            if let hint = camera.burst != nil ? L10n.cameraHoldStill : hint {
+            if let hint = camera.burst != nil ? String(localized: .cameraHoldStill) : hint {
                 Text(hint)
                     .font(.caption)
                     .multilineTextAlignment(.center)
@@ -144,8 +144,8 @@ struct CameraView: View {
     private var modeSwitch: some View {
         if camera.status == .ready, camera.canShootProRAW {
             HStack(spacing: 2) {
-                modeButton(.zero, title: L10n.cameraZeroProcessing, hint: L10n.cameraZeroProcessingHint, identifier: "camera.mode.zero")
-                modeButton(.proRAW, title: "ProRAW", hint: L10n.cameraProRAWHint, identifier: "camera.mode.proRAW")
+                modeButton(.zero, title: String(localized: .cameraModeZero), hint: String(localized: .cameraModeZeroHint), identifier: "camera.mode.zero")
+                modeButton(.proRAW, title: "ProRAW", hint: String(localized: .cameraModeProRAWHint), identifier: "camera.mode.proRAW")
             }
             .padding(3)
             .glassEffect(.regular, in: .capsule)
@@ -202,14 +202,14 @@ struct CameraView: View {
                 case .ready, .starting:
                     live
                 case .denied:
-                    notice(title: L10n.cameraDeniedTitle, message: L10n.cameraDeniedMessage) {
-                        Button(L10n.cameraOpenSettings) {
+                    notice(title: .cameraDeniedTitle, message: .cameraDeniedMessage) {
+                        Button(.cameraOpenSettings) {
                             if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                         }
                         .buttonStyle(.glass)
                     }
                 case .unavailable:
-                    notice(title: L10n.cameraUnavailableTitle, message: L10n.cameraUnavailableMessage) { EmptyView() }
+                    notice(title: .cameraUnavailableTitle, message: .cameraUnavailableMessage) { EmptyView() }
                 }
             }
             .overlay { Color.black.opacity(blink ? 1 : 0).allowsHitTesting(false) }
@@ -290,7 +290,7 @@ struct CameraView: View {
                     .onEnded { _ in dragStart = nil }
             )
             .accessibilityElement()
-            .accessibilityLabel(L10n.cameraViewfinder)
+            .accessibilityLabel(.cameraViewfinder)
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment: camera.setExposureBias(camera.exposureBias + 1 / 3)
@@ -314,7 +314,7 @@ struct CameraView: View {
         }
     }
 
-    private func notice<Actions: View>(title: String, message: String, @ViewBuilder actions: () -> Actions) -> some View {
+    private func notice<Actions: View>(title: LocalizedStringResource, message: LocalizedStringResource, @ViewBuilder actions: () -> Actions) -> some View {
         VStack(spacing: 10) {
             Text(title).font(.headline)
             Text(message)
@@ -331,7 +331,7 @@ struct CameraView: View {
     private var zoomControl: some View {
         ZStack(alignment: .bottom) {
             if dialOpen {
-                CameraDial(position: log2(camera.zoom), marks: zoomMarks, text: "\(Camera.zoomText(camera.zoom))×", name: L10n.cameraZoom) { step in
+                CameraDial(position: log2(camera.zoom), marks: zoomMarks, text: "\(Camera.zoomText(camera.zoom))×", name: String(localized: .cameraZoom)) { step in
                     camera.setZoom(camera.zoom * pow(2, Double(step) / 8))
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
@@ -464,7 +464,7 @@ struct CameraView: View {
         .buttonStyle(.plain)
         .disabled(!can)
         .accessibilityLabel(name(value))
-        .accessibilityValue(Text(verbatim: value == .frames ? dialText(value) : "\(dialText(value)), \(isSet ? L10n.cameraSetByHand : L10n.cameraAutomatic)"))
+        .accessibilityValue(Text(verbatim: value == .frames ? dialText(value) : "\(dialText(value)), \(isSet ? String(localized: .cameraSetByHand) : String(localized: .cameraAutomatic))"))
         .accessibilityAddTraits(openValue == value ? .isSelected : [])
         .accessibilityIdentifier("camera.value.\(value.rawValue)")
     }
@@ -483,7 +483,7 @@ struct CameraView: View {
             .foregroundStyle(Color.white.opacity(0.75))
             .frame(maxWidth: .infinity, minHeight: 30)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(L10n.cameraMeter)
+            .accessibilityLabel(.cameraMeter)
             .accessibilityValue(Text(verbatim: ExposureScale.stopsText(camera.reading.offset)))
             .accessibilityIdentifier("camera.meter")
         } else {
@@ -498,7 +498,7 @@ struct CameraView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(L10n.cameraExposure)
+            .accessibilityLabel(.cameraExposure)
             .accessibilityValue(Text(verbatim: ExposureScale.stopsText(Double(camera.exposureBias))))
             .accessibilityIdentifier("camera.compensation")
         }
@@ -506,11 +506,11 @@ struct CameraView: View {
 
     private func name(_ value: CameraValue) -> String {
         switch value {
-        case .aperture: return L10n.cameraAperture
-        case .time: return L10n.cameraTime
+        case .aperture: return String(localized: .cameraAperture)
+        case .time: return String(localized: .cameraTime)
         case .iso: return "ISO"
-        case .focus: return L10n.cameraFocus
-        case .frames: return L10n.cameraFrames
+        case .focus: return String(localized: .cameraFocus)
+        case .frames: return String(localized: .cameraFrames)
         }
     }
 
@@ -531,7 +531,7 @@ struct CameraView: View {
 
     /// One of the choices that go with frames, beside their dial: a name over its value. A tap
     /// goes to the next value, round and round.
-    private func framesChoice(_ name: String, _ value: String, identifier: String, next: @escaping () -> Void) -> some View {
+    private func framesChoice(_ name: LocalizedStringResource, _ value: String, identifier: String, next: @escaping () -> Void) -> some View {
         Button {
             dialUse += 1
             next()
@@ -609,7 +609,7 @@ struct CameraView: View {
         let wasSet = camera.isSet(value)
         camera.set(value, to: amount)
         if amount != nil, !wasSet, camera.isSet(value), camera.mode == .proRAW, value == .time || value == .iso {
-            show(hint: L10n.cameraProRAWSetHint)
+            show(hint: String(localized: .cameraProRAWSetHint))
         }
     }
 
@@ -634,7 +634,7 @@ struct CameraView: View {
                     withAnimation(.snappy) { set(value, to: nil) }
                     closeDial(after: .seconds(2))
                 } label: {
-                    Text(L10n.cameraAuto)
+                    Text(.cameraAuto)
                         .font(.caption.weight(.bold))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
@@ -644,18 +644,18 @@ struct CameraView: View {
                 .padding(.leading, 12)
                 .padding(.top, 6)
                 .transition(.scale.combined(with: .opacity))
-                .accessibilityHint(L10n.cameraAutoHint)
+                .accessibilityHint(.cameraAutoHint)
                 .accessibilityIdentifier("camera.auto")
             }
             // With more than one frame: how far apart their exposures are.
             if value == .frames, camera.frames > 1 {
-                framesChoice(L10n.cameraBracket, "±\(Int(camera.bracket))", identifier: "camera.bracket") { camera.nextBracket() }
+                framesChoice(.cameraBracket, "±\(Int(camera.bracket))", identifier: "camera.bracket") { camera.nextBracket() }
             }
         }
         .overlay(alignment: .topTrailing) {
             // And how long passes between one and the next.
             if value == .frames, camera.frames > 1 {
-                framesChoice(L10n.cameraInterval, Self.intervalText(camera.interval), identifier: "camera.interval") { camera.nextInterval() }
+                framesChoice(.cameraInterval, Self.intervalText(camera.interval), identifier: "camera.interval") { camera.nextInterval() }
             }
         }
         .animation(.snappy(duration: 0.2), value: camera.frames > 1)
@@ -708,7 +708,7 @@ struct CameraView: View {
             }
             .buttonStyle(ShutterStyle())
             .disabled(camera.status != .ready || camera.burst != nil)
-            .accessibilityLabel(L10n.cameraShutter)
+            .accessibilityLabel(.cameraShutter)
             .accessibilityIdentifier("camera.shutter")
             Spacer()
             guidesButton
@@ -729,7 +729,7 @@ struct CameraView: View {
                 .background(camera.showsGuides ? Color.accentColor : Color(white: 0.15), in: Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(L10n.cameraGuides)
+        .accessibilityLabel(.cameraGuides)
         .accessibilityAddTraits(camera.showsGuides ? .isSelected : [])
         .accessibilityIdentifier("camera.guides")
     }
@@ -770,7 +770,7 @@ private struct LastShot: View {
         .buttonStyle(.plain)
         .disabled(camera.lastPhotoID == nil)
         .opacity(camera.lastPhotoID == nil && camera.saving == 0 ? 0 : 1)
-        .accessibilityLabel(L10n.cameraLastShot)
+        .accessibilityLabel(.cameraLastShot)
         .accessibilityIdentifier("camera.lastShot")
         .task(id: camera.lastPhotoID) {
             guard let id = camera.lastPhotoID else { return }

@@ -39,11 +39,11 @@ struct PhotoViewer: View {
                 }
                 .buttonStyle(.glass)
                 .buttonBorderShape(.circle)
-                .accessibilityLabel(L10n.close)
+                .accessibilityLabel(.commonClose)
                 .accessibilityIdentifier("viewer.close")
                 Spacer()
                 if comparing {
-                    Text(L10n.before)
+                    Text(.photoBefore)
                         .font(.footnote.weight(.semibold))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
@@ -58,19 +58,19 @@ struct PhotoViewer: View {
         .overlay(alignment: .bottom) {
             HStack {
                 if item.before != nil {
-                    Text(L10n.before)
+                    Text(.photoBefore)
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 18)
                         .padding(.vertical, 12)
                         .glassEffect(.regular.interactive(), in: .capsule)
                         .onLongPressGesture(minimumDuration: 0, maximumDistance: 60, perform: {}, onPressingChanged: { comparing = $0 })
                         .accessibilityAddTraits(.isButton)
-                        .accessibilityHint(L10n.beforeHint)
+                        .accessibilityHint(.photoBeforeHint)
                         .accessibilityIdentifier("viewer.compare")
                 }
                 Spacer()
                 if !item.isCurrent {
-                    Button(L10n.restore) {
+                    Button(.viewerRestore) {
                         editor.restore(item.state)
                         dismiss()
                     }

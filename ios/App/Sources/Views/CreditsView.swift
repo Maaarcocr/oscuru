@@ -25,7 +25,7 @@ struct CreditsView: View {
             VStack(spacing: 32) {
                 balance
                 if account.isVerified { packRow } else { verifyButton }
-                Text(L10n.creditsFooter)
+                Text(.creditsFooter)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -35,18 +35,18 @@ struct CreditsView: View {
             .padding(.top, 28)
             .padding(.bottom, 32)
         }
-        .navigationTitle(L10n.creditsTitle)
+        .navigationTitle(.creditsTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if standalone {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L10n.done) { dismiss() }
+                    Button(.commonDone) { dismiss() }
                         .accessibilityIdentifier("credits.done")
                 }
             }
         }
-        .alert(L10n.creditsFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
-            Button(L10n.ok, role: .cancel) {}
+        .alert(.creditsFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            Button(.commonOk, role: .cancel) {}
         } message: {
             Text(problem ?? "")
         }
@@ -56,7 +56,7 @@ struct CreditsView: View {
     /// What is left, large: before the App Store has said who the person is, a dash.
     private var balance: some View {
         VStack(spacing: 6) {
-            Text(L10n.creditsBalance)
+            Text(.creditsBalance)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             Text(account.isVerified ? (account.balance.map(L10n.credits) ?? "–") : "–")
@@ -99,7 +99,7 @@ struct CreditsView: View {
     private var verifyButton: some View {
         Button(action: verify) {
             HStack(spacing: 8) {
-                Text(L10n.creditsVerify)
+                Text(.creditsVerify)
                 if verifying { ProgressView() }
             }
             .frame(maxWidth: .infinity)
@@ -154,7 +154,7 @@ private struct CreditTile: ProductViewStyle {
             .buttonStyle(.plain)
             .disabled(buying != nil)
             .opacity(buying == nil || buying == product.id ? 1 : 0.5)
-            .accessibilityLabel(L10n.creditsPack(L10n.credits(Double(credits) / 100), product.displayPrice))
+            .accessibilityLabel(.creditsPack(String(localized: .creditsCount(credits)), product.displayPrice))
             .accessibilityIdentifier("credits.pack.\(credits)")
         case .loading:
             tile {
@@ -163,7 +163,7 @@ private struct CreditTile: ProductViewStyle {
                 Text(verbatim: "–")
             }
         default:
-            Text(L10n.creditsUnavailable)
+            Text(.creditsUnavailable)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -180,7 +180,7 @@ private struct CreditTile: ProductViewStyle {
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .foregroundStyle(.primary)
-            Text(L10n.creditsUnit)
+            Text(.creditsUnit)
                 .font(.caption)
                 .foregroundStyle(.secondary)
             price()

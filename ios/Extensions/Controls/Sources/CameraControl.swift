@@ -10,7 +10,7 @@ struct CameraControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: CameraControl.kind) {
             ControlWidgetButton(action: OscuruCameraIntent()) {
-                Label(String(localized: "control.camera"), systemImage: "camera.aperture")
+                Label(.controlCamera, systemImage: "camera.aperture")
             }
         }
         .displayName("control.camera")

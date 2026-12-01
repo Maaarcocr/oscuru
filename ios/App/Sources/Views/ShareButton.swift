@@ -22,7 +22,7 @@ struct ShareButton: View {
             .frame(width: 30, height: 30)
         }
         .disabled(photos.isEmpty || request != nil)
-        .accessibilityLabel(L10n.share)
+        .accessibilityLabel(.shareTitle)
         .accessibilityIdentifier("share")
         .sharing($request)
     }
@@ -37,15 +37,15 @@ struct ShareChoices: View {
         Button {
             request = ShareRequest(photos: photos, original: false)
         } label: {
-            Text(L10n.shareDeveloped)
-            Text(L10n.shareDevelopedFooter)
+            Text(.shareDeveloped)
+            Text(.shareDevelopedFooter)
         }
         .accessibilityIdentifier("share.developed")
         Button {
             request = ShareRequest(photos: photos, original: true)
         } label: {
-            Text(L10n.shareOriginal)
-            Text(L10n.shareOriginalFooter)
+            Text(.shareOriginal)
+            Text(.shareOriginalFooter)
         }
         .accessibilityIdentifier("share.original")
     }
@@ -86,8 +86,8 @@ private struct Sharing: ViewModifier {
             .sheet(item: $shared) { files in
                 ShareSheet(urls: files.urls).presentationDetents([.medium, .large])
             }
-            .alert(L10n.exportFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
-                Button(L10n.ok, role: .cancel) {}
+            .alert(.shareFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                Button(.commonOk, role: .cancel) {}
             } message: {
                 Text(problem ?? "")
             }

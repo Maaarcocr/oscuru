@@ -49,11 +49,11 @@ struct StyleTile: View {
 
 extension View {
     /// Asks for a style's name: when saving a look, and when renaming.
-    func styleNameAlert(_ title: String, isPresented: Binding<Bool>, name: Binding<String>, save: @escaping () -> Void) -> some View {
+    func styleNameAlert(_ title: LocalizedStringResource, isPresented: Binding<Bool>, name: Binding<String>, save: @escaping () -> Void) -> some View {
         alert(title, isPresented: isPresented) {
-            TextField(L10n.styleNamePlaceholder, text: name)
-            Button(L10n.save, action: save)
-            Button(L10n.cancel, role: .cancel) {}
+            TextField(String(localized: .stylesName), text: name)
+            Button(.commonSave, action: save)
+            Button(.commonCancel, role: .cancel) {}
         }
     }
 }

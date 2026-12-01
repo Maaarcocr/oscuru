@@ -157,28 +157,28 @@ struct LibraryView: View {
         content
             .sheet(isPresented: $showingSettings) { SettingsView() }
             .sheet(isPresented: $creatingStyle) { NewStyleView() }
-            .styleNameAlert(L10n.rename, isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), name: $styleName) {
+            .styleNameAlert(.commonRename, isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), name: $styleName) {
                 if let renaming { _ = model.styleStore.rename(id: renaming.id, to: styleName) }
             }
-            .alert(L10n.importFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
-                Button(L10n.ok, role: .cancel) {}
+            .alert(.libraryImportFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                Button(.commonOk, role: .cancel) {}
             } message: {
                 Text(problem ?? "")
             }
             .confirmationDialog(
-                L10n.deleteTitle(deleting?.count ?? 0), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                .libraryDeleteTitle(deleting?.count ?? 0), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                 titleVisibility: .visible
             ) {
-                Button(L10n.delete, role: .destructive) {
+                Button(.commonDelete, role: .destructive) {
                     guard let ids = deleting else { return }
                     // Deleting the chosen photos ends choosing.
                     let wereChosen = selection != nil && Set(ids) == Set(chosen)
                     model.delete(ids)
                     if wereChosen { endSelecting() }
                 }
-                Button(L10n.cancel, role: .cancel) {}
+                Button(.commonCancel, role: .cancel) {}
             } message: {
-                Text(L10n.deleteMessage)
+                Text(.libraryDeleteMessage)
             }
             .sharing($sharing)
             .saving($saving)
@@ -220,30 +220,30 @@ struct LibraryView: View {
         ToolbarItem(placement: .topBarLeading) {
             if let selection {
                 let all = selection.count == photos.count
-                Button(all ? L10n.deselectAll : L10n.selectAll) {
+                Button(all ? .libraryDeselectAll : .librarySelectAll) {
                     self.selection = all ? [] : Set(photos.map(\.id))
                 }
                 .accessibilityIdentifier("library.selectAll")
             } else {
-                Button(L10n.settings, systemImage: "gearshape") { showingSettings = true }
+                Button(String(localized: .commonSettings), systemImage: "gearshape") { showingSettings = true }
                     .accessibilityIdentifier("library.settings")
             }
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
             if selection != nil {
-                Button(L10n.cancel) { endSelecting() }
+                Button(.commonCancel) { endSelecting() }
                     .accessibilityIdentifier("library.endSelect")
             } else {
                 if !photos.isEmpty {
-                    Button(L10n.select) { selection = [] }
+                    Button(.librarySelect) { selection = [] }
                         .accessibilityIdentifier("library.select")
                 }
                 if importing {
                     ProgressView()
                 } else {
-                    Menu(L10n.addPhoto, systemImage: "plus") {
-                        Button(L10n.fromPhotos, systemImage: "photo.on.rectangle") { choosingPhotos = true }
-                        Button(L10n.fromFiles, systemImage: "folder") { choosingFile = true }
+                    Menu(String(localized: .libraryAdd), systemImage: "plus") {
+                        Button(String(localized: .libraryFromPhotos), systemImage: "photo.on.rectangle") { choosingPhotos = true }
+                        Button(String(localized: .libraryFromFiles), systemImage: "folder") { choosingFile = true }
                     }
                     .accessibilityIdentifier("library.add")
                 }
@@ -255,7 +255,7 @@ struct LibraryView: View {
 
     private static let camera = "camera"
 
-    private var chosenCount: String { chosen.isEmpty ? L10n.selectPhotos : L10n.selectedCount(chosen.count) }
+    private var chosenCount: LocalizedStringResource { chosen.isEmpty ? .librarySelectPhotos : .librarySelected(chosen.count) }
 
     /// The camera, at the bottom, where the composer is in a conversation and the shutter is in the
     /// camera, which grows out of it. While choosing: what to do with the chosen photos; while a
@@ -265,7 +265,7 @@ struct LibraryView: View {
         if selection == nil {
             ToolbarSpacer(.flexible, placement: .bottomBar)
             ToolbarItem(placement: .bottomBar) {
-                Button(L10n.camera, systemImage: "camera.fill") { showingCamera = true }
+                Button(String(localized: .cameraTitle), systemImage: "camera.fill") { showingCamera = true }
                     .buttonStyle(.glassProminent)
                     .accessibilityIdentifier("library.camera")
             }
@@ -290,7 +290,7 @@ struct LibraryView: View {
                 if styling {
                     ProgressView()
                 } else {
-                    Button(L10n.apply) { apply(applying) }
+                    Button(.libraryApply) { apply(applying) }
                         .buttonStyle(.glassProminent)
                         .disabled(chosen.isEmpty)
                         .accessibilityIdentifier("library.applyStyle")
@@ -309,7 +309,7 @@ struct LibraryView: View {
             }
             ToolbarSpacer(.flexible, placement: .bottomBar)
             ToolbarItem(placement: .bottomBar) {
-                Button(L10n.delete, systemImage: "trash", role: .destructive) { deleting = chosen }
+                Button(String(localized: .commonDelete), systemImage: "trash", role: .destructive) { deleting = chosen }
                     .disabled(chosen.isEmpty)
                     .accessibilityIdentifier("library.delete")
             }

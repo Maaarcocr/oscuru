@@ -31,8 +31,8 @@ struct Histogram: View {
         .background(Color.white.opacity(0.1))
         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
         .accessibilityElement()
-        .accessibilityLabel(L10n.cameraHistogram)
-        .accessibilityValue(Text(verbatim: (statistics?.blownShare ?? 0) > 0 ? L10n.cameraHighlightsBlown : ""))
+        .accessibilityLabel(.cameraHistogram)
+        .accessibilityValue(Text(verbatim: (statistics?.blownShare ?? 0) > 0 ? String(localized: .cameraHighlightsBlown) : ""))
         .accessibilityIdentifier("camera.histogram")
     }
 }

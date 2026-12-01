@@ -14,7 +14,7 @@ struct PhotoView: View {
             if let editor {
                 ThreadView(editor: editor)
             } else if let problem {
-                ContentUnavailableView(L10n.photoUnreadable, systemImage: "exclamationmark.triangle", description: Text(problem))
+                ContentUnavailableView(.photoUnreadable, systemImage: "exclamationmark.triangle", description: Text(problem))
             } else {
                 ProgressView().tint(.white)
             }
@@ -73,12 +73,12 @@ struct ThreadView: View {
                     ForEach(Array(editor.queued.enumerated()), id: \.offset) { _, text in
                         VStack(alignment: .trailing, spacing: 4) {
                             Bubble(text: text).opacity(0.6)
-                            Text(L10n.queuedNote).font(.caption).foregroundStyle(.secondary)
+                            Text(.threadQueued).font(.caption).foregroundStyle(.secondary)
                         }
                         .accessibilityIdentifier("thread.queued")
                     }
                     if let problem = editor.storageProblem {
-                        Text(L10n.storageProblem(problem))
+                        Text(.threadStorageProblem(problem))
                             .font(.footnote)
                             .foregroundStyle(.red)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -153,10 +153,10 @@ private struct TurnView: View {
                 Bubble(text: text)
                 reply
             case .style(let name):
-                Caption(text: L10n.appliedStyle(name))
+                Caption(text: String(localized: .threadStyle(name)))
                 card
             case .restore:
-                Caption(text: turn.result == editor.original ? L10n.backToOriginal : L10n.restored)
+                Caption(text: String(localized: turn.result == editor.original ? .threadBackToOriginal : .threadRestore))
                 card
             }
         }
@@ -197,7 +197,7 @@ private struct TurnView: View {
             }
             card
             switch turn.status {
-            case .stopped: Caption(text: L10n.stopped)
+            case .stopped: Caption(text: String(localized: .threadStopped))
             case .failed(let message):
                 Text(message)
                     .font(.footnote)
@@ -207,7 +207,7 @@ private struct TurnView: View {
             default: EmptyView()
             }
             if editor.canContinue, turn.id == editor.turns.last?.id {
-                Button(L10n.continueRun) { editor.continueRun() }
+                Button(.threadContinue) { editor.continueRun() }
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
                     .tint(.white)
@@ -220,11 +220,18 @@ private struct TurnView: View {
         }
     }
 
+    /// What the assistant is doing now, in words.
+    private var activity: LocalizedStringResource {
+        if editor.retrying != nil { return .threadReconnecting }
+        if editor.summarizing { return .threadSummarizing }
+        return turn.steps.isEmpty ? .threadLooking : .stepTitle(turn.steps.count)
+    }
+
     /// What the assistant is doing now, over the photo it is doing it to.
     private var progress: some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small).tint(.white)
-            Text(editor.retrying != nil ? L10n.reconnecting : editor.summarizing ? L10n.summarizing : turn.steps.isEmpty ? L10n.looking : L10n.step(turn.steps.count))
+            Text(activity)
                 .font(.footnote.weight(.medium))
                 .monospacedDigit()
         }
@@ -275,7 +282,7 @@ private struct Attachments: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(L10n.attachedPictures(pictures.count))
+        .accessibilityLabel(.threadAttachments(pictures.count))
         .accessibilityIdentifier("thread.attachments")
     }
 
@@ -355,7 +362,7 @@ private struct StepsSummary: View {
             showing = true
         } label: {
             HStack(spacing: 6) {
-                Text(L10n.stepsCount(steps.count))
+                Text(.threadSteps(steps.count))
                 if let cost { Text(verbatim: "· \(L10n.credits(cost))") }
                 Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
             }
@@ -376,11 +383,11 @@ private struct StepsSummary: View {
                     .padding(20)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .navigationTitle(L10n.stepsCount(steps.count))
+                .navigationTitle(.threadSteps(steps.count))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(L10n.done) { showing = false }
+                        Button(.commonDone) { showing = false }
                             .accessibilityIdentifier("steps.done")
                     }
                 }
@@ -419,7 +426,7 @@ private struct StepView: View {
             Button {
                 withAnimation(.snappy) { showingScript.toggle() }
             } label: {
-                Text(L10n.script).font(.caption.weight(.medium)).foregroundStyle(.tint)
+                Text(.threadScript).font(.caption.weight(.medium)).foregroundStyle(.tint)
             }
             .buttonStyle(.plain)
             if showingScript {

@@ -28,14 +28,14 @@ struct PromptsView: View {
                     }
                     .onDelete { drafts.remove(atOffsets: $0) }
                     .onMove { drafts.move(fromOffsets: $0, toOffset: $1) }
-                    Button(L10n.promptAdd, systemImage: "plus") {
+                    Button(String(localized: .promptsAdd), systemImage: "plus") {
                         let new = SavedPrompt(text: "")
                         drafts.append(new)
                         path.append(new.id)
                     }
                     .accessibilityIdentifier("prompts.add")
                 } footer: {
-                    Text(L10n.promptsFooter)
+                    Text(.promptsFooter)
                 }
             }
             .navigationDestination(for: UUID.self) { id in
@@ -43,12 +43,12 @@ struct PromptsView: View {
                     PromptEditor(prompt: $drafts[index])
                 }
             }
-            .navigationTitle(L10n.prompts)
+            .navigationTitle(.promptsTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { EditButton() }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L10n.done) { dismiss() }
+                    Button(.commonDone) { dismiss() }
                         .accessibilityIdentifier("prompts.done")
                 }
             }
@@ -71,10 +71,10 @@ private struct PromptEditor: View {
     var body: some View {
         Form {
             Section {
-                TextField(L10n.promptTitlePlaceholder, text: $prompt.title)
+                TextField(String(localized: .promptsTitlePlaceholder), text: $prompt.title)
                     .accessibilityIdentifier("prompts.title")
             } header: {
-                Text(L10n.promptTitleHeader)
+                Text(.promptsTitleHeader)
             }
             Section {
                 TextEditor(text: $prompt.text)
@@ -82,10 +82,10 @@ private struct PromptEditor: View {
                     .focused($focused)
                     .accessibilityIdentifier("prompts.text")
             } header: {
-                Text(L10n.promptWordsHeader)
+                Text(.promptsWordsHeader)
             }
         }
-        .navigationTitle(prompt.title.isEmpty ? L10n.promptNew : prompt.title)
+        .navigationTitle(prompt.title.isEmpty ? String(localized: .promptsNew) : prompt.title)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { if prompt.text.isEmpty { focused = true } }
     }

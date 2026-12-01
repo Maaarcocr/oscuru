@@ -301,7 +301,7 @@ final class AppModel {
     func makeStyle() async throws -> StyleSession? {
         guard let source = library.photos.first(where: { $0.info.isRaw }) ?? library.photos.first else { return nil }
         let folder = FileManager.default.temporaryDirectory.appending(path: "Style \(UUID().uuidString)", directoryHint: .isDirectory)
-        let canvas = try await openCanvas(of: source, in: folder, opening: L10n.styleWelcome)
+        let canvas = try await openCanvas(of: source, in: folder, opening: String(localized: .styleWelcome))
         canvas.intent = "[New style]"
         return StyleSession(model: self, canvas: canvas, folder: folder)
     }

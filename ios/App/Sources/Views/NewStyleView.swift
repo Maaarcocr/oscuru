@@ -18,16 +18,16 @@ struct NewStyleView: View {
                 if let session {
                     ThreadView(editor: session.canvas, attaching: true)
                 } else if let problem {
-                    ContentUnavailableView(L10n.newStyle, systemImage: "camera.filters", description: Text(problem))
+                    ContentUnavailableView(.styleNew, systemImage: "camera.filters", description: Text(problem))
                 } else {
                     ProgressView().tint(.white)
                 }
             }
-            .navigationTitle(session?.style?.name ?? L10n.newStyle)
+            .navigationTitle(session?.style?.name ?? String(localized: .styleNew))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L10n.done) { dismiss() }
+                    Button(.commonDone) { dismiss() }
                         .accessibilityIdentifier("style.done")
                 }
             }
@@ -38,7 +38,7 @@ struct NewStyleView: View {
                 if let made = try await model.makeStyle() {
                     session = made
                 } else {
-                    problem = L10n.styleNeedsPhotos
+                    problem = String(localized: .styleNeedsPhotos)
                 }
             } catch {
                 problem = String(describing: error)

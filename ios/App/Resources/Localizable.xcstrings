@@ -1225,18 +1225,42 @@
       },
       "extractionState": "manual"
     },
-    "credits.count %@": {
+    "credits.count": {
       "localizations": {
         "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ credits"
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld credit"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld credits"
+                }
+              }
+            }
           }
         },
         "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ crediti"
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld credito"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld crediti"
+                }
+              }
+            }
           }
         }
       },
@@ -1276,24 +1300,7 @@
       },
       "extractionState": "manual"
     },
-    "credits.one": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 credit"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 credito"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "credits.pack %@ %@": {
+    "credits.pack": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -1786,23 +1793,6 @@
       },
       "extractionState": "manual"
     },
-    "library.delete %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delete %@ Photos?"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Eliminare %@ foto?"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
     "library.delete.message": {
       "localizations": {
         "en": {
@@ -1820,18 +1810,30 @@
       },
       "extractionState": "manual"
     },
-    "library.deleteOne": {
+    "library.delete.title": {
       "localizations": {
         "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delete 1 Photo?"
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Delete %lld Photo?"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Delete %lld Photos?"
+                }
+              }
+            }
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Eliminare 1 foto?"
+            "value": "Eliminare %lld foto?"
           }
         }
       },
@@ -2007,35 +2009,42 @@
       },
       "extractionState": "manual"
     },
-    "library.selected %@": {
+    "library.selected": {
       "localizations": {
         "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ Photos Selected"
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld Photo Selected"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld Photos Selected"
+                }
+              }
+            }
           }
         },
         "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ foto selezionate"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "library.selectedOne": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 Photo Selected"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 foto selezionata"
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld foto selezionata"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld foto selezionate"
+                }
+              }
+            }
           }
         }
       },
@@ -2534,23 +2543,6 @@
       },
       "extractionState": "manual"
     },
-    "prompts.placeholder": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "What should the assistant do?"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Che cosa deve fare l’assistente?"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
     "prompts.title": {
       "localizations": {
         "en": {
@@ -2976,7 +2968,7 @@
       },
       "extractionState": "manual"
     },
-    "settings.discardFrames %@": {
+    "settings.discardFrames": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -3214,18 +3206,18 @@
       },
       "extractionState": "manual"
     },
-    "step.title %@": {
+    "step.title": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Step %@"
+            "value": "Step %lld"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Passo %@"
+            "value": "Passo %lld"
           }
         }
       },
@@ -3520,18 +3512,42 @@
       },
       "extractionState": "manual"
     },
-    "thread.attachments %lld": {
+    "thread.attachments": {
       "localizations": {
         "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Attached pictures: %lld"
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld attached picture"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld attached pictures"
+                }
+              }
+            }
           }
         },
         "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Immagini allegate: %lld"
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld immagine allegata"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld immagini allegate"
+                }
+              }
+            }
           }
         }
       },
@@ -3583,23 +3599,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sto guardando la foto…"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "thread.oneStep": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 step"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 passo"
           }
         }
       },
@@ -3690,18 +3689,42 @@
       },
       "extractionState": "manual"
     },
-    "thread.steps %@": {
+    "thread.steps": {
       "localizations": {
         "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ steps"
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld step"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld steps"
+                }
+              }
+            }
           }
         },
         "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ passi"
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld passo"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld passi"
+                }
+              }
+            }
           }
         }
       },
@@ -3724,7 +3747,7 @@
       },
       "extractionState": "manual"
     },
-    "thread.storageProblem %@": {
+    "thread.storageProblem": {
       "localizations": {
         "en": {
           "stringUnit": {
@@ -3741,7 +3764,7 @@
       },
       "extractionState": "manual"
     },
-    "thread.style %@": {
+    "thread.style": {
       "localizations": {
         "en": {
           "stringUnit": {

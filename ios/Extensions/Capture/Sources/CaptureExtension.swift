@@ -29,7 +29,7 @@ private struct HandOver: View {
             PreviewView(session: preview.session).ignoresSafeArea()
             VStack(spacing: 12) {
                 if refused {
-                    Text(String(localized: "capture.failed"))
+                    Text(.captureFailed)
                         .font(.footnote)
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
@@ -37,7 +37,7 @@ private struct HandOver: View {
                 Button {
                     open()
                 } label: {
-                    Label(String(localized: "capture.open"), systemImage: "arrow.up.forward.app")
+                    Label(.captureOpen, systemImage: "arrow.up.forward.app")
                         .font(.headline)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)

@@ -50,7 +50,7 @@ struct Composer: View {
             HStack(alignment: .bottom, spacing: 8) {
                 if attaching { attachButton } else { stylesButton }
                 if canUse {
-                    TextField(editor.isWorking ? L10n.composerWhileWorking : L10n.composerPlaceholder, text: $draft, axis: .vertical)
+                    TextField(editor.isWorking ? .composerWorking : .composerPlaceholder, text: $draft, axis: .vertical)
                         .lineLimit(1...6)
                         .focused($focused)
                         .padding(.horizontal, 16)
@@ -62,7 +62,7 @@ struct Composer: View {
                     Button {
                         showingCredits = true
                     } label: {
-                        Text(model.account.isVerified ? L10n.composerBuyCredits : L10n.composerVerify).frame(maxWidth: .infinity)
+                        Text(model.account.isVerified ? .composerBuyCredits : .composerVerify).frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
@@ -118,7 +118,7 @@ struct Composer: View {
                                     .foregroundStyle(Color.white, Color.black.opacity(0.6))
                             }
                             .padding(3)
-                            .accessibilityLabel(L10n.removePicture)
+                            .accessibilityLabel(.styleRemove)
                         }
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("composer.attachment")
@@ -140,7 +140,7 @@ struct Composer: View {
         }
         .buttonStyle(.plain)
         .disabled(editor.isWorking)
-        .accessibilityLabel(L10n.attachPictures)
+        .accessibilityLabel(.composerAttach)
         .accessibilityIdentifier("composer.attach")
     }
 
@@ -196,7 +196,7 @@ struct Composer: View {
                 } label: {
                     Image(systemName: "square.and.pencil")
                 }
-                .accessibilityLabel(L10n.promptsEdit)
+                .accessibilityLabel(.promptsEdit)
                 .accessibilityIdentifier("prompts.edit")
                 ForEach(model.prompts.prompts) { prompt in
                     Button {
@@ -230,7 +230,7 @@ struct Composer: View {
                 .background(showingStyles ? Color.accentColor : Color(white: 0.15), in: Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(L10n.styles)
+        .accessibilityLabel(.stylesTitle)
         .accessibilityIdentifier("composer.styles")
     }
 
@@ -249,7 +249,7 @@ struct Composer: View {
                     .foregroundStyle(.white)
                     .frame(height: 42)
             }
-            .accessibilityLabel(L10n.stop)
+            .accessibilityLabel(.composerStop)
             .accessibilityIdentifier("composer.stop")
         } else {
             Button {
@@ -261,7 +261,7 @@ struct Composer: View {
                     .frame(height: 42)
             }
             .disabled(empty)
-            .accessibilityLabel(L10n.send)
+            .accessibilityLabel(.composerSend)
             .accessibilityIdentifier("composer.send")
         }
     }
@@ -284,7 +284,7 @@ struct Composer: View {
         let references = pictures.enumerated().map { index, jpeg in
             LabeledImage(label: "Reference \(index + 1) of \(pictures.count), with the look to make:", jpeg: jpeg)
         }
-        editor.send(words.isEmpty ? L10n.styleFromPictures : words, references: references)
+        editor.send(words.isEmpty ? String(localized: .styleFromPictures) : words, references: references)
     }
 }
 
@@ -303,7 +303,7 @@ private struct StyleStrip: View {
                     name = ""
                     naming = true
                 } label: {
-                    StyleTile(title: L10n.saveLook, isNew: true)
+                    StyleTile(title: String(localized: .stylesSaveLook), isNew: true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("styles.save")
@@ -320,7 +320,7 @@ private struct StyleStrip: View {
                     .accessibilityIdentifier("styles.item")
                 }
                 if model.styles.isEmpty {
-                    Text(L10n.stylesEmpty)
+                    Text(.stylesEmpty)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .frame(width: 210, height: StyleTile.side, alignment: .leading)
@@ -328,7 +328,7 @@ private struct StyleStrip: View {
             }
             .padding(.horizontal, 16)
         }
-        .styleNameAlert(L10n.saveLook, isPresented: $naming, name: $name) {
+        .styleNameAlert(.stylesSaveLook, isPresented: $naming, name: $name) {
             let wanted = name
             Task { _ = await editor.saveStyle(named: wanted) }
         }

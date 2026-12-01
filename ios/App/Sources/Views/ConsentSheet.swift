@@ -23,9 +23,9 @@ struct ConsentSheet: View {
                         .font(.system(size: 30, weight: .semibold))
                         .foregroundStyle(Color.accentColor)
                         .accessibilityHidden(true)
-                    Text(L10n.consentTitle)
+                    Text(.consentTitle)
                         .font(.title2.weight(.semibold))
-                    Text(L10n.consentBody)
+                    Text(.consentBody)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -35,14 +35,14 @@ struct ConsentSheet: View {
             .scrollBounceBehavior(.basedOnSize)
             VStack(spacing: Self.spacing) {
                 Button(action: allow) {
-                    Text(L10n.consentAllow).frame(maxWidth: .infinity)
+                    Text(.consentAllow).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
                 .accessibilityIdentifier("consent.allow")
                 Button(action: notNow) {
-                    Text(L10n.consentNotNow)
+                    Text(.consentNotNow)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                 }

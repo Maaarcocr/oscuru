@@ -241,7 +241,7 @@ final class LibraryController: UIViewController, UICollectionViewDelegate {
         let emptyCell = UICollectionView.CellRegistration<UICollectionViewCell, Item> { cell, _, _ in
             cell.backgroundConfiguration = .clear()
             cell.contentConfiguration = UIHostingConfiguration {
-                ContentUnavailableView(L10n.libraryEmptyTitle, systemImage: "photo.on.rectangle.angled", description: Text(L10n.libraryEmptyMessage))
+                ContentUnavailableView(.libraryEmptyTitle, systemImage: "photo.on.rectangle.angled", description: Text(.libraryEmptyMessage))
             }
         }
         let dayHeader = UICollectionView.SupplementaryRegistration<UICollectionViewCell>(elementKind: LibraryController.dayHeader) { [weak self] header, _, indexPath in
@@ -270,9 +270,9 @@ final class LibraryController: UIViewController, UICollectionViewDelegate {
         let url = content.model.library.thumbnailURL(id)
         // What VoiceOver says of it beyond its name.
         var notes: [String] = []
-        if working { notes.append(L10n.working) }
+        if working { notes.append(String(localized: .libraryWorking)) }
         let shot = photo.info.frames ?? 0
-        if shot > 1 { notes.append("\(L10n.cameraFrames) ×\(shot)") }
+        if shot > 1 { notes.append("\(String(localized: .cameraFrames)) ×\(shot)") }
         cell.contentConfiguration = UIHostingConfiguration {
             Thumbnail(url: url, stamp: photo.thumbnailStamp, isRaw: photo.info.isRaw, frames: shot, working: working, selected: choosing ? selected : nil)
                 // A cell drawn again for another photo starts afresh.
@@ -292,7 +292,7 @@ final class LibraryController: UIViewController, UICollectionViewDelegate {
         switch item {
         case .newStyle:
             cell.contentConfiguration = UIHostingConfiguration {
-                StyleTile(title: L10n.newStyle, isNew: true)
+                StyleTile(title: String(localized: .styleNew), isNew: true)
                     .opacity(choosing ? 0.35 : 1)
                     .accessibilityElement(children: .combine)
                     .accessibilityAddTraits(.isButton)
@@ -341,8 +341,8 @@ final class LibraryController: UIViewController, UICollectionViewDelegate {
     /// Today, Yesterday, a weekday within the last week, then the date (with the year when it is not this one).
     private static func title(of day: Date) -> String {
         let calendar = Calendar.current
-        if calendar.isDateInToday(day) { return L10n.today }
-        if calendar.isDateInYesterday(day) { return L10n.yesterday }
+        if calendar.isDateInToday(day) { return String(localized: .libraryToday) }
+        if calendar.isDateInYesterday(day) { return String(localized: .libraryYesterday) }
         let today = calendar.startOfDay(for: Date())
         let text: String
         if let weekAgo = calendar.date(byAdding: .day, value: -6, to: today), day >= weekAgo, day < today {
@@ -451,25 +451,25 @@ final class LibraryController: UIViewController, UICollectionViewDelegate {
             guard let self else { return nil }
             let act = self.content.act
             let share = UIMenu(
-                title: L10n.share, image: UIImage(systemName: "square.and.arrow.up"),
+                title: String(localized: .shareTitle), image: UIImage(systemName: "square.and.arrow.up"),
                 children: [
-                    UIAction(title: L10n.shareDeveloped, subtitle: L10n.shareDevelopedFooter) { _ in act(.share(ids, original: false)) },
-                    UIAction(title: L10n.shareOriginal, subtitle: L10n.shareOriginalFooter) { _ in act(.share(ids, original: true)) },
+                    UIAction(title: String(localized: .shareDeveloped), subtitle: String(localized: .shareDevelopedFooter)) { _ in act(.share(ids, original: false)) },
+                    UIAction(title: String(localized: .shareOriginal), subtitle: String(localized: .shareOriginalFooter)) { _ in act(.share(ids, original: true)) },
                 ])
             var items: [UIMenuElement] = [
                 share,
-                UIAction(title: L10n.saveToPhotos, image: UIImage(systemName: "square.and.arrow.down"), identifier: UIAction.Identifier("photo.menu.save")) { _ in
+                UIAction(title: String(localized: .saveTitle), image: UIImage(systemName: "square.and.arrow.down"), identifier: UIAction.Identifier("photo.menu.save")) { _ in
                     act(.save(ids))
                 },
             ]
             if self.content.selection == nil {
                 items.append(
-                    UIAction(title: L10n.select, image: UIImage(systemName: "checkmark.circle"), identifier: UIAction.Identifier("photo.menu.select")) { _ in
+                    UIAction(title: String(localized: .librarySelect), image: UIImage(systemName: "checkmark.circle"), identifier: UIAction.Identifier("photo.menu.select")) { _ in
                         act(.select(ids))
                     })
             }
             items.append(
-                UIAction(title: L10n.delete, image: UIImage(systemName: "trash"), identifier: UIAction.Identifier("photo.menu.delete"), attributes: .destructive) { _ in
+                UIAction(title: String(localized: .commonDelete), image: UIImage(systemName: "trash"), identifier: UIAction.Identifier("photo.menu.delete"), attributes: .destructive) { _ in
                     act(.delete(ids))
                 })
             return UIMenu(children: items)
@@ -487,8 +487,8 @@ final class LibraryController: UIViewController, UICollectionViewDelegate {
     private func styleMenu(_ style: Style) -> UIContextMenuConfiguration {
         UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             UIMenu(children: [
-                UIAction(title: L10n.rename, image: UIImage(systemName: "pencil")) { _ in self?.content.act(.renameStyle(style)) },
-                UIAction(title: L10n.delete, image: UIImage(systemName: "trash"), attributes: .destructive) { _ in self?.content.act(.deleteStyle(style)) },
+                UIAction(title: String(localized: .commonRename), image: UIImage(systemName: "pencil")) { _ in self?.content.act(.renameStyle(style)) },
+                UIAction(title: String(localized: .commonDelete), image: UIImage(systemName: "trash"), attributes: .destructive) { _ in self?.content.act(.deleteStyle(style)) },
             ])
         }
     }
@@ -508,7 +508,7 @@ private struct DayHeader: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             if let wholeDay {
-                Button(wholeDay ? L10n.deselectDay : L10n.select, action: choose)
+                Button(wholeDay ? .libraryDeselectDay : .librarySelect, action: choose)
                     .font(.subheadline.weight(.semibold))
                     .accessibilityIdentifier("library.selectDay")
             }
@@ -570,7 +570,7 @@ private struct Thumbnail: View {
                         .glassEffect(.regular, in: .circle)
                         .padding(5)
                         .transition(.opacity)
-                        .accessibilityLabel(L10n.working)
+                        .accessibilityLabel(.libraryWorking)
                 }
             }
             .overlay {

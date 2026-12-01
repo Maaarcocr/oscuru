@@ -20,31 +20,31 @@ struct SettingsView: View {
             Form {
                 credits
                 Section {
-                    Toggle(L10n.settingsFrames, isOn: $frames)
+                    Toggle(.settingsFrames, isOn: $frames)
                         .accessibilityIdentifier("settings.frames")
                     // The frames of each shot are kept beside the photo, for the assistant to merge
                     // another way. This is where their room is given back.
                     if let size = keptFrames, size > 0 {
-                        Button(L10n.settingsDiscardFrames(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)), role: .destructive) {
+                        Button(.settingsDiscardFrames(size.formatted(.byteCount(style: .file))), role: .destructive) {
                             confirmingDiscard = true
                         }
                         .accessibilityIdentifier("settings.discardFrames")
-                        .alert(L10n.settingsDiscardFramesTitle, isPresented: $confirmingDiscard) {
-                            Button(L10n.settingsDiscardFramesConfirm, role: .destructive) {
+                        .alert(.settingsDiscardFramesTitle, isPresented: $confirmingDiscard) {
+                            Button(.settingsDiscardFramesConfirm, role: .destructive) {
                                 Task {
                                     await model.library.discardKeptFrames()
                                     keptFrames = await model.library.keptFramesSize()
                                 }
                             }
-                            Button(L10n.cancel, role: .cancel) {}
+                            Button(.commonCancel, role: .cancel) {}
                         } message: {
-                            Text(L10n.settingsDiscardFramesMessage)
+                            Text(.settingsDiscardFramesMessage)
                         }
                     }
                 } header: {
-                    Text(L10n.camera)
+                    Text(.cameraTitle)
                 } footer: {
-                    Text(L10n.settingsFramesFooter)
+                    Text(.settingsFramesFooter)
                 }
                 .task { keptFrames = await model.library.keptFramesSize() }
                 Section {
@@ -52,7 +52,7 @@ struct SettingsView: View {
                         exportConversations()
                     } label: {
                         HStack {
-                            Text(L10n.settingsExportConversations)
+                            Text(.settingsExportConversations)
                             Spacer()
                             if exportingConversations { ProgressView() }
                         }
@@ -62,34 +62,34 @@ struct SettingsView: View {
                     .sheet(item: $exportedConversations) { files in
                         ShareSheet(urls: files.urls).presentationDetents([.medium, .large])
                     }
-                    .alert(L10n.exportFailed, isPresented: Binding(get: { exportProblem != nil }, set: { if !$0 { exportProblem = nil } })) {
-                        Button(L10n.ok, role: .cancel) {}
+                    .alert(.shareFailed, isPresented: Binding(get: { exportProblem != nil }, set: { if !$0 { exportProblem = nil } })) {
+                        Button(.commonOk, role: .cancel) {}
                     } message: {
                         Text(exportProblem ?? "")
                     }
                     NavigationLink {
                         DiagnosticsView()
                     } label: {
-                        Text(L10n.diagnostics)
+                        Text(.diagnosticsTitle)
                     }
                     .accessibilityIdentifier("settings.diagnostics")
                 } footer: {
-                    Text(L10n.settingsExportConversationsFooter)
+                    Text(.settingsExportConversationsFooter)
                 }
                 if account.isVerified { usage }
                 Section {
-                    Text(L10n.privacyBody)
+                    Text(.privacyBody)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 } header: {
-                    Text(L10n.privacyTitle)
+                    Text(.privacyTitle)
                 }
             }
-            .navigationTitle(L10n.settings)
+            .navigationTitle(.commonSettings)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L10n.done) { dismiss() }
+                    Button(.commonDone) { dismiss() }
                         .accessibilityIdentifier("settings.done")
                 }
             }
@@ -117,7 +117,7 @@ struct SettingsView: View {
             NavigationLink {
                 CreditsView()
             } label: {
-                LabeledContent(L10n.creditsTitle, value: account.isVerified ? (account.balance.map(L10n.credits) ?? "–") : "–")
+                LabeledContent(String(localized: .creditsTitle), value: account.isVerified ? (account.balance.map(L10n.credits) ?? "–") : "–")
             }
             .accessibilityIdentifier("settings.credits")
         }
@@ -125,13 +125,13 @@ struct SettingsView: View {
 
     private var usage: some View {
         Section {
-            LabeledContent(L10n.usageToday, value: L10n.credits(account.spentToday))
-            LabeledContent(L10n.usageMonth, value: L10n.credits(account.spentThisMonth))
-            LabeledContent(L10n.usageTotal, value: L10n.credits(account.spentInTotal))
+            LabeledContent(String(localized: .usageToday), value: L10n.credits(account.spentToday))
+            LabeledContent(String(localized: .usageMonth), value: L10n.credits(account.spentThisMonth))
+            LabeledContent(String(localized: .usageTotal), value: L10n.credits(account.spentInTotal))
         } header: {
-            Text(L10n.usageTitle)
+            Text(.usageTitle)
         } footer: {
-            Text(L10n.usageFooter)
+            Text(.usageFooter)
         }
     }
 }

@@ -24,7 +24,7 @@ struct SaveButton: View {
             .frame(width: 30, height: 30)
         }
         .disabled(photos.isEmpty || request != nil)
-        .accessibilityLabel(saved ? L10n.savedToPhotos : L10n.saveToPhotos)
+        .accessibilityLabel(saved ? .saveDone : .saveTitle)
         .accessibilityIdentifier("save")
         .saving($request) {
             saved = true
@@ -64,18 +64,18 @@ private struct Saving: ViewModifier {
                 do {
                     try await model.saveToPhotos(request.photos)
                     done += 1
-                    AccessibilityNotification.Announcement(L10n.savedToPhotos).post()
+                    AccessibilityNotification.Announcement(String(localized: .saveDone)).post()
                     saved()
                 } catch is PhotosAccessDenied {
-                    problem = L10n.photosDenied
+                    problem = String(localized: .saveDenied)
                 } catch {
                     problem = String(describing: error)
                 }
                 self.request = nil
             }
             .sensoryFeedback(.success, trigger: done)
-            .alert(L10n.saveFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
-                Button(L10n.ok, role: .cancel) {}
+            .alert(.saveFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                Button(.commonOk, role: .cancel) {}
             } message: {
                 Text(problem ?? "")
             }

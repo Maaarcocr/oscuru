@@ -482,7 +482,7 @@ final class Camera {
                         } catch {
                             // Frames that cannot be merged are still a photo: the first of them.
                             data = taken[0].data
-                            problem = L10n.cameraFramesFailed
+                            problem = String(localized: .cameraFramesFailed)
                         }
                     } else {
                         data = try await service.capture(rotationAngle: angle, proRAW: proRAW) {
@@ -502,7 +502,7 @@ final class Camera {
                     guard let spare else { throw error }
                     try spare.write(to: file)
                     document = try await library.add(from: file, name: name, framing: framing)
-                    problem = L10n.cameraFramesFailed
+                    problem = String(localized: .cameraFramesFailed)
                 }
                 lastPhotoID = document.id
             } catch {
@@ -543,8 +543,8 @@ enum CameraError: Error {
 
     var message: String {
         switch self {
-        case .noRAW: return L10n.cameraNoRAW
-        case .noPhoto: return L10n.cameraFailed
+        case .noRAW: return String(localized: .cameraNoRAW)
+        case .noPhoto: return String(localized: .cameraFailed)
         }
     }
 }

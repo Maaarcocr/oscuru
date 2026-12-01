@@ -12,10 +12,10 @@ struct DiagnosticsView: View {
         let diagnostics = Diagnostics.shared
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             List {
-                lines(L10n.diagnosticsNow, diagnostics.now(model: model), empty: nil)
-                lines(L10n.diagnosticsAssistants, diagnostics.assistants(model: model), empty: L10n.diagnosticsNoPhotos)
-                lines(L10n.diagnosticsEngine, diagnostics.engine(model: model), empty: L10n.diagnosticsEngineIdle)
-                lines(L10n.diagnosticsSlow, diagnostics.slow(model: model), empty: L10n.diagnosticsNothingSlow)
+                lines(.diagnosticsNow, diagnostics.now(model: model), empty: nil)
+                lines(.diagnosticsAssistants, diagnostics.assistants(model: model), empty: .diagnosticsNoPhotos)
+                lines(.diagnosticsEngine, diagnostics.engine(model: model), empty: .diagnosticsEngineIdle)
+                lines(.diagnosticsSlow, diagnostics.slow(model: model), empty: .diagnosticsNothingSlow)
                 Section {
                     ForEach(diagnostics.events.suffix(80).reversed()) { event in
                         VStack(alignment: .leading, spacing: 2) {
@@ -26,11 +26,11 @@ struct DiagnosticsView: View {
                         }
                     }
                 } header: {
-                    Text(L10n.diagnosticsLog)
+                    Text(.diagnosticsLog)
                 }
             }
         }
-        .navigationTitle(L10n.diagnostics)
+        .navigationTitle(.diagnosticsTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -43,21 +43,21 @@ struct DiagnosticsView: View {
                 } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
-                .accessibilityLabel(L10n.diagnosticsShare)
+                .accessibilityLabel(.diagnosticsShare)
                 .accessibilityIdentifier("diagnostics.share")
             }
         }
         .sheet(item: $shared) { files in
             ShareSheet(urls: files.urls).presentationDetents([.medium, .large])
         }
-        .alert(L10n.exportFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
-            Button(L10n.ok, role: .cancel) {}
+        .alert(.shareFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            Button(.commonOk, role: .cancel) {}
         } message: {
             Text(problem ?? "")
         }
     }
 
-    private func lines(_ title: String, _ lines: [Diagnostics.Line], empty: String?) -> some View {
+    private func lines(_ title: LocalizedStringResource, _ lines: [Diagnostics.Line], empty: LocalizedStringResource?) -> some View {
         Section {
             if lines.isEmpty, let empty {
                 Text(empty).foregroundStyle(.secondary)

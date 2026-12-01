@@ -15,6 +15,9 @@ settings:
     TARGETED_DEVICE_FAMILY: "1"
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
     SWIFT_EMIT_LOC_STRINGS: NO
+    # Swift symbols for the string catalog's keys (`Text(.libraryToday)`), in every target that has
+    # the catalog, so a missing key does not build.
+    STRING_CATALOG_GENERATE_SYMBOLS: YES
     ENABLE_USER_SCRIPT_SANDBOXING: YES
   configs:
     Debug:
@@ -72,8 +75,6 @@ targets:
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
-        # Swift symbols for the string catalog's keys (`.creditsTitle`), so a missing key does not build.
-        STRING_CATALOG_GENERATE_SYMBOLS: YES
 
   # The Lock Screen camera: a live view that hands over to the app (ExtensionKit, embedded in Extensions/).
   OscuruCapture:
