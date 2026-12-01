@@ -25,9 +25,6 @@ enum L10n {
     static var selectAll: String { String(localized: "library.selectAll") }
     static var deselectAll: String { String(localized: "library.deselectAll") }
     static var deselectDay: String { String(localized: "library.deselectDay") }
-    static var combine: String { String(localized: "library.combine") }
-    static var combineFailed: String { String(localized: "library.combineFailed") }
-    static var collageName: String { String(localized: "collage.name") }
     static var today: String { String(localized: "library.today") }
     static var yesterday: String { String(localized: "library.yesterday") }
     static var selectPhotos: String { String(localized: "library.selectPhotos") }
@@ -115,9 +112,6 @@ enum L10n {
     static var cameraFramesFailed: String { String(localized: "camera.framesFailed") }
     static var cameraBracket: String { String(localized: "camera.bracket") }
     /// What the system shows of the assistant working in the background: the photo's name, and below it what was asked.
-    static var cameraBracketFocus: String { String(localized: "camera.bracket.focus") }
-    static var cameraOn: String { String(localized: "camera.on") }
-    static var cameraOff: String { String(localized: "camera.off") }
     static var cameraInterval: String { String(localized: "camera.interval") }
     static var cameraZoom: String { String(localized: "camera.zoom") }
     static var cameraZeroProcessing: String { String(localized: "camera.mode.zero") }
@@ -257,8 +251,6 @@ enum L10n {
             return names.isEmpty ? String(localized: "change.localNone") : "\(String(localized: "change.local")) \(names.joined(separator: ", "))"
         case ("crop", _):
             return String(localized: "change.crop")
-        case ("layout", _):
-            return String(localized: "change.layout")
         case ("frames", _):
             return String(localized: "change.frames")
         default:

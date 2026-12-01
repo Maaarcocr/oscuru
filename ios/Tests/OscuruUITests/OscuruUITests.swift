@@ -124,12 +124,7 @@ final class OscuruUITests: XCTestCase {
         XCTAssertTrue(element(app, "library.selectDay").exists, "a whole day can be chosen from its header")
         capture("09-select")
 
-        // Chosen photos combine into a collage, which opens like any photo.
-        element(app, "library.combine").tap()
-        XCTAssertTrue(element(app, "thread.original").waitForExistence(timeout: 90), "the collage opens as a new conversation")
-        sleep(1)
-        capture("09-collage")
-        back(app)
+        element(app, "library.endSelect").tap()
         XCTAssertTrue(element(app, "library.camera").waitForExistence(timeout: 30))
         element(app, "library.camera").tap()
         let shutter = element(app, "camera.shutter")
@@ -221,15 +216,6 @@ final class OscuruUITests: XCTestCase {
         XCTAssertTrue(bracket.waitForExistence(timeout: 10), "more than one frame can be bracketed")
         bracket.tap()
         XCTAssertTrue(waitUntil(timeout: 10) { (bracket.value as? String) == "±1" }, "a tap goes to the next bracket")
-        // Focus bracketing is a button of its own, and takes the place of an exposure bracket.
-        let focus = element(app, "camera.focusBracket")
-        XCTAssertTrue(focus.exists, "the frames can be focused near to far")
-        let off = focus.value as? String
-        focus.tap()
-        XCTAssertTrue(waitUntil(timeout: 10) { (focus.value as? String) != off }, "a tap turns it on")
-        XCTAssertTrue(waitUntil(timeout: 10) { (bracket.value as? String) == "±0" }, "at one exposure")
-        bracket.tap()
-        XCTAssertTrue(waitUntil(timeout: 10) { (focus.value as? String) == off }, "an exposure bracket turns it off")
         XCTAssertTrue(element(app, "camera.interval").exists, "and spaced apart")
         capture("16-camera-frames")
         element(app, "camera.close").tap()

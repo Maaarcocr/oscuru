@@ -4,7 +4,7 @@ import XCTest
 @testable import OscuruCore
 
 /// The ways of merging that come from lining frames up and combining them differently: onto a
-/// finer grid, the sharpest of each place, following one part of the frame.
+/// finer grid, following one part of the frame.
 final class FrameToolsTests: XCTestCase {
     typealias Scene = BurstMergeTests
 
@@ -97,55 +97,6 @@ final class FrameToolsTests: XCTestCase {
         XCTAssertLessThan(stripes.merged, stripes.single * 0.6, "in the fine stripes, the merge is far closer to the scene (\(stripes.merged)) than one frame can be (\(stripes.single))")
         let flat = errors(x: 410..<490, y: 50..<150)
         XCTAssertLessThan(flat.merged, flat.single * 0.8, "where it is flat, it is less noisy (\(flat.merged) against \(flat.single))")
-    }
-
-    func testTheSharpestOfEachPlaceMakesOnePictureSharpThroughout() throws {
-        // Two frames focused differently: the first sharp on the left, the second on the right.
-        func soft(_ x: Double, _ y: Double) -> Double {
-            var total = 0.0
-            for j in -3...3 { for i in -3...3 { total += Scene.scene(x + Double(i), y + Double(j)) } }
-            return total / 49 - Scene.scene(x, y)
-        }
-        let left = Scene.frame(seed: 1, extra: { x, y in x < 128 ? 0 : soft(x, y) })
-        let right = Scene.frame(seed: 2, extra: { x, y in x < 128 ? soft(x, y) : 0 })
-        let clean = Scene.frame(clean: true).samples.map { Double($0) - Scene.black }
-        let result = try FrameMerging.merge(FrameMerge.Way(base: 1, use: [1, 2], align: .none, combine: .sharpest), light: [1, 1]) { [left, right][$0 - 1] }
-        let values = FrameMergingTests.light(result.merged, base: left)
-        let leftHalf = (16, 16, 96, 160)
-        let rightHalf = (144, 16, 96, 160)
-        let soft1 = Scene.error(left.samples.map { Double($0) - Scene.black }, clean, width: 256, in: rightHalf)
-        let soft2 = Scene.error(right.samples.map { Double($0) - Scene.black }, clean, width: 256, in: leftHalf)
-        XCTAssertLessThan(Scene.error(values, clean, width: 256, in: leftHalf), soft2 * 0.6, "the left from the frame sharp there")
-        XCTAssertLessThan(Scene.error(values, clean, width: 256, in: rightHalf), soft1 * 0.6, "the right from the other")
-    }
-
-    func testTheCameraMergesAFocusBracketSharpThroughout() throws {
-        // Focused near (the left is near), then far, with the hand moving a little between them.
-        func soft(_ x: Double, _ y: Double) -> Double {
-            var total = 0.0
-            for j in -3...3 { for i in -3...3 { total += Scene.scene(x + Double(i), y + Double(j)) } }
-            return total / 49 - Scene.scene(x, y)
-        }
-        let near = Scene.frame(seed: 1, extra: { x, y in x < 128 ? 0 : soft(x, y) })
-        let far = Scene.frame(dx: 2, dy: -2, seed: 2, extra: { x, y in x + 2 < 128 ? soft(x + 2, y - 2) : 0 })
-        let shots = [FrameSet.Shot(time: 0.01, iso: 100, after: 0, focus: 0.3), FrameSet.Shot(time: 0.01, iso: 100, after: 0.2, focus: 1)]
-        let made = try FrameSet.make(frames: [near, far], shots: shots)
-        XCTAssertEqual(made.set.merge.combine, .sharpest)
-        XCTAssertEqual(made.set.merge.base, 1, "on the frame focused where the person focused")
-        XCTAssertEqual(made.set.frames.map(\.focus), [0.3, 1])
-        XCTAssertEqual(made.set.json(with: made.set.merge).arrayValue?.first?.objectValue?["focus"], 0.3)
-        let values = FrameMergingTests.light(.mosaic(made.merged), base: near)
-        let clean = Scene.frame(clean: true).samples.map { Double($0) - Scene.black }
-        let leftHalf = (16, 16, 96, 160)
-        let rightHalf = (144, 16, 96, 160)
-        let blurredRight = Scene.error(near.samples.map { Double($0) - Scene.black }, clean, width: 256, in: rightHalf)
-        XCTAssertLessThan(Scene.error(values, clean, width: 256, in: rightHalf), blurredRight * 0.6, "the far side from the frame focused far")
-        XCTAssertLessThan(Scene.error(values, clean, width: 256, in: leftHalf), blurredRight * 0.6)
-
-        // Frames focused alike are merged as ever.
-        let plain = try FrameSet.make(frames: [near, near], shots: [FrameSet.Shot(time: 0.01, iso: 100, after: 0), FrameSet.Shot(time: 0.01, iso: 100, after: 0.1)])
-        XCTAssertEqual(plain.set.merge.combine, .robust)
-        XCTAssertNil(plain.set.json(with: plain.set.merge).arrayValue?.first?.objectValue?["focus"])
     }
 
     func testFollowingOnePartOfTheFrameKeepsItSharpAndBlursTheRest() throws {

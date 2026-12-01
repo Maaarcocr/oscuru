@@ -336,29 +336,6 @@ final class ScriptRuntimeTests: XCTestCase {
         XCTAssertTrue(failed.parts.isEmpty, "a script that fails makes nothing")
     }
 
-    func testACollagesLayoutIsReadAndChangedAndAPhotoHasNone() async {
-        var collage = PhotoInfo(fileName: "Collage", typeIdentifier: "com.oscuru.collage", isRaw: false, width: 4096, height: 2048)
-        collage.pieces = [
-            CollageManifest.Piece(file: "pieces/1.jpg", name: "A", width: 3000, height: 4000),
-            CollageManifest.Piece(file: "pieces/2.jpg", name: "B", width: 3000, height: 4000),
-        ]
-        collage.defaults.layout = CollageLayout.automatic(aspects: [0.75, 0.75])
-        let outcome = await run(
-            """
-            const before = photo.current.layout.get();
-            photo.current.layout.set({ aspect: 0.8, cells: [{ piece: 1, x: 0, y: 0, width: 1, height: 1 }, { piece: 0, x: 0.6, y: 0.6, width: 0.35, height: 0.35 }] });
-            [before.cells.length, photo.current.getMetadata().pieces.length]
-            """, info: collage)
-        XCTAssertNil(outcome.error)
-        XCTAssertEqual(outcome.returnValue, "[2,2]")
-        XCTAssertEqual(outcome.state.layout?.aspect, 0.8)
-        XCTAssertEqual(outcome.state.layout?.cells.map(\.piece), [1, 0])
-        XCTAssertTrue(outcome.changes.contains { $0.path.hasPrefix("layout.") })
-
-        let photo = await run("photo.current.layout.get()")
-        XCTAssertTrue(photo.error?.message.contains("not a collage") ?? false)
-    }
-
     func testAShotsFramesAreListedLookedAtAndMergedAnotherWay() async {
         // Four frames, the second two stops darker, as the camera merged them: around the first, all in.
         var shot = PhotoInfo(fileName: "Night.dng", typeIdentifier: "com.adobe.raw-image", isRaw: true, width: 4032, height: 3024)

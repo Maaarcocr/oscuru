@@ -60,10 +60,10 @@ public struct FrameRegion: Equatable, Sendable {
 }
 
 extension EditingState {
-    /// The frame's width over its height as shown: the photo's (or collage's) own proportions, turned
-    /// and cropped as these settings say.
+    /// The frame's width over its height as shown: the photo's own proportions, turned and cropped as
+    /// these settings say.
     public func frameAspect(photoWidth: Int, photoHeight: Int) -> Double {
-        let own = layout?.aspect ?? Double(photoWidth) / Double(max(1, photoHeight))
+        let own = Double(photoWidth) / Double(max(1, photoHeight))
         let turned = crop.rotation % 180 == 0 ? own : 1 / own
         return turned * crop.width / crop.height
     }

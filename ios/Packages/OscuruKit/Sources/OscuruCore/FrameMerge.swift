@@ -28,9 +28,6 @@ public struct FrameMerge: Codable, Equatable, Sendable {
         case median
         /// What most of them agree on, with anything that was brighter in some frame laid over it.
         case brightest
-        /// The frame that is sharpest there: a scene in focus front to back from frames focused at
-        /// different distances, or the steadiest frame at each place.
-        case sharpest
     }
 
     /// A part of the frame as taken (before any crop, straightening, turns or flips), as fractions
@@ -114,10 +111,10 @@ public struct FrameMerge: Codable, Equatable, Sendable {
         static let keys = ["base", "use", "align", "alignOn", "combine", "scale", "caution"]
 
         /// The lining up that goes with a way of combining, when none is asked for: piece by piece
-        /// to keep one moment or pick the sharpest, by the camera for the rest (so what moved stays
-        /// where it was in each frame, to be blurred, removed or drawn).
+        /// to keep one moment, by the camera for the rest (so what moved stays where it was in each
+        /// frame, to be blurred, removed or drawn).
         static func align(for combine: Combine) -> Align {
-            combine == .robust || combine == .sharpest ? .tiles : .camera
+            combine == .robust ? .tiles : .camera
         }
 
         /// Changes the settings given, checking each against a shot of `count` frames.

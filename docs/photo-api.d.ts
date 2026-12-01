@@ -163,17 +163,6 @@ interface PhotoDocument {
   crop(settings: Partial<CropSettings>): void;
 
   /**
-   * A collage's arrangement: which of its pieces (getMetadata().pieces) sits where. Only a collage
-   * has one; the person makes a collage by selecting photos in the library and tapping Combine.
-   * Every other setting applies to the whole collage, e.g. one grade so its pieces belong together.
-   */
-  readonly layout: {
-    get(): CollageLayout;
-    /** Values given replace theirs; `cells`, when given, replaces all the cells. */
-    set(settings: Partial<CollageLayout>): void;
-  };
-
-  /**
    * The frames of the shot. With Frames on, Oscuru's camera takes several RAW frames of one
    * scene, one after another, and keeps each beside the photo. How they become the picture is
    * a setting like any other, and yours to decide: which frame it is built on, which frames
@@ -209,7 +198,7 @@ interface PhotoDocument {
 type CurveChannel = "rgb" | "red" | "green" | "blue";
 type ColorRange = "red" | "orange" | "yellow" | "green" | "aqua" | "blue" | "purple" | "magenta";
 type GradingRange = "shadows" | "midtones" | "highlights";
-type ResetSection = "all" | "light" | "color" | "curves" | "hsl" | "grading" | "detail" | "effects" | "local" | "crop" | "layout" | "frames";
+type ResetSection = "all" | "light" | "color" | "curves" | "hsl" | "grading" | "detail" | "effects" | "local" | "crop" | "frames";
 /** [input, output], both 0 to 1. */
 type CurvePoint = [number, number];
 /** Part of the frame, as fractions from its top-left corner. */
@@ -452,8 +441,6 @@ interface EditingState {
   halation: HalationSettings;
   local: LocalAdjustment[];
   crop: CropSettings;
-  /** Only on a collage. */
-  layout?: CollageLayout;
   /** Only on a photo whose frames were kept. */
   frames?: FrameMerge;
 }
@@ -494,8 +481,7 @@ interface SavedStyle {
  * One way of merging a shot's frames: which frames, how they are lined up (`align`), how each
  * place is made from them (`combine`), and onto what grid (`scale`). Together these make
  * every kind of merge: less noise ("robust"), a long exposure ("mean"), passers-by removed
- * ("median"), light trails ("brightest"), each place from the frame where it is sharpest
- * ("sharpest"), a panning shot ("camera" on the subject with "mean").
+ * ("median"), light trails ("brightest"), a panning shot ("camera" on the subject with "mean").
  */
 interface FrameWay {
   /**
@@ -517,18 +503,15 @@ interface FrameWay {
    *               place must be empty in more than half of the frames used.
    *   "brightest" what stayed put, with every bright thing that moved drawn along its way (car
    *               lights, fireworks, stars).
-   *   "sharpest"  each place from the frames where it is sharpest: a focus bracket (frames
-   *               with `focus` in `list()`) makes one picture sharp from near to far, and of
-   *               frames a shaking hand blurred unevenly, each part comes from the steadiest.
    * "mean", "median" and "brightest" only do much when something moved between the frames:
    * frames taken some time apart (see `after` in `list()`); back to back, little moves.
    * Setting it also sets `align` to what suits it, unless `align` is given too.
    */
-  combine: "robust" | "mean" | "median" | "brightest" | "sharpest";
+  combine: "robust" | "mean" | "median" | "brightest";
   /**
    * How the frames are lined up with the base:
    *   "tiles"  each small part on its own, so everything that can be matched is: the hand's
-   *            movement, and what moved a little in the scene. With "robust" and "sharpest".
+   *            movement, and what moved a little in the scene. With "robust".
    *   "camera" each frame as a whole, by how the camera moved: what moved in the scene keeps
    *            its own movement (to blur, remove or draw). With "mean", "median" and "brightest".
    *   "none"   as taken: a camera on a tripod, or to keep the camera's own movement.
@@ -583,12 +566,6 @@ interface FrameInfo {
   stops: number;
   /** When it was taken, in seconds after the first. */
   after: number;
-  /**
-   * In a focus bracket, where the lens was focused: 0 its nearest, 1 its farthest. Each
-   * frame is focused further than the one before, from what the person focused on to the
-   * far distance; the camera merged them "sharpest". Absent for frames focused alike.
-   */
-  focus?: number;
   /** How much fine detail it holds, 0 to 1, against the sharpest frame: low means blurred by movement. */
   sharpness: number;
   /** The share of it that is blown, 0 to 1. */
@@ -614,37 +591,6 @@ interface FrameMergeReport {
    * a lower exposure or highlights, or a local adjustment over them.
    */
   highlightStops: number;
-}
-
-/**
- * How a collage's pieces sit on its canvas. Cells are drawn in order, so a later one covers an
- * earlier one where they overlap (a small picture set into a large one); a piece can appear in
- * more than one cell, or in none.
- */
-interface CollageLayout {
-  /** The canvas's width over its height, 0.25 to 4: 1 square, 0.8 for 4:5, 1.5 for 3:2. */
-  aspect: number;
-  /** Space between the pieces and around them, as a fraction of the long edge, 0 to 0.1. 0.01 is a fine line. */
-  gap: number;
-  /** The colour in the gaps, "#RRGGBB". */
-  background: string;
-  /** 1 to 24 cells. */
-  cells: CollageCell[];
-}
-
-/** One piece, cropped to fill a rectangle of the canvas. */
-interface CollageCell {
-  /** Which piece: its index in getMetadata().pieces. */
-  piece: number;
-  /** The rectangle, as fractions of the canvas from its top-left corner, before the gap is taken out. */
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  /** The point of the piece ([x, y], 0 to 1 from its top-left) kept in view when it is cropped to fill. Default [0.5, 0.5]. */
-  focus?: [number, number];
-  /** 1 (default) fills the cell; up to 5 crops in further. */
-  zoom?: number;
 }
 
 interface ImageMetadata {
@@ -681,8 +627,6 @@ interface ImageMetadata {
   frames?: number;
   /** Whether those frames were kept beside the photo, so that they can be merged another way (`photo.current.frames`). */
   framesKept?: boolean;
-  /** Only on a collage: the photos it is made of, in order, at the size they were added. */
-  pieces?: { piece: number; name: string; width: number; height: number }[];
 }
 
 /** Measured on a small rendering of the photo: display-referred sRGB values. */

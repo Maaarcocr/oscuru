@@ -77,7 +77,6 @@ enum GridMerge {
         // little off differs from it without anything having moved).
         let greys = robust ? stack.map { Grey(of: $0.frame) } : [Grey(of: reference)]
         let variation = GridMerge.variation(greys[0])
-        let details = combine == .sharpest ? stack.map { Detail(of: $0.frame, light: $0.light) } : nil
         let k = tolerance / 2
         let levels = MergedLevels(reference: reference, least: Double(shares.min() ?? 1), light: Double(shares.reduce(0, +)), frames: count)
         let factor = Float(levels.scale)
@@ -105,7 +104,6 @@ enum GridMerge {
                         var channelVariance = [Float](repeating: 0, count: count)
                         var channelValid = [Bool](repeating: false, count: count)
                         var sorted = [Float](repeating: 0, count: count)
-                        var detail = [Float](repeating: 0, count: count)
                         var differs = [Int](repeating: 0, count: count)
                         let y = (Float(oy) + 0.5) / Float(scale) - 0.5
                         for ox in 0..<outWidth {
@@ -182,9 +180,6 @@ enum GridMerge {
                                         let spread = squaresArray[c] / (totalsArray[c] * totalsArray[c])
                                         variances[slot] = noises[index].variance(at: max(0, value - black) * shares[index]) / (shares[index] * shares[index]) * spread
                                     }
-                                    if let details {
-                                        detail[index] = details[index].at(Int(((fx - 0.5) / 2).rounded()), Int(((fy - 0.5) / 2).rounded()))
-                                    }
                                 }
                             }
                             var rgb: (Float, Float, Float)
@@ -206,14 +201,11 @@ enum GridMerge {
                                         channelVariance.withUnsafeBufferPointer { channelVariance in
                                             shares.withUnsafeBufferPointer { shares in
                                                 channelValid.withUnsafeBufferPointer { channelValid in
-                                                    detail.withUnsafeBufferPointer { detail in
-                                                        sorted.withUnsafeMutableBufferPointer { sorted in
-                                                            differs.withUnsafeMutableBufferPointer { differs in
-                                                                reducer.reduce(
-                                                                    count, values: channel.baseAddress!, variances: channelVariance.baseAddress!, light: shares.baseAddress!,
-                                                                    valid: channelValid.baseAddress!, detail: details == nil ? nil : detail.baseAddress!,
-                                                                    sorted: sorted.baseAddress!, differs: differs.baseAddress!)
-                                                            }
+                                                    sorted.withUnsafeMutableBufferPointer { sorted in
+                                                        differs.withUnsafeMutableBufferPointer { differs in
+                                                            reducer.reduce(
+                                                                count, values: channel.baseAddress!, variances: channelVariance.baseAddress!, light: shares.baseAddress!,
+                                                                valid: channelValid.baseAddress!, sorted: sorted.baseAddress!, differs: differs.baseAddress!)
                                                         }
                                                     }
                                                 }

@@ -77,8 +77,6 @@ final class ScriptSession {
         case "local.remove": try draft.removeLocal(name: argument(0))
         case "local.reset": try draft.reset(section: "local", defaults: defaults)
         case "crop": try draft.setCrop(argument(0))
-        case "layout.get": return try draft.collageLayout().json
-        case "layout.set": try draft.setLayout(argument(0), pieces: request.info.pieces?.count ?? 0)
         case "frames.list":
             guard let set = request.info.frameSet else { return [] }
             return set.json(with: draft.frames?.way ?? set.merge)

@@ -96,7 +96,7 @@ public enum Specs {
     public static let colorRanges = ["red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"]
     public static let curveChannels = ["rgb", "red", "green", "blue"]
     public static let gradingRanges = ["shadows", "midtones", "highlights"]
-    public static let resetSections = ["all", "light", "color", "curves", "hsl", "grading", "detail", "effects", "local", "crop", "layout", "frames"]
+    public static let resetSections = ["all", "light", "color", "curves", "hsl", "grading", "detail", "effects", "local", "crop", "frames"]
 
     public static let maxCurvePoints = 16
     public static let minCurveGap = 0.004
@@ -123,8 +123,6 @@ public struct PhotoDefaults: Codable, Equatable, Sendable {
     public var sharpening: Double
     public var noiseReduction: Double
     public var colorNoiseReduction: Double
-    /// A collage's arrangement as it was made; nil for a photo.
-    public var layout: CollageLayout?
     /// How the camera framed the photo when it was zoomed between lenses: its settings start with
     /// this crop, and the rest of the frame is still there to zoom out to. Nil for the whole frame.
     public var framing: Crop?
@@ -134,14 +132,13 @@ public struct PhotoDefaults: Codable, Equatable, Sendable {
 
     public init(
         temperature: Double = 6500, tint: Double = 0, sharpening: Double = 0, noiseReduction: Double = 0, colorNoiseReduction: Double = 0,
-        layout: CollageLayout? = nil, framing: Crop? = nil, frames: FrameMerge? = nil
+        framing: Crop? = nil, frames: FrameMerge? = nil
     ) {
         self.temperature = temperature
         self.tint = tint
         self.sharpening = sharpening
         self.noiseReduction = noiseReduction
         self.colorNoiseReduction = colorNoiseReduction
-        self.layout = layout
         self.framing = framing
         self.frames = frames
     }
@@ -205,8 +202,6 @@ public struct EditingState: Codable, Equatable, Sendable {
     /// Adjustments to parts of the photo, applied in order.
     public var local: [LocalAdjustment]
     public var crop: Crop
-    /// How a collage's pieces are arranged; nil for a photo.
-    public var layout: CollageLayout?
     /// How a shot's frames are merged into the picture; nil unless the camera kept them.
     public var frames: FrameMerge?
 
@@ -239,7 +234,6 @@ public struct EditingState: Codable, Equatable, Sendable {
         halation = EditingState.defaults(Specs.halation)
         local = []
         crop = defaults.framing ?? Crop()
-        layout = defaults.layout
         frames = defaults.frames
     }
 
@@ -382,7 +376,6 @@ public struct EditingState: Codable, Equatable, Sendable {
             grain = fresh.grain
             halation = fresh.halation
         case "local": local = []
-        case "layout": layout = fresh.layout
         case "frames": frames = fresh.frames
         default: crop = fresh.crop
         }
@@ -436,10 +429,6 @@ public struct EditingState: Codable, Equatable, Sendable {
                 "flipHorizontal": .bool(crop.flipHorizontal), "flipVertical": .bool(crop.flipVertical),
             ],
         ]
-        if let layout, case .object(var members) = json {
-            members["layout"] = layout.json
-            json = .object(members)
-        }
         if let frames, case .object(var members) = json {
             members["frames"] = frames.json
             json = .object(members)
@@ -474,10 +463,6 @@ public struct EditingState: Codable, Equatable, Sendable {
             for item in list { try setLocal(name: item["name"] ?? .null, settings: .object((item.objectValue ?? [:]).filter { $0.key != "name" })) }
         }
         if let value = json["crop"] { try setCrop(value) }
-        if let value = json["layout"], value != .null {
-            layout = CollageLayout(aspect: 1, cells: [])
-            try setLayout(value, pieces: CollageLayout.maxPieces)
-        }
         if let value = json["frames"], value != .null {
             frames = FrameMerge(way: .single(1))
             try setFrames(value, count: FrameMerge.maxFrames)
@@ -506,7 +491,7 @@ public struct EditingState: Codable, Equatable, Sendable {
                 changes.append(Change(path: path, from: old, to: new))
             }
         }
-        let order = ["global", "curves", "hsl", "grading", "detail", "grain", "halation", "local", "crop", "layout", "frames"]
+        let order = ["global", "curves", "hsl", "grading", "detail", "grain", "halation", "local", "crop", "frames"]
         let old = before.json
         let new = json
         for section in order { compare(section, old[section] ?? .null, new[section] ?? .null) }

@@ -92,8 +92,6 @@ public struct RenderRecipe: Equatable, Sendable {
     public var cropY: Double = 0
     public var cropWidth: Double = 1
     public var cropHeight: Double = 1
-    /// A collage's arrangement; nil for a photo.
-    public var layout: CollageLayout?
     /// How a shot's frames are merged; nil for the photo's file as it is.
     public var frames: FrameMerge?
     public var toneTableSize: Int = 0
@@ -137,7 +135,6 @@ public struct RenderRecipe: Equatable, Sendable {
         cropY = state.crop.y
         cropWidth = state.crop.width
         cropHeight = state.crop.height
-        layout = state.layout
         frames = state.frames
         if let table = ColorPipeline.toneTables(state) {
             toneTableSize = ColorPipeline.toneTableSize

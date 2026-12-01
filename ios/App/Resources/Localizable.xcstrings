@@ -81,22 +81,6 @@
         }
       }
     },
-    "camera.bracket.focus": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Focus"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fuoco"
-          }
-        }
-      }
-    },
     "camera.denied.message": {
       "localizations": {
         "en": {
@@ -385,38 +369,6 @@
         }
       }
     },
-    "camera.off": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Off"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No"
-          }
-        }
-      }
-    },
-    "camera.on": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "On"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sì"
-          }
-        }
-      }
-    },
     "camera.openSettings": {
       "localizations": {
         "en": {
@@ -689,22 +641,6 @@
         }
       }
     },
-    "change.layout": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Layout"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Disposizione"
-          }
-        }
-      }
-    },
     "change.local": {
       "localizations": {
         "en": {
@@ -733,22 +669,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Regolazioni locali rimosse"
-          }
-        }
-      }
-    },
-    "collage.name": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Collage"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Collage"
           }
         }
       }
@@ -1741,38 +1661,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Applica"
-          }
-        }
-      }
-    },
-    "library.combine": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Combine into a collage"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unisci in un collage"
-          }
-        }
-      }
-    },
-    "library.combineFailed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could not make the collage"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Impossibile creare il collage"
           }
         }
       }

@@ -1,13 +1,11 @@
 import Foundation
-import ImageIO
 import Observation
 import OscuruCore
 import OscuruEngine
 
 /// A photo kept in the app. Its folder in the documents directory holds:
 ///
-///     original.<ext>   a copy of the imported file, never written again; for a collage,
-///                      original.collage (its `CollageManifest`) and pieces/ (the photos it is made of)
+///     original.<ext>   a copy of the imported file, never written again
 ///     doc.json         this record: what the engine reported, and a copy of the photo's settings now
 ///     thumb.jpg        the library thumbnail
 ///     conversation/    the thread with the assistant: transcript.jsonl and the pictures it was sent
@@ -32,9 +30,6 @@ extension PhotoDocument {
             .replacingOccurrences(of: "/", with: "-")
         return name.isEmpty ? "Oscuru" : name
     }
-
-    /// Made of other photos (see `CollageManifest`) rather than taken or added.
-    var isCollage: Bool { (originalFile as NSString).pathExtension == CollageManifest.fileExtension }
 
     /// When the photo was taken, from its capture details (the camera's local time); when it has
     /// none, when it was added. The library is ordered and split into days by it, as in Photos.
@@ -121,26 +116,6 @@ final class Library {
         }
     }
 
-    /// A collage of developed photos (JPEGs from `AppModel.export`), arranged to start with as
-    /// `CollageLayout.automatic` does.
-    func addCollage(of pieces: [(file: URL, name: String)], name: String) async throws -> PhotoDocument {
-        try await create(name: name) { folder in
-            try FileManager.default.createDirectory(at: folder.appending(path: "pieces", directoryHint: .isDirectory), withIntermediateDirectories: true)
-            var parts: [CollageManifest.Piece] = []
-            for (index, piece) in pieces.enumerated() {
-                let file = "pieces/\(index + 1).\(piece.file.pathExtension)"
-                try FileManager.default.copyItem(at: piece.file, to: folder.appending(path: file))
-                let properties = CGImageSourceCreateWithURL(piece.file as CFURL, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
-                let width = properties?[kCGImagePropertyPixelWidth] as? Int ?? 1
-                let height = properties?[kCGImagePropertyPixelHeight] as? Int ?? 1
-                parts.append(CollageManifest.Piece(file: file, name: piece.name, width: width, height: height))
-            }
-            let original = "original.\(CollageManifest.fileExtension)"
-            try JSONEncoder().encode(CollageManifest(pieces: parts)).write(to: folder.appending(path: original), options: .atomic)
-            return original
-        }
-    }
-
     /// A new photo from the same original as `document`, with these settings: a part split off it.
     func duplicate(_ document: PhotoDocument, state: EditingState, name: String) async throws -> PhotoDocument {
         let source = folder(document.id)
@@ -148,8 +123,8 @@ final class Library {
         return try await create(name: name, framing: document.info.defaults.framing, frames: document.info.frames, state: { _ in state }) { folder in
             // Copies on the phone's own disk are clones: they take no space, and originals never change.
             try FileManager.default.copyItem(at: source.appending(path: originalFile), to: folder.appending(path: originalFile))
-            // What lies beside the original comes with it: a collage's pieces, a shot's frames and merges.
-            for beside in ["pieces", FrameSet.folder, FrameSet.mergesFolder] {
+            // What lies beside the original comes with it: a shot's frames and merges.
+            for beside in [FrameSet.folder, FrameSet.mergesFolder] {
                 let from = source.appending(path: beside, directoryHint: .isDirectory)
                 if FileManager.default.fileExists(atPath: from.path) {
                     try FileManager.default.copyItem(at: from, to: folder.appending(path: beside, directoryHint: .isDirectory))

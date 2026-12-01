@@ -159,12 +159,11 @@ struct Reducer {
     }
 
     /// The value from the frames' `values` (with each one's noise `variances`, the `light` each
-    /// took as a share of the base's, whether each is `valid` (not blown) and, for the sharpest,
-    /// how much detail each has there). Frames that differ from the result beyond noise are
-    /// counted in `differs`. Nil when no frame is valid.
+    /// took as a share of the base's, and whether each is `valid`: not blown). Frames that differ
+    /// from the result beyond noise are counted in `differs`. Nil when no frame is valid.
     func reduce(
         _ count: Int, values: UnsafePointer<Float>, variances: UnsafePointer<Float>, light: UnsafePointer<Float>, valid: UnsafePointer<Bool>,
-        detail: UnsafePointer<Float>?, sorted: UnsafeMutablePointer<Float>, differs: UnsafeMutablePointer<Int>
+        sorted: UnsafeMutablePointer<Float>, differs: UnsafeMutablePointer<Int>
     ) -> Float? {
         var held = 0
         for index in 0..<count where valid[index] {
@@ -185,8 +184,6 @@ struct Reducer {
         var stillCounted: Float = 0
         var brightest = -Float.infinity
         var brightestVariance: Float = 0
-        var sharp: Float = 0
-        var sharpCounted: Float = 0
         for index in 0..<count where valid[index] {
             let off = values[index] - middle
             all += light[index] * values[index]
@@ -201,13 +198,6 @@ struct Reducer {
                 brightest = values[index]
                 brightestVariance = variances[index]
             }
-            if let detail {
-                // The sharpest counts for far the most; frames about as sharp share the place, with no seam between them.
-                let d = max(detail[index], 1e-6)
-                let weight = light[index] * d * d * d * d
-                sharp += weight * values[index]
-                sharpCounted += weight
-            }
         }
         let settled = stillCounted > 0 ? still / stillCounted : middle
         switch combine {
@@ -218,70 +208,7 @@ struct Reducer {
             let deviation = max(brightestVariance, 1e-6).squareRoot()
             let clear = min(1, max(0, ((brightest - settled) / deviation - 4) / 4))
             return settled + clear * clear * (3 - 2 * clear) * (brightest - settled)
-        case .sharpest: return sharpCounted > 0 ? sharp / sharpCounted : all / allCounted
         }
-    }
-}
-
-/// How much fine detail a frame has around each place of its grey picture (at half its size):
-/// what `sharpest` chooses by.
-struct Detail: Sendable {
-    let width: Int
-    let height: Int
-    let values: [Float]
-
-    /// `light` is the frame's light as a share of the base's: detail is measured at the base's brightness.
-    init(of frame: RawFrame, light: Double) {
-        let grey = Grey(of: frame)
-        width = grey.width
-        height = grey.height
-        var energy = [Float](repeating: 0, count: width * height)
-        let scale = Float(1 / max(light, 1e-6))
-        let width = width
-        let height = height
-        grey.pixels.withUnsafeBufferPointer { greys in
-            energy.withUnsafeMutableBufferPointer { energy in
-                let out = UnsafeMutableSendable(energy.baseAddress!)
-                let source = UnsafeSendable(greys.baseAddress!)
-                DispatchQueue.concurrentPerform(iterations: max(1, height - 2)) { index in
-                    let y = index + 1
-                    let pixels = source.pointer
-                    for x in 1..<(width - 1) {
-                        let here = Float(pixels[y * width + x])
-                        let laplacian = 4 * here - Float(pixels[y * width + x - 1]) - Float(pixels[y * width + x + 1]) - Float(pixels[(y - 1) * width + x])
-                            - Float(pixels[(y + 1) * width + x])
-                        let scaled = laplacian * scale
-                        out.pointer[y * width + x] = scaled * scaled
-                    }
-                }
-            }
-        }
-        // Spread over its surroundings, so the choice follows what is in focus, not each grain.
-        values = Detail.blurred(energy, width: width, height: height, radius: 4)
-    }
-
-    func at(_ x: Int, _ y: Int) -> Float { values[min(max(y, 0), height - 1) * width + min(max(x, 0), width - 1)] }
-
-    static func blurred(_ input: [Float], width: Int, height: Int, radius: Int) -> [Float] {
-        var across = [Float](repeating: 0, count: input.count)
-        for y in 0..<height {
-            var total: Float = 0
-            for x in -radius...radius { total += input[y * width + min(max(x, 0), width - 1)] }
-            for x in 0..<width {
-                across[y * width + x] = total
-                total += input[y * width + min(x + radius + 1, width - 1)] - input[y * width + max(x - radius, 0)]
-            }
-        }
-        var down = [Float](repeating: 0, count: input.count)
-        for x in 0..<width {
-            var total: Float = 0
-            for y in -radius...radius { total += across[min(max(y, 0), height - 1) * width + x] }
-            for y in 0..<height {
-                down[y * width + x] = total / Float((2 * radius + 1) * (2 * radius + 1))
-                total += across[min(y + radius + 1, height - 1) * width + x] - across[max(y - radius, 0) * width + x]
-            }
-        }
-        return down
     }
 }
 
@@ -312,7 +239,6 @@ enum PlaceMerge {
         let blown = stack.map { Float($0.frame.blownLevel) }
         let noises = stack.map { SensorNoise(of: $0.frame) }
         let black = blacks[0]
-        let details = combine == .sharpest ? stack.map { Detail(of: $0.frame, light: $0.light) } : nil
         let motions = stack.map(\.motion)
 
         var out = [Float](repeating: 0, count: reference.samples.count)
@@ -328,7 +254,6 @@ enum PlaceMerge {
                         var variances = [Float](repeating: 0, count: count)
                         var valid = [Bool](repeating: false, count: count)
                         var sorted = [Float](repeating: 0, count: count)
-                        var detail = [Float](repeating: 0, count: count)
                         var differs = [Int](repeating: 0, count: count)
                         var places = [Int](repeating: 0, count: count)
                         var greys = [(Int, Int)](repeating: (0, 0), count: count)
@@ -340,7 +265,6 @@ enum PlaceMerge {
                                 let y = min(max(py + Int(move.y.rounded()), 0), planeHeight - 1)
                                 places[index] = 2 * y * width + 2 * x
                                 greys[index] = (x, y)
-                                if let details { detail[index] = details[index].at(x, y) }
                             }
                             for colour in 0..<4 {
                                 let within = (colour / 2) * width + colour % 2
@@ -356,14 +280,11 @@ enum PlaceMerge {
                                     variances.withUnsafeBufferPointer { variances in
                                         shares.withUnsafeBufferPointer { shares in
                                             valid.withUnsafeBufferPointer { valid in
-                                                detail.withUnsafeBufferPointer { detail in
-                                                    sorted.withUnsafeMutableBufferPointer { sorted in
-                                                        differs.withUnsafeMutableBufferPointer { differs in
-                                                            reducer.reduce(
-                                                                count, values: values.baseAddress!, variances: variances.baseAddress!, light: shares.baseAddress!,
-                                                                valid: valid.baseAddress!, detail: details == nil ? nil : detail.baseAddress!, sorted: sorted.baseAddress!,
-                                                                differs: differs.baseAddress!)
-                                                        }
+                                                sorted.withUnsafeMutableBufferPointer { sorted in
+                                                    differs.withUnsafeMutableBufferPointer { differs in
+                                                        reducer.reduce(
+                                                            count, values: values.baseAddress!, variances: variances.baseAddress!, light: shares.baseAddress!,
+                                                            valid: valid.baseAddress!, sorted: sorted.baseAddress!, differs: differs.baseAddress!)
                                                     }
                                                 }
                                             }

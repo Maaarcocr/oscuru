@@ -21,8 +21,6 @@ public struct PhotoInfo: Codable, Equatable, Sendable {
     public var focalLength: Double?
     public var focalLength35mm: Double?
     public var dateTaken: String?
-    /// A collage's pieces, in order: what its layout's cells refer to. Nil for a photo.
-    public var pieces: [CollageManifest.Piece]?
     /// How many RAW frames the camera averaged into this file, when more than one: its noise is
     /// lower than its ISO says, by the square root of this. Kept in the photo's record.
     public var frames: Int?
@@ -63,10 +61,6 @@ public struct PhotoInfo: Codable, Equatable, Sendable {
         }
         if let count = frameSet?.frames.count ?? frames, count > 1 { members["frames"] = .number(Double(count)) }
         if let frameSet { members["framesKept"] = .bool(frameSet.kept) }
-        if let pieces {
-            members["pieces"] = .array(
-                pieces.enumerated().map { ["piece": .number(Double($0.offset)), "name": .string($0.element.name), "width": .number(Double($0.element.width)), "height": .number(Double($0.element.height))] })
-        }
         return .object(members)
     }
 }

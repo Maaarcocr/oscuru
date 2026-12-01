@@ -524,7 +524,6 @@ struct CameraView: View {
         case .frames:
             let count = "×\(Int(camera.shown(.frames)))"
             guard camera.frames > 1 else { return count }
-            if camera.focusBracket { return count + " " + L10n.cameraBracketFocus }
             if camera.bracket > 0 { return count + "±\(Int(camera.bracket))" }
             return count
         }
@@ -648,15 +647,9 @@ struct CameraView: View {
                 .accessibilityHint(L10n.cameraAutoHint)
                 .accessibilityIdentifier("camera.auto")
             }
-            // With more than one frame: how far apart their exposures are, and whether their focus is.
+            // With more than one frame: how far apart their exposures are.
             if value == .frames, camera.frames > 1 {
-                HStack(spacing: 0) {
-                    framesChoice(L10n.cameraBracket, "±\(Int(camera.bracket))", identifier: "camera.bracket") { camera.nextBracket() }
-                    framesChoice(L10n.cameraBracketFocus, camera.focusBracket ? L10n.cameraOn : L10n.cameraOff, identifier: "camera.focusBracket") {
-                        camera.toggleFocusBracket()
-                    }
-                    .padding(.leading, -16)
-                }
+                framesChoice(L10n.cameraBracket, "±\(Int(camera.bracket))", identifier: "camera.bracket") { camera.nextBracket() }
             }
         }
         .overlay(alignment: .topTrailing) {
