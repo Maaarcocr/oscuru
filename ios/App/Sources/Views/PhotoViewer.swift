@@ -1,5 +1,6 @@
 import OscuruCore
 import SwiftUI
+import UIKit
 
 /// A version of the photo opened full screen.
 struct Viewed: Identifiable {
@@ -24,6 +25,7 @@ struct PhotoViewer: View {
             Color.black.ignoresSafeArea()
             if let shown = comparing ? (beforeImage ?? image) : image {
                 ZoomablePhoto(image: shown)
+                    .ignoresSafeArea()
             } else {
                 ProgressView().tint(.white)
             }
@@ -90,44 +92,88 @@ struct PhotoViewer: View {
     }
 }
 
-/// The photo, fitted to the screen. Pinch to zoom, drag to move while zoomed, double-tap to fit again.
-private struct ZoomablePhoto: View {
+/// The photo, fitted to the screen, in the system's zooming scroll view: pinch to zoom, drag to
+/// move, double-tap to zoom in and to fit again. Another picture of the same size (Before) takes
+/// its place where it is, at the same zoom.
+private struct ZoomablePhoto: UIViewRepresentable {
     let image: CGImage
-    @State private var zoom: CGFloat = 1
-    @State private var settledZoom: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    @State private var settledOffset: CGSize = .zero
 
-    var body: some View {
-        Image(decorative: image, scale: 1)
-            .resizable()
-            .scaledToFit()
-            .scaleEffect(zoom)
-            .offset(offset)
-            .gesture(
-                MagnifyGesture()
-                    .onChanged { value in zoom = min(8, max(1, settledZoom * value.magnification)) }
-                    .onEnded { _ in
-                        settledZoom = zoom
-                        if zoom == 1 { reset() }
-                    }
-            )
-            .simultaneousGesture(
-                DragGesture()
-                    .onChanged { value in
-                        guard zoom > 1 else { return }
-                        offset = CGSize(width: settledOffset.width + value.translation.width, height: settledOffset.height + value.translation.height)
-                    }
-                    .onEnded { _ in settledOffset = offset }
-            )
-            .onTapGesture(count: 2) { withAnimation(.snappy) { reset() } }
-            .accessibilityIdentifier("viewer.photo")
+    func makeUIView(context: Context) -> ZoomingView { ZoomingView() }
+
+    func updateUIView(_ view: ZoomingView, context: Context) { view.show(image) }
+}
+
+private final class ZoomingView: UIScrollView, UIScrollViewDelegate {
+    private let imageView = UIImageView()
+    private var laidOut = CGSize.zero
+
+    init() {
+        super.init(frame: .zero)
+        delegate = self
+        showsHorizontalScrollIndicator = false
+        showsVerticalScrollIndicator = false
+        bouncesZoom = true
+        decelerationRate = .fast
+        contentInsetAdjustmentBehavior = .never
+        addSubview(imageView)
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(doubleTapped(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        addGestureRecognizer(doubleTap)
+        accessibilityIdentifier = "viewer.photo"
     }
 
-    private func reset() {
-        zoom = 1
-        settledZoom = 1
-        offset = .zero
-        settledOffset = .zero
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func show(_ image: CGImage) {
+        let size = CGSize(width: image.width, height: image.height)
+        let sameSize = imageView.image?.size == size
+        imageView.image = UIImage(cgImage: image)
+        guard !sameSize else { return }
+        zoomScale = 1
+        imageView.frame = CGRect(origin: .zero, size: size)
+        contentSize = size
+        fit()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds.size != laidOut {
+            laidOut = bounds.size
+            fit()
+        }
+    }
+
+    /// The whole photo on screen at the least zoom; eight times that at the most.
+    private func fit() {
+        guard bounds.width > 0, bounds.height > 0, let size = imageView.image?.size, size.width > 0, size.height > 0 else { return }
+        let fitted = min(bounds.width / size.width, bounds.height / size.height)
+        let wasFitted = zoomScale <= minimumZoomScale
+        minimumZoomScale = fitted
+        maximumZoomScale = fitted * 8
+        if wasFitted || zoomScale < fitted { zoomScale = fitted }
+        center()
+    }
+
+    /// Keeps the photo in the middle while it is smaller than the screen.
+    private func center() {
+        let horizontal = max(0, (bounds.width - imageView.frame.width) / 2)
+        let vertical = max(0, (bounds.height - imageView.frame.height) / 2)
+        contentInset = UIEdgeInsets(top: vertical, left: horizontal, bottom: vertical, right: horizontal)
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) { center() }
+
+    @objc private func doubleTapped(_ tap: UITapGestureRecognizer) {
+        if zoomScale > minimumZoomScale {
+            setZoomScale(minimumZoomScale, animated: true)
+            return
+        }
+        let point = tap.location(in: imageView)
+        let scale = minimumZoomScale * 3
+        let size = CGSize(width: bounds.width / scale, height: bounds.height / scale)
+        zoom(to: CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height), animated: true)
     }
 }
