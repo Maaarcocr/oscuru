@@ -47,7 +47,11 @@ struct LibraryView: View {
 
     /// The photos chosen while selecting; nil when not selecting.
     @State private var selection: Set<String>?
-    @State private var confirmingDelete = false
+    /// Photos to delete once the person says so: the chosen ones, or one pressed.
+    @State private var deleting: [String]?
+    /// Photos being shared or saved from a pressed photo's menu.
+    @State private var sharing: ShareRequest?
+    @State private var saving: SaveRequest?
 
     private var photos: [PhotoDocument] { model.library.photos }
     /// The chosen photos, in the library's order.
@@ -69,7 +73,11 @@ struct LibraryView: View {
                 }
             } else {
                 // The styles stay while selecting, so the photos never move under the finger.
-                PhotoGrid(photos: photos, selection: $selection, open: { path = [$0] }) { styleStrip }
+                PhotoGrid(photos: photos, selection: $selection, busy: busy, open: { path = [$0] }) {
+                    styleStrip
+                } actions: { photo in
+                    pressMenu(photo)
+                }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
@@ -137,15 +145,23 @@ struct LibraryView: View {
             } message: {
                 Text(problem ?? "")
             }
-            .confirmationDialog(L10n.deleteTitle(chosen.count), isPresented: $confirmingDelete, titleVisibility: .visible) {
+            .confirmationDialog(
+                L10n.deleteTitle(deleting?.count ?? 0), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                titleVisibility: .visible
+            ) {
                 Button(L10n.delete, role: .destructive) {
-                    model.delete(chosen)
-                    endSelecting()
+                    guard let ids = deleting else { return }
+                    // Deleting the chosen photos ends choosing.
+                    let wereChosen = selection != nil && Set(ids) == Set(chosen)
+                    model.delete(ids)
+                    if wereChosen { endSelecting() }
                 }
                 Button(L10n.cancel, role: .cancel) {}
             } message: {
                 Text(L10n.deleteMessage)
             }
+            .sharing($sharing)
+            .saving($saving)
             .onChange(of: photos.isEmpty) { _, empty in
                 if empty { endSelecting() }
             }
@@ -213,6 +229,28 @@ struct LibraryView: View {
             styling = false
             endSelecting()
         }
+    }
+
+    /// Photos being shared or saved from their menu, which show that they are.
+    private var busy: Set<String> { Set((sharing?.photos ?? []) + (saving?.photos ?? [])) }
+
+    /// What a photo offers when it is pressed, in the system's menu with the photo large above it:
+    /// what the selection bar does, for this one photo, and choosing it to choose more.
+    @ViewBuilder
+    private func pressMenu(_ photo: PhotoDocument) -> some View {
+        Menu {
+            ShareChoices(photos: [photo.id], request: $sharing)
+        } label: {
+            Label(L10n.share, systemImage: "square.and.arrow.up")
+        }
+        Button(L10n.saveToPhotos, systemImage: "square.and.arrow.down") { saving = SaveRequest(photos: [photo.id]) }
+            .accessibilityIdentifier("photo.menu.save")
+        if selection == nil {
+            Button(L10n.select, systemImage: "checkmark.circle") { selection = [photo.id] }
+                .accessibilityIdentifier("photo.menu.select")
+        }
+        Button(L10n.delete, systemImage: "trash", role: .destructive) { deleting = [photo.id] }
+            .accessibilityIdentifier("photo.menu.delete")
     }
 
     private func endSelecting() {
@@ -341,9 +379,10 @@ struct LibraryView: View {
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
+                .accessibilityIdentifier("library.chosenCount")
             Spacer()
             Button(role: .destructive) {
-                confirmingDelete = true
+                deleting = chosen
             } label: {
                 Image(systemName: "trash").font(.body.weight(.semibold)).frame(width: 30, height: 30)
             }

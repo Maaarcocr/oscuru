@@ -189,6 +189,14 @@ final class AppModel {
         }
     }
 
+    /// A photo as it is now, `edge` pixels on its long side, as a JPEG: what a photo pressed on Home
+    /// shows above its menu once it is ready. Nil when it cannot be rendered.
+    func preview(of id: String, edge: Double = 1200) async -> Data? {
+        guard let document = library.document(id) else { return nil }
+        let state = document.state
+        return try? await render(document) { $0.jpeg(of: state, edge: edge) }
+    }
+
     /// Runs `work` with a renderer for a photo: its editor's while it is open, otherwise (or for
     /// work of its `own`) one opened for the occasion.
     private func render<T: Sendable>(_ document: PhotoDocument, own: Bool = false, _ work: @escaping @Sendable (PhotoRenderer) throws -> T) async throws -> T {

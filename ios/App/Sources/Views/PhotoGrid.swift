@@ -6,19 +6,23 @@ private let gridSpace = "library.grid"
 private let viewportSpace = "library.viewport"
 
 /// The library's photos, three squares a row with hairline gaps, split into the days they were
-/// taken, as in Photos. A photo opens on a tap; holding one starts selecting, with that photo chosen.
-/// While `selection` is set, photos are chosen instead: by tapping them, by running a finger across
-/// them, or a whole day at once from its header.
-struct PhotoGrid<Header: View>: View {
+/// taken, as in Photos. A photo opens on a tap; pressed, it shows the system's menu for it
+/// (`actions`), with the photo large above it. While `selection` is set, photos are chosen instead:
+/// by tapping them, by running a finger across them, or a whole day at once from its header.
+struct PhotoGrid<Header: View, Actions: View>: View {
     @Environment(AppModel.self) private var model
     /// Newest first, as the library keeps them.
     let photos: [PhotoDocument]
     /// Nil while photos open on a tap; otherwise the chosen ones.
     @Binding var selection: Set<String>?
+    /// Photos being shared or saved from their menu: each shows that it is.
+    var busy: Set<String> = []
     /// Opens a photo.
     let open: (String) -> Void
     /// What scrolls above the photos.
     @ViewBuilder var header: Header
+    /// What a pressed photo's menu offers.
+    @ViewBuilder let actions: (PhotoDocument) -> Actions
 
     /// A finger run across the grid, selecting (or deselecting) everything it passes.
     @State private var run: SelectionRun?
@@ -26,8 +30,6 @@ struct PhotoGrid<Header: View>: View {
     @State private var frames: [String: CGRect] = [:]
     @State private var scrollMetrics = ScrollMetrics()
     @State private var autoScroll: Task<Void, Never>?
-    /// Counts photos held to start selecting, for the tap felt in the hand.
-    @State private var holds = 0
 
     private struct SelectionRun {
         var start: Int
@@ -65,7 +67,6 @@ struct PhotoGrid<Header: View>: View {
                             moved: { finger, screenY in moveRun(to: finger, screenY: screenY, proxy: proxy) },
                             ended: endRun))
             }
-            .sensoryFeedback(.selection, trigger: holds)
             .coordinateSpace(.named(viewportSpace))
             .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
                 ScrollMetrics(
@@ -117,8 +118,7 @@ struct PhotoGrid<Header: View>: View {
         .animation(.snappy, value: photos.map(\.id))
     }
 
-    /// One photo: a tap opens it, or while selecting chooses it; holding it starts selecting. The
-    /// two are one view's gestures, so a hold never also opens the photo.
+    /// One photo: a tap opens it, or while selecting chooses it; pressed, the system's menu for it.
     private func tile(_ photo: PhotoDocument) -> some View {
         let selected = selection.map { $0.contains(photo.id) }
         let working = model.isWorking(on: photo.id)
@@ -130,16 +130,22 @@ struct PhotoGrid<Header: View>: View {
         if shot > 1 { notes.append("\(L10n.cameraFrames) ×\(shot)") }
         let said = notes.joined(separator: ", ")
         return Thumbnail(
-            url: model.library.thumbnailURL(photo.id), stamp: photo.thumbnailStamp, isRaw: photo.info.isRaw, frames: shot, working: working, selected: selected
+            url: model.library.thumbnailURL(photo.id), stamp: photo.thumbnailStamp, isRaw: photo.info.isRaw, frames: shot,
+            working: working || busy.contains(photo.id), selected: selected
         )
         .onTapGesture { tap(photo.id) }
-        .onLongPressGesture(minimumDuration: 0.4) { hold(photo.id) }
+        .contextMenu {
+            actions(photo)
+        } preview: {
+            let model = model
+            let id = photo.id
+            PressPreview(thumbnail: model.library.thumbnailURL(id)) { await model.preview(of: id) }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(photo.name)
         .accessibilityValue(said)
         .accessibilityAddTraits(selected == true ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { tap(photo.id) }
-        .accessibilityAction(named: L10n.select) { hold(photo.id) }
         .accessibilityIdentifier("library.photo")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(gridSpace)) } action: { frames[photo.id] = $0 }
         .onDisappear { frames[photo.id] = nil }
@@ -147,13 +153,6 @@ struct PhotoGrid<Header: View>: View {
 
     private func tap(_ id: String) {
         if selection != nil { toggle(id) } else { open(id) }
-    }
-
-    /// A photo held: selecting starts, with it chosen, as in Photos.
-    private func hold(_ id: String) {
-        guard selection == nil else { return }
-        selection = [id]
-        holds += 1
     }
 
     /// The day's date and, while selecting, a way to choose all of it or none.
@@ -351,6 +350,31 @@ private struct Thumbnail: View {
     }
 }
 
+/// A photo pressed for its menu: large, at its own shape. The thumbnail at once, then a sharper picture.
+private struct PressPreview: View {
+    let thumbnail: URL
+    let sharper: @MainActor @Sendable () async -> Data?
+    @State private var image: UIImage?
+
+    var body: some View {
+        let shown = image ?? UIImage(contentsOfFile: thumbnail.path)
+        let aspect = shown.map { $0.size.width / max(1, $0.size.height) } ?? 1
+        let edge: CGFloat = 340
+        Group {
+            if let shown {
+                Image(uiImage: shown).resizable().scaledToFill()
+            } else {
+                Color(white: 0.12)
+            }
+        }
+        .frame(width: aspect >= 1 ? edge : edge * aspect, height: aspect >= 1 ? edge / aspect : edge)
+        .clipped()
+        .task {
+            if let data = await sharper(), let sharp = UIImage(data: data) { image = sharp }
+        }
+    }
+}
+
 /// A pan that starts sideways: in selection mode it runs a finger across photos to select them.
 /// A pan that starts up or down is left to the scroll view, so the grid still scrolls.
 private struct SelectionPan: UIGestureRecognizerRepresentable {
@@ -388,15 +412,23 @@ private struct SelectionPan: UIGestureRecognizerRepresentable {
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        /// Whether the finger has gone more across than up or down so far: by where it went, which
+        /// is steady even for a slow start, rather than by how fast.
         func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard let pan = recognizer as? UIPanGestureRecognizer else { return true }
-            let velocity = pan.velocity(in: pan.view)
-            return abs(velocity.x) > abs(velocity.y)
+            let moved = pan.translation(in: pan.view)
+            return abs(moved.x) > abs(moved.y)
         }
 
         /// The scroll view waits to see whether a pan is a run before it scrolls.
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
             other.view is UIScrollView
+        }
+
+        /// Alongside the photos' own tap and press, so neither holds a run back. (Both give up as
+        /// soon as the finger moves, which is when a run begins.)
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            !(other.view is UIScrollView)
         }
     }
 }

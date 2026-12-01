@@ -6,9 +6,17 @@ import SwiftUI
 struct ConsentSheet: View {
     let allow: () -> Void
     let notNow: () -> Void
+    /// The words and the buttons as they are laid out: the sheet is as tall as both, so all of it is
+    /// read without scrolling. At the largest text sizes it is as tall as it can be, and scrolls.
+    @State private var wordsHeight: CGFloat = 380
+    @State private var buttonsHeight: CGFloat = 110
+
+    private static let top: CGFloat = 28
+    private static let bottom: CGFloat = 12
+    private static let spacing: CGFloat = 10
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: Self.spacing) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Image(systemName: "sparkles")
@@ -22,28 +30,32 @@ struct ConsentSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { wordsHeight = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            Button(action: allow) {
-                Text(L10n.consentAllow).frame(maxWidth: .infinity)
+            VStack(spacing: Self.spacing) {
+                Button(action: allow) {
+                    Text(L10n.consentAllow).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .accessibilityIdentifier("consent.allow")
+                Button(action: notNow) {
+                    Text(L10n.consentNotNow)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.large)
+                .accessibilityIdentifier("consent.notNow")
             }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .controlSize(.large)
-            .accessibilityIdentifier("consent.allow")
-            Button(action: notNow) {
-                Text(L10n.consentNotNow)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderless)
-            .controlSize(.large)
-            .accessibilityIdentifier("consent.notNow")
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { buttonsHeight = $0 }
         }
         .padding(.horizontal, 24)
-        .padding(.top, 28)
-        .padding(.bottom, 12)
-        .presentationDetents([.medium, .large])
+        .padding(.top, Self.top)
+        .padding(.bottom, Self.bottom)
+        .presentationDetents([.height(Self.top + wordsHeight + Self.spacing + buttonsHeight + Self.bottom)])
         .presentationDragIndicator(.visible)
     }
 }

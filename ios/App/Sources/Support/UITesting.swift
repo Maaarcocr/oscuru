@@ -12,6 +12,14 @@ enum UITesting {
 
     static let root: URL = FileManager.default.temporaryDirectory.appending(path: "oscuru-ui-testing-\(UUID().uuidString)", directoryHint: .isDirectory)
 
+    /// How many copies of the sample photo the library starts with: one, unless a test asks for
+    /// more (`-ui-testing-photos 9`) to choose several at once.
+    static var photoCount: Int {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-ui-testing-photos"), index + 1 < arguments.count, let count = Int(arguments[index + 1]) else { return 1 }
+        return max(1, count)
+    }
+
     static let identity = FixedIdentity(known: Known(token: "ui-test-app-transaction", user: "ui-test"))
 
     /// Answers the calls the app makes to Oscuru's server outside the agent loop.

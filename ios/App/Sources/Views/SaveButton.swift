@@ -3,19 +3,17 @@ import SwiftUI
 /// Saves photos to the person's photo library, developed as JPEGs with their edits, in one tap.
 /// The button shows a tick for a moment when they are in; Photos files each under when it was taken.
 struct SaveButton: View {
-    @Environment(AppModel.self) private var model
     /// The photos to save, in order.
     let photos: [String]
-    @State private var saving = false
+    @State private var request: SaveRequest?
     @State private var saved = false
-    @State private var problem: String?
 
     var body: some View {
         Button {
-            save()
+            request = SaveRequest(photos: photos)
         } label: {
             ZStack {
-                if saving {
+                if request != nil {
                     ProgressView()
                 } else {
                     Image(systemName: saved ? "checkmark" : "square.and.arrow.down")
@@ -25,35 +23,61 @@ struct SaveButton: View {
             }
             .frame(width: 30, height: 30)
         }
-        .disabled(photos.isEmpty || saving)
-        .sensoryFeedback(.success, trigger: saved) { _, now in now }
+        .disabled(photos.isEmpty || request != nil)
         .accessibilityLabel(saved ? L10n.savedToPhotos : L10n.saveToPhotos)
         .accessibilityIdentifier("save")
-        .alert(L10n.saveFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
-            Button(L10n.ok, role: .cancel) {}
-        } message: {
-            Text(problem ?? "")
-        }
-    }
-
-    private func save() {
-        guard !saving else { return }
-        saving = true
-        Task {
-            do {
-                try await model.saveToPhotos(photos)
-                saving = false
-                saved = true
-                AccessibilityNotification.Announcement(L10n.savedToPhotos).post()
+        .saving($request) {
+            saved = true
+            Task {
                 try? await Task.sleep(for: .seconds(1.5))
                 saved = false
-            } catch is PhotosAccessDenied {
-                saving = false
-                problem = L10n.photosDenied
-            } catch {
-                saving = false
-                problem = String(describing: error)
             }
         }
+    }
+}
+
+/// Photos asked to be saved to the person's photo library.
+struct SaveRequest: Equatable {
+    let id = UUID()
+    let photos: [String]
+}
+
+extension View {
+    /// Saves what `request` asks for (`AppModel.saveToPhotos`): felt and announced when they are
+    /// in, then `saved`; a problem is said. The request is cleared once it is done.
+    func saving(_ request: Binding<SaveRequest?>, saved: @escaping () -> Void = {}) -> some View {
+        modifier(Saving(request: request, saved: saved))
+    }
+}
+
+private struct Saving: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Binding var request: SaveRequest?
+    let saved: () -> Void
+    @State private var done = 0
+    @State private var problem: String?
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: request?.id) {
+                guard let request else { return }
+                do {
+                    try await model.saveToPhotos(request.photos)
+                    done += 1
+                    AccessibilityNotification.Announcement(L10n.savedToPhotos).post()
+                    saved()
+                } catch is PhotosAccessDenied {
+                    problem = L10n.photosDenied
+                } catch {
+                    problem = String(describing: error)
+                }
+                self.request = nil
+            }
+            .sensoryFeedback(.success, trigger: done)
+            .alert(L10n.saveFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                Button(L10n.ok, role: .cancel) {}
+            } message: {
+                Text(problem ?? "")
+            }
     }
 }

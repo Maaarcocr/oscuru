@@ -4,32 +4,16 @@ import UIKit
 /// The one way photos leave the app: developed, as JPEGs, or the original files untouched (a RAW
 /// stays RAW). A menu with the two, then the system share sheet.
 struct ShareButton: View {
-    @Environment(AppModel.self) private var model
     /// The photos to share, in order.
     let photos: [String]
-    @State private var exporting = false
-    @State private var shared: SharedFiles?
-    @State private var problem: String?
+    @State private var request: ShareRequest?
 
     var body: some View {
         Menu {
-            Button {
-                share(original: false)
-            } label: {
-                Text(L10n.shareDeveloped)
-                Text(L10n.shareDevelopedFooter)
-            }
-            .accessibilityIdentifier("share.developed")
-            Button {
-                share(original: true)
-            } label: {
-                Text(L10n.shareOriginal)
-                Text(L10n.shareOriginalFooter)
-            }
-            .accessibilityIdentifier("share.original")
+            ShareChoices(photos: photos, request: $request)
         } label: {
             ZStack {
-                if exporting {
+                if request != nil {
                     ProgressView()
                 } else {
                     Image(systemName: "square.and.arrow.up").font(.body.weight(.semibold))
@@ -37,30 +21,76 @@ struct ShareButton: View {
             }
             .frame(width: 30, height: 30)
         }
-        .disabled(photos.isEmpty || exporting)
+        .disabled(photos.isEmpty || request != nil)
         .accessibilityLabel(L10n.share)
         .accessibilityIdentifier("share")
-        .sheet(item: $shared) { files in
-            ShareSheet(urls: files.urls).presentationDetents([.medium, .large])
-        }
-        .alert(L10n.exportFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
-            Button(L10n.ok, role: .cancel) {}
-        } message: {
-            Text(problem ?? "")
-        }
+        .sharing($request)
     }
+}
 
-    private func share(original: Bool) {
-        guard !exporting else { return }
-        exporting = true
-        Task {
-            defer { exporting = false }
-            do {
-                shared = SharedFiles(try await model.export(photos, original: original))
-            } catch {
-                problem = String(describing: error)
-            }
+/// The two ways to share, as the items of a menu: `ShareButton`'s, and a photo's when it is pressed on Home.
+struct ShareChoices: View {
+    let photos: [String]
+    @Binding var request: ShareRequest?
+
+    var body: some View {
+        Button {
+            request = ShareRequest(photos: photos, original: false)
+        } label: {
+            Text(L10n.shareDeveloped)
+            Text(L10n.shareDevelopedFooter)
         }
+        .accessibilityIdentifier("share.developed")
+        Button {
+            request = ShareRequest(photos: photos, original: true)
+        } label: {
+            Text(L10n.shareOriginal)
+            Text(L10n.shareOriginalFooter)
+        }
+        .accessibilityIdentifier("share.original")
+    }
+}
+
+/// Photos asked to be shared, as developed JPEGs or as their original files.
+struct ShareRequest: Equatable {
+    let id = UUID()
+    let photos: [String]
+    let original: Bool
+}
+
+extension View {
+    /// Shares what `request` asks for: the photos made into files (`AppModel.export`), then the
+    /// system share sheet. The request is cleared once the files are ready or have failed.
+    func sharing(_ request: Binding<ShareRequest?>) -> some View {
+        modifier(Sharing(request: request))
+    }
+}
+
+private struct Sharing: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Binding var request: ShareRequest?
+    @State private var shared: SharedFiles?
+    @State private var problem: String?
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: request?.id) {
+                guard let request else { return }
+                do {
+                    shared = SharedFiles(try await model.export(request.photos, original: request.original))
+                } catch {
+                    problem = String(describing: error)
+                }
+                self.request = nil
+            }
+            .sheet(item: $shared) { files in
+                ShareSheet(urls: files.urls).presentationDetents([.medium, .large])
+            }
+            .alert(L10n.exportFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                Button(L10n.ok, role: .cancel) {}
+            } message: {
+                Text(problem ?? "")
+            }
     }
 }
 

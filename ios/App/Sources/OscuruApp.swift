@@ -38,7 +38,7 @@ struct OscuruApp: App {
                     if CameraLaunch.take() { model.cameraRequested = true }
                     await model.account.refresh()
                     if UITesting.isActive, model.library.photos.isEmpty, let sample = UITesting.samplePhoto() {
-                        _ = try? await model.library.add(from: sample, name: "Lake at dusk.jpg")
+                        for _ in 0..<UITesting.photoCount { _ = try? await model.library.add(from: sample, name: "Lake at dusk.jpg") }
                     }
                 }
                 // Credits bought and not yet on the server, now and as they come, for as long as the app runs.
