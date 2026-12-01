@@ -201,13 +201,14 @@ public struct Usage: Codable, Equatable, Sendable {
     }
 }
 
-/// What the assistant asks the model: the conversation and the tools, in the OpenAI Chat Completions
-/// shape the transcript keeps (`Conversation.messages`) and Cloudflare's AI Gateway takes for every
-/// provider's models. Oscuru's server passes it on as it is, without opening it, so everything the
-/// gateway needs is here.
+/// What the assistant asks the model: the conversation and the tools. The transcript keeps the
+/// conversation as messages (`Conversation.messages`); on the wire it is OpenAI's Responses format,
+/// which Cloudflare's AI Gateway takes for every provider's models. Oscuru's server passes it on
+/// without opening it, and puts in front what is its own to decide: the model, and how the provider
+/// caches and keeps the request.
 public struct ChatRequest: Sendable {
-    /// What the server names as the model (`GET /v1/models`), on Cloudflare's AI Gateway. The app
-    /// never chooses one.
+    /// A name for the records until an answer says which model gave it. The server chooses the
+    /// model; the request names none.
     public var model: String
     public var messages: [JSONValue]
     public var tools: [JSONValue]
@@ -219,19 +220,10 @@ public struct ChatRequest: Sendable {
     }
 
     /// The request body, streamed. Nothing here caps the answer: no token limit, no step limit.
+    /// Every request repeats the one before it and adds to it, so the provider reads what it has
+    /// seen from its prompt cache.
     public var json: JSONValue {
-        var body: [String: JSONValue] = [
-            "model": .string(model),
-            "messages": .array(messages),
-            "stream": true,
-            // The token counts at the end of the stream, which Cloudflare prices the request from:
-            // without them it could not be charged.
-            "stream_options": ["include_usage": true],
-            // Each step starts the way the last did (instructions, tools, the steps so far). The
-            // gateway marks that start for the providers that cache only what is marked (Claude), so
-            // the next step reads it from the cache; OpenAI's models cache by themselves.
-            "prompt_cache_options": ["mode": "implicit"],
-        ]
+        var body: [String: JSONValue] = ["input": .array(messages.flatMap(ChatRequest.items)), "stream": true]
         if !tools.isEmpty {
             body["tools"] = .array(tools)
             body["tool_choice"] = "auto"
@@ -239,6 +231,44 @@ public struct ChatRequest: Sendable {
             body["parallel_tool_calls"] = false
         }
         return .object(body)
+    }
+
+    /// One of the transcript's messages as the Responses format has it. The instructions go as a
+    /// message like any other (the provider caches messages; a separate instructions field it does
+    /// not). An answer goes back as the model returned it, its sealed reasoning included (`output`,
+    /// kept by `ChatStream.message`); one kept before that, or brought in from elsewhere, is put
+    /// together from its words and its calls.
+    static func items(_ message: JSONValue) -> [JSONValue] {
+        switch message["role"]?.stringValue {
+        case "tool":
+            return [["type": "function_call_output", "call_id": message["tool_call_id"] ?? "", "output": .string(Agent.text(of: message))]]
+        case "assistant":
+            if let returned = message["output"]?.arrayValue, !returned.isEmpty { return returned }
+            var items: [JSONValue] = []
+            let words = Agent.text(of: message)
+            if !words.isEmpty { items.append(["role": "assistant", "content": [["type": "output_text", "text": .string(words)]]]) }
+            for call in message["tool_calls"]?.arrayValue ?? [] {
+                items.append([
+                    "type": "function_call", "call_id": call["id"] ?? "", "name": call["function"]?["name"] ?? "",
+                    "arguments": call["function"]?["arguments"] ?? "{}",
+                ])
+            }
+            return items
+        case let role:
+            let parts: [JSONValue]
+            if let text = message["content"]?.stringValue {
+                parts = [["type": "input_text", "text": .string(text)]]
+            } else {
+                parts = (message["content"]?.arrayValue ?? []).compactMap { part in
+                    switch part["type"]?.stringValue {
+                    case "text": return ["type": "input_text", "text": part["text"] ?? ""]
+                    case "image_url": return ["type": "input_image", "image_url": part["image_url"]?["url"] ?? ""]
+                    default: return nil
+                    }
+                }
+            }
+            return [["role": .string(role ?? "user"), "content": .array(parts)]]
+        }
     }
 }
 
@@ -262,26 +292,19 @@ public protocol ModelClient: Sendable {
     func chat(_ request: ChatRequest) async throws -> ChatResponse
 }
 
-/// The model the server uses, as it says: its name, and how many tokens a request can hold before
-/// older messages are summarized.
-public struct ModelInfo: Equatable, Sendable, Identifiable {
-    public var id: String
-    public var contextLength: Int?
-
-    public init(id: String, contextLength: Int? = nil) {
-        self.id = id
-        self.contextLength = contextLength
-    }
-}
-
 /// Oscuru's server (`server/` in this repository): the only place the app talks to a model, and
 /// where its credits are kept. The server chooses the model. Every request carries the app
 /// transaction StoreKit gives the app, signed by Apple, which says whose credits it is: the
 /// person's Apple ID, on any device.
 public struct OscuruServer: ModelClient {
     public static let base = "https://api.oscuru.com"
-    /// The model the server names, until it has said.
-    public static let model = "openai/gpt-6.2-sol"
+    /// The assistant's name in the records until an answer says which model gave it: the server
+    /// chooses the model, and can change it without the app knowing.
+    public static let model = "oscuru"
+    /// How many tokens a request may hold before older messages are summarized: within the window
+    /// of any model the server would choose, and short of the long-context prices some charge.
+    /// A request a model still finds too long is summarized and sent again (`isContextOverflow`).
+    public static let contextWindow = 200_000
 
     let base: String
     /// The app transaction's signed form (JWS), or nil before StoreKit has given one.
@@ -343,7 +366,7 @@ public struct OscuruServer: ModelClient {
 
     public func chat(_ request: ChatRequest) async throws -> ChatResponse {
         // Failures are not retried here: the agent's loop tries again, and says so on screen.
-        let http = self.request("POST", "/v1/chat/completions", body: request.json)
+        let http = self.request("POST", "/v1/responses", body: request.json)
         if let stream { return try await streamed(http, model: request.model, stream) }
         let response = try await send(http)
         guard (200..<300).contains(response.status) else {
@@ -359,14 +382,6 @@ public struct OscuruServer: ModelClient {
         if let balance = answer.balance { onBalance?(balance) }
         guard answer.isComplete else { throw ModelError(.network, "The stream was interrupted before the answer was complete") }
         return try answer.response()
-    }
-
-    /// The model the server uses.
-    public func model() async throws -> ModelInfo {
-        guard let entry = try await json("GET", "/v1/models")["data"]?.arrayValue?.first, let id = entry["id"]?.stringValue else {
-            throw ModelError(.invalidResponse, "Oscuru's server named no model")
-        }
-        return ModelInfo(id: id, contextLength: entry["context_window"]?.doubleValue.map { Int($0) })
     }
 
     /// The credit left, in US dollars.

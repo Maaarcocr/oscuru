@@ -148,7 +148,7 @@ final class AgentTests: XCTestCase {
         XCTAssertEqual(executed, 40)
         let last = model.requests.last!
         XCTAssertNil(last.json["max_tokens"])
-        XCTAssertEqual(last.json["model"], "claude-sonnet-5-5", "what the server named, sent as it is")
+        XCTAssertNil(last.json["model"], "the server chooses the model")
         XCTAssertEqual(last.json["tool_choice"], "auto")
         // 81 pictures in all: past the most a request may carry, the older ones became notes, all at once.
         let limits = Conversation.PictureLimits.standard
@@ -534,31 +534,29 @@ final class OscuruServerTests: XCTestCase {
 
     /// A whole answer as the server streams it, read in one piece.
     private let answer = [
-        #"data: {"id":"gen-1","model":"gpt-6.2-sol","choices":[{"delta":{"role":"assistant","content":"Done."}}]}"#, "",
-        #"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#, "",
-        #"data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#, "",
-        "data: [DONE]", "",
+        "event: response.created",
+        #"data: {"type":"response.created","response":{"id":"resp-1","model":"gpt-6.2-sol","status":"in_progress","output":[]}}"#, "",
+        "event: response.completed",
+        #"data: {"type":"response.completed","response":{"id":"resp-1","model":"gpt-6.2-sol","status":"completed","output":[{"type":"message","id":"msg-1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Done."}]}],"usage":{"input_tokens":10,"output_tokens":5}}}"#, "",
         #"data: {"type":"charge","cost":0.0021,"balance":2.4979}"#, "",
     ].joined(separator: "\n")
 
     func testAChatRequestCarriesTheAppTransactionTheToolAndNoLimits() async throws {
         let recorder = Recorder([(200, answer)])
         let client = OscuruServer(base: "http://127.0.0.1:8787", token: "jws", transport: recorder.transport)
-        let response = try await client.chat(ChatRequest(model: "openai/gpt-6.2-sol", messages: [["role": "user", "content": "hi"]], tools: [Prompt.tool]))
+        let response = try await client.chat(ChatRequest(model: OscuruServer.model, messages: [["role": "user", "content": "hi"]], tools: [Prompt.tool]))
         XCTAssertEqual(response.message["content"], "Done.")
         XCTAssertEqual(response.model, "gpt-6.2-sol")
         XCTAssertEqual(response.usage, Usage(promptTokens: 10, completionTokens: 5, cost: 0.0021))
         let request = recorder.requests[0]
-        XCTAssertEqual(request.url, "http://127.0.0.1:8787/v1/chat/completions")
+        XCTAssertEqual(request.url, "http://127.0.0.1:8787/v1/responses")
         XCTAssertEqual(request.headers["Authorization"], "Bearer jws")
         let body = try XCTUnwrap(JSONValue(text: String(decoding: request.body ?? Data(), as: UTF8.self)))
-        XCTAssertEqual(body["model"], "openai/gpt-6.2-sol", "the model the server named, sent as it is")
-        XCTAssertNil(body["max_tokens"])
+        XCTAssertNil(body["model"], "the server chooses the model")
+        XCTAssertNil(body["max_output_tokens"])
         XCTAssertEqual(body["stream"], true, "the server streams every answer, read whole here")
-        XCTAssertEqual(body["stream_options"], ["include_usage": true], "the token counts the request is priced from")
-        XCTAssertEqual(body["prompt_cache_options"], ["mode": "implicit"])
         XCTAssertEqual(body["parallel_tool_calls"], false)
-        XCTAssertEqual(body["messages"], [["role": "user", "content": "hi"]])
+        XCTAssertEqual(body["input"], [["role": "user", "content": [["type": "input_text", "text": "hi"]]]])
         // A request without tools sends no tool settings.
         XCTAssertNil(ChatRequest(model: "m", messages: [], tools: []).json["tool_choice"])
     }
@@ -612,16 +610,13 @@ final class OscuruServerTests: XCTestCase {
         }
     }
 
-    func testTheModelBalanceAndPurchases() async throws {
+    func testTheBalanceAndPurchases() async throws {
         let recorder = Recorder(json: [
-            (200, ["data": [["id": "openai/gpt-6.2-sol", "context_window": 200_000]]]),
             (200, ["balance": 2.5]),
             (200, ["balance": 7.5]),
             (400, ["type": "error", "error": ["type": "invalid_request_error", "message": "The purchase is not signed by Apple for Oscuru."]]),
         ])
         let client = OscuruServer(token: "jws", transport: recorder.transport)
-        let model = try await client.model()
-        XCTAssertEqual(model, ModelInfo(id: "openai/gpt-6.2-sol", contextLength: 200_000))
         let balance = try await client.balance()
         XCTAssertEqual(balance, 2.5)
         let redeemed = try await client.redeem(transaction: "purchase-jws")
@@ -629,10 +624,9 @@ final class OscuruServerTests: XCTestCase {
         let refused = await modelError { _ = try await client.redeem(transaction: "forged") }
         XCTAssertEqual(refused?.kind, .badRequest)
         XCTAssertEqual(recorder.requests.map(\.url), [
-            "https://api.oscuru.com/v1/models", "https://api.oscuru.com/v1/balance",
-            "https://api.oscuru.com/v1/purchases", "https://api.oscuru.com/v1/purchases",
+            "https://api.oscuru.com/v1/balance", "https://api.oscuru.com/v1/purchases", "https://api.oscuru.com/v1/purchases",
         ])
-        XCTAssertEqual(JSONValue(text: String(decoding: recorder.requests[2].body ?? Data(), as: UTF8.self)), ["transaction": "purchase-jws"])
+        XCTAssertEqual(JSONValue(text: String(decoding: recorder.requests[1].body ?? Data(), as: UTF8.self)), ["transaction": "purchase-jws"])
     }
 }
 
@@ -645,7 +639,7 @@ final class PhotoAPITests: XCTestCase {
         XCTAssertTrue(text.contains("2 to 16 points"))
         XCTAssertTrue(text.contains("show(which?:"))
         XCTAssertTrue(text.contains("readonly styles:"))
-        XCTAssertEqual(Prompt.tool["function"]?["parameters"]?["required"], ["code"], "the script is all the tool takes")
+        XCTAssertEqual(Prompt.tool["parameters"]?["required"], ["code"], "the script is all the tool takes")
         XCTAssertTrue(Prompt.system.contains(text))
         XCTAssertTrue(Prompt.system.contains(Prompt.toolName))
         XCTAssertFalse(Prompt.system.lowercased().contains("maxscripts"))

@@ -10,15 +10,13 @@ public enum Prompt {
 
     public static let tool: JSONValue = [
         "type": "function",
-        "function": [
-            "name": .string(toolName),
-            "description":
-                "Runs JavaScript on the phone against the open photo, in a REPL context that persists between calls, as one transaction. The script uses the global `photo` API from the system prompt. Returns the settings that changed, the value of the script's last expression, console output, fresh image statistics, and pictures: when the script changed the photo, the photo before your edits and as it is now, plus anything the script asked for with photo.show(). If the script throws, nothing changes and the error is returned. Call it one at a time, as many times as you need.",
-            "parameters": [
-                "type": "object",
-                "properties": ["code": ["type": "string", "description": "JavaScript source for the environment described in the system prompt."]],
-                "required": ["code"],
-            ],
+        "name": .string(toolName),
+        "description":
+            "Runs JavaScript on the phone against the open photo, in a REPL context that persists between calls, as one transaction. The script uses the global `photo` API from the system prompt. Returns the settings that changed, the value of the script's last expression, console output, fresh image statistics, and pictures: when the script changed the photo, the photo before your edits and as it is now, plus anything the script asked for with photo.show(). If the script throws, nothing changes and the error is returned. Call it one at a time, as many times as you need.",
+        "parameters": [
+            "type": "object",
+            "properties": ["code": ["type": "string", "description": "JavaScript source for the environment described in the system prompt."]],
+            "required": ["code"],
         ],
     ]
 

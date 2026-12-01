@@ -8,7 +8,7 @@ export interface Env extends AppleEnv {
   CF_API_TOKEN: string;
   /** The AI Gateway the requests go through: its provider keys, its logs (with each request's cost). */
   GATEWAY_ID: string;
-  /** The model the app is told to use (GET /v1/models): a route on the gateway, which picks the model itself. */
+  /** The model every request is given (chat.ts): a name AI Gateway knows, by default an alias on the gateway. */
   MODEL: string;
   /** Tokens a request may hold before the app summarizes older messages: the smallest window MODEL can mean. */
   CONTEXT_WINDOW: string;

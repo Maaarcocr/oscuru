@@ -20,8 +20,6 @@ final class Account {
     private(set) var user: String?
     /// The credit left, in US dollars, as the server last said; nil until it has.
     private(set) var balance: Double?
-    /// The model the server uses, as it last said: its name for the records, and when to summarize.
-    private(set) var model: ModelInfo?
     private(set) var ledger = UsageLedger()
 
     /// Whether the person has allowed what the assistant needs: their words and pictures of the
@@ -68,27 +66,24 @@ final class Account {
     /// has not come yet). Without credit the server would answer 402.
     var canUseAssistant: Bool { isVerified && (balance ?? 1) > 0 }
 
-    /// The model the server names, sent with every request; its usual one
-    /// until the server has said.
-    var modelName: String { model?.id ?? OscuruServer.model }
+    /// The assistant's name in the records until an answer says which model gave it.
+    var modelName: String { OscuruServer.model }
 
-    /// How many tokens a request may hold before older messages are summarized, as the server says.
-    var contextWindow: Int? { model?.contextLength }
+    /// How many tokens a request may hold before older messages are summarized.
+    var contextWindow: Int? { OscuruServer.contextWindow }
 
     func client() -> OscuruServer {
         OscuruServer(base: base, token: token, transport: transport, stream: stream, watch: Connection.watch, onBalance: { balance in Task { @MainActor in self.balance = balance } })
     }
 
-    /// Asks StoreKit who the person is (once it has said, that holds), then the server for its
-    /// model and the balance. Failures are left for the next request to report.
+    /// Asks StoreKit who the person is (once it has said, that holds), then the server for the
+    /// balance. Failures are left for the next request to report.
     func refresh() async {
         if token == nil, let known = try? await identity.current() {
             token = known.token
             user = known.user
         }
-        let client = client()
-        if let named = try? await client.model() { model = named }
-        if isVerified, let left = try? await client.balance() { balance = left }
+        if isVerified, let left = try? await client().balance() { balance = left }
     }
 
     /// Asks the App Store again who the person is: it may ask them to sign in.

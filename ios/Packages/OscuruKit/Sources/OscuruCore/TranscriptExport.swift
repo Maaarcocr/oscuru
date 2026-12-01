@@ -240,13 +240,17 @@ public enum TranscriptExport {
     /// reader) cut down to its length.
     static func record(_ entry: TranscriptEntry) -> JSONValue? {
         guard let data = try? Transcript.encoder.encode(entry), var record = try? JSONDecoder().decode(JSONValue.self, from: data).objectValue else { return nil }
-        if var body = record["data"]?.objectValue, var message = body["message"]?.objectValue, let details = message["reasoning_details"]?.arrayValue {
-            message["reasoning_details"] = .array(
-                details.map { detail in
-                    guard var members = detail.objectValue, let opaque = members["data"]?.stringValue, opaque.count > 200 else { return detail }
-                    members["data"] = .string("[\(opaque.count) characters]")
-                    return .object(members)
-                })
+        if var body = record["data"]?.objectValue, var message = body["message"]?.objectValue {
+            // Sealed reasoning as the model returned it (`output`), and as earlier versions kept it.
+            for (list, key) in [("output", "encrypted_content"), ("reasoning_details", "data")] {
+                guard let kept = message[list]?.arrayValue else { continue }
+                message[list] = .array(
+                    kept.map { item in
+                        guard var members = item.objectValue, let opaque = members[key]?.stringValue, opaque.count > 200 else { return item }
+                        members[key] = .string("[\(opaque.count) characters]")
+                        return .object(members)
+                    })
+            }
             body["message"] = .object(message)
             record["data"] = .object(body)
         }

@@ -10,8 +10,8 @@ import { balance, record, setRefunded, setRefundedById } from "./store";
 // Who someone is: their Apple ID for this app, proven by the app transaction StoreKit gives the
 // app (Apple-signed), sent as the bearer token. No accounts, sign-up or passwords.
 //
-//   GET  /v1/models          the model the server uses, and how much a request may hold
-//   POST /v1/chat/completions the assistant's requests, charged to the caller's credit (chat.ts)
+//   POST /v1/responses       the assistant's requests, charged to the caller's credit (chat.ts)
+//   GET  /v1/models, POST /v1/chat/completions   the same for TestFlight build 59, until it is gone
 //   GET  /v1/balance         { balance } in US dollars (the app shows a hundred credits to the dollar)
 //   POST /v1/purchases       { transaction: <JWS> } from StoreKit: a credit pack, counted once
 //   POST /apple/notifications App Store Server Notifications V2: purchases, refunds, reversed refunds
@@ -27,12 +27,14 @@ export default {
           return Response.json({ data: [{ id: env.MODEL, context_window: Number(env.CONTEXT_WINDOW) || 200_000 }] });
         case "POST /apple/notifications":
           return handleNotification(request, env);
+        case "POST /v1/responses":
         case "POST /v1/chat/completions":
         case "GET /v1/balance":
         case "POST /v1/purchases": {
           const account = await accountOf(request, env);
           if (account instanceof Response) return account;
-          if (pathname === "/v1/chat/completions") return handleChat(request, env, ctx, account);
+          if (pathname === "/v1/responses") return handleChat(request, env, ctx, account, "responses");
+          if (pathname === "/v1/chat/completions") return handleChat(request, env, ctx, account, "chat/completions");
           if (pathname === "/v1/purchases") return handlePurchase(request, env, account);
           return Response.json({ balance: (await balance(env.DB, account)) / 1e6 });
         }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { appendCharge, loggedCost, upstreamError } from "../src/chat";
+import { appendCharge, loggedCost, settings, upstreamError, withSettings } from "../src/chat";
 import type { Env } from "../src/http";
 
 const env = { CF_API: "https://api.example/client/v4/accounts/acct", GATEWAY_ID: "oscuru", CF_API_TOKEN: "token" } as Env;
@@ -110,5 +110,23 @@ describe("upstreamError", () => {
     expect((await answered(429, { errors: [{ code: 2018, message: "Unified billing rate limit exceeded for this gateway. Please reduce request rate or use BYOK." }] })).message).toBe(
       "The assistant is busy. Try again in a moment.",
     );
+  });
+});
+
+describe("withSettings", () => {
+  const server = settings({ MODEL: "custom/oscuru" } as Env);
+  const post = (body: BodyInit) => new Request("https://api.oscuru.com/v1/responses", { method: "POST", body, duplex: "half" } as RequestInit);
+
+  it("puts the server's settings in front of what the app wrote, and leaves the rest as it came", async () => {
+    const app = '{"input":[{"role":"user","content":[{"type":"input_text","text":"Make it warmer. {braces} and \\"quotes\\""}]}],"stream":true}';
+    const sent = await new Response(await withSettings(post(streamOf(app)), server)).text();
+    expect(sent).toBe('{"model":"custom/oscuru","store":false,"include":["reasoning.encrypted_content"],"prompt_cache_options":{"mode":"implicit"},' + app.slice(1));
+    expect(JSON.parse(sent)).toEqual({ ...server, ...JSON.parse(app) });
+  });
+
+  it("refuses what is not a JSON object, without reading it", async () => {
+    expect(await withSettings(post("[1,2,3]"), server)).toBeNull();
+    expect(await withSettings(post(""), server)).toBeNull();
+    expect(await withSettings(new Request("https://api.oscuru.com/v1/responses", { method: "POST" }), server)).toBeNull();
   });
 });

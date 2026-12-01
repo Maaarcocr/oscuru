@@ -1,10 +1,10 @@
 import Foundation
 
-/// An answer read as Oscuru's server streams it (server-sent events in the Chat Completions shape,
-/// one `data:` line per chunk), put back together into the message a non-streamed answer would have
-/// been: its words, its reasoning (which has to go back to the model unchanged), its tool calls, and
-/// the usage that comes in a last chunk of its own. After the stream's `[DONE]` the server adds one
-/// line of its own: what the request cost and the credit left.
+/// An answer read as Oscuru's server streams it: server-sent events in OpenAI's Responses format, the
+/// one Cloudflare's AI Gateway takes and gives for every provider's models. What the model returned
+/// comes as items (its reasoning, sealed; a call to the tool; its words), each whole in an event of its
+/// own, and the last event carries the token counts. After it the server adds one line of its own: what
+/// the request cost and the credit left.
 struct ChatStream {
     enum Line: Equatable {
         /// Keep reading.
@@ -15,19 +15,14 @@ struct ChatStream {
 
     var id = ""
     var model: String
-    var content = ""
-    var hasContent = false
-    var reasoning = ""
-    var refusal = ""
-    /// Reasoning details in the order they first came, merged by their index.
-    var details: [[String: JSONValue]] = []
-    var detailPositions: [Int: Int] = [:]
-    /// Tool calls by their index: id, name, and arguments as written so far.
-    var calls: [Int: (id: String, name: String, arguments: String)] = [:]
+    /// What the model returned, in order and as it came. It goes back unchanged with the next request:
+    /// the reasoning cannot be read here, and the model carries on from it.
+    var items: [JSONValue] = []
     var usage: Usage?
-    var finishReason: String?
-    /// Whether the stream said it is over.
-    var ended = false
+    /// How the answer ended, once the stream has said: "completed", or "incomplete".
+    var status: String?
+    /// Why an answer that is not whole stopped: "content_filter", "max_output_tokens".
+    var incompleteReason: String?
     /// From the server's last line: what the request cost and the credit left, in US dollars.
     var cost: Double?
     var balance: Double?
@@ -36,8 +31,8 @@ struct ChatStream {
         self.model = model
     }
 
-    /// Reads one line of the stream. Comments (keep-alives) and blank lines are skipped; an error the
-    /// stream reports is thrown.
+    /// Reads one line of the stream. Event names, comments (keep-alives) and blank lines are skipped:
+    /// each event says what it is in its data. An error the stream reports is thrown.
     mutating func read(_ line: String) throws -> Line {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         let payload: Substring
@@ -49,84 +44,80 @@ struct ChatStream {
         } else {
             return .more
         }
-        if payload == "[DONE]" {
-            ended = true
-            return .done
-        }
-        guard let chunk = JSONValue(text: String(payload)), chunk.objectValue != nil else { return .more }
-        try add(chunk)
-        return .more
+        guard let event = JSONValue(text: String(payload)), event.objectValue != nil else { return .more }
+        try add(event)
+        return status == nil ? .more : .done
     }
 
-    mutating func add(_ chunk: JSONValue) throws {
-        if chunk["type"] == "charge" {
-            cost = chunk["cost"]?.doubleValue
-            balance = chunk["balance"]?.doubleValue
-            return
-        }
-        if let error = chunk["error"], error.objectValue != nil || error.stringValue != nil {
-            let status = Int(error["code"]?.doubleValue ?? 500)
-            let message = error["message"]?.stringValue ?? error.stringValue ?? "The model's provider reported an error"
-            throw ModelError(ModelError.kind(forStatus: status), message, status: status)
-        }
-        if let id = chunk["id"]?.stringValue, !id.isEmpty { self.id = id }
-        if let model = chunk["model"]?.stringValue, !model.isEmpty { self.model = model }
-        if let reported = chunk["usage"], reported.objectValue != nil {
-            usage = Usage(
-                promptTokens: Int(reported["prompt_tokens"]?.doubleValue ?? 0),
-                completionTokens: Int(reported["completion_tokens"]?.doubleValue ?? 0),
-                cost: nil)
-        }
-        guard let choice = chunk["choices"]?.arrayValue?.first else { return }
-        if let reason = choice["finish_reason"]?.stringValue {
-            if reason == "error" { throw ModelError(.server, "The model's provider stopped the answer with an error") }
-            finishReason = reason
-        }
-        let delta = choice["delta"] ?? choice["message"] ?? .null
-        if let text = delta["content"]?.stringValue {
-            content += text
-            hasContent = true
-        }
-        if let text = delta["reasoning"]?.stringValue { reasoning += text }
-        if let text = delta["refusal"]?.stringValue { refusal += text }
-        for detail in delta["reasoning_details"]?.arrayValue ?? [] {
-            guard let members = detail.objectValue else { continue }
-            merge(members)
-        }
-        for call in delta["tool_calls"]?.arrayValue ?? [] {
-            let index = Int(call["index"]?.doubleValue ?? Double(calls.count))
-            var current = calls[index] ?? (id: "", name: "", arguments: "")
-            if let id = call["id"]?.stringValue, !id.isEmpty { current.id = id }
-            if let name = call["function"]?["name"]?.stringValue, !name.isEmpty { current.name = current.name.isEmpty ? name : current.name }
-            if let arguments = call["function"]?["arguments"]?.stringValue { current.arguments += arguments }
-            calls[index] = current
-        }
-    }
-
-    /// A piece of reasoning: its text and summary come in parts and are joined; everything else
-    /// (a signature, encrypted data, its id) comes whole and is kept as it came.
-    mutating func merge(_ members: [String: JSONValue]) {
-        guard let index = members["index"]?.doubleValue.map({ Int($0) }), let position = detailPositions[index],
-            details[position]["type"] == members["type"]
-        else {
-            if let index = members["index"]?.doubleValue.map({ Int($0) }) { detailPositions[index] = details.count }
-            details.append(members)
-            return
-        }
-        var current = details[position]
-        for (key, value) in members {
-            switch (key, current[key]?.stringValue, value.stringValue) {
-            case ("text", let old?, let new?), ("summary", let old?, let new?):
-                current[key] = .string(old + new)
-            default:
-                if value != .null || current[key] == nil { current[key] = value }
+    mutating func add(_ event: JSONValue) throws {
+        switch event["type"]?.stringValue {
+        case "charge":
+            cost = event["cost"]?.doubleValue
+            balance = event["balance"]?.doubleValue
+        case "response.created", "response.in_progress":
+            take(event["response"] ?? .null)
+        case "response.output_item.done":
+            if let item = event["item"], item.objectValue != nil { items.append(item) }
+        case "response.completed", "response.incomplete":
+            let response = event["response"] ?? .null
+            take(response)
+            // The whole answer again, in one piece: it is what counts.
+            if let output = response["output"]?.arrayValue, !output.isEmpty { items = output }
+            if let reported = response["usage"], reported.objectValue != nil {
+                usage = Usage(
+                    promptTokens: Int(reported["input_tokens"]?.doubleValue ?? 0),
+                    completionTokens: Int(reported["output_tokens"]?.doubleValue ?? 0),
+                    cost: nil)
+            }
+            incompleteReason = response["incomplete_details"]?["reason"]?.stringValue
+            status = event["type"] == "response.completed" ? "completed" : "incomplete"
+        case "response.failed":
+            let error = event["response"]?["error"] ?? .null
+            throw ChatStream.failure(code: error["code"], message: error["message"]?.stringValue)
+        default:
+            // An error: the stream's own event, or the plain object a server answers with.
+            if event["type"] == "error" || event["error"] != nil {
+                let error = event["error"] ?? .null
+                throw ChatStream.failure(code: error["code"] ?? event["code"], message: error["message"]?.stringValue ?? event["message"]?.stringValue ?? error.stringValue)
             }
         }
-        details[position] = current
     }
 
-    /// Whether what came is a whole answer: the stream said it is over, or why the answer finished.
-    var isComplete: Bool { ended || finishReason != nil }
+    private mutating func take(_ response: JSONValue) {
+        if let id = response["id"]?.stringValue, !id.isEmpty { self.id = id }
+        if let model = response["model"]?.stringValue, !model.isEmpty { self.model = model }
+    }
+
+    /// An error the stream reported: a status when it gives one, or the provider's word for what went wrong.
+    static func failure(code: JSONValue?, message: String?) -> ModelError {
+        let message = message ?? "The model's provider reported an error"
+        if let status = code?.doubleValue.map({ Int($0) }) { return ModelError(ModelError.kind(forStatus: status), message, status: status) }
+        switch code?.stringValue {
+        case "rate_limit_exceeded": return ModelError(.rateLimit, message)
+        case "invalid_prompt", "invalid_request_error", "context_length_exceeded": return ModelError(.badRequest, message)
+        default: return ModelError(.server, message)
+        }
+    }
+
+    /// The model's words: every piece of text in what it returned.
+    var content: String { parts("output_text").compactMap { $0["text"]?.stringValue }.joined() }
+
+    /// What the model said instead of answering, when it declined.
+    var refusal: String { parts("refusal").compactMap { $0["refusal"]?.stringValue }.joined() }
+
+    private func parts(_ type: String) -> [JSONValue] {
+        items.filter { $0["type"] == "message" }.flatMap { $0["content"]?.arrayValue ?? [] }.filter { $0["type"]?.stringValue == type }
+    }
+
+    /// The calls to the tool, in order: the id its report answers to, and the arguments as JSON text.
+    var calls: [(id: String, name: String, arguments: String)] {
+        items.filter { $0["type"] == "function_call" }.map {
+            (id: $0["call_id"]?.stringValue ?? "", name: $0["name"]?.stringValue ?? "", arguments: $0["arguments"]?.stringValue ?? "")
+        }
+    }
+
+    /// Whether what came is a whole answer: the stream said how it ended.
+    var isComplete: Bool { status != nil }
 
     /// What the request held and wrote, and what the server charged for it.
     var charged: Usage? {
@@ -137,20 +128,21 @@ struct ChatStream {
 
     /// Whether the model declined: its provider's filters stopped it, or it said so instead of answering.
     var wasRefused: Bool {
-        finishReason == "content_filter" || finishReason == "refusal" || (!refusal.isEmpty && !hasContent && calls.isEmpty)
+        incompleteReason == "content_filter" || (!refusal.isEmpty && content.isEmpty && calls.isEmpty)
     }
 
-    /// The answer as a non-streamed response would have carried it.
+    /// The answer as the transcript keeps it (`Conversation`): the words and the calls to the tool in the
+    /// places the thread reads them from, and under `output` what the model returned, as it came, which
+    /// is what the next request sends back (`ChatRequest.items`).
     var message: JSONValue {
-        var message: [String: JSONValue] = ["role": "assistant", "content": hasContent ? .string(content) : .null]
-        if !reasoning.isEmpty { message["reasoning"] = .string(reasoning) }
+        let words = content
+        var message: [String: JSONValue] = ["role": "assistant", "content": words.isEmpty ? .null : .string(words), "output": .array(items)]
         if !refusal.isEmpty { message["refusal"] = .string(refusal) }
-        if !details.isEmpty { message["reasoning_details"] = .array(details.map { .object($0) }) }
+        let calls = calls
         if !calls.isEmpty {
             message["tool_calls"] = .array(
-                calls.keys.sorted().compactMap { index in
-                    guard let call = calls[index] else { return nil }
-                    return [
+                calls.enumerated().map { index, call in
+                    [
                         "id": .string(call.id), "type": "function", "index": .number(Double(index)),
                         "function": ["name": .string(call.name), "arguments": .string(call.arguments)],
                     ]
@@ -170,7 +162,7 @@ struct ChatStream {
 extension OscuruServer {
     /// Sends a request with the answer streamed, and puts the answer together as it comes. While
     /// it waits, the watch looks out for a connection that died without saying so. The stream is
-    /// read to its end, past `[DONE]`, for the server's charge.
+    /// read to its end, past the answer's last event, for the server's charge.
     func streamed(_ http: HTTPRequest, model: String, _ stream: @escaping HTTPStreamTransport) async throws -> ChatResponse {
         let watch = self.watch
         let activity = StreamWatch.Activity(watch.now())
