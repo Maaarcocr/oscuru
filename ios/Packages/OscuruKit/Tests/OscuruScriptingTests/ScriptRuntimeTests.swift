@@ -384,9 +384,11 @@ final class ScriptRuntimeTests: XCTestCase {
         XCTAssertEqual(applied.state.crop.rotation, 180)
 
         // What it is made of, without putting it on the photo.
-        let read = await run("const style = photo.styles.get('warm film'); [style.kind, style.look.global.contrast, style.look.temperatureShift, photo.current.getState().global.contrast]", state: other)
+        let read = await run(
+            "const style = photo.styles.get('warm film'); [style.look.global.contrast, style.look.temperatureShift, 'exposureEV' in style.look.global, photo.current.getState().global.contrast]",
+            state: other)
         XCTAssertNil(read.error)
-        XCTAssertEqual(read.returnValue, "[\"edit\",25,\(Int(5700 - info.defaults.temperature)),0]")
+        XCTAssertEqual(read.returnValue, "[25,\(Int(5700 - info.defaults.temperature)),false,0]", "a style keeps no exposure: each photo has its own")
         XCTAssertEqual(read.state, other, "reading a style changes nothing")
         let unknown = await run("photo.styles.get('Nope')")
         XCTAssertTrue(unknown.error?.message.contains("Saved styles: Warm film") ?? false)
