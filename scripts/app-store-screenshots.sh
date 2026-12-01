@@ -35,9 +35,9 @@ print(choices[0][1]["udid"])
 fi
 xcrun simctl boot "$SIMULATOR_UDID" 2>/dev/null || true
 xcrun simctl bootstatus "$SIMULATOR_UDID" -b
-# 9:41, full signal, a full battery.
+# 9:41, full signal, a full battery (not charging: a charging one shows green with a bolt).
 xcrun simctl status_bar "$SIMULATOR_UDID" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
-  --cellularMode active --cellularBars 4 --operatorName "" --batteryState charged --batteryLevel 100
+  --cellularMode active --cellularBars 4 --operatorName "" --batteryState discharging --batteryLevel 100
 "$ROOT/scripts/fetch-models.sh"
 (cd ios && xcodegen generate)
 OUT="$ROOT/ios/build/app-store"
