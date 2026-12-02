@@ -296,12 +296,13 @@ final class AppModel {
     // MARK: Making a style
 
     /// A conversation for making a style, on a working copy of the newest RAW photo (which has the
-    /// most latitude; else the newest photo). It opens with the assistant saying how it can help.
-    /// Nil without photos.
+    /// most latitude; else the newest photo). It opens with the assistant saying how it can help,
+    /// and which photo that is and why it is there. Nil without photos.
     func makeStyle() async throws -> StyleSession? {
         guard let source = library.photos.first(where: { $0.info.isRaw }) ?? library.photos.first else { return nil }
         let folder = FileManager.default.temporaryDirectory.appending(path: "Style \(UUID().uuidString)", directoryHint: .isDirectory)
-        let canvas = try await openCanvas(of: source, in: folder, opening: String(localized: .styleWelcome))
+        let welcome: LocalizedStringResource = source.info.isRaw ? .styleWelcomeRaw : .styleWelcomePhoto
+        let canvas = try await openCanvas(of: source, in: folder, opening: String(localized: welcome))
         canvas.intent = "[New style]"
         return StyleSession(model: self, canvas: canvas, folder: folder)
     }

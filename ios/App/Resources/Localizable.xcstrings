@@ -3291,18 +3291,35 @@
       },
       "extractionState": "manual"
     },
-    "style.welcome": {
+    "style.welcome.photo": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Let’s make a style. Show me the look you want: attach pictures that have it, from anywhere, or describe it in a few words, like “warm faded film, deep blacks”, or both. I’ll make it on this copy of one of your photos, which stays as it is, then name it and save it with your styles. After that, ask me for any changes. It costs a few credits."
+            "value": "Let’s make a style. Show me the look you want: attach pictures that have it, from anywhere, or describe it in a few words, like “warm faded film, deep blacks”, or both.\n\nI’ll make it on the photo above, a copy of your latest photo: a style is a set of settings, and I need a real photo to see what they do. Your photo stays as it is. When the look is right, I’ll name it and save it with your styles, ready for any photo. After that, ask me for any changes. It costs a few credits."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Creiamo uno stile. Mostrami il look che vuoi: allega immagini che ce l’hanno, da dove vuoi, o descrivilo in poche parole, come “pellicola calda e sbiadita, neri profondi”, o entrambe le cose. Lo creo su questa copia di una delle tue foto, che resta com’è, poi gli do un nome e lo salvo tra i tuoi stili. Dopo, chiedimi le modifiche che vuoi. Costa qualche credito."
+            "value": "Creiamo uno stile. Mostrami il look che vuoi: allega immagini che ce l’hanno, da dove vuoi, o descrivilo in poche parole, come “pellicola calda e sbiadita, neri profondi”, o entrambe le cose.\n\nLo creo sulla foto qui sopra, una copia della tua ultima foto: uno stile è un insieme di regolazioni, e mi serve una foto vera per vedere cosa fanno. La tua foto resta com’è. Quando il look è giusto, gli do un nome e lo salvo tra i tuoi stili, pronto per qualsiasi foto. Dopo, chiedimi le modifiche che vuoi. Costa qualche credito."
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "style.welcome.raw": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Let’s make a style. Show me the look you want: attach pictures that have it, from anywhere, or describe it in a few words, like “warm faded film, deep blacks”, or both.\n\nI’ll make it on the photo above, a copy of your latest RAW photo: a style is a set of settings, and I need a real photo to see what they do. Your photo stays as it is. When the look is right, I’ll name it and save it with your styles, ready for any photo. After that, ask me for any changes. It costs a few credits."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Creiamo uno stile. Mostrami il look che vuoi: allega immagini che ce l’hanno, da dove vuoi, o descrivilo in poche parole, come “pellicola calda e sbiadita, neri profondi”, o entrambe le cose.\n\nLo creo sulla foto qui sopra, una copia della tua ultima foto RAW: uno stile è un insieme di regolazioni, e mi serve una foto vera per vedere cosa fanno. La tua foto resta com’è. Quando il look è giusto, gli do un nome e lo salvo tra i tuoi stili, pronto per qualsiasi foto. Dopo, chiedimi le modifiche che vuoi. Costa qualche credito."
           }
         }
       },
