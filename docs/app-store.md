@@ -62,9 +62,9 @@ If you look at the gateway's per-account usage to understand how people use the 
 **Analytics** as a purpose of Product Interaction. If OpenAI approves Zero Data Retention for the
 project, Photos or Videos and Other User Content stop being collected and come off the label.
 
-The privacy policy (`docs/privacy.md`, published at
-https://maaarcocr.github.io/oscuru/privacy.html) says the same. App Store Connect's **Privacy
-Policy URL** is that address.
+The privacy policy (`site/pages/privacy.html`, published at https://oscuru.com/privacy) says the
+same. App Store Connect's **Privacy Policy URL** is that address; the app links to it too, in
+Settings.
 
 ## Age rating
 
@@ -91,8 +91,8 @@ Answer **None** or **No** to everything; the rating comes out **4+**.
   warmer'); before the first request the app asks whether it may send the photo to the AI model.
   It needs credits: buy a pack in Settings > Credits (App Review's purchases are sandbox
   purchases, which the server accepts). No sign-in: the account is the Apple ID."
-- **Support URL**: a page or address where people can reach you. The privacy policy's
-  "Questions" section should name the same contact before release.
+- **Support URL**: https://oscuru.com/support, which gives support@oscuru.com (Cloudflare Email
+  Routing, forwarded to the developer's inbox), as the privacy policy does.
 
 ## The listing
 

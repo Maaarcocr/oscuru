@@ -1,6 +1,40 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "acknowledgements.depth": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tells near from far in a photo, for the assistant’s depth ranges. In Apple’s Core ML conversion, under the Apache License 2.0, whose text follows."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Distingue il vicino dal lontano in una foto, per gli intervalli di profondità dell’assistente. Nella conversione Core ML di Apple, con licenza Apache 2.0, il cui testo segue."
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "acknowledgements.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acknowledgements"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Riconoscimenti"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "camera.aperture": {
       "localizations": {
         "en": {
@@ -2453,6 +2487,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Oscuru non ha account né analytics. Foto e modifiche restano su questo iPhone. Quando usi l’assistente, anteprime della foto, le sue impostazioni e i dati di scatto passano dal server di Oscuru, che non le conserva, al modello di intelligenza artificiale che Oscuru usa (di OpenAI o di Anthropic, tramite Cloudflare), che le tratta secondo l’informativa sulla privacy di chi lo produce. Il server di Oscuru conserva solo i tuoi crediti: i pacchetti acquistati e quanto hai speso, con un identificativo che l’App Store dà a Oscuru per il tuo ID Apple."
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "privacy.policy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privacy Policy"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Informativa sulla privacy"
           }
         }
       },

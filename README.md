@@ -57,7 +57,7 @@ The App Store screenshots are made by their own workflow, from real photos; [doc
 
 ## Privacy
 
-No sign-up, no analytics. Photos and edits stay on the phone. When you use the assistant, pictures of the photo, its settings and its capture details go through Oscuru's server, which keeps none of it, to the model Oscuru uses (OpenAI's or Anthropic's). The server keeps only your credits: the packs you bought and what you spent, under the identifier the App Store gives the app for your Apple ID. See [docs/privacy.md](docs/privacy.md).
+No sign-up, no analytics. Photos and edits stay on the phone. When you use the assistant, pictures of the photo, its settings and its capture details go through Oscuru's server, which keeps none of it, to the model Oscuru uses (OpenAI's or Anthropic's). The server keeps only your credits: the packs you bought and what you spent, under the identifier the App Store gives the app for your Apple ID. See the [privacy policy](https://oscuru.com/privacy) (`site/`).
 
 ## Licence
 

@@ -15,6 +15,9 @@ struct SettingsView: View {
 
     private var account: Account { model.account }
 
+    /// The privacy policy, on Oscuru's site (`site/`).
+    private static let privacyPolicy = URL(string: "https://oscuru.com/privacy")!
+
     var body: some View {
         NavigationStack {
             Form {
@@ -81,8 +84,20 @@ struct SettingsView: View {
                     Text(.privacyBody)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                    Link(destination: Self.privacyPolicy) {
+                        Text(.privacyPolicy)
+                    }
+                    .accessibilityIdentifier("settings.privacyPolicy")
                 } header: {
                     Text(.privacyTitle)
+                }
+                Section {
+                    NavigationLink {
+                        AcknowledgementsView()
+                    } label: {
+                        Text(.acknowledgementsTitle)
+                    }
+                    .accessibilityIdentifier("settings.acknowledgements")
                 }
             }
             .navigationTitle(.commonSettings)
