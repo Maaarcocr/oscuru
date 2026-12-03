@@ -27,3 +27,6 @@ ios/Config/Signing.local.xcconfig
 
 # Node (the server, and the Expo build tooling)
 node_modules/
+
+# Python bytecode
+__pycache__/
