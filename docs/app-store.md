@@ -101,12 +101,11 @@ Every answer is **None** or **No** (`ageRating` in `listing.json`); the rating c
 
 ## The listing
 
-Name, subtitle, promotional text, description and keywords, in English (U.K.), the app's primary
-language in App Store Connect, and Italian, are in
-`listing.json`. Subtitles are 30 characters at most, promotional text 170 and keywords 100: commas
-without spaces, no words already in the name or subtitle (they count anyway), and no other apps'
-names. The version number there is the one the build says (`MARKETING_VERSION` in
-`ios/project.yml`).
+Name, subtitle, promotional text, description and keywords are in `listing.json`, in English
+(U.K.), the app's primary language in App Store Connect, and Italian. Subtitles are 30 characters at
+most, promotional text 170 and keywords 100: commas without spaces, no words already in the name or
+subtitle (they count anyway), and no other apps' names. The version number there is the one the
+build says (`MARKETING_VERSION` in `ios/project.yml`).
 
 ## Putting it in
 
