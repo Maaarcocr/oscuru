@@ -477,6 +477,19 @@ def listing(captures=None, check=False):
             refused.append(f"read {what} (HTTP {status}: {reason(reply)})")
         return None
 
+    def absent(path, what):
+        """True only when App Store Connect says there is none (not when it will not say)."""
+        status, reply = call("GET", path)
+        if status == 404:
+            return True
+        if status >= 300:
+            refused.append(f"read {what} (HTTP {status}: {reason(reply)})")
+        return False
+
+    def show(what, value):
+        if check:
+            print(f"  now: {what}: {value}", flush=True)
+
     def write(method, path, body, what):
         changes.append(what)
         if check:
@@ -537,6 +550,7 @@ def listing(captures=None, check=False):
             "subscriptionStatusUrlForSandbox": want["notificationsUrl"],
             "subscriptionStatusUrlVersionForSandbox": "V2",
         }
+        show("primary language", reply["data"]["attributes"].get("primaryLocale"))
         changed = differing(reply["data"]["attributes"], wanted)
         if changed:
             write("PATCH", f"/v1/apps/{app}", {"data": {"type": "apps", "id": app, "attributes": changed}}, "the app's " + ", ".join(changed))
@@ -552,6 +566,7 @@ def listing(captures=None, check=False):
             write("PATCH", f"/v1/appInfos/{info['id']}", body, f"the category ({want['primaryCategory']})")
         reply = read(f"/v1/appInfos/{info['id']}/appInfoLocalizations", "the app's names") or {}
         existing = {l["attributes"]["locale"]: l for l in reply.get("data", [])}
+        show("app information languages", {k: v["attributes"].get("name") for k, v in existing.items()})
         for locale, text in want["locales"].items():
             wanted = {"name": text["name"], "subtitle": text["subtitle"], "privacyPolicyUrl": want["privacyPolicyUrl"]}
             if locale in existing:
@@ -574,6 +589,7 @@ def listing(captures=None, check=False):
 
     # The version, as the build says it: its text in each language, screenshots, review details and build.
     reply = read(f"/v1/apps/{app}/appStoreVersions", "the versions", {"filter[platform]": "IOS", "limit": 20}) or {}
+    show("versions", [(v["attributes"].get("versionString"), v["attributes"].get("appVersionState")) for v in reply.get("data", [])])
     version = next((v for v in reply.get("data", []) if v["attributes"].get("appVersionState") in EDITABLE), None)
     if version and version["attributes"].get("versionString") != want["version"]:
         body = {"data": {"type": "appStoreVersions", "id": version["id"], "attributes": {"versionString": want["version"]}}}
@@ -585,6 +601,7 @@ def listing(captures=None, check=False):
     if version:
         reply = read(f"/v1/appStoreVersions/{version['id']}/appStoreVersionLocalizations", "the version's text") or {}
         existing = {l["attributes"]["locale"]: l for l in reply.get("data", [])}
+        show("version languages", list(existing))
         for locale, text in want["locales"].items():
             wanted = {k: text[k] for k in ("description", "keywords", "promotionalText")}
             wanted.update(supportUrl=want["supportUrl"], marketingUrl=want["marketingUrl"])
@@ -666,6 +683,7 @@ def listing(captures=None, check=False):
             write("PATCH", f"/v2/inAppPurchases/{purchase['id']}", body, f"{product}: review note")
         reply = read(f"/v2/inAppPurchases/{purchase['id']}/inAppPurchaseLocalizations", f"{product}: names") or {}
         existing = {l["attributes"]["locale"]: l for l in reply.get("data", [])}
+        show(f"{product} languages", {k: (v["attributes"].get("name"), v["attributes"].get("description")) for k, v in existing.items()})
         for locale, text in texts.items():
             if locale in existing:
                 changed = differing(existing[locale]["attributes"], text)
@@ -689,7 +707,7 @@ def listing(captures=None, check=False):
             print(f"{product} was {state} before this run.")
 
     # A free price and every territory, if none are set yet (choices made later in App Store Connect stay).
-    if read(f"/v1/apps/{app}/appPriceSchedule", "the price") is None:
+    if absent(f"/v1/apps/{app}/appPriceSchedule", "the price"):
         reply = read(f"/v1/apps/{app}/appPricePoints", "the price points", {"filter[territory]": "USA", "limit": 200}) or {}
         free = next((p for p in reply.get("data", []) if float(p["attributes"].get("customerPrice") or 1) == 0), None)
         if free:
@@ -700,7 +718,7 @@ def listing(captures=None, check=False):
                 "included": [{"type": "appPrices", "id": "${free}", "attributes": {"startDate": None}, "relationships": {"appPricePoint": relation("appPricePoints", free["id"])}}],
             }
             write("POST", "/v1/appPriceSchedules", body, "a free price")
-    if read(f"/v1/apps/{app}/appAvailabilityV2", "where the app is sold") is None:
+    if absent(f"/v1/apps/{app}/appAvailabilityV2", "where the app is sold"):
         reply = read("/v1/territories", "the territories", {"limit": 200}) or {}
         territories = [t["id"] for t in reply.get("data", [])]
         if territories:
