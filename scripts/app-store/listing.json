@@ -1,0 +1,95 @@
+{
+  "version": "1.0",
+  "primaryCategory": "PHOTO_AND_VIDEO",
+  "contentRightsDeclaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+  "notificationsUrl": "https://api.oscuru.com/apple/notifications",
+  "privacyPolicyUrl": "https://oscuru.com/privacy",
+  "supportUrl": "https://oscuru.com/support",
+  "marketingUrl": "https://oscuru.com",
+  "locales": {
+    "en-US": {
+      "screenshots": "en",
+      "name": "Oscuru",
+      "subtitle": "RAW photos, edited in words",
+      "promotionalText": "Say how you want a photo to look, and Oscuru edits the RAW file, step by step, keeping every version and the original.",
+      "description": "Oscuru is a RAW camera and photo editor that you talk to. Say what you want, \"make it cinematic and bring back the sky\", and its assistant edits the photo the way a colourist would: exposure, curves, colour, local adjustments, step by step. You see each step it takes, every version is kept, and the original is never touched. Nothing is generated or painted in: it develops what your camera recorded.\n\nMake a style from pictures you love, or describe one in words: the assistant makes the look on a copy of one of your photos, names it and saves it. Put it on as many photos as you like, in one go.\n\nShoot RAW with a camera where every setting is yours: shutter speed, ISO, focus and exposure on a dial, a histogram, a level and a grid. Develop and share full-quality photos, or save them to your library.\n\nNo account and no subscription. The assistant is paid for with credits you buy once and keep; everything else is free. Your photos stay on your iPhone and are sent to the AI model only when you ask it for something, after you have said it may.",
+      "keywords": "camera,editor,ai,assistant,dng,proraw,color,grading,preset,filter,manual,develop,style,look,film"
+    },
+    "it": {
+      "screenshots": "it",
+      "name": "Oscuru",
+      "subtitle": "Foto RAW, modificate a parole",
+      "promotionalText": "Scrivi come vuoi la foto e Oscuru modifica il file RAW, passo dopo passo, conservando ogni versione e l'originale.",
+      "description": "Oscuru è una fotocamera RAW e un editor di foto con cui parli. Scrivi cosa vuoi, \"rendila cinematografica e recupera il cielo\", e il suo assistente modifica la foto come farebbe un colorist: esposizione, curve, colore, regolazioni locali, passo dopo passo. Vedi ogni passaggio che compie, ogni versione resta e l'originale non viene mai toccato. Non genera né dipinge nulla: sviluppa ciò che la tua fotocamera ha registrato.\n\nCrea uno stile dalle foto che ami, o descrivilo a parole: l'assistente crea il look su una copia di una delle tue foto, gli dà un nome e lo salva. Applicalo a tutte le foto che vuoi, in un colpo solo.\n\nScatta in RAW con una fotocamera in cui decidi tu ogni valore: tempo, ISO, messa a fuoco ed esposizione su una ghiera, l'istogramma, la livella e la griglia. Sviluppa e condividi le foto a piena qualità, o salvale nella tua libreria.\n\nNessun account e nessun abbonamento. L'assistente si paga con crediti che compri una volta e restano tuoi; tutto il resto è gratis. Le tue foto restano sul tuo iPhone e vengono inviate al modello di IA solo quando gli chiedi qualcosa, dopo che hai detto che può farlo.",
+      "keywords": "fotocamera,editor,ia,assistente,dng,proraw,colore,correzione,preset,filtri,manuale,stile,pellicola"
+    }
+  },
+  "review": {
+    "contactEmail": "support@oscuru.com",
+    "notes": "The assistant edits the photo when asked in words (for example 'make it warmer'); before the first request the app asks whether it may send the photo to the AI model. It needs credits: buy a pack in Settings > Credits (App Review's purchases are sandbox purchases, which the server accepts). No sign-in: the account is the Apple ID."
+  },
+  "ageRating": {
+    "alcoholTobaccoOrDrugUseOrReferences": "NONE",
+    "contests": "NONE",
+    "gamblingSimulated": "NONE",
+    "gunsOrOtherWeapons": "NONE",
+    "horrorOrFearThemes": "NONE",
+    "matureOrSuggestiveThemes": "NONE",
+    "medicalOrTreatmentInformation": "NONE",
+    "profanityOrCrudeHumor": "NONE",
+    "sexualContentGraphicAndNudity": "NONE",
+    "sexualContentOrNudity": "NONE",
+    "violenceCartoonOrFantasy": "NONE",
+    "violenceRealistic": "NONE",
+    "violenceRealisticProlongedGraphicOrSadistic": "NONE",
+    "advertising": false,
+    "ageAssurance": false,
+    "datingAndRelationships": false,
+    "gambling": false,
+    "healthOrWellnessTopics": false,
+    "lootBox": false,
+    "messagingAndChat": false,
+    "parentalControls": false,
+    "sharedLocation": false,
+    "socialMedia": false,
+    "unrestrictedWebAccess": false,
+    "userGeneratedContent": false,
+    "ageRatingOverrideV2": "NONE"
+  },
+  "inAppPurchases": {
+    "reviewNote": "Credits pay for the assistant, which edits photos when asked in words. A pack's credits are added to the balance on this screen (Settings > Credits); each request to the assistant spends some, by what it cost.",
+    "reviewScreenshot": "in-app-purchase-review.png",
+    "products": {
+      "com.rudilosso.oscuru.credits.250": {
+        "en-US": {
+          "name": "250 Credits",
+          "description": "Credits for the photo assistant."
+        },
+        "it": {
+          "name": "250 crediti",
+          "description": "Crediti per l’assistente fotografico."
+        }
+      },
+      "com.rudilosso.oscuru.credits.500": {
+        "en-US": {
+          "name": "500 Credits",
+          "description": "Credits for the photo assistant."
+        },
+        "it": {
+          "name": "500 crediti",
+          "description": "Crediti per l’assistente fotografico."
+        }
+      },
+      "com.rudilosso.oscuru.credits.1000": {
+        "en-US": {
+          "name": "1,000 Credits",
+          "description": "Credits for the photo assistant."
+        },
+        "it": {
+          "name": "1000 crediti",
+          "description": "Crediti per l’assistente fotografico."
+        }
+      }
+    }
+  }
+}

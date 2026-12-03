@@ -5,6 +5,8 @@
     asc.py testers APP_ID                 an internal TestFlight group that gets every build
     asc.py share BUILD [WHAT_TO_TEST]     that build, once Apple has processed it, to the invited testers
     asc.py crashes OUT_DIR                the crash reports testers sent from TestFlight, with their logs
+    asc.py listing [CAPTURES] [--check]   the App Store listing (scripts/app-store/listing.json) and the
+                                          screenshots in CAPTURES (compose.js's output); --check only reads
 
 Reads ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_PATH (the .p8 file). Prints no secrets.
 `share` also reads OSCURU_PRIVACY_URL (the privacy policy's address, if not oscuru.com's),
@@ -12,6 +14,7 @@ OSCURU_TESTER_LIMIT (how many people the invitation link lets in, 20 unless set)
 OSCURU_PROCESSING_MINUTES (how long to wait for Apple to process the build, 60 unless set).
 """
 import base64
+import hashlib
 import json
 import os
 import sys
@@ -446,6 +449,282 @@ def share(build_number, what_to_test=None):
     finish()
 
 
+# What the App Store shows, and what App Review and App Store Connect are told: the listing.
+LISTING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app-store", "listing.json")
+# App Store Connect's place for 6.9-inch iPhone screenshots (1320 × 2868) has kept the 6.7-inch name.
+IPHONE_SCREENSHOTS = "APP_IPHONE_67"
+# The App Store versions whose listing can still be changed.
+EDITABLE = ("PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED", "INVALID_BINARY")
+
+
+def listing(captures=None, check=False):
+    """Makes App Store Connect say what scripts/app-store/listing.json says: the app's name,
+    subtitle, privacy policy, category, age rating, content rights and server notifications; the
+    version's text, URLs, screenshots (from `captures`, scripts/app-store/compose.js's output),
+    review notes and build; the credit packs' names, review note and screenshot; a free price and
+    every territory, if none are set. Changes only what differs, so it can run again. With `check`,
+    changes nothing and says what it would change. What the API cannot do is said at the end."""
+    with open(LISTING, encoding="utf-8") as handle:
+        want = json.load(handle)
+    app = app_id()
+    changes, refused, missing = [], [], []
+
+    def read(path, what, query=None):
+        status, reply = call("GET", path, query=query)
+        if status < 300:
+            return reply
+        if status != 404:
+            refused.append(f"read {what} (HTTP {status}: {reason(reply)})")
+        return None
+
+    def write(method, path, body, what):
+        changes.append(what)
+        if check:
+            return None
+        status, reply = call(method, path, body)
+        if status < 300:
+            print(f"{what}: done", flush=True)
+            return reply if reply is not None else {}
+        refused.append(f"{what} (HTTP {status}: {reason(reply)})")
+        return None
+
+    def differing(current, wanted):
+        return {k: v for k, v in wanted.items() if current.get(k) != v}
+
+    def relation(kind, identifier):
+        return {"data": {"type": kind, "id": identifier}}
+
+    def upload(resource, path, relationships, what):
+        """Reserves an asset, sends its bytes where App Store Connect says, and marks it uploaded."""
+        with open(path, "rb") as handle:
+            data = handle.read()
+        made = write("POST", f"/v1/{resource}", {"data": {"type": resource, "attributes": {"fileName": os.path.basename(path), "fileSize": len(data)}, "relationships": relationships}}, what)
+        if not made:
+            return None
+        asset = made["data"]
+        for operation in asset["attributes"].get("uploadOperations") or []:
+            chunk = data[operation["offset"]:operation["offset"] + operation["length"]]
+            headers = {h["name"]: h["value"] for h in operation.get("requestHeaders") or []}
+            with urllib.request.urlopen(urllib.request.Request(operation["url"], data=chunk, method=operation["method"], headers=headers), timeout=300) as response:
+                response.read()
+        done = {"data": {"type": resource, "id": asset["id"], "attributes": {"uploaded": True, "sourceFileChecksum": hashlib.md5(data).hexdigest()}}}
+        if write("PATCH", f"/v1/{resource}/{asset['id']}", done, f"{what}: uploaded") is None:
+            return None
+        # Apple processes the picture before it counts; a broken one says so here.
+        for _ in range(60):
+            status, reply = call("GET", f"/v1/{resource}/{asset['id']}")
+            state = (reply.get("data", {}).get("attributes", {}).get("assetDeliveryState") or {}) if status < 300 else {}
+            if state.get("state") == "COMPLETE":
+                break
+            if state.get("state") == "FAILED":
+                refused.append(f"{what}: Apple could not process it ({'; '.join(e.get('description', '') for e in state.get('errors') or [])})")
+                return None
+            time.sleep(5)
+        return asset["id"]
+
+    def checksum(path):
+        with open(path, "rb") as handle:
+            return hashlib.md5(handle.read()).hexdigest()
+
+    # The app: its content rights, and where Apple sends purchase and refund notifications (both
+    # environments, version 2, as the server reads them).
+    reply = read(f"/v1/apps/{app}", "the app")
+    if reply:
+        wanted = {
+            "contentRightsDeclaration": want["contentRightsDeclaration"],
+            "subscriptionStatusUrl": want["notificationsUrl"],
+            "subscriptionStatusUrlVersion": "V2",
+            "subscriptionStatusUrlForSandbox": want["notificationsUrl"],
+            "subscriptionStatusUrlVersionForSandbox": "V2",
+        }
+        changed = differing(reply["data"]["attributes"], wanted)
+        if changed:
+            write("PATCH", f"/v1/apps/{app}", {"data": {"type": "apps", "id": app, "attributes": changed}}, "the app's " + ", ".join(changed))
+
+    # The app information: category, name, subtitle and privacy policy in each language, age rating.
+    reply = read(f"/v1/apps/{app}/appInfos", "the app information")
+    infos = (reply or {}).get("data", [])
+    info = next((i for i in infos if i["attributes"].get("state") in ("PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED")), infos[0] if infos else None)
+    if info:
+        reply = read(f"/v1/appInfos/{info['id']}/relationships/primaryCategory", "the category") or {}
+        if (reply.get("data") or {}).get("id") != want["primaryCategory"]:
+            body = {"data": {"type": "appInfos", "id": info["id"], "relationships": {"primaryCategory": relation("appCategories", want["primaryCategory"])}}}
+            write("PATCH", f"/v1/appInfos/{info['id']}", body, f"the category ({want['primaryCategory']})")
+        reply = read(f"/v1/appInfos/{info['id']}/appInfoLocalizations", "the app's names") or {}
+        existing = {l["attributes"]["locale"]: l for l in reply.get("data", [])}
+        for locale, text in want["locales"].items():
+            wanted = {"name": text["name"], "subtitle": text["subtitle"], "privacyPolicyUrl": want["privacyPolicyUrl"]}
+            if locale in existing:
+                changed = differing(existing[locale]["attributes"], wanted)
+                if changed:
+                    body = {"data": {"type": "appInfoLocalizations", "id": existing[locale]["id"], "attributes": changed}}
+                    write("PATCH", f"/v1/appInfoLocalizations/{existing[locale]['id']}", body, f"{locale}: " + ", ".join(changed))
+            else:
+                body = {"data": {"type": "appInfoLocalizations", "attributes": {"locale": locale, **wanted}, "relationships": {"appInfo": relation("appInfos", info["id"])}}}
+                write("POST", "/v1/appInfoLocalizations", body, f"{locale}: name, subtitle and privacy policy")
+        reply = read(f"/v1/appInfos/{info['id']}/ageRatingDeclaration", "the age rating")
+        if reply:
+            declaration = reply["data"]
+            changed = differing(declaration["attributes"], want["ageRating"])
+            if changed:
+                body = {"data": {"type": "ageRatingDeclarations", "id": declaration["id"], "attributes": changed}}
+                write("PATCH", f"/v1/ageRatingDeclarations/{declaration['id']}", body, f"the age rating ({len(changed)} answers)")
+    elif reply is not None:
+        missing.append("the app information (App Store Connect made none)")
+
+    # The version, as the build says it: its text in each language, screenshots, review details and build.
+    reply = read(f"/v1/apps/{app}/appStoreVersions", "the versions", {"filter[platform]": "IOS", "limit": 20}) or {}
+    version = next((v for v in reply.get("data", []) if v["attributes"].get("appVersionState") in EDITABLE), None)
+    if version and version["attributes"].get("versionString") != want["version"]:
+        body = {"data": {"type": "appStoreVersions", "id": version["id"], "attributes": {"versionString": want["version"]}}}
+        write("PATCH", f"/v1/appStoreVersions/{version['id']}", body, f"the version number ({version['attributes'].get('versionString')} → {want['version']})")
+    elif not version:
+        body = {"data": {"type": "appStoreVersions", "attributes": {"platform": "IOS", "versionString": want["version"]}, "relationships": {"app": relation("apps", app)}}}
+        made = write("POST", "/v1/appStoreVersions", body, f"version {want['version']}")
+        version = made["data"] if made else None
+    if version:
+        reply = read(f"/v1/appStoreVersions/{version['id']}/appStoreVersionLocalizations", "the version's text") or {}
+        existing = {l["attributes"]["locale"]: l for l in reply.get("data", [])}
+        for locale, text in want["locales"].items():
+            wanted = {k: text[k] for k in ("description", "keywords", "promotionalText")}
+            wanted.update(supportUrl=want["supportUrl"], marketingUrl=want["marketingUrl"])
+            localization = existing.get(locale)
+            if localization:
+                changed = differing(localization["attributes"], wanted)
+                if changed:
+                    body = {"data": {"type": "appStoreVersionLocalizations", "id": localization["id"], "attributes": changed}}
+                    write("PATCH", f"/v1/appStoreVersionLocalizations/{localization['id']}", body, f"{locale}: " + ", ".join(changed))
+            else:
+                body = {"data": {"type": "appStoreVersionLocalizations", "attributes": {"locale": locale, **wanted}, "relationships": {"appStoreVersion": relation("appStoreVersions", version["id"])}}}
+                made = write("POST", "/v1/appStoreVersionLocalizations", body, f"{locale}: the version's text")
+                localization = made["data"] if made else None
+            # Screenshots: replaced when they are not exactly the captured ones, in order.
+            folder = os.path.join(captures, text["screenshots"]) if captures else None
+            files = sorted(os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(".png")) if folder and os.path.isdir(folder) else []
+            if not files:
+                missing.append(f"{locale}: screenshots (none given)")
+            elif localization:
+                reply = read(f"/v1/appStoreVersionLocalizations/{localization['id']}/appScreenshotSets", f"{locale}: screenshot sets") or {}
+                screenshot_set = next((s for s in reply.get("data", []) if s["attributes"].get("screenshotDisplayType") == IPHONE_SCREENSHOTS), None)
+                current = []
+                if screenshot_set:
+                    reply = read(f"/v1/appScreenshotSets/{screenshot_set['id']}/appScreenshots", f"{locale}: screenshots") or {}
+                    current = reply.get("data", [])
+                if [s["attributes"].get("sourceFileChecksum") for s in current] != [checksum(f) for f in files]:
+                    if check:
+                        changes.append(f"{locale}: {len(files)} screenshots in place of {len(current)}")
+                    if not screenshot_set:
+                        body = {"data": {"type": "appScreenshotSets", "attributes": {"screenshotDisplayType": IPHONE_SCREENSHOTS}, "relationships": {"appStoreVersionLocalization": relation("appStoreVersionLocalizations", localization["id"])}}}
+                        made = write("POST", "/v1/appScreenshotSets", body, f"{locale}: a place for 6.9-inch screenshots")
+                        screenshot_set = made["data"] if made else None
+                    for old in current:
+                        write("DELETE", f"/v1/appScreenshots/{old['id']}", None, f"{locale}: remove screenshot {old['attributes'].get('fileName')}")
+                    if screenshot_set:
+                        uploaded = [upload("appScreenshots", f, {"appScreenshotSet": relation("appScreenshotSets", screenshot_set["id"])}, f"{locale}: screenshot {os.path.basename(f)}") for f in files]
+                        if all(i is not None for i in uploaded):
+                            body = {"data": [{"type": "appScreenshots", "id": i} for i in uploaded]}
+                            write("PATCH", f"/v1/appScreenshotSets/{screenshot_set['id']}/relationships/appScreenshots", body, f"{locale}: screenshots in order")
+
+        # What App Review is told; the contact's name and phone are the owner's to give.
+        reply = read(f"/v1/appStoreVersions/{version['id']}/appStoreReviewDetail", "the review details")
+        wanted = {"notes": want["review"]["notes"], "contactEmail": want["review"]["contactEmail"], "demoAccountRequired": False}
+        detail = (reply or {}).get("data")
+        if detail:
+            changed = differing(detail["attributes"], wanted)
+            if changed:
+                write("PATCH", f"/v1/appStoreReviewDetails/{detail['id']}", {"data": {"type": "appStoreReviewDetails", "id": detail["id"], "attributes": changed}}, "review details: " + ", ".join(changed))
+        else:
+            write("POST", "/v1/appStoreReviewDetails", {"data": {"type": "appStoreReviewDetails", "attributes": wanted, "relationships": {"appStoreVersion": relation("appStoreVersions", version["id"])}}}, "review details")
+        attributes = (detail or {}).get("attributes", {})
+        if not (attributes.get("contactFirstName") and attributes.get("contactLastName") and attributes.get("contactPhone")):
+            missing.append("App Review's contact name and phone (the version's App Review Information)")
+        if not version["attributes"].get("copyright"):
+            missing.append("the copyright line (the version's General section), such as “2026 <your name>”")
+
+        # The newest processed build of this version number.
+        reply = read("/v1/builds", "the builds", {"filter[app]": app, "filter[preReleaseVersion.version]": want["version"], "filter[processingState]": "VALID", "sort": "-uploadedDate", "limit": 1}) or {}
+        build = (reply.get("data") or [None])[0]
+        if build:
+            reply = read(f"/v1/appStoreVersions/{version['id']}/relationships/build", "the version's build") or {}
+            if (reply.get("data") or {}).get("id") != build["id"]:
+                write("PATCH", f"/v1/appStoreVersions/{version['id']}/relationships/build", relation("builds", build["id"]), f"build {build['attributes'].get('version')} for version {want['version']}")
+        else:
+            missing.append(f"a processed build of version {want['version']} (the next TestFlight build is one)")
+
+    # The credit packs: their review note, names in each language and review screenshot.
+    packs = want["inAppPurchases"]
+    reply = read(f"/v1/apps/{app}/inAppPurchasesV2", "the in-app purchases", {"limit": 50}) or {}
+    found = {p["attributes"].get("productId"): p for p in reply.get("data", [])}
+    screenshot = os.path.join(captures, packs["reviewScreenshot"]) if captures else None
+    for product, texts in packs["products"].items():
+        purchase = found.get(product)
+        if not purchase:
+            missing.append(f"the in-app purchase {product} (create it in App Store Connect)")
+            continue
+        if purchase["attributes"].get("reviewNote") != packs["reviewNote"]:
+            body = {"data": {"type": "inAppPurchases", "id": purchase["id"], "attributes": {"reviewNote": packs["reviewNote"]}}}
+            write("PATCH", f"/v2/inAppPurchases/{purchase['id']}", body, f"{product}: review note")
+        reply = read(f"/v2/inAppPurchases/{purchase['id']}/inAppPurchaseLocalizations", f"{product}: names") or {}
+        existing = {l["attributes"]["locale"]: l for l in reply.get("data", [])}
+        for locale, text in texts.items():
+            if locale in existing:
+                changed = differing(existing[locale]["attributes"], text)
+                if changed:
+                    body = {"data": {"type": "inAppPurchaseLocalizations", "id": existing[locale]["id"], "attributes": changed}}
+                    write("PATCH", f"/v1/inAppPurchaseLocalizations/{existing[locale]['id']}", body, f"{product} {locale}: " + ", ".join(changed))
+            else:
+                body = {"data": {"type": "inAppPurchaseLocalizations", "attributes": {"locale": locale, **text}, "relationships": {"inAppPurchaseV2": relation("inAppPurchases", purchase["id"])}}}
+                write("POST", "/v1/inAppPurchaseLocalizations", body, f"{product} {locale}: name and description")
+        if screenshot and os.path.exists(screenshot):
+            reply = read(f"/v2/inAppPurchases/{purchase['id']}/appStoreReviewScreenshot", f"{product}: review screenshot")
+            current = (reply or {}).get("data")
+            if not current or current["attributes"].get("sourceFileChecksum") != checksum(screenshot):
+                if current:
+                    write("DELETE", f"/v1/inAppPurchaseAppStoreReviewScreenshots/{current['id']}", None, f"{product}: remove the old review screenshot")
+                upload("inAppPurchaseAppStoreReviewScreenshots", screenshot, {"inAppPurchaseV2": relation("inAppPurchases", purchase["id"])}, f"{product}: review screenshot")
+        else:
+            missing.append(f"{product}: the review screenshot (none given)")
+        state = purchase["attributes"].get("state")
+        if state not in ("READY_TO_SUBMIT", "WAITING_FOR_REVIEW", "IN_REVIEW", "APPROVED"):
+            print(f"{product} was {state} before this run.")
+
+    # A free price and every territory, if none are set yet (choices made later in App Store Connect stay).
+    if read(f"/v1/apps/{app}/appPriceSchedule", "the price") is None:
+        reply = read(f"/v1/apps/{app}/appPricePoints", "the price points", {"filter[territory]": "USA", "limit": 200}) or {}
+        free = next((p for p in reply.get("data", []) if float(p["attributes"].get("customerPrice") or 1) == 0), None)
+        if free:
+            body = {
+                "data": {"type": "appPriceSchedules", "relationships": {
+                    "app": relation("apps", app), "baseTerritory": relation("territories", "USA"),
+                    "manualPrices": {"data": [{"type": "appPrices", "id": "${free}"}]}}},
+                "included": [{"type": "appPrices", "id": "${free}", "attributes": {"startDate": None}, "relationships": {"appPricePoint": relation("appPricePoints", free["id"])}}],
+            }
+            write("POST", "/v1/appPriceSchedules", body, "a free price")
+    if read(f"/v1/apps/{app}/appAvailabilityV2", "where the app is sold") is None:
+        reply = read("/v1/territories", "the territories", {"limit": 200}) or {}
+        territories = [t["id"] for t in reply.get("data", [])]
+        if territories:
+            body = {
+                "data": {"type": "appAvailabilities", "attributes": {"availableInNewTerritories": True}, "relationships": {
+                    "app": relation("apps", app),
+                    "territoryAvailabilities": {"data": [{"type": "territoryAvailabilities", "id": f"${{{t}}}"} for t in territories]}}},
+                "included": [{"type": "territoryAvailabilities", "id": f"${{{t}}}", "attributes": {"available": True, "releaseDate": None, "preOrderEnabled": False}, "relationships": {"territory": relation("territories", t)}} for t in territories],
+            }
+            write("POST", "/v2/appAvailabilities", body, f"sold in all {len(territories)} territories")
+
+    print(("Would change" if check else "Changed") + f" {len(changes)} things." + ("" if not check else "\n  " + "\n  ".join(changes)))
+    if refused:
+        print("::warning::App Store Connect refused: " + "; ".join(refused) + ". The key needs the App Manager or Admin role.")
+    missing += [
+        "App Privacy: the data types in docs/app-store.md (the API cannot answer it)",
+        "the EU trader status (Business > Agreements > Compliance; not in the API)",
+        "submitting the version for review, once the above is done",
+    ]
+    notice("Still for you in App Store Connect: " + "; ".join(missing) + ".")
+    if refused:
+        sys.exit(1)
+
+
 def crashes(out):
     """Saves every crash report sent from TestFlight for this app: what Apple records with it (the
     build, device, system, how long the app had run) and the crash log itself. Leaves out who sent
@@ -508,5 +787,8 @@ if __name__ == "__main__":
         share(sys.argv[2], text)
     elif sys.argv[1] == "crashes":
         crashes(sys.argv[2])
+    elif sys.argv[1] == "listing":
+        arguments = [a for a in sys.argv[2:] if a != "--check"]
+        listing(arguments[0] if arguments else None, check="--check" in sys.argv[2:])
     else:
         sys.exit(__doc__)

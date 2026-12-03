@@ -1,6 +1,9 @@
 # Publishing on the App Store
 
-What App Store Connect asks for, and what to answer, for the app as it is.
+What App Store Connect asks for, and what to answer, for the app as it is. The answers are in
+`scripts/app-store/listing.json`, and `scripts/asc.py listing` puts them in App Store Connect (see
+[Putting it in](#putting-it-in)). App Store Connect's API cannot reach three things, which are done by
+hand: App Privacy, the EU trader status, and submitting.
 
 ## Screenshots
 
@@ -9,8 +12,8 @@ what it is made from changes). Its `app-store-screenshots` artifact has:
 
 - `en/01-edit.png` … `en/07-credits.png` and `it/01-edit.png` … `it/07-credits.png`: 1320 × 2868,
   the 6.9-inch iPhone size. It is the only size needed: App Store Connect scales it for smaller
-  iPhones. Upload each language's seven under **iPhone 6.9" Display**, in the version's English
-  (U.S.) and Italian localizations, in their order.
+  iPhones. `asc.py listing` puts each language's seven under **iPhone 6.9" Display**, in the
+  version's English (U.S.) and Italian localizations, in their order.
 - `in-app-purchase-review.png`: the Credits screen, for App Review (below).
 
 How they are made: `scripts/app-store-screenshots.sh` runs the `AppStoreScreenshots` UI test on the
@@ -23,10 +26,10 @@ versions; its source is `ios/App/Icon`): nothing to upload.
 
 ## In-app purchases
 
-Each credit pack needs, under **App Review Information**, a screenshot (use
-`in-app-purchase-review.png` for all three) and a note, such as: "Credits pay for the assistant,
-which edits photos when asked in words. A pack's credits are added to the balance on this screen
-(Settings > Credits); each request to the assistant spends some, by what it cost."
+The three credit packs are made in App Store Connect (product IDs as in `CreditPack.ids`, and their
+prices). Their names and descriptions in English and Italian, App Review's note and screenshot
+(`in-app-purchase-review.png`, the same for all three) are in `listing.json`. The first packs go to
+review with the first version.
 
 ## App Privacy
 
@@ -68,7 +71,7 @@ Settings.
 
 ## Age rating
 
-Answer **None** or **No** to everything; the rating comes out **4+**.
+Every answer is **None** or **No** (`ageRating` in `listing.json`); the rating comes out **4+**.
 
 - In-app controls: Parental Controls, No; Age Assurance, No.
 - Capabilities: Unrestricted Web Access, No; User-Generated Content, No (photos stay on the phone
@@ -86,70 +89,32 @@ Answer **None** or **No** to everything; the rating comes out **4+**.
   false in `Info.plist`), so builds need no documents.
 - **Content rights**: the app shows no third-party content.
 - **Category**: Photo & Video.
-- **Price**: free, with the credit packs as consumable in-app purchases.
-- **App Review notes**: "The assistant edits the photo when asked in words (for example 'make it
-  warmer'); before the first request the app asks whether it may send the photo to the AI model.
-  It needs credits: buy a pack in Settings > Credits (App Review's purchases are sandbox
-  purchases, which the server accepts). No sign-in: the account is the Apple ID."
+- **Price**: free, with the credit packs as consumable in-app purchases; on sale everywhere. `asc.py
+  listing` sets these only when nothing is set, so choices made later in App Store Connect stay.
+- **App Review**: the notes say how to reach the assistant (it needs credits, bought with App
+  Review's sandbox purchases, which the server accepts) and that there is no sign-in. The contact's
+  name and phone are the owner's to give.
 - **Support URL**: https://oscuru.com/support, which gives support@oscuru.com (Cloudflare Email
   Routing, forwarded to the developer's inbox), as the privacy policy does.
+- **Server notifications**: Version 2, for both Production and Sandbox, at
+  `https://api.oscuru.com/apple/notifications` (`server/README.md`).
 
 ## The listing
 
-Name: **Oscuru**. Subtitle (30 characters at most):
+Name, subtitle, promotional text, description and keywords, in English (U.S.) and Italian, are in
+`listing.json`. Subtitles are 30 characters at most, promotional text 170 and keywords 100: commas
+without spaces, no words already in the name or subtitle (they count anyway), and no other apps'
+names. The version number there is the one the build says (`MARKETING_VERSION` in
+`ios/project.yml`).
 
-- English: `RAW photos, edited in words`
-- Italiano: `Foto RAW, modificate a parole`
+## Putting it in
 
-Promotional text:
-
-- English: Say how you want a photo to look, and Oscuru edits the RAW file, step by step, keeping
-  every version and the original.
-- Italiano: Scrivi come vuoi la foto e Oscuru modifica il file RAW, passo dopo passo, conservando
-  ogni versione e l'originale.
-
-Description, English:
-
-> Oscuru is a RAW camera and photo editor that you talk to. Say what you want, "make it cinematic
-> and bring back the sky", and its assistant edits the photo the way a colourist would: exposure,
-> curves, colour, local adjustments, step by step. You see each step it takes, every version is
-> kept, and the original is never touched. Nothing is generated or painted in: it develops what
-> your camera recorded.
->
-> Make a style from pictures you love, or describe one in words: the assistant makes the look on a
-> copy of one of your photos, names it and saves it. Put it on as many photos as you like, in one
-> go.
->
-> Shoot RAW with a camera where every setting is yours: shutter speed, ISO, focus and exposure on
-> a dial, a histogram, a level and a grid. Develop and share full-quality photos, or save them to
-> your library.
->
-> No account and no subscription. The assistant is paid for with credits you buy once and keep;
-> everything else is free. Your photos stay on your iPhone and are sent to the AI model only when
-> you ask it for something, after you have said it may.
-
-Description, Italiano:
-
-> Oscuru è una fotocamera RAW e un editor di foto con cui parli. Scrivi cosa vuoi, "rendila
-> cinematografica e recupera il cielo", e il suo assistente modifica la foto come farebbe un
-> colorist: esposizione, curve, colore, regolazioni locali, passo dopo passo. Vedi ogni passaggio
-> che compie, ogni versione resta e l'originale non viene mai toccato. Non genera né dipinge
-> nulla: sviluppa ciò che la tua fotocamera ha registrato.
->
-> Crea uno stile dalle foto che ami, o descrivilo a parole: l'assistente crea il look su una copia
-> di una delle tue foto, gli dà un nome e lo salva. Applicalo a tutte le foto che vuoi, in un colpo
-> solo.
->
-> Scatta in RAW con una fotocamera in cui decidi tu ogni valore: tempo, ISO, messa a fuoco ed
-> esposizione su una ghiera, l'istogramma, la livella e la griglia. Sviluppa e condividi le foto a
-> piena qualità, o salvale nella tua libreria.
->
-> Nessun account e nessun abbonamento. L'assistente si paga con crediti che compri una volta e
-> restano tuoi; tutto il resto è gratis. Le tue foto restano sul tuo iPhone e vengono inviate al
-> modello di IA solo quando gli chiedi qualcosa, dopo che hai detto che può farlo.
-
-Keywords (100 characters at most, commas without spaces; the name's and subtitle's words already
-count, so they are not repeated, and other apps' names are not allowed):
-
-- English: `camera,editor,ai,assistant,dng,proraw,color,grading,preset,filter,manual,develop,style,look,film`
-- Italiano: `fotocamera,editor,ia,assistente,dng,proraw,colore,correzione,preset,filtri,manuale,stile,pellicola`
+App Store Connect's key lives with the build that sends Oscuru to TestFlight, so the listing goes in
+from the same place: the temporary workflow `.github/workflows/oscuru-app-store.yml` in putia-app, on
+the `claude/youthful-gates-jldvp7` branch. Write an Oscuru commit hash to
+`.github/oscuru-listing-request` there and push; add ` check` after the hash to only see what would
+change. The workflow waits for that commit's App Store screenshots, if they are being made, and runs
+`scripts/asc.py listing` with them. It changes only what differs from `listing.json`, so it can run
+again after any change, and it ends by saying what is still to do by hand: App Privacy (above), the
+EU trader status (Business > Agreements > Compliance), App Review's contact name and phone, the
+copyright line, and submitting.
