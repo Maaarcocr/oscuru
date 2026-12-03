@@ -7,7 +7,7 @@
   "supportUrl": "https://oscuru.com/support",
   "marketingUrl": "https://oscuru.com",
   "locales": {
-    "en-US": {
+    "en-GB": {
       "screenshots": "en",
       "name": "Oscuru",
       "subtitle": "RAW photos, edited in words",
@@ -61,33 +61,33 @@
     "reviewScreenshot": "in-app-purchase-review.png",
     "products": {
       "com.rudilosso.oscuru.credits.250": {
-        "en-US": {
+        "en-GB": {
           "name": "250 Credits",
-          "description": "Credits for the photo assistant."
+          "description": "250 credits to be used in-app"
         },
         "it": {
           "name": "250 crediti",
-          "description": "Crediti per l’assistente fotografico."
+          "description": "250 crediti da usare in-app"
         }
       },
       "com.rudilosso.oscuru.credits.500": {
-        "en-US": {
+        "en-GB": {
           "name": "500 Credits",
-          "description": "Credits for the photo assistant."
+          "description": "500 credits to be used in-app"
         },
         "it": {
           "name": "500 crediti",
-          "description": "Crediti per l’assistente fotografico."
+          "description": "500 crediti da usare in-app"
         }
       },
       "com.rudilosso.oscuru.credits.1000": {
-        "en-US": {
+        "en-GB": {
           "name": "1,000 Credits",
-          "description": "Credits for the photo assistant."
+          "description": "1,000 credits to be used in-app"
         },
         "it": {
           "name": "1000 crediti",
-          "description": "Crediti per l’assistente fotografico."
+          "description": "1000 crediti da usare in-app"
         }
       }
     }

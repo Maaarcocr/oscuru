@@ -13,7 +13,7 @@ what it is made from changes). Its `app-store-screenshots` artifact has:
 - `en/01-edit.png` … `en/07-credits.png` and `it/01-edit.png` … `it/07-credits.png`: 1320 × 2868,
   the 6.9-inch iPhone size. It is the only size needed: App Store Connect scales it for smaller
   iPhones. `asc.py listing` puts each language's seven under **iPhone 6.9" Display**, in the
-  version's English (U.S.) and Italian localizations, in their order.
+  version's English (U.K.) and Italian localizations, in their order.
 - `in-app-purchase-review.png`: the Credits screen, for App Review (below).
 
 How they are made: `scripts/app-store-screenshots.sh` runs the `AppStoreScreenshots` UI test on the
@@ -101,7 +101,8 @@ Every answer is **None** or **No** (`ageRating` in `listing.json`); the rating c
 
 ## The listing
 
-Name, subtitle, promotional text, description and keywords, in English (U.S.) and Italian, are in
+Name, subtitle, promotional text, description and keywords, in English (U.K.), the app's primary
+language in App Store Connect, and Italian, are in
 `listing.json`. Subtitles are 30 characters at most, promotional text 170 and keywords 100: commas
 without spaces, no words already in the name or subtitle (they count anyway), and no other apps'
 names. The version number there is the one the build says (`MARKETING_VERSION` in
