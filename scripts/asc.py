@@ -646,15 +646,14 @@ def listing(captures=None, check=False):
         reply = read(f"/v1/appStoreVersions/{version['id']}/appStoreReviewDetail", "the review details")
         wanted = {"notes": want["review"]["notes"], "contactEmail": want["review"]["contactEmail"], "demoAccountRequired": False}
         detail = (reply or {}).get("data")
-        if detail:
-            changed = differing(detail["attributes"], wanted)
+        # App Store Connect keeps no review details without a contact, so they wait for the owner's.
+        attributes = (detail or {}).get("attributes", {})
+        if attributes.get("contactFirstName") and attributes.get("contactLastName") and attributes.get("contactPhone"):
+            changed = differing(attributes, wanted)
             if changed:
                 write("PATCH", f"/v1/appStoreReviewDetails/{detail['id']}", {"data": {"type": "appStoreReviewDetails", "id": detail["id"], "attributes": changed}}, "review details: " + ", ".join(changed))
         else:
-            write("POST", "/v1/appStoreReviewDetails", {"data": {"type": "appStoreReviewDetails", "attributes": wanted, "relationships": {"appStoreVersion": relation("appStoreVersions", version["id"])}}}, "review details")
-        attributes = (detail or {}).get("attributes", {})
-        if not (attributes.get("contactFirstName") and attributes.get("contactLastName") and attributes.get("contactPhone")):
-            missing.append("App Review's contact name and phone (the version's App Review Information)")
+            missing.append("App Review's contact name and phone (the version's App Review Information); the review notes follow on the next run")
         if not version["attributes"].get("copyright"):
             missing.append("the copyright line (the version's General section), such as “2026 <your name>”")
 
