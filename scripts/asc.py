@@ -7,6 +7,7 @@
     asc.py crashes OUT_DIR                the crash reports testers sent from TestFlight, with their logs
     asc.py listing [CAPTURES] [--check]   the App Store listing (scripts/app-store/listing.json) and the
                                           screenshots in CAPTURES (compose.js's output); --check only reads
+    asc.py submit [--check]               the waiting version, with its in-app purchases, to App Review
 
 Reads ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_PATH (the .p8 file). Prints no secrets.
 `share` also reads OSCURU_PRIVACY_URL (the privacy policy's address, if not oscuru.com's),
@@ -704,7 +705,11 @@ def listing(captures=None, check=False):
             missing.append(f"{product}: the review screenshot (none given)")
         state = purchase["attributes"].get("state")
         if state not in ("READY_TO_SUBMIT", "WAITING_FOR_REVIEW", "IN_REVIEW", "APPROVED"):
-            print(f"{product} was {state} before this run.")
+            # What App Store Connect counts as missing, of what the listing does not set itself.
+            lacking = [what for what, path in (("a price", "iapPriceSchedule"), ("where it is sold", "inAppPurchaseAvailability")) if absent(f"/v2/inAppPurchases/{purchase['id']}/{path}", f"{product}: {what}")]
+            print(f"{product} was {state} before this run" + (f"; it has no {' and no '.join(lacking)}" if lacking else "") + ".")
+            if lacking:
+                missing.append(f"{product}: {' and '.join(lacking)} (the pack's page in App Store Connect)")
 
     # A free price and every territory, if none are set yet (choices made later in App Store Connect stay).
     if absent(f"/v1/apps/{app}/appPriceSchedule", "the price"):
@@ -741,6 +746,47 @@ def listing(captures=None, check=False):
     notice("Still for you in App Store Connect: " + "; ".join(missing) + ".")
     if refused:
         sys.exit(1)
+
+
+def submit(check=False):
+    """Sends the App Store version waiting to be submitted to App Review, with the in-app purchases
+    that are ready to go with it (the first ones must). With `check`, only says whether it can."""
+    app = app_id()
+    reply = ok(*call("GET", f"/v1/apps/{app}/appStoreVersions", query={"filter[platform]": "IOS", "limit": 20}), "read the versions")
+    version = next((v for v in reply["data"] if v["attributes"].get("appVersionState") in EDITABLE), None)
+    if not version:
+        sys.exit("No version is waiting to be submitted: " + ", ".join(f"{v['attributes'].get('versionString')} {v['attributes'].get('appVersionState')}" for v in reply["data"]))
+    name = version["attributes"].get("versionString")
+    reply = ok(*call("GET", f"/v1/apps/{app}/inAppPurchasesV2", query={"limit": 50}), "read the in-app purchases")
+    purchases = reply.get("data", [])
+    for purchase in purchases:
+        print(f"{purchase['attributes'].get('productId')}: {purchase['attributes'].get('state')}")
+    ready = [p for p in purchases if p["attributes"].get("state") == "READY_TO_SUBMIT"]
+    blocked = [p["attributes"].get("productId") for p in purchases if p["attributes"].get("state") in ("MISSING_METADATA", "DEVELOPER_ACTION_NEEDED", "REJECTED")]
+    if blocked:
+        sys.exit(f"Not submitting: {', '.join(blocked)} cannot go to review yet (asc.py listing --check says what each lacks).")
+    if check:
+        print(f"Ready to send version {name} to App Review, with {len(ready)} in-app purchases.")
+        return
+    for purchase in ready:
+        body = {"data": {"type": "inAppPurchaseSubmissions", "relationships": {"inAppPurchaseV2": {"data": {"type": "inAppPurchases", "id": purchase["id"]}}}}}
+        ok(*call("POST", "/v1/inAppPurchaseSubmissions", body), f"submit {purchase['attributes'].get('productId')}")
+        print(f"{purchase['attributes'].get('productId')} goes to review with the version.")
+    reply = ok(*call("GET", "/v1/reviewSubmissions", query={"filter[app]": app, "filter[platform]": "IOS", "filter[state]": "READY_FOR_REVIEW,UNRESOLVED_ISSUES"}), "read open review submissions")
+    if reply.get("data"):
+        submission = reply["data"][0]
+    else:
+        body = {"data": {"type": "reviewSubmissions", "attributes": {"platform": "IOS"}, "relationships": {"app": {"data": {"type": "apps", "id": app}}}}}
+        submission = ok(*call("POST", "/v1/reviewSubmissions", body), "start a review submission")["data"]
+    body = {"data": {"type": "reviewSubmissionItems", "relationships": {
+        "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": submission["id"]}},
+        "appStoreVersion": {"data": {"type": "appStoreVersions", "id": version["id"]}}}}}
+    status, reply = call("POST", "/v1/reviewSubmissionItems", body)
+    if status >= 300 and status != 409:
+        sys.exit(f"App Store Connect would not add version {name} to the submission (HTTP {status}): {reason(reply)}")
+    body = {"data": {"type": "reviewSubmissions", "id": submission["id"], "attributes": {"submitted": True}}}
+    ok(*call("PATCH", f"/v1/reviewSubmissions/{submission['id']}", body), f"send version {name} to App Review")
+    notice(f"Version {name} is with App Review, with {len(ready)} in-app purchases. App Store Connect shows its progress.")
 
 
 def crashes(out):
@@ -805,6 +851,8 @@ if __name__ == "__main__":
         share(sys.argv[2], text)
     elif sys.argv[1] == "crashes":
         crashes(sys.argv[2])
+    elif sys.argv[1] == "submit":
+        submit(check="--check" in sys.argv[2:])
     elif sys.argv[1] == "listing":
         arguments = [a for a in sys.argv[2:] if a != "--check"]
         listing(arguments[0] if arguments else None, check="--check" in sys.argv[2:])
