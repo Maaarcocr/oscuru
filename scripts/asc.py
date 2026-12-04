@@ -478,6 +478,21 @@ def listing(captures=None, check=False):
             refused.append(f"read {what} (HTTP {status}: {reason(reply)})")
         return None
 
+    def every(path, what, query=None):
+        """All of a list, page after page; None when App Store Connect will not say."""
+        items, included = [], []
+        while path:
+            status, reply = call("GET", path, query=query)
+            if status >= 300:
+                if status != 404:
+                    refused.append(f"read {what} (HTTP {status}: {reason(reply)})")
+                return None, None
+            items += reply.get("data", [])
+            included += reply.get("included", [])
+            following = reply.get("links", {}).get("next")
+            path, query = (following.replace(API, ""), None) if following else (None, None)
+        return items, included
+
     def absent(path, what):
         """True only when App Store Connect says there is none (not when it will not say)."""
         status, reply = call("GET", path)
@@ -727,29 +742,48 @@ def listing(captures=None, check=False):
             if absent(f"/v2/inAppPurchases/{purchase['id']}/iapPriceSchedule", f"{product}: its price"):
                 missing.append(f"{product}: a price (the pack's page in App Store Connect)")
 
-    # A free price and every territory, if none are set yet (choices made later in App Store Connect stay).
-    if absent(f"/v1/apps/{app}/appPriceSchedule", "the price"):
-        reply = read(f"/v1/apps/{app}/appPricePoints", "the price points", {"filter[territory]": "USA", "limit": 200}) or {}
-        free = next((p for p in reply.get("data", []) if float(p["attributes"].get("customerPrice") or 1) == 0), None)
-        if free:
-            body = {
-                "data": {"type": "appPriceSchedules", "relationships": {
-                    "app": relation("apps", app), "baseTerritory": relation("territories", "USA"),
-                    "manualPrices": {"data": [{"type": "appPrices", "id": "${free}"}]}}},
-                "included": [{"type": "appPrices", "id": "${free}", "attributes": {"startDate": None}, "relationships": {"appPricePoint": relation("appPricePoints", free["id"])}}],
-            }
-            write("POST", "/v1/appPriceSchedules", body, "a free price")
-    if absent(f"/v1/apps/{app}/appAvailabilityV2", "where the app is sold"):
-        reply = read("/v1/territories", "the territories", {"limit": 200}) or {}
-        territories = [t["id"] for t in reply.get("data", [])]
+    # A free price, when the app has none (a schedule with no price counts as none).
+    status, reply = call("GET", f"/v1/apps/{app}/appPriceSchedule")
+    if status < 300 or status == 404:
+        prices = []
+        if status < 300:
+            prices, _ = every(f"/v1/appPriceSchedules/{reply['data']['id']}/manualPrices", "the price")
+        if prices is not None and not prices:
+            points, _ = every(f"/v1/apps/{app}/appPricePoints", "the price points", {"filter[territory]": "USA", "limit": 200})
+            free = next((p for p in points or [] if float(p["attributes"].get("customerPrice") or 1) == 0), None)
+            if free:
+                body = {
+                    "data": {"type": "appPriceSchedules", "relationships": {
+                        "app": relation("apps", app), "baseTerritory": relation("territories", "USA"),
+                        "manualPrices": {"data": [{"type": "appPrices", "id": "${free}"}]}}},
+                    "included": [{"type": "appPrices", "id": "${free}", "attributes": {"startDate": None}, "relationships": {"appPricePoint": relation("appPricePoints", free["id"])}}],
+                }
+                write("POST", "/v1/appPriceSchedules", body, "a free price")
+    else:
+        refused.append(f"read the price (HTTP {status}: {reason(reply)})")
+
+    # Where the app is sold: every territory but those listing.json leaves out.
+    unavailable = set(want.get("unavailableTerritories", []))
+    status, reply = call("GET", f"/v1/apps/{app}/appAvailabilityV2")
+    if status == 404:
+        territories = [t["id"] for t in (every("/v1/territories", "the territories", {"limit": 200})[0] or [])]
         if territories:
             body = {
                 "data": {"type": "appAvailabilities", "attributes": {"availableInNewTerritories": True}, "relationships": {
                     "app": relation("apps", app),
                     "territoryAvailabilities": {"data": [{"type": "territoryAvailabilities", "id": f"${{{t}}}"} for t in territories]}}},
-                "included": [{"type": "territoryAvailabilities", "id": f"${{{t}}}", "attributes": {"available": True, "releaseDate": None, "preOrderEnabled": False}, "relationships": {"territory": relation("territories", t)}} for t in territories],
+                "included": [{"type": "territoryAvailabilities", "id": f"${{{t}}}", "attributes": {"available": t not in unavailable, "releaseDate": None, "preOrderEnabled": False}, "relationships": {"territory": relation("territories", t)}} for t in territories],
             }
-            write("POST", "/v2/appAvailabilities", body, f"sold in all {len(territories)} territories")
+            write("POST", "/v2/appAvailabilities", body, f"sold in {len(territories) - len(unavailable)} territories")
+    elif status < 300:
+        availabilities, _ = every(f"/v2/appAvailabilities/{reply['data']['id']}/territoryAvailabilities", "where the app is sold", {"include": "territory", "limit": 200})
+        for availability in availabilities or []:
+            territory = ((availability.get("relationships") or {}).get("territory") or {}).get("data", {}).get("id")
+            if territory in unavailable and availability["attributes"].get("available"):
+                body = {"data": {"type": "territoryAvailabilities", "id": availability["id"], "attributes": {"available": False}}}
+                write("PATCH", f"/v1/territoryAvailabilities/{availability['id']}", body, f"not sold in {territory}")
+    else:
+        refused.append(f"read where the app is sold (HTTP {status}: {reason(reply)})")
 
     print(("Would change" if check else "Changed") + f" {len(changes)} things." + ("" if not check else "\n  " + "\n  ".join(changes)))
     if refused:

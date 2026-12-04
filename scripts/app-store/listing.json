@@ -7,6 +7,9 @@
   "privacyPolicyUrl": "https://oscuru.com/privacy",
   "supportUrl": "https://oscuru.com/support",
   "marketingUrl": "https://oscuru.com",
+  "unavailableTerritories": [
+    "CHN"
+  ],
   "locales": {
     "en-GB": {
       "screenshots": "en",

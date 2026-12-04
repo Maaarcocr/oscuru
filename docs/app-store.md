@@ -89,8 +89,12 @@ Every answer is **None** or **No** (`ageRating` in `listing.json`); the rating c
   false in `Info.plist`), so builds need no documents.
 - **Content rights**: the app shows no third-party content.
 - **Category**: Photo & Video.
-- **Price**: free, with the credit packs as consumable in-app purchases; on sale everywhere. `asc.py
-  listing` sets these only when nothing is set, so choices made later in App Store Connect stay.
+- **Price**: free, with the credit packs as consumable in-app purchases. `asc.py listing` sets the
+  price only when there is none, so a choice made later in App Store Connect stays.
+- **Where**: everywhere but China mainland (`unavailableTerritories` in `listing.json`). Since
+  November 2026 an app sold there needs declarations for AI-generated content and a security
+  assessment, backed by filings with Chinese regulators, and App Store Connect will not take a
+  submission without them.
 - **App Review**: the notes say how to reach the assistant (it needs credits, bought with App
   Review's sandbox purchases, which the server accepts) and that there is no sign-in. The contact's
   name and phone are the owner's to give.
