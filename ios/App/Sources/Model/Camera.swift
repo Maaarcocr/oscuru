@@ -493,15 +493,13 @@ final class Camera {
                     try data.write(to: file)
                 }
                 defer { try? FileManager.default.removeItem(at: file) }
-                // Named for when it was taken; the extension keeps a time like "15.04" whole in titles.
-                let name = "\(Date.now.formatted(.dateTime.day().month(.abbreviated).hour().minute())).\(file.pathExtension)"
                 let document: PhotoDocument
                 do {
-                    document = try await library.add(from: file, name: name, framing: framing, shot: shot)
+                    document = try await library.add(from: file, framing: framing, shot: shot)
                 } catch {
                     guard let spare else { throw error }
                     try spare.write(to: file)
-                    document = try await library.add(from: file, name: name, framing: framing)
+                    document = try await library.add(from: file, framing: framing)
                     problem = String(localized: .cameraFramesFailed)
                 }
                 lastPhotoID = document.id

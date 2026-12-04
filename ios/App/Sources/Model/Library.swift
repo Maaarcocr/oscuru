@@ -97,10 +97,12 @@ final class Library {
     }
 
     /// Copies a picked file (or a shot) into the library and opens it once to learn what it is.
+    /// `name` is the file's own; without one (a shot, or a photo from Photos, whose files the system
+    /// names with a random identifier) the photo is named for when it was taken.
     /// `framing` is the crop a camera zoomed between lenses framed it with; `shot`, the RAW frames
     /// the camera merged into the file, when it took more than one: they are kept beside it
     /// (`FrameSet`), so that the assistant can merge them another way.
-    func add(from source: URL, name: String, framing: Crop? = nil, shot: (set: FrameSet, frames: [Data])? = nil) async throws -> PhotoDocument {
+    func add(from source: URL, name: String? = nil, framing: Crop? = nil, shot: (set: FrameSet, frames: [Data])? = nil) async throws -> PhotoDocument {
         let originalFile = "original.\(source.pathExtension.isEmpty ? "img" : source.pathExtension.lowercased())"
         let set = shot?.set
         let frames = shot?.frames ?? []
@@ -121,7 +123,7 @@ final class Library {
     /// is and draw its thumbnail, untouched. A camera's `framing` is kept in its record and is where
     /// its settings start; its `frames` too.
     private func create(
-        name: String, framing: Crop? = nil, frames: Int? = nil, fill: @escaping @Sendable (URL) throws -> String
+        name: String?, framing: Crop? = nil, frames: Int? = nil, fill: @escaping @Sendable (URL) throws -> String
     ) async throws -> PhotoDocument {
         let id = UUID().uuidString
         let folder = folder(id)
@@ -132,7 +134,6 @@ final class Library {
                 let originalFile = try fill(folder)
                 return try engine.with(folder.appending(path: originalFile)) { session, opened in
                     var info = opened
-                    info.fileName = name
                     info.defaults.framing = framing
                     info.frames = frames
                     let start = EditingState(defaults: info.defaults)
@@ -142,7 +143,14 @@ final class Library {
                 }
             }
             try thumbnail.write(to: thumbnailURL(id), options: .atomic)
-            let document = PhotoDocument(id: id, name: name, addedAt: Date(), originalFile: originalFile, info: info, state: start)
+            var document = PhotoDocument(id: id, name: name ?? "", addedAt: Date(), originalFile: originalFile, info: info, state: start)
+            if name == nil {
+                // Named for when it was taken, as "1 Dec at 12:33"; the extension keeps a time like
+                // "15.04" whole in titles.
+                let taken = document.takenAt.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+                document.name = "\(taken).\((originalFile as NSString).pathExtension)"
+            }
+            document.info.fileName = document.name
             write(document)
             return document
         } catch {

@@ -319,7 +319,8 @@ struct LibraryView: View {
     // MARK: Adding photos
 
     /// Brings files into the library, one after another. `fetch` produces a temporary copy to
-    /// import. A single photo opens straight away; several stay in the library to look at.
+    /// import; `name` is the file's own, or nil for a photo from Photos, which is named for when it
+    /// was taken. A single photo opens straight away; several stay in the library to look at.
     private func add(_ sources: [(name: String?, fetch: () async throws -> URL)]) {
         guard !importing, !sources.isEmpty else { return }
         importing = true
@@ -331,9 +332,7 @@ struct LibraryView: View {
                 do {
                     let url = try await source.fetch()
                     defer { try? FileManager.default.removeItem(at: url) }
-                    // Temporary copies are named "<uuid>-<original name>".
-                    let fileName = source.name ?? String(url.lastPathComponent.dropFirst(37))
-                    added.append(try await model.library.add(from: url, name: fileName.isEmpty ? url.lastPathComponent : fileName))
+                    added.append(try await model.library.add(from: url, name: source.name))
                 } catch {
                     failures.append(String(describing: error))
                 }
