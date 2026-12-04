@@ -116,5 +116,5 @@ the `claude/youthful-gates-jldvp7` branch. Write an Oscuru commit hash to
 change. The workflow waits for that commit's App Store screenshots, if they are being made, and runs
 `scripts/asc.py listing` with them. It changes only what differs from `listing.json`, so it can run
 again after any change, and it ends by saying what is still to do by hand: App Privacy (above), the
-EU trader status (Business > Agreements > Compliance), App Review's contact name and phone, the
-copyright line, and submitting.
+EU trader status (Business > Agreements > Compliance), App Review's contact name and phone (the
+review notes follow on the next run), and submitting.

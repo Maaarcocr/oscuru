@@ -654,8 +654,9 @@ def listing(captures=None, check=False):
                 write("PATCH", f"/v1/appStoreReviewDetails/{detail['id']}", {"data": {"type": "appStoreReviewDetails", "id": detail["id"], "attributes": changed}}, "review details: " + ", ".join(changed))
         else:
             missing.append("App Review's contact name and phone (the version's App Review Information); the review notes follow on the next run")
-        if not version["attributes"].get("copyright"):
-            missing.append("the copyright line (the version's General section), such as “2026 <your name>”")
+        if version["attributes"].get("copyright") != want["copyright"]:
+            body = {"data": {"type": "appStoreVersions", "id": version["id"], "attributes": {"copyright": want["copyright"]}}}
+            write("PATCH", f"/v1/appStoreVersions/{version['id']}", body, f"the copyright line ({want['copyright']})")
 
         # The newest processed build of this version number.
         reply = read("/v1/builds", "the builds", {"filter[app]": app, "filter[preReleaseVersion.version]": want["version"], "filter[processingState]": "VALID", "sort": "-uploadedDate", "limit": 1}) or {}
