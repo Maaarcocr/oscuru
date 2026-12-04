@@ -765,44 +765,75 @@ def listing(captures=None, check=False):
 
 
 def submit(check=False):
-    """Sends the App Store version waiting to be submitted to App Review, with the in-app purchases
-    that are ready to go with it (the first ones must). With `check`, only says whether it can."""
+    """Sends the App Store version waiting to be submitted to App Review, together with the in-app
+    purchases ready to go with it (the first ones must go with a version): one review submission
+    holding the version and each pack's own version. With `check`, only says whether it can."""
     app = app_id()
-    reply = ok(*call("GET", f"/v1/apps/{app}/appStoreVersions", query={"filter[platform]": "IOS", "limit": 20}), "read the versions")
+
+    def refused(what, reply):
+        """Apple's own words for a refusal, with the errors it attaches to it."""
+        details = []
+        for error in reply.get("errors", []):
+            details.append(error.get("detail") or error.get("title", ""))
+            for related in (error.get("meta") or {}).get("associatedErrors", {}).values():
+                details += [f"  {e.get('code', '')}: {e.get('detail') or e.get('title', '')}" for e in related]
+        sys.exit(f"App Store Connect refused to {what}:\n" + "\n".join(details or [json.dumps(reply)[:2000]]))
+
+    def must(result, what):
+        status, reply = result
+        if status >= 300:
+            refused(f"{what} (HTTP {status})", reply)
+        return reply
+
+    reply = must(call("GET", f"/v1/apps/{app}/appStoreVersions", query={"filter[platform]": "IOS", "limit": 20}), "read the versions")
     version = next((v for v in reply["data"] if v["attributes"].get("appVersionState") in EDITABLE), None)
     if not version:
         sys.exit("No version is waiting to be submitted: " + ", ".join(f"{v['attributes'].get('versionString')} {v['attributes'].get('appVersionState')}" for v in reply["data"]))
     name = version["attributes"].get("versionString")
-    reply = ok(*call("GET", f"/v1/apps/{app}/inAppPurchasesV2", query={"limit": 50}), "read the in-app purchases")
-    purchases = reply.get("data", [])
+    purchases = must(call("GET", f"/v1/apps/{app}/inAppPurchasesV2", query={"limit": 50}), "read the in-app purchases").get("data", [])
     for purchase in purchases:
         print(f"{purchase['attributes'].get('productId')}: {purchase['attributes'].get('state')}")
-    ready = [p for p in purchases if p["attributes"].get("state") == "READY_TO_SUBMIT"]
     blocked = [p["attributes"].get("productId") for p in purchases if p["attributes"].get("state") in ("MISSING_METADATA", "DEVELOPER_ACTION_NEEDED", "REJECTED")]
     if blocked:
         sys.exit(f"Not submitting: {', '.join(blocked)} cannot go to review yet (asc.py listing --check says what each lacks).")
+    ready = [p for p in purchases if p["attributes"].get("state") == "READY_TO_SUBMIT"]
     if check:
         print(f"Ready to send version {name} to App Review, with {len(ready)} in-app purchases.")
         return
+
+    # Each pack goes to review as its version waiting to be submitted (made if it has none).
+    pack_versions = []
     for purchase in ready:
-        body = {"data": {"type": "inAppPurchaseSubmissions", "relationships": {"inAppPurchaseV2": {"data": {"type": "inAppPurchases", "id": purchase["id"]}}}}}
-        ok(*call("POST", "/v1/inAppPurchaseSubmissions", body), f"submit {purchase['attributes'].get('productId')}")
-        print(f"{purchase['attributes'].get('productId')} goes to review with the version.")
-    reply = ok(*call("GET", "/v1/reviewSubmissions", query={"filter[app]": app, "filter[platform]": "IOS", "filter[state]": "READY_FOR_REVIEW,UNRESOLVED_ISSUES"}), "read open review submissions")
+        product = purchase["attributes"].get("productId")
+        versions = must(call("GET", f"/v2/inAppPurchases/{purchase['id']}/versions", query={"limit": 20}), f"read {product}'s versions").get("data", [])
+        waiting = next((v for v in versions if v["attributes"].get("state") in ("PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW")), None)
+        if not waiting:
+            body = {"data": {"type": "inAppPurchaseVersions", "relationships": {"inAppPurchase": {"data": {"type": "inAppPurchases", "id": purchase["id"]}}}}}
+            waiting = must(call("POST", "/v1/inAppPurchaseVersions", body), f"start a version of {product}")["data"]
+        pack_versions.append((product, waiting["id"]))
+
+    reply = must(call("GET", "/v1/reviewSubmissions", query={"filter[app]": app, "filter[platform]": "IOS", "filter[state]": "READY_FOR_REVIEW,UNRESOLVED_ISSUES"}), "read open review submissions")
     if reply.get("data"):
         submission = reply["data"][0]
     else:
         body = {"data": {"type": "reviewSubmissions", "attributes": {"platform": "IOS"}, "relationships": {"app": {"data": {"type": "apps", "id": app}}}}}
-        submission = ok(*call("POST", "/v1/reviewSubmissions", body), "start a review submission")["data"]
-    body = {"data": {"type": "reviewSubmissionItems", "relationships": {
-        "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": submission["id"]}},
-        "appStoreVersion": {"data": {"type": "appStoreVersions", "id": version["id"]}}}}}
-    status, reply = call("POST", "/v1/reviewSubmissionItems", body)
-    if status >= 300 and status != 409:
-        sys.exit(f"App Store Connect would not add version {name} to the submission (HTTP {status}): {reason(reply)}")
+        submission = must(call("POST", "/v1/reviewSubmissions", body), "start a review submission")["data"]
+
+    def add(kind, identifier, what):
+        body = {"data": {"type": "reviewSubmissionItems", "relationships": {
+            "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": submission["id"]}},
+            kind: {"data": {"type": kind + "s", "id": identifier}}}}}
+        status, reply = call("POST", "/v1/reviewSubmissionItems", body)
+        if status >= 300 and not any("already" in (e.get("detail") or "").lower() for e in reply.get("errors", [])):
+            refused(f"add {what} to the review submission (HTTP {status})", reply)
+        print(f"{what} is in the review submission.")
+
+    add("appStoreVersion", version["id"], f"version {name}")
+    for product, identifier in pack_versions:
+        add("inAppPurchaseVersion", identifier, product)
     body = {"data": {"type": "reviewSubmissions", "id": submission["id"], "attributes": {"submitted": True}}}
-    ok(*call("PATCH", f"/v1/reviewSubmissions/{submission['id']}", body), f"send version {name} to App Review")
-    notice(f"Version {name} is with App Review, with {len(ready)} in-app purchases. App Store Connect shows its progress.")
+    must(call("PATCH", f"/v1/reviewSubmissions/{submission['id']}", body), f"send version {name} to App Review")
+    notice(f"Version {name} is with App Review, with {len(pack_versions)} in-app purchases. App Store Connect shows its progress.")
 
 
 def crashes(out):
