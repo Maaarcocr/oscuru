@@ -669,7 +669,17 @@ def listing(captures=None, check=False):
         else:
             missing.append(f"a processed build of version {want['version']} (the next TestFlight build is one)")
 
-    # The credit packs: their review note, names in each language and review screenshot.
+    def pack_territories(purchases):
+        """The territories the first pack with an availability is sold in, else every territory."""
+        for other in purchases:
+            reply = read(f"/v2/inAppPurchases/{other['id']}/inAppPurchaseAvailability", "a pack's territories")
+            if reply and reply.get("data"):
+                listed = read(f"/v1/inAppPurchaseAvailabilities/{reply['data']['id']}/availableTerritories", "a pack's territories", {"limit": 200}) or {}
+                if listed.get("data"):
+                    return [t["id"] for t in listed["data"]]
+        return [t["id"] for t in (read("/v1/territories", "the territories", {"limit": 200}) or {}).get("data", [])]
+
+    # The credit packs: their review note, names in each language, review screenshot and territories.
     packs = want["inAppPurchases"]
     reply = read(f"/v1/apps/{app}/inAppPurchasesV2", "the in-app purchases", {"limit": 50}) or {}
     found = {p["attributes"].get("productId"): p for p in reply.get("data", [])}
@@ -703,13 +713,19 @@ def listing(captures=None, check=False):
                 upload("inAppPurchaseAppStoreReviewScreenshots", screenshot, {"inAppPurchaseV2": relation("inAppPurchases", purchase["id"])}, f"{product}: review screenshot")
         else:
             missing.append(f"{product}: the review screenshot (none given)")
+        # Where it is sold: as the other packs are, or everywhere if none is set.
+        if absent(f"/v2/inAppPurchases/{purchase['id']}/inAppPurchaseAvailability", f"{product}: where it is sold"):
+            territories = pack_territories(found.values())
+            if territories:
+                body = {"data": {"type": "inAppPurchaseAvailabilities", "attributes": {"availableInNewTerritories": True}, "relationships": {
+                    "inAppPurchase": relation("inAppPurchases", purchase["id"]),
+                    "availableTerritories": {"data": [{"type": "territories", "id": t} for t in territories]}}}}
+                write("POST", "/v1/inAppPurchaseAvailabilities", body, f"{product}: sold in {len(territories)} territories")
         state = purchase["attributes"].get("state")
         if state not in ("READY_TO_SUBMIT", "WAITING_FOR_REVIEW", "IN_REVIEW", "APPROVED"):
-            # What App Store Connect counts as missing, of what the listing does not set itself.
-            lacking = [what for what, path in (("a price", "iapPriceSchedule"), ("where it is sold", "inAppPurchaseAvailability")) if absent(f"/v2/inAppPurchases/{purchase['id']}/{path}", f"{product}: {what}")]
-            print(f"{product} was {state} before this run" + (f"; it has no {' and no '.join(lacking)}" if lacking else "") + ".")
-            if lacking:
-                missing.append(f"{product}: {' and '.join(lacking)} (the pack's page in App Store Connect)")
+            print(f"{product} was {state} before this run.")
+            if absent(f"/v2/inAppPurchases/{purchase['id']}/iapPriceSchedule", f"{product}: its price"):
+                missing.append(f"{product}: a price (the pack's page in App Store Connect)")
 
     # A free price and every territory, if none are set yet (choices made later in App Store Connect stay).
     if absent(f"/v1/apps/{app}/appPriceSchedule", "the price"):
