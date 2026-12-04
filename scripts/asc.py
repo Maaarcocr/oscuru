@@ -8,6 +8,8 @@
     asc.py listing [CAPTURES] [--check]   the App Store listing (scripts/app-store/listing.json) and the
                                           screenshots in CAPTURES (compose.js's output); --check only reads
     asc.py submit [--check]               the waiting version, with its in-app purchases, to App Review
+    asc.py prices                         what each credit pack sells for and brings in, in every
+                                          territory, beside the model use it gives; reads only
 
 Reads ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_PATH (the .p8 file). Prints no secrets.
 `share` also reads OSCURU_PRIVACY_URL (the privacy policy's address, if not oscuru.com's),
@@ -883,6 +885,61 @@ def submit(check=False):
     notice(f"Version {name} is with App Review, with {len(pack_versions)} in-app purchases. App Store Connect shows its progress.")
 
 
+# What Cloudflare adds when it sells the credit that pays for the model (AI Gateway's Unified Billing).
+CLOUDFLARE_FEE = 0.05
+# US dollar exchange rates for every currency, to put Apple's proceeds beside the model use they pay for.
+DOLLAR_RATES = "https://open.er-api.com/v6/latest/USD"
+
+
+def prices():
+    """What each credit pack sells for and brings in, in every territory it is sold in: the customer's
+    price and Apple's proceeds (what is left after the VAT or sales tax Apple pays and its commission),
+    as App Store Connect works them out, beside the model use the pack gives (a hundred credits to the
+    dollar, and Cloudflare's fee on top). Reads only."""
+    app = app_id()
+    with urllib.request.urlopen(DOLLAR_RATES, timeout=60) as response:
+        rates = json.load(response)["rates"]
+    today = time.strftime("%Y-%m-%d")
+    purchases = ok(*call("GET", f"/v1/apps/{app}/inAppPurchasesV2", query={"limit": 50}), "read the in-app purchases")["data"]
+    for purchase in sorted(purchases, key=lambda p: int(p["attributes"]["productId"].rsplit(".", 1)[1])):
+        product = purchase["attributes"]["productId"]
+        credits = int(product.rsplit(".", 1)[1])
+        cost = credits / 100 * (1 + CLOUDFLARE_FEE)
+        schedule = ok(*call("GET", f"/v2/inAppPurchases/{purchase['id']}/iapPriceSchedule"), f"read {product}'s price schedule")["data"]["id"]
+        rows = []
+        for kind in ("manualPrices", "automaticPrices"):
+            path = f"/v1/inAppPurchasePriceSchedules/{schedule}/{kind}"
+            query = {"include": "inAppPurchasePricePoint,territory", "limit": 200}
+            while path:
+                reply = ok(*call("GET", path, query=query), f"read {product}'s prices")
+                included = {(i["type"], i["id"]): i for i in reply.get("included", [])}
+                for price in reply["data"]:
+                    dates = price["attributes"]
+                    if (dates.get("startDate") or today) > today or (dates.get("endDate") or "9999") <= today:
+                        continue
+                    point = included[("inAppPurchasePricePoints", price["relationships"]["inAppPurchasePricePoint"]["data"]["id"])]["attributes"]
+                    territory = included[("territories", price["relationships"]["territory"]["data"]["id"])]
+                    currency = territory["attributes"]["currency"]
+                    customer, proceeds = float(point["customerPrice"]), float(point["proceeds"])
+                    dollars = proceeds / rates[currency] if currency in rates else None
+                    rows.append((territory["id"], currency, customer, proceeds, dollars))
+                following = reply.get("links", {}).get("next")
+                path, query = (following.replace(API, ""), None) if following else (None, None)
+        print(f"\n{product}: {credits} credits, ${credits / 100:.2f} of model use, ${cost:.2f} with Cloudflare's fee.")
+        print("  territory  price          proceeds       kept   in dollars  left")
+        priced = sorted((r for r in rows if r[4] is not None), key=lambda r: r[4])
+        for territory, currency, customer, proceeds, dollars in priced:
+            print(f"  {territory:<9}  {customer:>9.2f} {currency}  {proceeds:>9.2f} {currency}  {proceeds / customer:>4.0%}  {dollars:>10.2f}  {dollars - cost:>5.2f}")
+        for territory, currency, customer, proceeds, _ in (r for r in rows if r[4] is None):
+            print(f"  {territory:<9}  {customer:>9.2f} {currency}  {proceeds:>9.2f} {currency}  (no dollar rate)")
+        if priced:
+            left = [r[4] - cost for r in priced]
+            losing = [r[0] for r in priced if r[4] < cost]
+            print(
+                f"  Left after the model use, in {len(priced)} territories: from ${left[0]:.2f} ({priced[0][0]}) to ${left[-1]:.2f} "
+                f"({priced[-1][0]}), half above ${left[len(left) // 2]:.2f}. Below the cost of its model use: {', '.join(losing) or 'none'}.")
+
+
 def crashes(out):
     """Saves every crash report sent from TestFlight for this app: what Apple records with it (the
     build, device, system, how long the app had run) and the crash log itself. Leaves out who sent
@@ -947,6 +1004,8 @@ if __name__ == "__main__":
         crashes(sys.argv[2])
     elif sys.argv[1] == "submit":
         submit(check="--check" in sys.argv[2:])
+    elif sys.argv[1] == "prices":
+        prices()
     elif sys.argv[1] == "listing":
         arguments = [a for a in sys.argv[2:] if a != "--check"]
         listing(arguments[0] if arguments else None, check="--check" in sys.argv[2:])
