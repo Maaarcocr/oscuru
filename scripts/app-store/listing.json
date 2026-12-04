@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.0.1",
   "copyright": "2026 Marco Concetto Rudilosso",
   "primaryCategory": "PHOTO_AND_VIDEO",
   "contentRightsDeclaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
@@ -17,7 +17,8 @@
       "subtitle": "RAW photos, edited in words",
       "promotionalText": "Say how you want a photo to look, and Oscuru edits the RAW file, step by step, keeping every version and the original.",
       "description": "Oscuru is a RAW camera and photo editor that you talk to. Say what you want, \"make it cinematic and bring back the sky\", and its assistant edits the photo the way a colourist would: exposure, curves, colour, local adjustments, step by step. You see each step it takes, every version is kept, and the original is never touched. Nothing is generated or painted in: it develops what your camera recorded.\n\nMake a style from pictures you love, or describe one in words: the assistant makes the look on a copy of one of your photos, names it and saves it. Put it on as many photos as you like, in one go.\n\nShoot RAW with a camera where every setting is yours: shutter speed, ISO, focus and exposure on a dial, a histogram, a level and a grid. Develop and share full-quality photos, or save them to your library.\n\nNo account and no subscription. The assistant is paid for with credits you buy once and keep; everything else is free. Your photos stay on your iPhone and are sent to the AI model only when you ask it for something, after you have said it may.",
-      "keywords": "camera,editor,ai,assistant,dng,proraw,color,grading,preset,filter,manual,develop,style,look,film"
+      "keywords": "camera,editor,ai,assistant,dng,proraw,color,grading,preset,filter,manual,develop,style,look,film",
+      "whatsNew": "The Before button keeps your zoom: touch and hold it to see the earlier version at the same zoom and on the same spot, instead of zoomed far in."
     },
     "it": {
       "screenshots": "it",
@@ -25,7 +26,8 @@
       "subtitle": "Foto RAW, modificate a parole",
       "promotionalText": "Scrivi come vuoi la foto e Oscuru modifica il file RAW, passo dopo passo, conservando ogni versione e l'originale.",
       "description": "Oscuru è una fotocamera RAW e un editor di foto con cui parli. Scrivi cosa vuoi, \"rendila cinematografica e recupera il cielo\", e il suo assistente modifica la foto come farebbe un colorist: esposizione, curve, colore, regolazioni locali, passo dopo passo. Vedi ogni passaggio che compie, ogni versione resta e l'originale non viene mai toccato. Non genera né dipinge nulla: sviluppa ciò che la tua fotocamera ha registrato.\n\nCrea uno stile dalle foto che ami, o descrivilo a parole: l'assistente crea il look su una copia di una delle tue foto, gli dà un nome e lo salva. Applicalo a tutte le foto che vuoi, in un colpo solo.\n\nScatta in RAW con una fotocamera in cui decidi tu ogni valore: tempo, ISO, messa a fuoco ed esposizione su una ghiera, l'istogramma, la livella e la griglia. Sviluppa e condividi le foto a piena qualità, o salvale nella tua libreria.\n\nNessun account e nessun abbonamento. L'assistente si paga con crediti che compri una volta e restano tuoi; tutto il resto è gratis. Le tue foto restano sul tuo iPhone e vengono inviate al modello di IA solo quando gli chiedi qualcosa, dopo che hai detto che può farlo.",
-      "keywords": "fotocamera,editor,ia,assistente,dng,proraw,colore,correzione,preset,filtri,manuale,stile,pellicola"
+      "keywords": "fotocamera,editor,ia,assistente,dng,proraw,colore,correzione,preset,filtri,manuale,stile,pellicola",
+      "whatsNew": "Il pulsante Prima mantiene lo zoom: tienilo premuto per vedere la versione precedente con lo stesso ingrandimento e sullo stesso punto, invece che molto ingrandita."
     }
   },
   "review": {

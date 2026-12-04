@@ -456,6 +456,8 @@ LISTING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app-store", 
 IPHONE_SCREENSHOTS = "APP_IPHONE_67"
 # The App Store versions whose listing can still be changed.
 EDITABLE = ("PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED", "INVALID_BINARY")
+# The App Store versions that are out: the one on sale, and those it replaced.
+RELEASED = ("READY_FOR_DISTRIBUTION", "REPLACED_WITH_NEW_VERSION")
 
 
 def listing(captures=None, check=False):
@@ -605,11 +607,22 @@ def listing(captures=None, check=False):
 
     # The version, as the build says it: its text in each language, screenshots, review details and build.
     reply = read(f"/v1/apps/{app}/appStoreVersions", "the versions", {"filter[platform]": "IOS", "limit": 20}) or {}
-    show("versions", [(v["attributes"].get("versionString"), v["attributes"].get("appVersionState")) for v in reply.get("data", [])])
-    version = next((v for v in reply.get("data", []) if v["attributes"].get("appVersionState") in EDITABLE), None)
+    versions = reply.get("data", [])
+    show("versions", [(v["attributes"].get("versionString"), v["attributes"].get("appVersionState")) for v in versions])
+    version = next((v for v in versions if v["attributes"].get("appVersionState") in EDITABLE), None)
+    # A version on its way out (with App Review, or approved and not yet released) is the only one
+    # App Store Connect has room for.
+    underway = next((v for v in versions if v["attributes"].get("appVersionState") not in EDITABLE + RELEASED), None)
+    # What's new is said by updates only: App Store Connect takes none for the first version.
+    update = any(v["attributes"].get("appVersionState") in RELEASED for v in versions)
     if version and version["attributes"].get("versionString") != want["version"]:
         body = {"data": {"type": "appStoreVersions", "id": version["id"], "attributes": {"versionString": want["version"]}}}
         write("PATCH", f"/v1/appStoreVersions/{version['id']}", body, f"the version number ({version['attributes'].get('versionString')} → {want['version']})")
+    elif not version and underway:
+        notice(
+            f"Version {want['version']} waits for version {underway['attributes'].get('versionString')} "
+            f"({underway['attributes'].get('appVersionState')}): App Store Connect takes a new version once that one is "
+            "released or back from App Review. Run this again then.")
     elif not version:
         body = {"data": {"type": "appStoreVersions", "attributes": {"platform": "IOS", "versionString": want["version"]}, "relationships": {"app": relation("apps", app)}}}
         made = write("POST", "/v1/appStoreVersions", body, f"version {want['version']}")
@@ -621,6 +634,8 @@ def listing(captures=None, check=False):
         for locale, text in want["locales"].items():
             wanted = {k: text[k] for k in ("description", "keywords", "promotionalText")}
             wanted.update(supportUrl=want["supportUrl"], marketingUrl=want["marketingUrl"])
+            if update:
+                wanted["whatsNew"] = text["whatsNew"]
             localization = existing.get(locale)
             if localization:
                 changed = differing(localization["attributes"], wanted)
@@ -788,11 +803,9 @@ def listing(captures=None, check=False):
     print(("Would change" if check else "Changed") + f" {len(changes)} things." + ("" if not check else "\n  " + "\n  ".join(changes)))
     if refused:
         print("::warning::App Store Connect refused: " + "; ".join(refused) + ". The key needs the App Manager or Admin role.")
-    missing += [
-        "App Privacy: the data types in docs/app-store.md (the API cannot answer it)",
-        "the EU trader status (Business > Agreements > Compliance; not in the API)",
-        "submitting the version for review, once the above is done",
-    ]
+    missing.append(
+        "App Privacy (the data types in docs/app-store.md) and the EU trader status (Business > Agreements > Compliance), "
+        "unless they are done: the API can see neither")
     notice("Still for you in App Store Connect: " + "; ".join(missing) + ".")
     if refused:
         sys.exit(1)

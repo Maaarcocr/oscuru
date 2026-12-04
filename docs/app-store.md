@@ -2,8 +2,9 @@
 
 What App Store Connect asks for, and what to answer, for the app as it is. The answers are in
 `scripts/app-store/listing.json`, and `scripts/asc.py listing` puts them in App Store Connect (see
-[Putting it in](#putting-it-in)). App Store Connect's API cannot reach three things, which are done by
-hand: App Privacy, the EU trader status, and submitting.
+[Putting it in](#putting-it-in)), and `scripts/asc.py submit` sends the version to App Review. App
+Store Connect's API cannot reach two things, which are done by hand: App Privacy and the EU trader
+status.
 
 ## Screenshots
 
@@ -109,7 +110,9 @@ Name, subtitle, promotional text, description and keywords are in `listing.json`
 (U.K.), the app's primary language in App Store Connect, and Italian. Subtitles are 30 characters at
 most, promotional text 170 and keywords 100: commas without spaces, no words already in the name or
 subtitle (they count anyway), and no other apps' names. The version number there is the one the
-build says (`MARKETING_VERSION` in `ios/project.yml`).
+build says (`MARKETING_VERSION` in `ios/project.yml`), and each language's `whatsNew` says what that
+version changes: rewrite it with every new version number. App Store Connect shows it, and takes it,
+only for updates, so the first version went without it.
 
 ## Putting it in
 
@@ -121,5 +124,11 @@ change, or ` submit` to then send the version, with the credit packs ready to go
 Review (`asc.py submit`, which prints Apple's reasons when it will not take it). The workflow waits for that commit's App Store screenshots, if they are being made, and runs
 `scripts/asc.py listing` with them. It changes only what differs from `listing.json`, so it can run
 again after any change, and it ends by saying what is still to do by hand: App Privacy (above), the
-EU trader status (Business > Agreements > Compliance), App Review's contact name and phone (the
-review notes follow on the next run), and submitting.
+EU trader status (Business > Agreements > Compliance), and App Review's contact name and phone (the
+review notes follow on the next run).
+
+A new version number becomes a new version in App Store Connect, with the newest processed build of
+that number. App Store Connect has room for one version on its way at a time: while one is with App
+Review, or approved and not yet released, the listing says the new one waits, and is run again once
+that one is out. A version App Review turned back is still the one being made, so it takes the new
+number instead.
