@@ -72,6 +72,13 @@ use, as Cloudflare prices it (below). The app shows a hundred credits to the dol
 | `com.rudilosso.oscuru.credits.500` | $9.99 | $5.00 (500 credits) |
 | `com.rudilosso.oscuru.credits.1000` | $19.99 | $10.00 (1,000 credits) |
 
+What a pack leaves is what Apple pays for it less what its model use costs. Apple pays the price less the VAT or
+sales tax it pays (its automatic prices outside the US are higher to cover it: €5.99 for $4.99) and its commission:
+30%, 26% in the EU, 15% for members of the App Store Small Business Program, which a developer joins by applying.
+Cloudflare adds 5% to the credit that pays for the model (Unified Billing), and VAT on its invoice where it charges
+it. `scripts/asc.py prices` puts each pack's proceeds in every territory beside its model use with that 5%
+(`docs/app-store.md`, Putting it in): run it after changing a pack or a price.
+
 - The app sends every transaction StoreKit gives it to `POST /v1/purchases` and finishes it only once the server has
   recorded it. Apple's server notifications record it too (`ONE_TIME_CHARGE`), so a purchase counts even if the app
   never gets through. Either way it counts once: purchases are keyed by Apple's transaction ID.
