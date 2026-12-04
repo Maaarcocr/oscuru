@@ -11,6 +11,8 @@ on:
       - ios/App/Sources/Support/UITesting.swift
       - scripts/app-store-screenshots.sh
       - scripts/app-store/**
+      # The listing's words are not in the pictures.
+      - "!scripts/app-store/listing.json"
       - .github/workflows/app-store.yml
 permissions:
   contents: read
