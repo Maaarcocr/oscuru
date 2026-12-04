@@ -117,7 +117,8 @@ App Store Connect's key lives with the build that sends Oscuru to TestFlight, so
 from the same place: the temporary workflow `.github/workflows/oscuru-app-store.yml` in putia-app, on
 the `claude/youthful-gates-jldvp7` branch. Write an Oscuru commit hash to
 `.github/oscuru-listing-request` there and push; add ` check` after the hash to only see what would
-change. The workflow waits for that commit's App Store screenshots, if they are being made, and runs
+change, or ` submit` to then send the version, with the credit packs ready to go with it, to App
+Review (`asc.py submit`, which prints Apple's reasons when it will not take it). The workflow waits for that commit's App Store screenshots, if they are being made, and runs
 `scripts/asc.py listing` with them. It changes only what differs from `listing.json`, so it can run
 again after any change, and it ends by saying what is still to do by hand: App Privacy (above), the
 EU trader status (Business > Agreements > Compliance), App Review's contact name and phone (the
