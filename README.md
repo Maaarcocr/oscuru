@@ -39,7 +39,7 @@ docs/photo-api.d.ts             the scripting API the assistant is given
 server/                         credits and the assistant's requests: a Cloudflare Worker (server/README.md)
 ```
 
-Details: **[docs/architecture.md](docs/architecture.md)**. Building and publishing: **[docs/expo.md](docs/expo.md)**.
+Details: **[docs/architecture.md](docs/architecture.md)**. Deploying and releasing: **[docs/releasing.md](docs/releasing.md)**.
 
 ## Working on it
 
