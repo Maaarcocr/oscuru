@@ -34,6 +34,7 @@ ICONS = {
     'check-selected': ('checkmark.circle.fill', 0x100063, 400, [[0], [1]]),
     'xmark-semibold': ('xmark', 0x10017E, 478),
     'grid': ('grid', 0x1004D7, 572),
+    'square-and-pencil': ('square.and.pencil', 0x10020E, 400),
     'styles': ('camera.filters', 0x1007D7, 508, [[0, 1], [4, 5], [2, 3]]),
 }
 
