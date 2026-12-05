@@ -2,9 +2,9 @@
 const image = photo.current;
 image.local.set("sky", {
   mask: { area: { type: "linear", from: [0.5, 0], to: [0.5, 0.55] }, color: { hue: 190, range: 70 } },
-  adjust: { exposureEV: -0.45, highlights: -26, saturation: 20, dehaze: 13 },
+  adjust: { exposureEV: -0.7, highlights: -40, saturation: 30, dehaze: 20 },
 });
-image.hsl.adjust("aqua", { hue: 8, saturation: 6, luminance: -8 });
-image.hsl.adjust("blue", { saturation: 8, luminance: -12 });
+image.hsl.adjust("aqua", { hue: 12, saturation: 10, luminance: -12 });
+image.hsl.adjust("blue", { saturation: 12, luminance: -18 });
 photo.show("mask", { mask: "sky" });
 image.local.list().map((l) => l.name);
