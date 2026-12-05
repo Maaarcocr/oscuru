@@ -200,13 +200,40 @@ def logo_state(t):
     return st
 
 
+def logo_light(t):
+    """The light on the lens: where it is (degrees, clockwise from 3 o'clock) and how far it has
+    come. It rises from below on the left to the upper left, where the icon's own glints have it."""
+    run = smoother(progress(t, T.SHEEN))
+    return 96 + 129 * run, run
+
+
+# Dust in the light, out of focus: (x, y: of the frame; size; depth; brightness).
+_dust = np.random.default_rng(11)
+DUST = [(float(_dust.uniform(-0.1, 1.1)), float(_dust.uniform(-0.1, 1.1)), float(_dust.uniform(3, 15)),
+         float(_dust.uniform(0.3, 1.6)), float(_dust.uniform(0.25, 1.0))) for _ in range(46)]
+
+
+def draw_dust(canvas, t, amount, drift=(0.9, -0.35)):
+    """Motes floating in the dark between us and the subject, the nearer the larger and softer."""
+    if amount <= 0:
+        return
+    for x, y, r, depth, b in DUST:
+        px = (x * RW + t * drift[0] * depth * 2.2) % (RW * 1.2) - RW * 0.1
+        py = (y * RH + t * drift[1] * depth * 2.2 + 30 * math.sin(t * 0.03 + x * 40)) % (RH * 1.2) - RH * 0.1
+        size = r * (0.6 + depth)
+        a = amount * b * 0.16 / (0.6 + depth)
+        canvas.drawCircle(px, py, size, paint(rgba('#ffe9c4', a), blur=size * 0.45, blend=skia.BlendMode.kPlus))
+
+
 def draw_logo(canvas, t, scene=None):
-    """Shots 1-4: the logo. A lens out of the dark closes down to the lemon; the blue comes up, the
-    leaf unfurls; then its aperture opens onto scene (a function drawing what lies behind)."""
+    """Shots 1-4: the logo. A lens out of the dark, a light coming round it; it closes down to the
+    lemon; the blue comes up, the leaf unfurls; then its aperture opens onto scene (a function
+    drawing what lies behind)."""
     st = logo_state(t)
     g = L.geometry(st['rho'], st['rot'])
     cx, cy, s = RW / 2, RH / 2, st['scale']
     hole = scene is not None and t >= T.OPEN[0]
+    phi, run = logo_light(t)
     if hole:
         scene(canvas)
     canvas.save()
@@ -224,16 +251,34 @@ def draw_logo(canvas, t, scene=None):
     canvas.saveLayerAlpha(None, int(255 * st['lens']))
     L.lemon(canvas, g, hole=hole)
     o = progress(t, T.OPEN)
-    coating = clamp((st['rho'] - 150) / 200) * (1 - smooth(o * 3))
-    L.pupil(canvas, g, mat=1, hole=hole, glass=1 - smooth(o * 1.6), glints=1 - smooth(o * 2.5), coating=coating)
+    L.pupil(canvas, g, mat=1, hole=hole, glass=1 - smooth(o * 1.6), glints=1 - smooth(o * 2.5))
+    # Wide open it is a lens: glass, a barrel behind it, the light in its elements. The view of it
+    # straightens as it comes toward us, and its rings slide against one another.
+    real = clamp((st['rho'] - 112) / 110) * (1 - smooth(o * 3))
+    turn = 1 - ease_out(progress(t, (T.LENS_IN[0], T.SHEEN[1])), 2.2)
+    power = 0.2 + 0.8 * smooth(run * 1.7) - 0.28 * smooth((run - 0.62) / 0.38)
+    L.lens(canvas, g, real, phi, tilt=(-8.5 * turn, -5.0 * turn), power=power)
     # The white round the pupil comes with the blades (a lens has none).
     L.outline(canvas, g, clamp((360 - st['rho']) / 60))
-    # Light runs round the rind as the lens comes out of the dark.
-    run = progress(t, T.SHEEN)
-    if 0 < run < 1:
-        L.sheen(canvas, -150 + 170 * smoother(run), math.sin(math.pi * run))
+    # In the dark the lemon is lit from where the light is; it comes up to itself as the blades close.
+    up = smooth(progress(t, (T.IRIS[0] + 10, T.TING - 2)))
+    if not hole:
+        L.shade(canvas, phi, 0.86 * (1 - up), lit=62 + 80 * up)
+    L.sheen(canvas, phi, math.sin(math.pi * min(run, 0.999)) ** 0.8 * (1 - 0.6 * up) + 0.0)
+    # The lemon whole: a band of light crosses its face.
+    across = progress(t, (T.TING - 6, T.TING + 20))
+    L.gloss(canvas, ease_out(across, 1.6), math.sin(math.pi * across))
     canvas.restore()
     canvas.restore()
+    # The light on the rind flares in our own lens, and there is dust in it.
+    flare = math.sin(math.pi * min(run, 0.999)) ** 1.5 * st['lens'] * (1 - up)
+    if flare > 0:
+        fx = cx + s * 374 * math.cos(math.radians(phi))
+        fy = cy + s * 374 * math.sin(math.radians(phi))
+        glow(canvas, fx, fy, 520, rgba('#ffe9b0'), 0.30 * flare)
+        streak(canvas, fx, fy, 1700, 30, rgba('#ffdf9a'), 0.30 * flare)
+        streak(canvas, fx, fy, 620, 8, rgba('#ffffff'), 0.34 * flare)
+    draw_dust(canvas, t, (0.25 + 0.75 * math.sin(math.pi * min(run, 0.999))) * st['lens'] * (1 - st['sea']))
 
 
 # --- The phone ------------------------------------------------------------------------------------
@@ -305,14 +350,16 @@ def blend_pose(a, b, t):
 # Framings. The viewfinder, in points from the display's centre, is at (0, -62.67); held sideways
 # (roll -90), it is 586.67 points across and fills the frame at k 6.6.
 VIEWFINDER = Pose(u=0, v=-62.67, k=7.2, roll=-90, yaw=0, pitch=0)
-CAMERA_WIDE = Pose(u=0, v=-20, k=2.55, roll=-90, yaw=-9, pitch=5, dx=0, dy=60)
-CAMERA_HOLD = Pose(u=0, v=-10, k=2.66, roll=-90, yaw=-5, pitch=3.5, dx=0, dy=60)
-UPRIGHT = Pose(u=0, v=0, k=1.98, roll=0, yaw=7, pitch=2.5, dx=330, dy=0)
-COMPOSER = Pose(u=0, v=330, k=4.1, roll=0, yaw=10, pitch=2, dx=520, dy=120)
-COMPOSER_IN = Pose(u=0, v=360, k=4.6, roll=0, yaw=8, pitch=1.5, dx=540, dy=150)
-WORK = Pose(u=0, v=130, k=3.25, roll=0, yaw=9, pitch=2, dx=520, dy=0)
-WORK_IN = Pose(u=0, v=150, k=3.6, roll=0, yaw=6, pitch=1.5, dx=500, dy=0)
-DONE_CARD = Pose(u=0, v=197.33, k=4.2, roll=0, yaw=4, pitch=1, dx=480, dy=0)
+# The phone is tilted back from us more than it is turned, so what is in focus is a band across
+# it, a line of words sharp from end to end, and it softens above and below.
+CAMERA_WIDE = Pose(u=0, v=-20, k=2.55, roll=-90, yaw=-5, pitch=-8, dx=0, dy=60)
+CAMERA_HOLD = Pose(u=0, v=-10, k=2.68, roll=-90, yaw=-2.5, pitch=-5.5, dx=0, dy=60)
+UPRIGHT = Pose(u=0, v=0, k=1.98, roll=0, yaw=5, pitch=-9, dx=330, dy=0)
+COMPOSER = Pose(u=0, v=424, k=4.1, roll=0, yaw=5, pitch=-15, dx=520, dy=400)
+COMPOSER_IN = Pose(u=0, v=424, k=4.6, roll=0, yaw=4, pitch=-13, dx=540, dy=430)
+WORK = Pose(u=0, v=110, k=4.25, roll=0, yaw=3.5, pitch=-11, dx=170, dy=0)
+WORK_IN = Pose(u=0, v=150, k=4.6, roll=0, yaw=2.5, pitch=-9, dx=150, dy=0)
+DONE_CARD = Pose(u=0, v=197.33, k=5.0, roll=0, yaw=1.5, pitch=-5, dx=60, dy=0)
 CARD_FULL = Pose(u=0, v=197.33, k=RW / 408 * 1.0, roll=0, yaw=0, pitch=0, dx=0, dy=0)
 
 
@@ -354,6 +401,34 @@ def phone_pose(t):
     p = ease_in(progress(t, T.REVEAL), 1.8)
     p = smoother(progress(t, T.REVEAL)) * 0.35 + p * 0.65
     return blend_pose(DONE_CARD, CARD_FULL, p)
+
+
+def phone_sheen(t):
+    """How much the phone is turning: the light on its glass shows while it does."""
+    p0, p1 = phone_pose(t - 1), phone_pose(t + 1)
+    turn = abs(p1.yaw - p0.yaw) + abs(p1.pitch - p0.pitch) + 0.25 * abs(p1.roll - p0.roll)
+    return clamp(turn / 3.0)
+
+
+def phone_travel(t):
+    """How far the phone moves across the frame while the shutter is open (render pixels)."""
+    x0, y0, x1, y1 = SCREEN
+    pts = [(x, y) for x in (x0, 0, x1) for y in (y0, 0, y1)]
+    p0, p1 = phone_pose(t - 0.25), phone_pose(t + 0.25)
+    a, b = p0.project(pts), p1.project(pts)
+    inside = (np.abs(a - np.array([RW / 2, RH / 2])) < np.array([RW * 0.75, RH * 0.75])).all(1)
+    move = np.hypot(*(b - a).T)
+    return float(move[inside].max()) if inside.any() else 0.0
+
+
+def phone_dof(t):
+    """How shallow the focus is (render pixels of blur to a point of depth): a little on the camera,
+    more close up on the conversation, none once the photo fills the frame, and none while the
+    phone moves fast (its motion blurs it then)."""
+    cam = 0.07 * smooth(progress(t, (T.PULLBACK[0] + 6, T.PULLBACK[1])))
+    close = (0.15 - 0.06 * smooth(progress(t, (T.SEND, T.TURN_STARTS + 14)))) * smooth(progress(t, (T.TURN[0], T.TURN[1])))
+    still = 1 - smooth(progress(phone_travel(round(t)), (18, 70)))
+    return max(cam, close) * (1 - smooth(progress(t, (T.REVEAL[0], T.REVEAL[1] - 8)))) * still
 
 
 def screen_names(f):
@@ -412,64 +487,172 @@ def draw_card_photo(canvas, pose, f, which='cinematic'):
     canvas.concat(pose.plane())
     canvas.clipPath(continuous(*local, 18), doAntiAlias=True)
     canvas.restore()
+    base = canvas.getTotalMatrix()
     canvas.save()
     canvas.concat(pose.plane())
     canvas.clipPath(continuous(*local, 18), doAntiAlias=True)
-    canvas.resetMatrix()
+    canvas.setMatrix(base)
     canvas.concat(pose.matrix((0, 0, ph.width(), ph.height()), local))
     canvas.drawImage(ph, 0, 0, SAMPLING)
     canvas.restore()
 
 
-def draw_phone(canvas, pose, f, warm=0.0, shadow=0.0, card=None):
+# Where the screen is touched: (frame, (u, v) on the display, frames held).
+TOUCHES = ((T.PRESS, (0.0, 359.33), 4), (T.FOCUS, (-30.0, 415.0), 2), (T.SEND, (187.9, 415.1), 2))
+
+
+def draw_touches(canvas, pose, t):
+    """A fingertip on the glass: a soft disc that lands, presses, and leaves a ring behind it."""
+    for at, (u, v), hold in TOUCHES:
+        d = t - at
+        if not (-6 <= d <= hold + 14):
+            continue
+        land = smooth(progress(d, (-6, -1)))
+        lift = smooth(progress(d, (hold, hold + 8)))
+        alpha = land * (1 - lift)
+        r = 22 * (1.35 - 0.35 * smooth(progress(d, (-4, 0)))) * (1 + 0.12 * lift)
+        canvas.save()
+        canvas.concat(pose.plane())
+        if alpha > 0:
+            canvas.drawCircle(u, v, r, paint(rgba('#ffffff', 0.26 * alpha), blur=1.2))
+            canvas.drawCircle(u, v, r, paint(rgba('#ffffff', 0.5 * alpha), stroke=1.1))
+        if d >= 0:
+            out = progress(d, (0, hold + 14))
+            canvas.drawCircle(u, v, r + 30 * ease_out(out, 2.2), paint(rgba('#ffffff', 0.32 * (1 - out) ** 1.5), stroke=1.3))
+        canvas.restore()
+
+
+BAND_STEPS = 14
+
+
+def draw_phone_body(canvas, pose, f, warm=0.0, card=None, sheen=0.0, t=None):
+    """The phone itself: a metal band, black glass, the display in it, and the light on them."""
     x0, y0, x1, y1 = SCREEN
     slab = (x0 - BEZEL, y0 - BEZEL, x1 + BEZEL, y1 + BEZEL)
     R = DISPLAY_RADIUS + BEZEL
-    # Its shadow on what is behind (only where there is something close behind it).
-    if shadow > 0:
-        canvas.save()
-        canvas.concat(pose.plane(DEPTH + 140))
-        canvas.translate(30, 60)
-        canvas.drawPath(continuous(*slab, R), paint(rgba('#000000', 0.55 * shadow), blur=60))
-        canvas.restore()
-    # The band round it: the back face, seen past the front where the phone is turned.
-    rim = L.mix(rgba('#8d949c'), rgba('#d9a36a'), warm)
-    for w, col in ((DEPTH, rgba('#1a1c1f')), (DEPTH * 0.5, rgba('#2b2e32'))):
+    path = continuous(*slab, R)
+    ctm = canvas.getTotalMatrix()
+    # The band round it, from the back forward: dark metal with a line of light along its middle,
+    # warm from the side the sun is on, cold from the other.
+    key = L.mix(rgba('#cfd6df'), rgba('#ffc078'), warm)
+    fill = L.mix(rgba('#7f8fa8'), rgba('#c98a52'), warm * 0.6)
+    for i in range(BAND_STEPS + 1):
+        w = DEPTH * (1 - i / BAND_STEPS)
+        x = i / BAND_STEPS
+        spec = math.exp(-((x - 0.42) / 0.16) ** 2)              # the highlight along the band
+        edge = 0.55 + 0.45 * math.sin(math.pi * x) ** 0.5         # darker toward its two edges
+        base = L.mix(rgba('#0c0d10'), rgba('#2a2d33'), edge)
         canvas.save()
         canvas.concat(pose.plane(w))
-        canvas.drawPath(continuous(*slab, R), paint(col))
+        canvas.drawPath(path, paint(shader=L.linear((slab[0], slab[1] * 0.3), (slab[2], -slab[1] * 0.3), [
+            (0, L.mix(base, key, 0.8 * spec + 0.14)), (0.22, L.mix(base, key, 0.12 * spec)),
+            (0.78, L.mix(base, fill, 0.14 * spec)), (1, L.mix(base, fill, 0.7 * spec + 0.12))])))
         canvas.restore()
-    canvas.save()
-    canvas.concat(pose.plane(DEPTH * 0.15))
-    path = continuous(*slab, R)
-    canvas.drawPath(path, paint(shader=L.linear((slab[0], slab[1]), (slab[2], slab[3]), [
-        (0, L.mix(rgba('#3a3e43'), rim, 0.7)), (0.35, rgba('#16181b')), (0.7, rgba('#2a2d31')), (1, L.mix(rgba('#202326'), rim, 0.35))])))
-    canvas.restore()
     # The front: black glass, the display in it.
     canvas.save()
     canvas.concat(pose.plane())
-    canvas.drawPath(path, paint(rgba('#030304')))
+    canvas.drawPath(path, paint(rgba('#020203')))
     canvas.save()
     canvas.clipPath(continuous(*SCREEN, DISPLAY_RADIUS), doAntiAlias=True)
-    canvas.resetMatrix()
+    canvas.setMatrix(ctm)
     draw_screen_content(canvas, pose, f)
     canvas.restore()
     if card:
         canvas.save()
-        canvas.resetMatrix()
+        canvas.setMatrix(ctm)
         draw_card_photo(canvas, pose, f, card)
         canvas.restore()
-    # The glass: a faint sheen that moves as the phone turns, and the light on its edge.
+    if t is not None:
+        canvas.save()
+        canvas.setMatrix(ctm)
+        draw_touches(canvas, pose, t)
+        canvas.restore()
+    # The glass: a window's soft light lying across it, sliding as the phone turns; stronger while
+    # it moves, almost gone when it is being read.
     canvas.save()
     canvas.clipPath(path, doAntiAlias=True)
-    shift = (pose.yaw * 14 + pose.roll * 2.5)
-    canvas.drawPath(path, paint(shader=L.linear((-500 + shift, -700), (520 + shift, 760), [
-        (0, rgba('#ffffff', 0)), (0.38, rgba('#ffffff', 0.0)), (0.47, rgba('#ffffff', 0.045)), (0.6, rgba('#ffffff', 0.0)),
-        (1, rgba('#ffffff', 0))]), blend=skia.BlendMode.kPlus))
+    shift = pose.yaw * 16 + pose.roll * 2.5 + pose.pitch * 6
+    a = 0.035 + 0.11 * sheen
+    for off, width, level in ((0.0, 1.0, 1.0), (0.36, 0.45, 0.55)):
+        c = 0.47 + off
+        canvas.drawPath(path, paint(shader=L.linear((-560 + shift, -760), (560 + shift, 800), [
+            (0, rgba('#ffffff', 0)), (max(c - 0.10 * width, 0), rgba('#ffffff', 0)), (min(c, 1), rgba('#eaf2ff', a * level)),
+            (min(c + 0.13 * width, 1), rgba('#ffffff', 0)), (1, rgba('#ffffff', 0))]), blend=skia.BlendMode.kPlus))
     canvas.restore()
-    canvas.drawPath(path, paint(shader=L.linear((slab[0], slab[1]), (slab[2], slab[3]), [
-        (0, L.mix(rgba('#ffffff', 0.55), rgba('#ffc98a', 0.6), warm)), (0.3, rgba('#ffffff', 0.08)), (0.7, rgba('#ffffff', 0.04)),
-        (1, L.mix(rgba('#ffffff', 0.25), rgba('#ff9f5a', 0.35), warm))]), stroke=1.6))
+    # The polished edge of the glass, where the light catches it: the key along one side, a cold
+    # kicker along the other.
+    canvas.drawPath(path, paint(shader=L.linear((slab[0], slab[1] * 0.3), (slab[2], -slab[1] * 0.3), [
+        (0, L.mix(rgba('#ffffff', 0.85), rgba('#ffd09a', 0.9), warm)), (0.10, rgba('#ffffff', 0.16)), (0.5, rgba('#ffffff', 0.05)),
+        (0.9, rgba('#9fb6ff', 0.14)), (1, L.mix(rgba('#b9ccff', 0.7), rgba('#ffa868', 0.6), warm))]), stroke=1.5))
+    canvas.restore()
+
+
+def phone_bounds(pose, pad):
+    x0, y0, x1, y1 = SCREEN
+    pts = [(x, y, w) for x in (x0 - BEZEL, x1 + BEZEL) for y in (y0 - BEZEL, y1 + BEZEL) for w in (0.0, DEPTH)]
+    q = pose.project(pts)
+    return skia.Rect(max(float(q[:, 0].min()) - pad, 0), max(float(q[:, 1].min()) - pad, 0),
+                     min(float(q[:, 0].max()) + pad, RW), min(float(q[:, 1].max()) + pad, RH))
+
+
+FAR_BLUR = 10.0        # the most a part of the phone is out of focus: sigma, in render pixels
+SMOOTH = skia.SamplingOptions(skia.FilterMode.kLinear)
+
+
+@functools.lru_cache(maxsize=None)
+def small_surface(div):
+    info = skia.ImageInfo.Make(RW // div, RH // div, skia.ColorType.kRGBA_F16_ColorType, skia.AlphaType.kPremul_AlphaType,
+                               skia.ColorSpace.MakeSRGB())
+    return skia.Surface.MakeRaster(info)
+
+
+def draw_phone(canvas, pose, f, warm=0.0, card=None, sheen=0.0, dof=0.0, t=None):
+    """The phone, seen through a lens with a shallow depth of field: sharp where the pose frames
+    it (u, v), softer the nearer or further a part of it lies (dof: render pixels of blur to a
+    point of depth). Three drawings of it, sharp, soft and softer (the soft ones made small, which
+    is most of their blur), each kept where its distance from the line of focus calls for it."""
+    a, b = float(pose.R[2, 0]), float(pose.R[2, 1])       # depth, per point across and down the phone
+    slope = math.hypot(a, b)
+    s2 = FAR_BLUR / (dof * slope) if dof * slope > 1e-6 else 1e9   # points from the line of focus to the far blur
+    s1 = s2 / 2.6
+    if s1 > 1400:                                          # all of it in focus
+        draw_phone_body(canvas, pose, f, warm, card, sheen, t)
+        return
+    n = (a / slope, b / slope)
+    p0 = (pose.u - n[0] * s2, pose.v - n[1] * s2)
+    p1 = (pose.u + n[0] * s2, pose.v + n[1] * s2)
+    k = s1 / (2 * s2)
+    stops = (0, 0.5 - k, 0.5, 0.5 + k, 1)
+
+    def keep(c, alphas):
+        c.save()
+        c.concat(pose.plane())
+        c.drawPaint(paint(shader=L.linear(p0, p1, [(p, rgba('#000000', v)) for p, v in zip(stops, alphas)]), blend=skia.BlendMode.kDstIn))
+        c.restore()
+
+    bounds = phone_bounds(pose, FAR_BLUR * 3)
+    if bounds.isEmpty():
+        return
+    soft = []
+    for div, sigma, alphas in ((4, FAR_BLUR / 2.6, (0, 1, 0, 1, 0)), (8, FAR_BLUR, (1, 0, 0, 0, 1))):
+        c = small_surface(div).getCanvas()
+        c.clear(skia.Color4f(0, 0, 0, 0))
+        c.save()
+        c.scale(1 / div, 1 / div)
+        c.saveLayer(None, skia.Paint(ImageFilter=skia.ImageFilters.Blur(sigma, sigma)))
+        draw_phone_body(c, pose, f, warm, card, sheen, t)
+        keep(c, alphas)
+        c.restore()
+        c.restore()
+        soft.append((div, small_surface(div).makeImageSnapshot()))
+    canvas.saveLayer(bounds, None)
+    draw_phone_body(canvas, pose, f, warm, card, sheen, t)
+    keep(canvas, (0, 0, 1, 0, 0))
+    for div, img in soft:
+        canvas.save()
+        canvas.scale(div, div)
+        canvas.drawImage(img, 0, 0, SMOOTH, skia.Paint(BlendMode=skia.BlendMode.kPlus))
+        canvas.restore()
     canvas.restore()
 
 
@@ -491,51 +674,101 @@ def draw_world(canvas, pose, amount=1.0):
     canvas.restore()
 
 
-# Bokeh in the dark behind the phone: octagons, the aperture's shape.
+# Bokeh in the dark behind the phone: octagons, the aperture's shape. A few large and faint, more
+# small and bright, each at its own distance.
 _rng = np.random.default_rng(7)
 BOKEH = [(float(_rng.uniform(-0.2, 1.2)), float(_rng.uniform(-0.1, 1.1)), float(_rng.uniform(60, 260)),
           ['#e3a857', '#7fe0d2', '#5aa0ff', '#ffd27a'][int(_rng.integers(0, 4))], float(_rng.uniform(0.025, 0.09)),
           float(_rng.uniform(-1, 1))) for _ in range(22)]
+BOKEH += [(float(_rng.uniform(-0.2, 1.2)), float(_rng.uniform(-0.1, 1.1)), float(_rng.uniform(14, 46)),
+           ['#ffcf8a', '#9fd6ff', '#ffe2b0', '#7fe0d2'][int(_rng.integers(0, 4))], float(_rng.uniform(0.10, 0.30)),
+           float(_rng.uniform(-0.6, 1.8))) for _ in range(26)]
+
+
+def octagon_path(px, py, r):
+    p = skia.Path()
+    for i in range(8):
+        ang = math.radians(22.5 + 45 * i)
+        (p.moveTo if i == 0 else p.lineTo)(px + r * math.cos(ang), py + r * math.sin(ang))
+    p.close()
+    return p
 
 
 def draw_studio(canvas, t, pose, amount=1.0):
+    """The dark the phone is in: a deep blue, a warm light low on the left and a cold one behind
+    the phone that lifts its edges out of it, and points of light far out of focus."""
     if amount <= 0:
         return
     canvas.save()
     canvas.scale(RW / 1024, RH / 1024 * 1.0)
-    stops = [(0, rgba('#132644', amount)), (0.55, rgba('#080f1e', amount)), (1, rgba('#020409', amount))]
+    stops = [(0, rgba('#14294a', amount)), (0.55, rgba('#080f1e', amount)), (1, rgba('#020409', amount))]
     canvas.drawRect(skia.Rect(0, 0, 1024, 1024), paint(shader=L.radial(0.62 * 1024, 0.42 * 1024, 0.85 * 1024, stops)))
     canvas.restore()
+    glow(canvas, RW * 0.04, RH * 1.02, RW * 0.42, rgba('#e39a4d'), 0.16 * amount)
     drift = t * 0.6
     for x, y, r, col, a, depth in BOKEH:
         px = x * RW + drift * (1 + depth) - (pose.dx * 0.15 + pose.yaw * 6) * (1 + depth)
-        py = y * RH - pose.dy * 0.1 * (1 + depth)
-        p = skia.Path()
-        for i in range(8):
-            ang = math.radians(22.5 + 45 * i)
-            (p.moveTo if i == 0 else p.lineTo)(px + r * math.cos(ang), py + r * math.sin(ang))
-        p.close()
-        canvas.drawPath(p, paint(rgba(col, a * amount), blur=r * 0.08, blend=skia.BlendMode.kPlus))
+        py = y * RH - (pose.dy * 0.1 + pose.pitch * 4) * (1 + depth)
+        tw = 0.75 + 0.25 * math.sin(t * 0.11 + x * 50 + y * 31)
+        shape = octagon_path(px, py, r)
+        canvas.drawPath(shape, paint(rgba(col, a * amount * tw * (0.6 if r < 50 else 1.0)), blur=max(r * 0.08, 4.0), blend=skia.BlendMode.kPlus))
+    # The light behind the phone.
+    x0, y0, x1, y1 = SCREEN
+    canvas.save()
+    canvas.concat(pose.plane(DEPTH + 60))
+    halo = continuous(x0 - 26, y0 - 26, x1 + 26, y1 + 26, DISPLAY_RADIUS + 26)
+    canvas.drawPath(halo, paint(shader=L.linear((x0, 0), (x1, 0), [
+        (0, rgba('#ffb877', 0.30 * amount)), (0.45, rgba('#7f9fe0', 0.22 * amount)), (1, rgba('#86b4ff', 0.36 * amount))]),
+        blur=34, blend=skia.BlendMode.kPlus))
+    canvas.restore()
 
 
 # --- The film -------------------------------------------------------------------------------------
 
-def draw_super(canvas, s, t, span, x, y, size=118):
+def rise_text(canvas, s, x, y, name, size, t, start, by='word', stagger=3.0, dur=15.0, alpha=1.0, align='left', tracking=0.0,
+              col='#ffffff'):
+    """Words (or letters) rising into place from behind their own line, one after another."""
+    f = font(name, size)
+    units = s.split(' ') if by == 'word' else list(s)
+    space = f.measureText(' ') + tracking * size
+    widths = []
+    for u in units:
+        ws = f.getWidths(f.textToGlyphs(u))
+        widths.append(sum(ws) + tracking * size * max(len(ws) - 1, 0))
+    gap = space if by == 'word' else tracking * size
+    total = sum(widths) + gap * (len(units) - 1)
+    if align == 'center':
+        x -= total / 2
+    elif align == 'right':
+        x -= total
+    canvas.save()
+    canvas.clipRect(skia.Rect(x - size, y - size * 1.05, x + total + size, y + size * 0.30))
+    for i, (u, w) in enumerate(zip(units, widths)):
+        p = ease_out(progress(t, (start + i * stagger, start + i * stagger + dur)), 4)
+        if p > 0:
+            text(canvas, u, x, y + size * 1.2 * (1 - p), name, size, alpha * min(1.0, p * 3), col=col, tracking=tracking)
+        x += w + gap
+    canvas.restore()
+    return total
+
+
+def draw_super(canvas, s, t, span, x, y, size=132):
     a, b = span
     if not (a <= t <= b + 1):
         return
-    fade_in = ease_out(progress(t, (a, a + 12)), 3)
-    fade_out = 1 - smooth(progress(t, (b - 10, b)))
-    alpha = fade_in * fade_out
-    rise = 26 * (1 - fade_in)
-    text(canvas, s, x, y + rise, 'InterDisplay-Bold', size, alpha, tracking=-0.018 + 0.03 * (1 - fade_in))
+    out = smooth(progress(t, (b - 10, b)))
+    canvas.save()
+    canvas.translate(0, -18 * out)
+    rise_text(canvas, s, x, y, 'InterDisplay-Bold', size, t, a, alpha=1 - out, tracking=-0.02)
+    canvas.restore()
 
 
 def draw_legal(canvas, t):
     a, b = T.LEGAL_SPAN
-    alpha = smooth(progress(t, (a + 6, a + 18))) * (1 - smooth(progress(t, (b - 12, b))))
+    alpha = smooth(progress(t, (a + 16, a + 30))) * (1 - smooth(progress(t, (b - 12, b))))
     if alpha > 0:
-        text(canvas, T.LEGAL, 240, RH - 128, 'Inter-Medium', 52, 0.75 * alpha)
+        for i, line in enumerate(T.LEGAL_LINES):
+            text(canvas, line, 240, RH - 192 + 64 * i, 'Inter-Medium', 50, 0.72 * alpha)
 
 
 def draw_reveal(canvas, t):
@@ -583,7 +816,7 @@ def draw_end(canvas, t):
     c = smoother(progress(t, T.CLOSE))
     rho = 392 - (392 - 96) * c
     g = L.geometry(rho, -0.9 + 0.9 * c)
-    settle = smoother(progress(t, (T.CLOSE[1] - 4, T.CLOSE[1] + 22)))
+    settle = smoother(progress(t, (T.CLOSE[1] - 6, T.CLOSE[1] + 14)))
     s = lerp(2.4 * 9, 2.32, ease_out(progress(t, T.CLOSE), 2.4))
     s = lerp(s, 1.15, settle)
     cy = lerp(RH / 2, 720, settle)
@@ -607,14 +840,18 @@ def draw_end(canvas, t):
     L.pupil(canvas, g, mat=1, glass=glass, glints=glass)
     L.outline(canvas, g)
     canvas.restore()
+    # Light crosses the lemon as it lands.
+    across = progress(t, (T.CLOSE[1] - 2, T.CLOSE[1] + 26))
+    if 0 < across < 1:
+        canvas.save()
+        logo_matrix(canvas, cx, cy, s)
+        L.gloss(canvas, ease_out(across, 1.6), math.sin(math.pi * across))
+        canvas.restore()
     # Oscuru, and the line.
-    wm = ease_out(progress(t, (T.WORDMARK, T.WORDMARK + 16)), 3)
-    if wm > 0:
-        text(canvas, 'Oscuru', RW / 2, 1428 + 30 * (1 - wm), 'InterDisplay-Bold', 212, wm, align='center', tracking=-0.022)
-    tl = ease_out(progress(t, (T.TAGLINE, T.TAGLINE + 16)), 3)
-    if tl > 0:
-        text(canvas, 'Shoot RAW. Say the rest.', RW / 2, 1590 + 20 * (1 - tl), 'InterDisplay-Medium', 84, 0.88 * tl,
-             align='center', tracking=-0.005)
+    rise_text(canvas, 'Oscuru', RW / 2, 1428, 'InterDisplay-Bold', 212, t, T.WORDMARK, by='letter', stagger=1.4, dur=16,
+              align='center', tracking=-0.022)
+    rise_text(canvas, 'Shoot RAW. Say the rest.', RW / 2, 1590, 'InterDisplay-Medium', 84, t, T.TAGLINE, stagger=1.6, dur=13,
+              alpha=0.9, align='center', tracking=-0.005)
     # (The App Store badge goes under the line, at the bottom of the frame: see README.)
 
 
@@ -629,7 +866,7 @@ def draw(canvas, t, f):
 
         def scene(c):
             draw_world(c, pose)
-            draw_phone(c, pose, f, warm=0.6)
+            draw_phone(c, pose, f, warm=0.6, dof=phone_dof(t))
 
         draw_logo(canvas, t, scene=scene)
         return
@@ -639,14 +876,14 @@ def draw(canvas, t, f):
         draw_world(canvas, pose, 1 - studio)
         draw_studio(canvas, t, pose, studio)
         card = 'cinematic' if t >= T.DONE + 6 and pose.k > 3.9 else None
-        draw_phone(canvas, pose, f, warm=0.6 * (1 - studio), shadow=0.0, card=card)
+        draw_phone(canvas, pose, f, warm=0.6 * (1 - studio), card=card, sheen=phone_sheen(t), dof=phone_dof(t), t=t)
         if t >= T.REVEAL[1] - 3:
             a = smooth(progress(t, (T.REVEAL[1] - 3, T.REVEAL[1])))
             canvas.saveLayerAlpha(None, int(255 * a))
             draw_reveal(canvas, t)
             canvas.restore()
-        draw_super(canvas, 'Shoot RAW.', t, T.SUPER_SHOOT, 240, 330)
-        draw_super(canvas, 'Say the rest.', t, T.SUPER_SAY, 240, 330)
+        draw_super(canvas, 'Shoot RAW.', t, T.SUPER_SHOOT, 240, 340)
+        draw_super(canvas, 'Say the rest.', t, T.SUPER_SAY, 240, 340)
         draw_legal(canvas, t)
         return
     if t < T.END[0]:
@@ -678,6 +915,10 @@ def finish(lin, f):
         blurred = cv2.GaussianBlur(small, (0, 0), 3 + 3 * i)
         bloom += wgt * cv2.resize(blurred, (W, H), interpolation=cv2.INTER_LINEAR)
     out = lin + 0.22 * bloom
+    # The lens is anamorphic: its brightest points draw out sideways, a little blue.
+    tiny = cv2.resize(bright, (W // 4, H // 4), interpolation=cv2.INTER_AREA)
+    streak = cv2.resize(cv2.GaussianBlur(tiny, (0, 0), sigmaX=42, sigmaY=1.2), (W, H), interpolation=cv2.INTER_LINEAR)
+    out += streak * np.array([0.045, 0.065, 0.11], np.float32)
     # Halation: the film's red glow round bright edges.
     hal = cv2.GaussianBlur(bright[..., 0], (0, 0), 5)
     out[..., 0] += 0.05 * hal
@@ -685,6 +926,10 @@ def finish(lin, f):
     # Vignette.
     yy, xx = _vignette()
     out *= (1 - 0.2 * (xx * xx + yy * yy) ** 1.3)[..., None]
+    # And it fringes colour toward its edges, by half a pixel at the corners.
+    for ch, k in ((0, 1.0006), (2, 0.9994)):
+        m = np.array([[k, 0, (1 - k) * W / 2], [0, k, (1 - k) * H / 2]], np.float32)
+        out[..., ch] = cv2.warpAffine(out[..., ch], m, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     srgb = to_srgb(out)
     # Grain: finer in the light, a little stronger in the shadows.
     rng = np.random.default_rng(1000 + f)
@@ -702,14 +947,19 @@ def _vignette():
 
 
 def samples(f):
-    """How many times frame f is drawn across its shutter (180 degrees): more where things move fast."""
-    fast = [(T.IRIS[0], T.IRIS[1] + 4, 4), (T.OPEN[0], T.PULLBACK[0] + 18, 8), (T.PRESS - 1, T.PRESS + 6, 3),
-            (T.TURN[0], T.TURN[1] + 8, 8), (T.REVEAL[0], T.REVEAL[1], 10), (T.TO_BEFORE[0], T.TO_BEFORE[1], 24),
-            (T.TO_AFTER[0], T.TO_AFTER[1], 14), (T.CLOSE[0], T.CLOSE[1] + 6, 8)]
-    for a, b, n in fast:
+    """How many times frame f is drawn across its shutter (180 degrees): enough that what moves
+    fastest moves only a few pixels from one drawing to the next."""
+    fast = [(T.IRIS[0], T.IRIS[1] + 4, 4), (T.OPEN[0], T.PULLBACK[0], 12), (T.TO_BEFORE[0], T.TO_BEFORE[1], 24),
+            (T.TO_AFTER[0], T.TO_AFTER[1], 14), (T.CLOSE[0], T.CLOSE[1] + 6, 10)]
+    n = 1
+    for a, b, k in fast:
         if a <= f <= b:
-            return n
-    return 1
+            n = k
+    if T.PULLBACK[0] <= f <= T.REVEAL[1]:
+        n = max(n, int(min(math.ceil(phone_travel(f) / 3.5), 48)))
+        if T.PRESS - 1 <= f <= T.PRESS + 6:
+            n = max(n, 3)
+    return max(n, 1)
 
 
 def render(f, n=None):

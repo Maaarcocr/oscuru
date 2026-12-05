@@ -264,6 +264,8 @@ def beat(n):
 
 def score():
     music = np.zeros((N, 2))
+    drums = np.zeros((N, 2))
+    kicks = []         # (frame, how hard): the score ducks under each kick
     # Before the world: a low drone, and a swell as the lens comes out of the dark and closes (D,
     # with an open fifth).
     drone = pad([note('D2'), note('A2')], T.seconds(GRID) + 1.5, cutoff=420, attack=2.5, release=1.2)
@@ -292,7 +294,8 @@ def score():
         if b != 2:
             hits = (0, 2) if b < 4 else (0, 1, 2, 3)
             for k in hits:
-                place(music, kick(0.7 if k % 2 == 0 else 0.4), beat(4 * b + k), gain=0.7)
+                place(drums, kick(0.7 if k % 2 == 0 else 0.4), beat(4 * b + k), gain=0.7)
+                kicks.append((beat(4 * b + k), 0.7 if k % 2 == 0 else 0.4))
         if b >= 4:
             for k in range(4):
                 hat = highpass(rng.standard_normal(int(0.06 * SR)), 7000) * np.exp(-secs(int(0.06 * SR)) * 70)
@@ -312,7 +315,8 @@ def score():
     place(music, cymbal(rise + 0.4, rising=True), land - (rise + 0.4) * T.FPS, gain=0.16)
     d_add9 = [note(n) for n in ('D3', 'A3', 'D4', 'F#4', 'A4', 'E5')]
     place(music, pad(d_add9, T.seconds(T.TO_BEFORE[0] + 4 - land), cutoff=3200, attack=0.03, release=0.5), land, gain=2.4)
-    place(music, kick(0.8), land, gain=0.7)
+    place(drums, kick(0.8), land, gain=0.7)
+    kicks.append((land, 0.8))
     # As it was: the line takes the colour away and the score with it, to a dull, muffled B minor.
     was = T.seconds(T.TO_AFTER[0] + 6 - T.TO_BEFORE[0])
     place(music, lowpass(pad([note(n) for n in ('B2', 'F#3', 'B3', 'D4')], was, cutoff=900, attack=0.15, release=0.35), 700),
@@ -325,10 +329,12 @@ def score():
           T.TO_AFTER[0], gain=2.2)
     place(music, cymbal(rise + 0.3, rising=True), again - (rise + 0.3) * T.FPS, gain=0.2)
     for k in range(3):
-        place(music, kick(0.35 + 0.15 * k), beat(33 + k), gain=0.6)
+        place(drums, kick(0.35 + 0.15 * k), beat(33 + k), gain=0.6)
+        kicks.append((beat(33 + k), 0.35 + 0.15 * k))
     place(music, pad(d_add9, T.seconds(T.CLOSE[0] - again) + 1.0, cutoff=3400, attack=0.02, release=1.0), again, gain=3.0)
     place(music, lowpass(pluck(note('D2'), 3.0, bright=0.3, decay=0.9995), 500), again, gain=0.75)
-    place(music, kick(1.0), again, gain=0.85)
+    place(drums, kick(1.0), again, gain=0.85)
+    kicks.append((again, 1.0))
     place(music, cymbal(2.6), again, gain=0.16)
     place(music, sub_drop(1.8, 62, 32), again, gain=0.6)
     # The arpeggio, back with the colour, falling away as the lemon closes.
@@ -349,6 +355,13 @@ def score():
     place(music, pad(d_add9, T.seconds(T.FRAMES - T.WORDMARK + 8) + 0.5, cutoff=3000, attack=0.15, release=0.1), T.WORDMARK - 8, gain=2.6)
     place(music, lowpass(pluck(note('D2'), 3.2, bright=0.3, decay=0.9997), 500), T.WORDMARK - 8, gain=0.6)
     place(music, sub_drop(3.0, 55, 30), T.WORDMARK - 2, gain=0.5)
+    # The score ducks under each kick and comes back within a beat, so the pulse breathes.
+    duck = np.ones(N)
+    for frame, level in kicks:
+        i = at(frame)
+        n = min(int(0.5 * SR), N - i)
+        duck[i:i + n] *= 1 - 0.34 * level * np.exp(-secs(n) / 0.11)
+    music = music * duck[:, None] + drums
     # Fade to silence on the last frames.
     tail = np.ones(N)
     a = at(T.FRAMES - 16)
@@ -378,6 +391,13 @@ def effects():
         p = ps[min(np.searchsorted(sm, k - 1e-6), len(ps) - 1)] if k < 1 else 1.0
         f = i0 + p * (i1 - i0) - (5 if k == 1.0 else 0)
         place(fx, click(0.7 + 0.08 * i, 0.6 + 0.1 * i), f, gain=0.26 + 0.05 * i, pan=0.08 * (i - 2))
+    # Light crossing the lemon's face, here and on the end card: a breath of air, very high.
+    for a0, pan0 in ((T.TING - 6, -0.5), (T.CLOSE[1] - 2, -0.5)):
+        sh = whoosh(T.seconds(26), 5200, 11000, q=2.6, shape=lambda p: np.sin(np.pi * p) ** 2)
+        pan = np.linspace(pan0, -pan0, len(sh))
+        sh[:, 0] *= np.cos((pan + 1) * np.pi / 4) * 1.4
+        sh[:, 1] *= np.sin((pan + 1) * np.pi / 4) * 1.4
+        place(fx, sh, a0, gain=0.10)
     # The leaf: a soft brush.
     place(fx, whoosh(0.6, 900, 2600, q=1.0), T.LEAF[0], gain=0.12, pan=0.5)
     # Open, through: a rush that builds to the world's arrival, and the low hit there.
@@ -401,6 +421,7 @@ def effects():
     # The turn, and the shot opening into its conversation.
     place(fx, whoosh(T.seconds(T.TURN[1] - T.TURN[0]), 400, 1600, q=1.1), T.TURN[0], gain=0.3)
     place(fx, whoosh(0.5, 1200, 5000, q=1.4), T.ZOOM[0], gain=0.12)
+    place(fx, key_tap(3), T.FOCUS, gain=0.2, pan=0.2)
     # Typing, each key as it lands.
     for i, f in enumerate(T.TYPED):
         place(fx, key_tap(i), f, gain=0.16 + 0.03 * math.sin(i * 2.1), pan=0.15 + 0.1 * math.sin(i))
@@ -453,7 +474,8 @@ def main():
     mix = 0.75 * music + 1.0 * fx
     peak = np.abs(mix).max()
     scale = 0.5 / peak                       # headroom; loudness is set when mastering
-    for name, x in (('music', music * 0.75 * scale), ('effects', fx * scale), ('mix', mix * scale)):
+    glued = 0.5 * np.tanh(1.6 * mix * scale) / math.tanh(0.8)
+    for name, x in (('music', music * 0.75 * scale), ('effects', fx * scale), ('mix', glued)):
         write(os.path.join(OUT, name + '.wav'), x)
     print('%.2f s at %d Hz; peak before scaling %.2f' % (N / SR, SR, peak))
 

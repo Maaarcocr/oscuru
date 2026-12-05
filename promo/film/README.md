@@ -4,6 +4,7 @@ A thirty-second spot for Oscuru: the lemon of the app's icon coming out of the d
 opening onto the camera, a shot, and the conversation that develops it. Everything is made here
 from code: the frames with Skia and numpy, the phone's screens by the browser from the HTML mock-up
 (`../mockup`), and the sound synthesised. The photo's edit is rendered by the app's own engine.
+Nothing in it is generated imagery.
 
 | | |
 | --- | --- |
@@ -22,20 +23,22 @@ whole message, and they join on the end card: **Shoot RAW.** **Say the rest.**
 
 | # | Shot | Frames | Seconds | What happens |
 | --- | --- | --- | --- | --- |
-| 1 | Lens | 0–30 | 0.0–1.3 | Out of the dark, the lemon's rind comes up round wide-open black glass: a lens. A light runs round the rind (10–52). |
-| 2 | Iris | 30–84 | 1.3–3.5 | Its blades close in, turning, and seat at the lemon's opening with a small give. At 82 the lemon is complete and its four-note motif rings. |
+| 1 | Lens | 0–30 | 0.0–1.3 | Out of the dark, the lemon's rind comes up round a lens: a stepped black barrel, coated glass, a window's reflection in it. A light runs round the rind (10–52), and the reflections in the glass go round with it. Dust drifts through the light. |
+| 2 | Iris | 30–84 | 1.3–3.5 | Its blades close in, turning, and seat at the lemon's opening with a small give. At 82 the lemon is complete and its four-note motif rings, and a soft light crosses it (76–102). |
 | 3 | Logo | 84–124 | 3.5–5.2 | The blue of the sea comes up behind it (58–104) and the leaf unfurls (74–100): the icon. |
 | 4 | Through | 124–176 | 5.2–7.3 | The aperture opens all the way onto the mountains, and we fly through it. |
-| 5 | Camera | 176–266 | 7.3–11.1 | Pull back: the mountains are the viewfinder of the camera, on a phone held sideways. The histogram, ƒ1.8 · 1/1250 · ISO 80 and the lenses are all live. **Shoot RAW.** The shutter falls on a beat (234), the viewfinder blinks (235), and the shot lands beside the shutter (246). |
+| 5 | Camera | 176–266 | 7.3–11.1 | Pull back: the mountains are the viewfinder of the camera, on a phone held sideways, lit from the left, with a light behind it. The histogram, ƒ1.8 · 1/1250 · ISO 80 and the lenses are all live. **Shoot RAW.** A touch lands on the shutter on a beat (234), the viewfinder blinks (235), and the shot lands beside the shutter (246). |
 | 6 | Turn | 266–314 | 11.1–13.1 | The phone turns upright, and the shot opens into its conversation. |
-| 7 | Ask | 314–404 | 13.1–16.9 | The field is tapped. "Make it cinematic and bring back the sky" is typed and sent. **Say the rest.** |
+| 7 | Ask | 314–404 | 13.1–16.9 | Close on the composer, the top of the phone falling out of focus. The field is tapped (328). "Make it cinematic and bring back the sky" is typed and sent (388). **Say the rest.** |
 | 8 | Work | 404–500 | 16.9–20.9 | The assistant looks, takes two steps ("Starting with a cinematic grade: cool shadows, warm light." "Now the sky: deeper and bluer above the peaks, with a mask that leaves the rock and the snow alone."), and answers. The photo on the card is developed with each step. |
 | 9 | Before and after | 500–636 | 20.9–26.5 | We push into the photo until it fills the frame, as it is now (502–536). A line crosses it from the right and leaves it as it was (538–552), named BEFORE in its corner, and holds there. Then the line crosses back, slowly (571–607), and leaves it as it is now, AFTER, held until the end card. |
-| 10 | End card | 636–720 | 26.5–30.0 | The blades close over the photo to the lemon of the icon. **Oscuru**, then *Shoot RAW. Say the rest.*, with space reserved beneath for the App Store badge. |
+| 10 | End card | 636–720 | 26.5–30.0 | The blades close over the photo to the lemon of the icon (636–660), and a light crosses it. **Oscuru** rises letter by letter (668), then *Shoot RAW. Say the rest.* (677), with space reserved beneath for the App Store badge. |
 
 The legal super "Screen images simulated. Sequences shortened." is on screen from 176 to 504,
-from the camera's first frame until the push into the photo begins. It fades out then because the
-phone sweeps across its place.
+from the camera's first frames until the push into the photo begins, on two lines at the bottom
+left. It fades out then because the phone sweeps across its place.
+
+A soft dot shows each touch: the shutter (234), the field (328) and Send (388).
 
 All of the timing lives in `tools/timeline.py`. The compositor, the sound and the screen recording
 all read it from there, so a cue moved there moves everywhere.
@@ -51,6 +54,7 @@ where the world arrives. Key of D.
 | 0 | 0:00.00 | Low drone, D and A. |
 | 6 | 0:00.25 | A pad swells as the lens comes out of the dark. |
 | 10–52 | 0:00.42 | A thin air goes round with the light on the rind, left to right, and a glassy tone. |
+| 76 | 0:03.17 | A high air as the light crosses the finished lemon. |
 | 30–84 | 0:01.25 | The blades close: a soft mechanical turn, a detent at each fifth of the way (48, 54, 60, 66) and the last as they seat (79). |
 | 74 | 0:03.09 | **Sonic logo**: D5 A5 F#5, then D6, plucked; the lemon complete at 82. A soft brush for the leaf. |
 | 124–176 | 0:05.17 | A rush builds through the aperture. |
@@ -60,6 +64,7 @@ where the world arrives. Key of D.
 | 246 | 0:10.26 | Chime as the shot lands. |
 | 271 | 0:11.30 | Bar 3 (G): the kick holds back for the turn; whooshes for the turn (266) and the zoom (274). |
 | 319 | 0:13.30 | Bar 4 (A): the arpeggio starts. |
+| 328 | 0:13.68 | A tap on the field. |
 | 340–384 | 0:14.18 | Key taps, one on each typed letter. |
 | 367 | 0:15.31 | Bar 5 (D): four on the floor, hats. |
 | 388 | 0:16.18 | Send whoosh. |
@@ -71,12 +76,14 @@ where the world arrives. Key of D.
 | 538–571 | 0:22.44 | The line crosses from the right (a whoosh, right to left) and the colour goes, and the score with it, to a muffled B minor. |
 | 571–607 | 0:23.82 | The line crosses back, slowly, left to right: A rises under it with a cymbal and the kick coming back. |
 | 607 | 0:25.32 | **As it is now, on D**, on the beat: kick, crash, sub, the full chord. The arpeggio and the hats carry on to the end card. |
-| 636–664 | 0:26.53 | The lemon closes on G: the detents again, faster. |
-| 656 | 0:27.36 | **Sonic logo** again, fuller, over the full D chord held to the end, with a sub drop; the wordmark at 664. |
+| 636–660 | 0:26.53 | The lemon closes on G: the detents again, faster (646–658), and the high air as the light crosses it. |
+| 660 | 0:27.53 | **Sonic logo** again, fuller, over the full D chord held to the end, with a sub drop; the wordmark at 668. |
 | 704–720 | 0:29.36 | Fade to silence. |
 
-The stems are `build/audio/music.wav` and `build/audio/effects.wav`, and their mix is
-`build/audio/mix.wav`. `master.sh` turns the mix into `build/audio/master.wav`.
+The score ducks a little under each kick, and the mix is gently saturated as a whole, which is
+what holds the score and the effects together. The stems are `build/audio/music.wav` and
+`build/audio/effects.wav` (as synthesised), and their mix is `build/audio/mix.wav`. `master.sh`
+turns the mix into `build/audio/master.wav`.
 
 ## Making it
 
@@ -98,18 +105,32 @@ tools/master.sh                      # build/Oscuru-30-ProRes422HQ.mov and build
 ```
 
 `python3 tools/film.py stills 0 156 300 ...` draws single frames into `build/stills` for checking.
-A frame takes 5 to 40 seconds, depending on how much motion blur it needs. The whole render takes
-about half an hour on four cores.
+A frame takes from a few seconds to a couple of minutes, depending on how much motion blur it
+needs. The whole render takes about half an hour on four cores.
 
 How the frames are made:
 
 - **The lemon** (`tools/lemon.py`) is drawn from the icon's own geometry
   (`ios/App/Icon/AppIcon.svg`). The opening and its eight segments are parametrised by how far
-  they are open; at the icon's opening they are the icon. Wide open, the opening is filled with
-  black glass, faintly coated, which is what makes it read as a lens.
+  they are open; at the icon's opening they are the icon. Wide open, the opening is a lens
+  (`lens`): a barrel stepping down in rings that shift against each other as the lens turns to
+  face us, a coated front element, the reflection of a window toward the light and its inverted
+  copy across the centre, and two small ghosts. Everything in the glass is placed from one angle,
+  where the light is, so it all moves together as the light goes round the rind; where the light
+  stops, the ghosts sit where the icon's own amber and teal glints are, and the glass hands over
+  to the icon. The rind is dark except where the light is (`shade`, `sheen`).
 - **The phone** is a plain black slab with no Dynamic Island and no buttons: it is not drawn as any
   particular device. Its corners are the continuous corners of the screens. It is placed in 3D and
-  projected with a 45° lens.
+  projected with a 45° lens. Its edge is a metal band with a line of light along it, lit warm from
+  the left and cool from the right; a light behind it rims it against the dark; two soft
+  reflections lie on the glass and brighten as it turns.
+- **Depth of field.** In the close shots the lens is focused on what is being read, and the phone
+  falls out of focus away from it. Depth on the phone's plane is linear, so the phone is drawn
+  three times (sharp, soft and softer; the soft ones small, which is what keeps this fast) and the
+  three are joined by gradients in the phone's own plane. It lets go while the phone moves fast,
+  where motion blur covers it anyway.
+- **Type.** The supers and the end card's words rise into place from behind a line, a word or a
+  letter at a time (`rise_text`).
 - **The screens** (`ui.html`, `ui.js`, `ui.css`) are the mock-up's, with the camera and the
   conversation driven frame by frame. Every word, symbol and position is the app's.
 - **The photo** is IMG_2148 of the App Store screenshots (`ios/Tests/Showcase/library`). It is
@@ -122,8 +143,11 @@ How the frames are made:
   and `steps.json` with each step's settings). The edit leaves out halation: with this grade the
   engine's halation leaves a red-brown rim along the frame's edges, which it does not on the
   photo as opened.
-- **The look** is applied in linear light: motion blur over a 180° shutter, bloom, a little
-  halation, a gentle vignette and grain.
+- **The look** is applied in linear light: motion blur over a 180° shutter, bloom, a faint
+  horizontal streak from the brightest things, a little halation, a trace of colour fringing
+  toward the corners, a gentle vignette and grain. Motion blur takes as many samples as the motion
+  needs: one for every 3.5 pixels the phone travels during the exposure, up to 48, so a fast move
+  is a smear and never a row of copies.
 
 ## Before it airs
 
@@ -138,8 +162,9 @@ These are the things this build cannot settle itself:
   Hence the super "Screen images simulated. Sequences shortened." For claim substantiation, record
   the live assistant editing this photo from this sentence, keep the recording, and put its own
   scripts in `edit/` and its own words in the film (`tools/timeline.py`, `ui.js`).
-- **Legal super.** It is set in Inter Medium at 26 px of 1080. Check its size and duration against
-  the network's clearance standards, and enlarge it if they ask.
+- **Legal super.** It is set in Inter Medium at 25 px of 1080, on two lines. Check its size and
+  duration against the network's clearance standards, and enlarge it if they ask.
+- **Touches.** The dots that show where the screen is touched are the film's, not the app's.
 - **Fonts.** Inter is under the SIL Open Font License (`fonts/Inter-LICENSE.txt`). The phone's
   screens are set in SF Pro, as the app's are. Apple licenses SF Pro for mock-ups of apps' user
   interfaces, so confirm with counsel that this covers broadcast, or use a recording of the app's
@@ -153,7 +178,7 @@ These are the things this build cannot settle itself:
 - **Broadcast delivery.** The master is 23.976p. For a 29.97 interlaced air master, apply 2:3
   pulldown, which gives 900 frames. Titles sit inside title-safe (90%) and the action inside
   action-safe (93%). Add slate, bars and tone, and any captions, per the network's spec.
-- **Measured.** The ProRes sound is -24.0 LKFS integrated, -3.7 dBTP true peak, with a 10.3 LU
+- **Measured.** The ProRes sound is -24.0 LKFS integrated, -6.4 dBTP true peak, with a 10.0 LU
   loudness range. Its decoded luma runs from 62 to 945 against the 10-bit legal range of 64–940.
   The overshoot is codec ringing at hard edges, and it is within EBU R103's tolerance. Run the
   network's own QC on the delivered file.

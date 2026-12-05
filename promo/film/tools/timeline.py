@@ -64,11 +64,12 @@ REVEAL = (502, 536)        # into the photo, as it is now
 TO_BEFORE = (538, 552)     # a line crosses it: the photo as it was
 TO_AFTER = (571, 607)      # and again, slowly: as it is now
 END = (636, 720)           # the end card
-CLOSE = (636, 664)         # the iris closes into the lemon
-WORDMARK = 664
-TAGLINE = 676
+CLOSE = (636, 660)         # the iris closes into the lemon
+WORDMARK = 668
+TAGLINE = 677
 
 LEGAL = 'Screen images simulated. Sequences shortened.'
+LEGAL_LINES = ('Screen images simulated.', 'Sequences shortened.')
 LEGAL_SPAN = (176, 504)
 
 PROMPT = 'Make it cinematic and bring back the sky'
