@@ -66,6 +66,12 @@ passwords, nothing to restore: a new phone with the same Apple ID has the same c
 A pack is a consumable in App Store Connect. What each gives is `PACKS` in `src/apple.ts`, in US dollars of model
 use, as Cloudflare prices it (below). The app shows a hundred credits to the dollar.
 
+Every Apple ID starts with 100 credits ($1 of model use, `STARTING_CREDIT` in `src/store.ts`), so the assistant can
+be tried before buying. They are part of the balance, not a purchase: nothing is written for them, an Apple ID has
+them from its first request, and changing the amount changes every Apple ID's balance, those that have spent them
+included. They cost Oscuru only what is spent of them, and once for each Apple ID: a new device or a reinstall
+brings none.
+
 | Product | Price | Credit |
 | --- | --- | --- |
 | `com.rudilosso.oscuru.credits.250` | $4.99 | $2.50 (250 credits) |
@@ -152,14 +158,19 @@ D1 database `oscuru`, two tables the Worker creates itself (`src/store.ts`), amo
   was refunded.
 - `accounts`: the account and what it has spent.
 
-A balance is what was bought, less refunds, less what was spent. What each account spent on which models, day by
-day, is in the gateway's analytics and User Insights (by `account`), so the server keeps no history of its own.
+A balance is the starting credit, plus what was bought, less refunds, less what was spent. What each account spent
+on which models, day by day, is in the gateway's analytics and User Insights (by `account`), so the server keeps no
+history of its own.
 
 ```sh
 q() { npx cf d1 query ea3414bc-383f-4a98-82dd-472746eb19f4 --sql "$1"; }
 q "SELECT account, SUM(credit) / 1e6 AS bought FROM purchases WHERE refunded_at IS NULL GROUP BY account"
 q "SELECT id, spent / 1e6 AS spent FROM accounts ORDER BY updated_at DESC LIMIT 20"
-q "SELECT (SELECT SUM(credit) FROM purchases WHERE refunded_at IS NULL) / 1e6 - (SELECT SUM(spent) FROM accounts) / 1e6 AS owed"
+# What is owed in model use: what was bought, and the starting credit of each Apple ID that has used the assistant, less
+# what was spent (Apple IDs that have not used it yet have their starting credit too, and are in no table).
+q "SELECT ((SELECT COALESCE(SUM(credit), 0) FROM purchases WHERE refunded_at IS NULL) + (SELECT COUNT(*) * 1000000 - SUM(spent) FROM accounts)) / 1e6 AS owed"
+# The most the starting credit has cost: what each account spent, up to 100 credits (counted as spent first).
+q "SELECT COUNT(*) AS accounts, SUM(MIN(spent, 1000000)) / 1e6 AS starting_spent FROM accounts"
 # A goodwill credit is a purchase of our own:
 q "INSERT INTO purchases VALUES ('gift-1', '<account>', 'gift', 1000000, 'Production', strftime('%s','now') * 1000, NULL)"
 ```

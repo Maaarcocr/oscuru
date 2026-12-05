@@ -1,6 +1,13 @@
 // What the server keeps, in D1: every purchase (so each counts once, and a refund can take it
-// back) and what each Apple ID has spent. A balance is what was bought, less refunds, less what was
-// spent. Amounts are millionths of a US dollar.
+// back) and what each Apple ID has spent. A balance is the starting credit, plus what was bought,
+// less refunds, less what was spent. Amounts are millionths of a US dollar.
+
+/**
+ * What every Apple ID starts with, so the assistant can be tried before buying: $1, 100 credits.
+ * It is part of the balance, not a purchase, so nothing is written for it; changing it changes every
+ * Apple ID's balance, those that have spent it included.
+ */
+export const STARTING_CREDIT = 1_000_000;
 
 export interface Purchase {
   transactionId: string;
@@ -36,8 +43,8 @@ async function ready(db: D1Database): Promise<void> {
   created = true;
 }
 
-const BALANCE = `SELECT
-  (SELECT COALESCE(SUM(credit), 0) FROM purchases WHERE account = ?1 AND refunded_at IS NULL)
+const BALANCE = `SELECT ${STARTING_CREDIT}
+  + (SELECT COALESCE(SUM(credit), 0) FROM purchases WHERE account = ?1 AND refunded_at IS NULL)
   - COALESCE((SELECT spent FROM accounts WHERE id = ?1), 0) AS balance`;
 
 const balanceOf = (rows: D1Result) => Number((rows.results[0] as { balance?: number } | undefined)?.balance ?? 0);

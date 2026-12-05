@@ -2,8 +2,8 @@
 // trusts the test certificate authority used to sign fake App Store data and passes model requests on
 // (and asks for their logs) to the fake Cloudflare API this script runs on port 8788:
 //   node test/e2e.mjs [base URL, default http://127.0.0.1:8787]
-// Walks who someone is, buying credits, spending them on the assistant, the gateway saying no, refunds,
-// and an answer the app stopped reading.
+// Walks who someone is, the credit everyone starts with, buying credits, spending them on the assistant, the
+// gateway saying no, refunds, and an answer the app stopped reading.
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { createServer } from "node:http";
@@ -57,7 +57,7 @@ const gateway = createServer((request, response) => {
     response.write(event({ type: "response.output_item.done", output_index: 0, item: words }));
     response.end(event({ type: "response.completed", response: { ...answer, status: "completed", output: [words], usage: { input_tokens: 21_000, output_tokens: slow ? 500 : 300 } } }));
     // What Cloudflare works out the request cost, at its prices: the server knows none.
-    logged.get(id).cost = slow ? 0.009 : 0.007;
+    logged.get(id).cost = body.includes("use up the starting credit") ? STARTING : slow ? 0.009 : 0.007;
   });
 });
 await new Promise((resolve) => gateway.listen(8788, "127.0.0.1", resolve));
@@ -76,6 +76,8 @@ const settings = { model: "custom/oscuru", store: false, include: ["reasoning.en
 const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
 // What the fake gateway logs a request as costing.
 const COST = 0.007;
+// What every Apple ID starts with, in US dollars: 100 credits (STARTING_CREDIT in src/store.ts).
+const STARTING = 1;
 
 try {
 
@@ -84,7 +86,13 @@ try {
   const forger = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey;
   assert.equal((await call("/v1/balance", {}, signJWS(payloadOf(token), forger))).status, 401, "a forged app transaction is refused");
   assert.equal((await call("/v1/balance", {}, appTransaction(someone, { bundleId: "com.other.app" }))).status, 401, "another app's");
-  assert.equal(await balance(), 0);
+
+  // 2b. Every Apple ID starts with 100 credits, spent like any other; once they are gone, the assistant waits for more.
+  close(await balance(), STARTING);
+  const first = await ask("use up the starting credit");
+  assert.equal(first.status, 200, await first.clone().text());
+  assert.match(await first.text(), /"type":"charge"/);
+  close(await balance(), 0);
   const empty = await ask();
   assert.equal(empty.status, 402, "no credit, no assistant");
   assert.equal((await empty.json()).error.type, "billing_error");
