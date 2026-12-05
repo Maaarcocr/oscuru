@@ -1,9 +1,9 @@
 # Oscuru :30
 
-A thirty-second spot for Oscuru: an iris opening on a point of light, the iris becoming the lemon of
-the app's icon, the lemon opening onto the camera, a shot, and the conversation that develops it.
-Everything is made here from code: the frames with Skia and numpy, the phone's screens by the
-browser from the HTML mock-up (`../mockup`), and the sound synthesised. The edit shown is the app's own.
+A thirty-second spot for Oscuru: the lemon of the app's icon coming out of the dark as a lens,
+opening onto the camera, a shot, and the conversation that develops it. Everything is made here
+from code: the frames with Skia and numpy, the phone's screens by the browser from the HTML mock-up
+(`../mockup`), and the sound synthesised. The photo's edit is rendered by the app's own engine.
 
 | | |
 | --- | --- |
@@ -14,26 +14,26 @@ browser from the HTML mock-up (`../mockup`), and the sound synthesised. The edit
 
 ## The film
 
-**Idea.** Every photograph starts as an aperture opening. Oscuru's starts as a lemon. The film
-opens like a title sequence, with a single point of light and a metal iris, and the iris becomes
-the icon. Through it we find the world, which turns out to be the camera's viewfinder. One press,
-one sentence, and the photo is developed. Two supers carry the whole message, and they join on the
-end card: **Shoot RAW.** **Say the rest.**
+**Idea.** Every photograph starts as an aperture. Oscuru's is a lemon. The film opens on the
+icon alone, as a lens: its blades close to the lemon's opening, the sea and the leaf come up, and
+it opens onto the world, which turns out to be the camera's viewfinder. One press, one sentence,
+and the photo is developed; then we see, slowly, what it was and what it is. Two supers carry the
+whole message, and they join on the end card: **Shoot RAW.** **Say the rest.**
 
 | # | Shot | Frames | Seconds | What happens |
 | --- | --- | --- | --- | --- |
-| 1 | Glint | 0–42 | 0.0–1.8 | Black. A point of light travels across the dark and stops dead centre, with a lens flare streak. |
-| 2 | Aperture | 42–120 | 1.8–5.0 | Around it an eight-bladed iris in machined black metal opens a stop at each of five detents (44, 56, 68, 80, 92). Light pours through, then dims to the dark of the glass. The barrel is engraved OSCURU · ZERO PROCESSING · RAW · ƒ1.8. |
-| 3 | Lemon | 120–186 | 5.0–7.8 | The metal turns into the lemon of the icon, blade by blade, swept round like a dial (118–154), and the leaf unfurls (146–172). At 156 the lemon is complete, and its four-note motif rings. |
-| 4 | Through | 186–240 | 7.8–10.0 | The aperture opens all the way onto the mountains, and we fly through it. |
-| 5 | Camera | 240–330 | 10.0–13.8 | Pull back: the mountains are the viewfinder of the camera, on a phone held sideways. The histogram, ƒ1.8 · 1/1250 · ISO 80 and the lenses are all live. **Shoot RAW.** The shutter falls on a beat (298), the viewfinder blinks (299), and the shot lands beside the shutter (310). |
-| 6 | Turn | 330–378 | 13.8–15.8 | The phone turns upright, and the shot opens into its conversation. |
-| 7 | Ask | 378–468 | 15.8–19.5 | The field is tapped. "Make it cinematic and bring back the sky" is typed and sent. **Say the rest.** |
-| 8 | Work | 468–564 | 19.5–23.5 | The assistant looks, takes two steps ("Starting with a restrained cinematic grade." "The sky is back. Calming the blues a little and checking the light…"), and answers. The photo on the card is developed with each step. |
-| 9 | Reveal | 564–636 | 23.5–26.5 | We push into the photo until it fills the frame. A wipe sweeps across it, BEFORE then AFTER. |
-| 10 | End card | 636–720 | 26.5–30.0 | The iris closes into the lemon. **Oscuru**, then *Shoot RAW. Say the rest.*, with space reserved beneath for the App Store badge. |
+| 1 | Lens | 0–30 | 0.0–1.3 | Out of the dark, the lemon's rind comes up round wide-open black glass: a lens. A light runs round the rind (10–52). |
+| 2 | Iris | 30–84 | 1.3–3.5 | Its blades close in, turning, and seat at the lemon's opening with a small give. At 82 the lemon is complete and its four-note motif rings. |
+| 3 | Logo | 84–124 | 3.5–5.2 | The blue of the sea comes up behind it (58–104) and the leaf unfurls (74–100): the icon. |
+| 4 | Through | 124–176 | 5.2–7.3 | The aperture opens all the way onto the mountains, and we fly through it. |
+| 5 | Camera | 176–266 | 7.3–11.1 | Pull back: the mountains are the viewfinder of the camera, on a phone held sideways. The histogram, ƒ1.8 · 1/1250 · ISO 80 and the lenses are all live. **Shoot RAW.** The shutter falls on a beat (234), the viewfinder blinks (235), and the shot lands beside the shutter (246). |
+| 6 | Turn | 266–314 | 11.1–13.1 | The phone turns upright, and the shot opens into its conversation. |
+| 7 | Ask | 314–404 | 13.1–16.9 | The field is tapped. "Make it cinematic and bring back the sky" is typed and sent. **Say the rest.** |
+| 8 | Work | 404–500 | 16.9–20.9 | The assistant looks, takes two steps ("Starting with a cinematic grade: cool shadows, warm light." "Now the sky: deeper and bluer above the peaks, with a mask that leaves the rock and the snow alone."), and answers. The photo on the card is developed with each step. |
+| 9 | Before and after | 500–636 | 20.9–26.5 | We push into the photo until it fills the frame, as it is now (502–536). A line crosses it from the right and leaves it as it was (538–552), named BEFORE in its corner, and holds there. Then the line crosses back, slowly (571–607), and leaves it as it is now, AFTER, held until the end card. |
+| 10 | End card | 636–720 | 26.5–30.0 | The blades close over the photo to the lemon of the icon. **Oscuru**, then *Shoot RAW. Say the rest.*, with space reserved beneath for the App Store badge. |
 
-The legal super "Screen images simulated. Sequences shortened." is on screen from 240 to 568,
+The legal super "Screen images simulated. Sequences shortened." is on screen from 176 to 504,
 from the camera's first frame until the push into the photo begins. It fades out then because the
 phone sweeps across its place.
 
@@ -43,33 +43,36 @@ all read it from there, so a cue moved there moves everywhere.
 ### Cue sheet
 
 The score is a temp track. It is the brief for a composer: their score replaces it on these cues.
-The film's tempo is **119.88 BPM**, a beat every 12 frames, with the first downbeat at frame 239,
+The film's tempo is **119.88 BPM**, a beat every 12 frames, with the first downbeat at frame 175,
 where the world arrives. Key of D.
 
 | Frame | Time | Cue |
 | --- | --- | --- |
 | 0 | 0:00.00 | Low drone, D and A. |
-| 4–34 | 0:00.17 | The glint: rising air and a glassy tone. |
-| 44, 56, 68, 80, 92 | 0:01.84 | Aperture detents (mechanical clicks); a pad swells with the light. |
-| 118–154 | 0:04.92 | Shimmer sweeping round with the morph. |
-| 156 | 0:06.51 | **Sonic logo**: D5 A5 F#5, then D6, plucked. |
-| 188–240 | 0:07.84 | A rush builds through the aperture. |
-| 239 | 0:09.97 | Bar 1 (D): sub drop and the low hit as the world arrives. Half-time kick, bass, wind. |
-| 287 | 0:11.97 | Bar 2 (Bm). |
-| 298–299 | 0:12.43 | **Shutter**, on the beat. |
-| 310 | 0:12.93 | Chime as the shot lands. |
-| 335 | 0:13.97 | Bar 3 (G): the kick holds back for the turn; whooshes for the turn and the zoom. |
-| 383 | 0:15.97 | Bar 4 (A): the arpeggio starts. |
-| 404–448 | 0:16.85 | Key taps, one on each typed letter. |
-| 431 | 0:17.98 | Bar 5 (D): four on the floor, hats. |
-| 452 | 0:18.85 | Send whoosh. |
-| 461–552 | 0:19.23 | Working ticks; a chime at each step (492, 522) and when it's done (552). |
-| 479, 527 | 0:19.98 | Bars 6 (Bm) and 7 (G). |
-| 566 | 0:23.61 | Into the photo: the drums drop out and a whoosh carries us in. |
-| 575 | 0:23.98 | Bar 8 (A): the score breathes in, the A chord swelling under a rising cymbal. |
-| 599 | 0:24.98 | **The wipe lands on D**, on the beat: kick, crash, bass, the full chord and a sub hit. The arpeggio carries on through the before and after. |
-| 636–664 | 0:26.53 | The iris closes on G: the detents again, faster. |
-| 664 | 0:27.69 | **Sonic logo** again, fuller, over the full D chord held to the end, with a sub drop. |
+| 6 | 0:00.25 | A pad swells as the lens comes out of the dark. |
+| 10–52 | 0:00.42 | A thin air goes round with the light on the rind, left to right, and a glassy tone. |
+| 30–84 | 0:01.25 | The blades close: a soft mechanical turn, a detent at each fifth of the way (48, 54, 60, 66) and the last as they seat (79). |
+| 74 | 0:03.09 | **Sonic logo**: D5 A5 F#5, then D6, plucked; the lemon complete at 82. A soft brush for the leaf. |
+| 124–176 | 0:05.17 | A rush builds through the aperture. |
+| 175 | 0:07.30 | Bar 1 (D): sub drop and the low hit as the world arrives. Half-time kick, bass, wind. |
+| 223 | 0:09.30 | Bar 2 (Bm). |
+| 234–235 | 0:09.76 | **Shutter**, on the beat. |
+| 246 | 0:10.26 | Chime as the shot lands. |
+| 271 | 0:11.30 | Bar 3 (G): the kick holds back for the turn; whooshes for the turn (266) and the zoom (274). |
+| 319 | 0:13.30 | Bar 4 (A): the arpeggio starts. |
+| 340–384 | 0:14.18 | Key taps, one on each typed letter. |
+| 367 | 0:15.31 | Bar 5 (D): four on the floor, hats. |
+| 388 | 0:16.18 | Send whoosh. |
+| 401–488 | 0:16.73 | Working ticks; a chime at each step (428, 458) and when it's done (488). |
+| 415, 463 | 0:17.31 | Bars 6 (Bm) and 7 (G). |
+| 502 | 0:20.94 | Into the photo: the drums drop out and a whoosh carries us in. |
+| 511 | 0:21.31 | Bar 8 (A): the score breathes in, the A chord swelling under a rising cymbal. |
+| 535 | 0:22.31 | It lands on D as the photo fills the frame. |
+| 538–571 | 0:22.44 | The line crosses from the right (a whoosh, right to left) and the colour goes, and the score with it, to a muffled B minor. |
+| 571–607 | 0:23.82 | The line crosses back, slowly, left to right: A rises under it with a cymbal and the kick coming back. |
+| 607 | 0:25.32 | **As it is now, on D**, on the beat: kick, crash, sub, the full chord. The arpeggio and the hats carry on to the end card. |
+| 636–664 | 0:26.53 | The lemon closes on G: the detents again, faster. |
+| 656 | 0:27.36 | **Sonic logo** again, fuller, over the full D chord held to the end, with a sub drop; the wordmark at 664. |
 | 704–720 | 0:29.36 | Fade to silence. |
 
 The stems are `build/audio/music.wav` and `build/audio/effects.wav`, and their mix is
@@ -85,6 +88,7 @@ ffmpeg 6.1.
 cd promo/film
 ./fetch-fonts.sh                     # Inter, for the supers and the end card (not in git)
 ../mockup/fetch-fonts.sh             # SF Pro, for the phone's screens (not in git)
+tools/fetch-edit.sh                  # optional: the engine's latest renders of edit/ into photos/ (needs gh)
 python3 tools/photos.py              # the photo as the app edited it, at full size: build/photos
 python3 tools/timeline.py            # the screen's states: build/ui-states.json
 node tools/ui.cjs build/ui-states.json build/ui 4    # the screens, at 1760 x 3824 (and one at 8x)
@@ -99,18 +103,25 @@ about half an hour on four cores.
 
 How the frames are made:
 
-- **The iris and the lemon** (`tools/lemon.py`) are drawn from the icon's own geometry
+- **The lemon** (`tools/lemon.py`) is drawn from the icon's own geometry
   (`ios/App/Icon/AppIcon.svg`). The opening and its eight segments are parametrised by how far
-  they are open; at the icon's opening they are the icon. The metal iris uses the same geometry in
-  steel, and the morph sweeps from one to the other.
+  they are open; at the icon's opening they are the icon. Wide open, the opening is filled with
+  black glass, faintly coated, which is what makes it read as a lens.
 - **The phone** is a plain black slab with no Dynamic Island and no buttons: it is not drawn as any
   particular device. Its corners are the continuous corners of the screens. It is placed in 3D and
   projected with a 45° lens.
 - **The screens** (`ui.html`, `ui.js`, `ui.css`) are the mock-up's, with the camera and the
   conversation driven frame by frame. Every word, symbol and position is the app's.
-- **The photo** is IMG_2148 of the App Store screenshots. Its original and the cinematic edit are
-  the app's own renders (the screenshots in `../mockup/assets`), carried onto the full-size photo
-  by `tools/photos.py`. The edit is colour and tone, so it carries; the detail is the photo's own.
+- **The photo** is IMG_2148 of the App Store screenshots (`ios/Tests/Showcase/library`). It is
+  developed and edited by the app's own engine and script runtime, at its full size: `engine/` is
+  a small macOS command, `promo-render`, that opens the photo with OscuruKit's `Engine` the way
+  the app does and runs the assistant's two scripts (`edit/1-cinematic.js`, `edit/2-sky.js`) in
+  its `ScriptRuntime`, through the same `photo` API the model uses. The Promo film edit workflow
+  (`.github/workflows/promo-film.yml`) runs it on a macOS runner whenever `edit/` or `engine/`
+  changes, and `tools/fetch-edit.sh` brings its renders into `photos/` (original, after each step,
+  and `steps.json` with each step's settings). The edit leaves out halation: with this grade the
+  engine's halation leaves a red-brown rim along the frame's edges, which it does not on the
+  photo as opened.
 - **The look** is applied in linear light: motion blur over a 180° shutter, bloom, a little
   halation, a gentle vignette and grain.
 
@@ -122,11 +133,11 @@ These are the things this build cannot settle itself:
   at about y 840–975 of 1080. Place Apple's official "Download on the App Store" artwork there,
   per Apple's App Store marketing guidelines.
 - **What is shown on the phone.** The screens are an HTML copy of the app, not a recording of it.
-  The edit is the app's real render, but the words in the conversation are those of the UI tests'
-  played-back model (`ios/App/Sources/Support/UITesting.swift`), not a live answer. Hence the super
-  "Screen images simulated. Sequences shortened." For claim substantiation, keep a screen
-  recording of the live assistant making this edit on this photo from this sentence. Or record that
-  session and use its words.
+  The edit is the app's engine's render of the scripts in `edit/`, but those scripts, the
+  assistant's notes and its answer were written for the film, not taken from a live session.
+  Hence the super "Screen images simulated. Sequences shortened." For claim substantiation, record
+  the live assistant editing this photo from this sentence, keep the recording, and put its own
+  scripts in `edit/` and its own words in the film (`tools/timeline.py`, `ui.js`).
 - **Legal super.** It is set in Inter Medium at 26 px of 1080. Check its size and duration against
   the network's clearance standards, and enlarge it if they ask.
 - **Fonts.** Inter is under the SIL Open Font License (`fonts/Inter-LICENSE.txt`). The phone's
@@ -142,7 +153,7 @@ These are the things this build cannot settle itself:
 - **Broadcast delivery.** The master is 23.976p. For a 29.97 interlaced air master, apply 2:3
   pulldown, which gives 900 frames. Titles sit inside title-safe (90%) and the action inside
   action-safe (93%). Add slate, bars and tone, and any captions, per the network's spec.
-- **Measured.** The ProRes sound is -24.0 LKFS integrated, -3.9 dBTP true peak, with a 10.4 LU
+- **Measured.** The ProRes sound is -24.0 LKFS integrated, -3.7 dBTP true peak, with a 10.3 LU
   loudness range. Its decoded luma runs from 62 to 945 against the 10-bit legal range of 64–940.
   The overshoot is codec ringing at hard edges, and it is within EBU R103's tolerance. Run the
   network's own QC on the delivered file.
