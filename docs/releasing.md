@@ -6,14 +6,16 @@ documents linked say what each step does in detail.
 
 ## What a session can and cannot do
 
-- It pushes to its branches, and that is how it starts the workflows below.
+- It pushes to its branches, and that is how it starts the workflows below. Those that reach Apple are in the
+  putia-app repository: a session that does not have it attaches it, with push access, with the `add_repo` tool.
 - It reaches Cloudflare's API only if its cloud environment has a network secret for `api.cloudflare.com` (the
   `get_environment` tool lists them by host). The proxy adds the token to each request; the session never sees it.
   Without one, ask the owner for a session in the environment that has it.
 - It cannot read or list GitHub's secrets, start a workflow by hand or re-run a job: GitHub's API refuses these
   through the session's proxy. That is why the App Store workflows start on a push of a request file.
-- It holds no Apple key. App Store Connect is reached through those workflows, which hold the keys; what Apple's API
-  cannot do is the owner's, on Apple's websites.
+- It holds no Apple key, but it reaches App Store Connect through those workflows, which hold the keys: to read it as
+  well as to change it. Where a version stands with App Review is a `check` away (below), so look before asking the
+  owner. What Apple's API cannot do is the owner's, on Apple's websites.
 
 ## Cloudflare: the server and oscuru.com
 
@@ -43,8 +45,13 @@ that commit's scripts.
 | Request file | Write | Workflow | What it does |
 | --- | --- | --- | --- |
 | `.github/oscuru-build-request` | `<hash>` | `oscuru-testflight.yml` | Builds that commit, signs it and uploads it with the next build number, then gives it to the testers and to Apple's beta review |
-| `.github/oscuru-listing-request` | `<hash>`, `<hash> check`, `<hash> submit` or `<hash> prices` | `oscuru-app-store.yml` | Puts the listing and the screenshots in App Store Connect. `check` only says what would change, `submit` then sends the version to App Review with the credit packs, and `prices` only reads what each pack sells for and brings in (`docs/app-store.md`, Putting it in) |
+| `.github/oscuru-listing-request` | `<hash>`, `<hash> check`, `<hash> submit` or `<hash> prices` | `oscuru-app-store.yml` | Puts the listing and the screenshots in App Store Connect. `check` changes nothing: it says where each version stands, what the listing would change and whether a version could be sent. `submit` then sends the version to App Review with the credit packs, and `prices` only reads what each pack sells for and brings in (`docs/app-store.md`, Putting it in) |
 | `.github/oscuru-crash-request` | `<hash>` | `oscuru-crashes.yml` | Reads the crash reports testers sent, kept as the run's artifact |
+
+Where a version stands: write `<hash> check` and read the run's log. Its `now: versions` line lists each version with
+its state in App Store Connect (`WAITING_FOR_REVIEW`, `IN_REVIEW`, `PENDING_DEVELOPER_RELEASE`,
+`READY_FOR_DISTRIBUTION` and so on), and the submit check after it says whether one can be sent. A version with App
+Review takes no new build: the owner first removes it from review in App Store Connect, which the scripts do not do.
 
 Change nothing else on that branch: it is Putia's, and public. Follow a run with
 `gh api "repos/Maaarcocr/putia-app/actions/runs?branch=claude/youthful-gates-jldvp7&per_page=3"`, then its jobs
