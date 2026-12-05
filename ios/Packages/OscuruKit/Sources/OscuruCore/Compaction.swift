@@ -51,7 +51,7 @@ public enum Compaction {
         Use this structure:
 
         ## Goal
-        What the person is after with this photo, and how free a hand they gave the colourist: to keep to their picture and do what they ask, or to make a bold take of its own.
+        What the person is after with this photo.
 
         ## Preferences
         What they liked, disliked, and asked to keep or avoid, in their own words where it matters.
