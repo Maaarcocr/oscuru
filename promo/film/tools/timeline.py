@@ -6,17 +6,18 @@ screen's recording (ui.cjs, through ui_states()) all read it from here.
 
 The shots:
 
-    1  Glint        0-42    A point of light crosses the dark and stops at the centre.
-    2  Aperture    42-120   It opens: an eight-bladed iris, click by click, light pouring in.
-    3  Lemon      120-186   The metal turns, blade by blade, into the lemon of the icon.
-    4  Through    186-240   The aperture opens all the way, onto the mountains; we go through.
-    5  Camera     240-330   ...and they are the viewfinder of the camera, held sideways. A shot.
-    6  Turn       330-378   The phone turns upright; the photo opens in its conversation.
-    7  Ask        378-468   "Make it cinematic and bring back the sky."
-    8  Work       468-564   The assistant looks, takes two steps, answers.
-    9  Reveal     564-636   Into the photo: before and after.
+    1  Lens         0-30    Out of the dark, the lemon's rind round wide-open black glass: a lens.
+    2  Iris        30-84    Its blades, the lemon's segments, close in, turning, to the logo's opening.
+    3  Logo        84-124   The blue comes up behind it, the leaf unfurls: the icon.
+    4  Through    124-176   The aperture opens all the way, onto the mountains; we go through.
+    5  Camera     176-266   ...and they are the viewfinder of the camera, held sideways. A shot.
+    6  Turn       266-314   The phone turns upright; the photo opens in its conversation.
+    7  Ask        314-404   "Make it cinematic and bring back the sky."
+    8  Work       404-500   The assistant looks, takes two steps, answers.
+    9  Reveal     500-636   Into the photo as it is now; a line shows it as it was, then as it is.
    10  End card   636-720   The iris closes into the lemon. Oscuru. Shoot RAW. Say the rest.
 """
+import functools
 import hashlib
 import json
 import math
@@ -35,43 +36,44 @@ def seconds(frames):
 
 # --- Cues -------------------------------------------------------------------------------------
 
-GLINT = (4, 34)            # the point of light travels
-IRIS_OPEN = 42             # the aperture starts to open
-CLICKS = [44, 56, 68, 80, 92]   # detents: the aperture opens a stop at each
-LIGHT_FADE = (92, 124)     # the light through it dims to the dark of the glass
-MORPH = (118, 154)         # metal to lemon, swept round like a dial
-LEAF = (146, 172)          # the leaf unfurls
-TING = 156                 # the lemon complete
-OPEN = (188, 214)          # the aperture opens all the way
-THROUGH = (198, 240)       # and we go through it
-PULLBACK = (240, 284)      # back out: the mountains are on a phone's screen
-SUPER_SHOOT = (262, 326)   # "Shoot RAW."
-PRESS = 298                # the shutter pressed (released 4 frames later)
-BLINK = 299                # the viewfinder blinks (CameraView: black, 70 ms, then 0.25 s out)
-LAST_SHOT = 310            # the shot appears beside the shutter
-TURN = (330, 366)          # the phone turns upright
-ZOOM = (338, 358)          # the shot opens into its conversation
-FOCUS = 392                # the field is tapped: the caret
-TYPING = (404, 448)        # the words, typed
-SEND = 452
-SUPER_SAY = (404, 466)     # "Say the rest."
-TURN_STARTS = 461          # the instruction becomes a turn: the assistant looks at the photo
-STEP1 = 492
-STEP2 = 522
-DONE = 552
-REVEAL = (566, 600)        # into the photo
-WIPE = (598, 630)          # before and after
+# Shots 1-3: the logo.
+LENS_IN = (6, 40)          # out of the dark: the lemon's rind round wide-open black glass, a lens
+IRIS = (30, 84)            # its blades close in, turning, and stop at the lemon's opening
+SHEEN = (10, 52)           # a light runs round the rind
+TING = 82                  # the lemon complete
+SEA = (58, 104)            # the blue comes up behind it
+LEAF = (74, 100)           # the leaf unfurls
+OPEN = (124, 150)          # the aperture opens all the way
+THROUGH = (134, 176)       # and we go through it
+PULLBACK = (176, 220)      # back out: the mountains are on a phone's screen
+SUPER_SHOOT = (198, 262)   # "Shoot RAW."
+PRESS = 234                # the shutter pressed (released 4 frames later)
+BLINK = 235                # the viewfinder blinks (CameraView: black, 70 ms, then 0.25 s out)
+LAST_SHOT = 246            # the shot appears beside the shutter
+TURN = (266, 302)          # the phone turns upright
+ZOOM = (274, 294)          # the shot opens into its conversation
+FOCUS = 328                # the field is tapped: the caret
+TYPING = (340, 384)        # the words, typed
+SEND = 388
+SUPER_SAY = (340, 402)     # "Say the rest."
+TURN_STARTS = 397          # the instruction becomes a turn: the assistant looks at the photo
+STEP1 = 428
+STEP2 = 458
+DONE = 488
+REVEAL = (502, 536)        # into the photo, as it is now
+TO_BEFORE = (538, 552)     # a line crosses it: the photo as it was
+TO_AFTER = (571, 607)      # and again, slowly: as it is now
 END = (636, 720)           # the end card
 CLOSE = (636, 664)         # the iris closes into the lemon
 WORDMARK = 664
 TAGLINE = 676
 
 LEGAL = 'Screen images simulated. Sequences shortened.'
-LEGAL_SPAN = (240, 568)
+LEGAL_SPAN = (176, 504)
 
 PROMPT = 'Make it cinematic and bring back the sky'
-NOTE1 = 'Starting with a restrained cinematic grade.'
-NOTE2 = 'The sky is back. Calming the blues a little and checking the light…'
+NOTE1 = 'Starting with a cinematic grade: cool shadows, warm light.'
+NOTE2 = 'Now the sky: deeper and bluer above the peaks, with a mask that leaves the rock and the snow alone.'
 
 
 # --- Motion -----------------------------------------------------------------------------------
@@ -243,8 +245,21 @@ def ui_state(f):
     return None
 
 
+@functools.lru_cache(maxsize=1)
+def photos_digest():
+    """The photos the screens show, as a digest: a new render of the photo makes new screens."""
+    h = hashlib.sha1()
+    for name in ('original', 'step1', 'cinematic', 'viewfinder'):
+        path = os.path.join(BUILD, 'photos', name + '.png')
+        if os.path.exists(path):
+            with open(path, 'rb') as fh:
+                h.update(fh.read())
+    return h.hexdigest()
+
+
 def state_name(state):
-    return state['screen'] + '-' + hashlib.sha1(json.dumps(state, sort_keys=True).encode()).hexdigest()[:10]
+    key = json.dumps(state, sort_keys=True) + photos_digest()
+    return state['screen'] + '-' + hashlib.sha1(key.encode()).hexdigest()[:10]
 
 
 def ui_frames():

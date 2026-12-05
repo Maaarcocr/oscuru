@@ -255,7 +255,7 @@ def reverb(x, seconds=2.4, predelay=0.018, damp=4500, mix=0.3):
 # --- The score ------------------------------------------------------------------------------------
 
 BEAT = 12           # frames to a beat (119.88 beats a minute)
-GRID = 239          # the first beat: the world arrives; the shutter falls on a beat (299)
+GRID = T.PULLBACK[0] - 1   # the first beat (175): the world arrives; the shutter falls on a beat (235)
 
 
 def beat(n):
@@ -264,12 +264,13 @@ def beat(n):
 
 def score():
     music = np.zeros((N, 2))
-    # Before the world: a low drone and the light's swell (D, with an open fifth).
-    drone = pad([note('D2'), note('A2')], T.seconds(240) + 1.5, cutoff=420, attack=2.5, release=1.2)
+    # Before the world: a low drone, and a swell as the lens comes out of the dark and closes (D,
+    # with an open fifth).
+    drone = pad([note('D2'), note('A2')], T.seconds(GRID) + 1.5, cutoff=420, attack=2.5, release=1.2)
     place(music, drone, 0, gain=0.55)
-    swell = pad([note('D4'), note('F#4'), note('A4'), note('E5')], T.seconds(T.LIGHT_FADE[1] - T.CLICKS[0]) + 2.0, cutoff=2400,
+    swell = pad([note('D4'), note('F#4'), note('A4'), note('E5')], T.seconds(T.IRIS[1] - T.LENS_IN[0]) + 1.5, cutoff=2400,
                 attack=1.6, release=1.8)
-    place(music, swell, T.CLICKS[0], gain=0.32)
+    place(music, swell, T.LENS_IN[0], gain=0.32)
     # The lemon: its motif, plucked (the sonic logo: D5 A5 F#5, then D6 high and bright).
     for i, (nm, off) in enumerate((('D5', 0), ('A5', 3), ('F#5', 6), ('D6', 10))):
         place(music, pluck(note(nm), 2.2, bright=0.75), T.TING - 8 + off, gain=0.5 - 0.06 * i, pan=-0.3 + 0.2 * i)
@@ -278,7 +279,7 @@ def score():
     # From the world on: a pulse, bass, a bright arpeggio; a bar is four beats.
     chords = [('D', ['D2', 'A3', 'D4', 'F#4', 'A4']), ('B', ['B1', 'F#3', 'B3', 'D4', 'F#4']),
               ('G', ['G1', 'D3', 'G3', 'B3', 'D4']), ('A', ['A1', 'E3', 'A3', 'C#4', 'E4'])]
-    inhale, land = beat(28), beat(30)      # 575, 599: into the photo on A, the wipe on D
+    inhale, land, again = beat(28), beat(30), beat(36)   # 511, 535, 607: into the photo, and as it is now, twice
     for b in range(7):
         name, notes = chords[b % 4]
         start = beat(4 * b)
@@ -303,22 +304,41 @@ def score():
                 nm = arp[e % len(arp)]
                 f = note(nm[:-1] + str(int(nm[-1]) + 1))
                 place(music, pluck(f, 0.6, bright=0.6), start + e * BEAT / 2, gain=0.16 + 0.015 * (b - 3), pan=-0.4 + 0.8 * (e % 2))
-    # The reveal: as we push into the photo the drums drop out and the score breathes in on A,
-    # under a rising cymbal, and lands on D with the wipe, on the beat: the before and after.
+    # The reveal. As we push into the photo the drums drop out and the score breathes in on A, under
+    # a rising cymbal, and lands on D as the photo fills the frame.
     rise = T.seconds(land - inhale)
     place(music, pad([note(n) for n in ('E3', 'A3', 'C#4', 'E4', 'A4')], rise + 0.3, cutoff=2400, attack=rise * 0.85, release=0.25),
           inhale, gain=2.0)
     place(music, cymbal(rise + 0.4, rising=True), land - (rise + 0.4) * T.FPS, gain=0.16)
     d_add9 = [note(n) for n in ('D3', 'A3', 'D4', 'F#4', 'A4', 'E5')]
-    place(music, pad(d_add9, T.seconds(T.CLOSE[0] - land) + 1.0, cutoff=3200, attack=0.03, release=1.0), land, gain=2.8)
-    place(music, lowpass(pluck(note('D2'), 3.0, bright=0.3, decay=0.9995), 500), land, gain=0.7)
-    place(music, kick(1.0), land, gain=0.8)
-    place(music, cymbal(2.6), land, gain=0.14)
-    # The arpeggio carries on through the wipe and falls away as the iris closes.
-    eighths = int((T.CLOSE[0] + BEAT - land) / (BEAT / 2))
+    place(music, pad(d_add9, T.seconds(T.TO_BEFORE[0] + 4 - land), cutoff=3200, attack=0.03, release=0.5), land, gain=2.4)
+    place(music, kick(0.8), land, gain=0.7)
+    # As it was: the line takes the colour away and the score with it, to a dull, muffled B minor.
+    was = T.seconds(T.TO_AFTER[0] + 6 - T.TO_BEFORE[0])
+    place(music, lowpass(pad([note(n) for n in ('B2', 'F#3', 'B3', 'D4')], was, cutoff=900, attack=0.15, release=0.35), 700),
+          T.TO_BEFORE[0], gain=2.2)
+    place(music, lowpass(pluck(note('B1') * 2, was, bright=0.2, decay=0.9995), 300), T.TO_BEFORE[0] + 2, gain=0.5)
+    # As it is now, slowly: A rises under the line with a cymbal and a pulse coming back, and the
+    # whole score lands on D with it.
+    rise = T.seconds(again - T.TO_AFTER[0])
+    place(music, pad([note(n) for n in ('E3', 'A3', 'C#4', 'E4', 'A4')], rise + 0.3, cutoff=2600, attack=rise * 0.8, release=0.2),
+          T.TO_AFTER[0], gain=2.2)
+    place(music, cymbal(rise + 0.3, rising=True), again - (rise + 0.3) * T.FPS, gain=0.2)
+    for k in range(3):
+        place(music, kick(0.35 + 0.15 * k), beat(33 + k), gain=0.6)
+    place(music, pad(d_add9, T.seconds(T.CLOSE[0] - again) + 1.0, cutoff=3400, attack=0.02, release=1.0), again, gain=3.0)
+    place(music, lowpass(pluck(note('D2'), 3.0, bright=0.3, decay=0.9995), 500), again, gain=0.75)
+    place(music, kick(1.0), again, gain=0.85)
+    place(music, cymbal(2.6), again, gain=0.16)
+    place(music, sub_drop(1.8, 62, 32), again, gain=0.6)
+    # The arpeggio, back with the colour, falling away as the lemon closes.
+    eighths = int((T.CLOSE[0] + BEAT - again) / (BEAT / 2))
     for e in range(eighths):
         nm = ('D5', 'F#5', 'A5', 'F#5')[e % 4]
-        place(music, pluck(note(nm), 0.7, bright=0.6), land + e * BEAT / 2, gain=0.2 * (1 - 0.6 * e / eighths), pan=-0.4 + 0.8 * (e % 2))
+        place(music, pluck(note(nm), 0.7, bright=0.6), again + e * BEAT / 2, gain=0.22 * (1 - 0.5 * e / eighths), pan=-0.4 + 0.8 * (e % 2))
+    for k in range(int((T.CLOSE[0] - again) / BEAT) + 1):
+        hat = highpass(rng.standard_normal(int(0.06 * SR)), 7000) * np.exp(-secs(int(0.06 * SR)) * 70)
+        place(music, hat, again + k * BEAT + BEAT / 2, gain=0.07, pan=0.35)
     # The iris closes on G and the wordmark lands on D: a warm close. The lemon's motif again, fuller,
     # and the chord held to the last frame.
     place(music, pad([note(n) for n in ('G3', 'B3', 'D4', 'A4')], T.seconds(T.WORDMARK - 8 - T.CLOSE[0]) + 0.4, cutoff=2600,
@@ -338,43 +358,43 @@ def score():
 
 def effects():
     fx = np.zeros((N, 2))
-    # The glint crosses from the left: a thin, rising air, and a glassy tone.
-    g0, g1 = T.GLINT
-    dur = T.seconds(g1 - g0 + 8)
-    air = whoosh(dur, 1800, 7000, q=2.5, shape=lambda p: np.clip(p * 1.4, 0, 1) ** 2 * np.exp(-np.clip(p - 0.75, 0, 1) * 9))
-    pan = np.linspace(-1, 0, len(air))
+    # The lens out of the dark: a thin air that goes round with the light on its rind, and a glassy tone.
+    s0, s1 = T.SHEEN
+    air = whoosh(T.seconds(s1 - s0 + 8), 1800, 7000, q=2.5, shape=lambda p: np.sin(np.pi * np.clip(p * 1.1, 0, 1)) ** 2)
+    pan = np.linspace(-0.8, 0.8, len(air))
     air[:, 0] *= np.cos((pan + 1) * np.pi / 4) * 1.4
     air[:, 1] *= np.sin((pan + 1) * np.pi / 4) * 1.4
-    place(fx, air, g0, gain=0.35)
-    place(fx, chime(note('A6'), 2.4, 0.6), g1 - 1, gain=0.25)
-    # Each detent of the aperture; light rushing in after the first.
-    for i, c in enumerate(T.CLICKS):
-        place(fx, click(1.0, 0.8 + 0.1 * i), c, gain=0.42 + 0.05 * i, pan=0.1 * (i - 2))
-    place(fx, whoosh(T.seconds(T.LIGHT_FADE[0] - T.CLICKS[0] + 10), 300, 2400, q=1.2,
-                     shape=lambda p: np.sin(np.pi * p) ** 1.5), T.CLICKS[0], gain=0.25)
-    # Metal to lemon: a shimmer that goes round with the hand.
-    m0, m1 = T.MORPH
-    sh = whoosh(T.seconds(m1 - m0 + 6), 2500, 9000, q=3.0, shape=lambda p: np.sin(np.pi * p) ** 2)
-    ang = np.linspace(0, 2 * np.pi, len(sh))
-    sh[:, 0] *= 1 + 0.6 * np.sin(ang)
-    sh[:, 1] *= 1 - 0.6 * np.sin(ang)
-    place(fx, sh, m0, gain=0.28)
+    place(fx, air, s0, gain=0.3)
+    place(fx, chime(note('A6'), 2.4, 0.6), (s0 + s1) / 2, gain=0.16, pan=0.2)
+    # Its blades closing: a soft mechanical turn, with a detent at each fifth of the way, and the
+    # last as they seat at the lemon's opening.
+    i0, i1 = T.IRIS
+    turn = whoosh(T.seconds(i1 - i0), 220, 900, q=1.4, shape=lambda p: np.sin(np.pi * p) ** 1.5)
+    place(fx, turn, i0, gain=0.22)
+    # smoother(p) = k: where the blades are a fifth, two fifths... of the way closed.
+    ps = np.linspace(0, 1, 2001)
+    sm = ps ** 3 * (ps * (ps * 6 - 15) + 10)
+    for i, k in enumerate((0.2, 0.4, 0.6, 0.8, 1.0)):
+        p = ps[min(np.searchsorted(sm, k - 1e-6), len(ps) - 1)] if k < 1 else 1.0
+        f = i0 + p * (i1 - i0) - (5 if k == 1.0 else 0)
+        place(fx, click(0.7 + 0.08 * i, 0.6 + 0.1 * i), f, gain=0.26 + 0.05 * i, pan=0.08 * (i - 2))
     # The leaf: a soft brush.
     place(fx, whoosh(0.6, 900, 2600, q=1.0), T.LEAF[0], gain=0.12, pan=0.5)
     # Open, through: a rush that builds to the world's arrival, and the low hit there.
-    o0 = T.OPEN[0]
-    rush = whoosh(T.seconds(240 - o0 + 2), 180, 5200, q=0.9, shape=lambda p: p ** 2.2 * (1 - np.clip((p - 0.96) / 0.04, 0, 1)))
+    o0, arrive = T.OPEN[0], T.THROUGH[1]
+    rush = whoosh(T.seconds(arrive - o0 + 2), 180, 5200, q=0.9, shape=lambda p: p ** 2.2 * (1 - np.clip((p - 0.96) / 0.04, 0, 1)))
     place(fx, rush, o0, gain=0.55)
     place(fx, click(0.8, 1.0), o0, gain=0.35)
-    place(fx, sub_drop(2.6, 70, 32), 240, gain=0.9)
-    place(fx, whoosh(1.4, 4000, 300, q=0.8, shape=lambda p: np.exp(-p * 4) * np.clip(p * 30, 0, 1)), 240, gain=0.35)
+    place(fx, sub_drop(2.6, 70, 32), arrive, gain=0.9)
+    place(fx, whoosh(1.4, 4000, 300, q=0.8, shape=lambda p: np.exp(-p * 4) * np.clip(p * 30, 0, 1)), arrive, gain=0.35)
     # The mountains: wind, from the world's arrival to the turn.
-    w = stereo_noise(at(T.TURN[1] + 20) - at(236))
+    w0 = arrive - 4
+    w = stereo_noise(at(T.TURN[1] + 20) - at(w0))
     w = np.stack([stft_filter(w[:, c], lambda tt, f: 1 / np.sqrt(1 + (f / (500 + 250 * math.sin(tt * 1.3 + c))) ** 4)) for c in (0, 1)], 1)
     span = len(w) / SR
     tt = secs(len(w))
     w *= (np.clip(tt / 0.6, 0, 1) * np.clip((span - tt) / 1.2, 0, 1) * (0.75 + 0.25 * np.sin(tt * 0.9)))[:, None]
-    place(fx, w, 236, gain=0.12)
+    place(fx, w, w0, gain=0.12)
     # The shot.
     place(fx, shutter(), T.BLINK - 0.5, gain=0.75)
     place(fx, chime(note('E6'), 0.5, 0.3), T.LAST_SHOT, gain=0.12, pan=0.4)
@@ -396,7 +416,13 @@ def effects():
     place(fx, whoosh(T.seconds(T.REVEAL[1] - T.REVEAL[0] + 4), 250, 3800, q=0.9, shape=lambda p: p ** 2 * (1 - np.clip((p - 0.9) / 0.1, 0, 1))),
           T.REVEAL[0], gain=0.4)
     place(fx, sub_drop(1.8, 60, 34), T.REVEAL[1], gain=0.45)
-    place(fx, whoosh(T.seconds(T.WIPE[1] - T.WIPE[0]), 1500, 6000, q=2.0), T.WIPE[0], gain=0.14)
+    # The line, quickly from the right, then slowly from the left.
+    for (a0, a1), (p0, p1), g in ((T.TO_BEFORE, (0.7, -0.7), 0.16), (T.TO_AFTER, (-0.7, 0.7), 0.13)):
+        sw = whoosh(T.seconds(a1 - a0), 1500, 6000, q=2.0, shape=lambda p: np.sin(np.pi * p) ** 1.5)
+        pan = np.linspace(p0, p1, len(sw))
+        sw[:, 0] *= np.cos((pan + 1) * np.pi / 4) * 1.4
+        sw[:, 1] *= np.sin((pan + 1) * np.pi / 4) * 1.4
+        place(fx, sw, a0, gain=g)
     # The iris closes into the lemon: the detents again, faster, and its ting.
     place(fx, whoosh(T.seconds(T.CLOSE[1] - T.CLOSE[0]), 5000, 300, q=0.9, shape=lambda p: np.sin(np.pi * p) ** 1.2), T.CLOSE[0], gain=0.4)
     for i, f in enumerate(range(T.CLOSE[1] - 14, T.CLOSE[1] + 1, 4)):

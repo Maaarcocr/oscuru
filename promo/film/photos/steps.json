@@ -1,0 +1,397 @@
+[
+  {
+    "logs" : [
+
+    ],
+    "returned" : "{\"blacks\":-16,\"clarity\":10,\"contrast\":18,\"dehaze\":10,\"exposureEV\":0,\"highlights\":-35,\"saturation\":0,\"shadows\":12,\"temperature\":6500,\"texture\":0,\"tint\":0,\"vibrance\":8,\"vignette\":-30,\"whites\":-6}",
+    "script" : "1-cinematic.js",
+    "state" : {
+      "crop" : {
+        "angle" : 0,
+        "flipHorizontal" : false,
+        "flipVertical" : false,
+        "height" : 1,
+        "rotation" : 0,
+        "width" : 1,
+        "x" : 0,
+        "y" : 0
+      },
+      "curves" : {
+        "blue" : [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            1
+          ]
+        ],
+        "green" : [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            1
+          ]
+        ],
+        "red" : [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            1
+          ]
+        ],
+        "rgb" : [
+          [
+            0,
+            0.014999999999999999
+          ],
+          [
+            0.20000000000000001,
+            0.14000000000000001
+          ],
+          [
+            0.5,
+            0.5
+          ],
+          [
+            0.80000000000000004,
+            0.85999999999999999
+          ],
+          [
+            1,
+            0.96999999999999997
+          ]
+        ]
+      },
+      "detail" : {
+        "colorNoiseReduction" : 0,
+        "noiseReduction" : 0,
+        "sharpening" : 0
+      },
+      "global" : {
+        "blacks" : -16,
+        "clarity" : 10,
+        "contrast" : 18,
+        "dehaze" : 10,
+        "exposureEV" : 0,
+        "highlights" : -35,
+        "saturation" : 0,
+        "shadows" : 12,
+        "temperature" : 6500,
+        "texture" : 0,
+        "tint" : 0,
+        "vibrance" : 8,
+        "vignette" : -30,
+        "whites" : -6
+      },
+      "grading" : {
+        "balance" : 0.14999999999999999,
+        "blending" : 0.55000000000000004,
+        "highlights" : {
+          "hue" : 32,
+          "luminance" : 0,
+          "saturation" : 0.20000000000000001
+        },
+        "midtones" : {
+          "hue" : 0,
+          "luminance" : 0,
+          "saturation" : 0
+        },
+        "shadows" : {
+          "hue" : 205,
+          "luminance" : 0,
+          "saturation" : 0.25
+        }
+      },
+      "grain" : {
+        "amount" : 0,
+        "roughness" : 50,
+        "size" : 25
+      },
+      "halation" : {
+        "amount" : 0,
+        "radius" : 30,
+        "threshold" : 70
+      },
+      "hsl" : {
+        "aqua" : {
+          "hue" : 0,
+          "luminance" : 0,
+          "saturation" : 0
+        },
+        "blue" : {
+          "hue" : 0,
+          "luminance" : 0,
+          "saturation" : 0
+        },
+        "green" : {
+          "hue" : 0,
+          "luminance" : 0,
+          "saturation" : 0
+        },
+        "magenta" : {
+          "hue" : 0,
+          "luminance" : 0,
+          "saturation" : 0
+        },
+        "orange" : {
+          "hue" : 0,
+          "luminance" : 4,
+          "saturation" : 12
+        },
+        "purple" : {
+          "hue" : 0,
+          "luminance" : 0,
+          "saturation" : 0
+        },
+        "red" : {
+          "hue" : 0,
+          "luminance" : 0,
+          "saturation" : 0
+        },
+        "yellow" : {
+          "hue" : 0,
+          "luminance" : 0,
+          "saturation" : 0
+        }
+      },
+      "local" : [
+
+      ]
+    }
+  },
+  {
+    "logs" : [
+
+    ],
+    "returned" : "[\"sky\"]",
+    "script" : "2-sky.js",
+    "state" : {
+      "crop" : {
+        "angle" : 0,
+        "flipHorizontal" : false,
+        "flipVertical" : false,
+        "height" : 1,
+        "rotation" : 0,
+        "width" : 1,
+        "x" : 0,
+        "y" : 0
+      },
+      "curves" : {
+        "blue" : [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            1
+          ]
+        ],
+        "green" : [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            1
+          ]
+        ],
+        "red" : [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            1
+          ]
+        ],
+        "rgb" : [
+          [
+            0,
+            0.014999999999999999
+          ],
+          [
+            0.20000000000000001,
+            0.14000000000000001
+          ],
+          [
+            0.5,
+            0.5
+          ],
+          [
+            0.80000000000000004,
+            0.85999999999999999
+          ],
+          [
+            1,
+            0.96999999999999997
+          ]
+        ]
+      },
+      "detail" : {
+        "colorNoiseReduction" : 0,
+        "noiseReduction" : 0,
+        "sharpening" : 0
+      },
+      "global" : {
+        "blacks" : -16,
+        "clarity" : 10,
+        "contrast" : 18,
+        "dehaze" : 10,
+        "exposureEV" : 0,
+        "highlights" : -35,
+        "saturation" : 0,
+        "shadows" : 12,
+        "temperature" : 6500,
+        "texture" : 0,
+        "tint" : 0,
+        "vibrance" : 8,
+        "vignette" : -30,
+        "whites" : -6
+      },
+      "grading" : {
+        "balance" : 0.14999999999999999,
+        "blending" : 0.55000000000000004,
+        "highlights" : {
+          "hue" : 32,
+          "luminance" : 0,
+          "saturation" : 0.20000000000000001
+        },
+        "midtones" : {
+          "hue" : 0,
+          "luminance" : 0,
+          "saturation" : 0
+        },
+        "shadows" : {
+          "hue" : 205,
+          "luminance" : 0,
+          "saturation" : 0.25
+        }
+      },
+      "grain" : {
+        "amount" : 0,
+        "roughness" : 50,
+        "size" : 25
+      },
+      "halation" : {
+        "amount" : 0,
+        "radius" : 30,
+        "threshold" : 70
+      },
+      "hsl" : {
+        "aqua" : {
+          "hue" : 12,
+          "luminance" : -12,
+          "saturation" : 10
+        },
+        "blue" : {
+          "hue" : 0,
+          "luminance" : -18,
+          "saturation" : 12
+        },
+        "green" : {
+          "hue" : 0,
+          "luminance" : 0,
+          "saturation" : 0
+        },
+        "magenta" : {
+          "hue" : 0,
+          "luminance" : 0,
+          "saturation" : 0
+        },
+        "orange" : {
+          "hue" : 0,
+          "luminance" : 4,
+          "saturation" : 12
+        },
+        "purple" : {
+          "hue" : 0,
+          "luminance" : 0,
+          "saturation" : 0
+        },
+        "red" : {
+          "hue" : 0,
+          "luminance" : 0,
+          "saturation" : 0
+        },
+        "yellow" : {
+          "hue" : 0,
+          "luminance" : 0,
+          "saturation" : 0
+        }
+      },
+      "local" : [
+        {
+          "adjust" : {
+            "clarity" : 0,
+            "contrast" : 0,
+            "dehaze" : 20,
+            "exposureEV" : -0.69999999999999996,
+            "highlights" : -40,
+            "saturation" : 30,
+            "shadows" : 0,
+            "temperature" : 0,
+            "tint" : 0
+          },
+          "mask" : {
+            "add" : [
+
+            ],
+            "area" : {
+              "angle" : 0,
+              "exclude" : [
+
+              ],
+              "feather" : 0.5,
+              "from" : [
+                0.5,
+                0
+              ],
+              "height" : 0.5,
+              "points" : [
+
+              ],
+              "size" : 0.029999999999999999,
+              "strokes" : [
+
+              ],
+              "to" : [
+                0.5,
+                0.55000000000000004
+              ],
+              "type" : "linear",
+              "width" : 0.5,
+              "x" : 0.5,
+              "y" : 0.5
+            },
+            "color" : {
+              "hue" : 190,
+              "range" : 70
+            },
+            "grow" : 0,
+            "intersect" : [
+
+            ],
+            "invert" : false,
+            "measure" : "current",
+            "refine" : 0,
+            "subtract" : [
+
+            ]
+          },
+          "name" : "sky"
+        }
+      ]
+    }
+  }
+]

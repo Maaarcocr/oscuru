@@ -108,7 +108,7 @@ async function camera(s) {
 // --- A photo's conversation ---------------------------------------------------------------------
 
 const PROMPT = 'Make it cinematic and bring back the sky';
-const REPLY = 'I pulled the highlights down to bring the sky back, opened the shadows, and added a gentle S-curve. Shadows lean cool and highlights warm for the cinematic feel, with the blues held back so it stays natural.';
+const REPLY = 'I gave it a cinematic grade: deeper contrast and blacks, cool shadows against the warm light on the rock. Then I brought the sky back, deeper and bluer above the peaks, with a mask that leaves the rock and the snow as they were.';
 const IDEAS = ['Cinematic', 'Recover the sky', 'Natural colour', 'Black & white'];
 
 // The thread, in points from the top of its content (its first padding included). The scroll view

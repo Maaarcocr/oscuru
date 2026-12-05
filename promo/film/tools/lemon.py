@@ -1,16 +1,15 @@
-"""The aperture that becomes the lemon of Oscuru's icon (ios/App/Icon/AppIcon.svg), drawn with Skia
-in the icon's own units (1024 to its width, its centre at 512, 512).
+"""The lemon of Oscuru's icon (ios/App/Icon/AppIcon.svg), drawn with Skia in the icon's own units
+(1024 to its width, its centre at 512, 512), as an aperture.
 
 The icon is an iris already: eight segments of flesh around an octagonal pupil, each edge a side of
-the octagon flowing into a curve out to the rind. So the aperture of the film is the icon's own
+the octagon flowing into a curve out to the rind. So the film's aperture is the icon's own
 construction with its opening (rho, the octagon's radius: 96 in the icon) and its blades' sweep
-free to change, in metal (mat 0) or in lemon (mat 1). At rho 96, mat 1, it is the icon.
+free to change. At rho 96 it is the icon; opened past the flesh (rho 392) it is a lens, all glass.
 """
 import math
 import os
 import re
 
-import numpy as np
 import skia
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -227,9 +226,10 @@ def outline(canvas, g, alpha=1.0):
     canvas.drawPath(octagon(g), paint(color('#fff7d6', alpha), stroke=12))
 
 
-def pupil(canvas, g, light=0.0, mat=1.0, hole=False, glass=1.0, glints=1.0):
-    """The glass in the opening: the icon's dark pupil (cooler while the iris is metal), the light
-    through it, and the reflections of its coating. With hole, only what lies over what is behind."""
+def pupil(canvas, g, light=0.0, mat=1.0, hole=False, glass=1.0, glints=1.0, coating=0.0):
+    """The glass in the opening: the icon's dark pupil, the light through it, its glints and, when it
+    is wide open like a lens, the reflections of its coating. With hole, only what lies over what
+    is behind."""
     rho = g['rho']
     half = rho * math.cos(math.radians(22.5))
     x0, size = C - half, 2 * half
@@ -243,6 +243,13 @@ def pupil(canvas, g, light=0.0, mat=1.0, hole=False, glass=1.0, glints=1.0):
     if light > 0:
         canvas.drawPaint(paint(shader=radial(C, C, max(half * 1.15, 1), [
             (0, color('#fffaf0', light)), (0.55, color('#ffe2a8', light * 0.95)), (1, color('#ffb547', light * 0.55))])))
+    if coating > 0:
+        # A lens's front element: faint violet and green rings from its coating, a broad soft reflection.
+        for r, col, a in ((0.64, '#8f78ff', 0.16), (0.40, '#6fe3a8', 0.12), (0.22, '#ffb36b', 0.10)):
+            canvas.drawCircle(C, C, half * r, paint(color(col, a * coating), stroke=half * 0.035, blur=half * 0.01))
+        canvas.drawPath(svg_path('M%.1f %.1f A %.1f %.1f 0 0 1 %.1f %.1f' % (C - 0.80 * half, C - 0.10 * half, 0.82 * half, 0.82 * half,
+                                                                         C - 0.10 * half, C - 0.80 * half)),
+                        paint(color('#ffffff', 0.10 * coating), stroke=half * 0.09, blur=half * 0.03))
     if glints > 0 and rho > 8:
         k = min(rho / RHO_ICON, 2.2)
         canvas.save()
@@ -255,6 +262,17 @@ def pupil(canvas, g, light=0.0, mat=1.0, hole=False, glass=1.0, glints=1.0):
         canvas.drawCircle(560, 560, 3.5, paint(color('#7fe0d2', 0.6 * glints)))
         canvas.restore()
     canvas.restore()
+
+
+def sheen(canvas, at, strength):
+    """Light running round the rind: a bright arc centred at angle `at` (degrees, clockwise from 3 o'clock)."""
+    if strength <= 0:
+        return
+    rect = skia.Rect(C - 372, C - 372, C + 372, C + 372)
+    arc = skia.Path()
+    arc.addArc(rect, at - 28, 56)
+    canvas.drawPath(arc, paint(color('#ffffff', 0.55 * strength), stroke=26, blur=9, cap=skia.Paint.kButt_Cap))
+    canvas.drawPath(arc, paint(color('#fff6d0', 0.35 * strength), stroke=60, blur=30, cap=skia.Paint.kButt_Cap))
 
 
 def lemon(canvas, g, rind=1.0, hole=False):
@@ -295,88 +313,3 @@ def lemon(canvas, g, rind=1.0, hole=False):
     gloss = svg_path('M148.6 407.8 A 378 378 0 0 1 459.4 137.7')
     canvas.drawPath(gloss, paint(shader=linear((148.6, 137.7), (459.4, 407.8), [(0, color('#ffffff', 0.55)), (0.6, color('#ffffff', 0))]), stroke=12))
     canvas.restore()
-
-
-ENGRAVING = 'OSCURU  ·  ZERO PROCESSING  ·  RAW  ·  ƒ1.8  ·  '
-
-
-def metal(canvas, g, light=0.0, hole=False, rim_light=1.0, engraving=1.0):
-    """The same aperture in metal: dark blades, each catching the light at its own angle, their
-    edges bright where they overlap, inside a lens barrel's ring, engraved."""
-    shape = opening(g)
-    canvas.save()
-    if hole:
-        canvas.clipPath(shape, skia.ClipOp.kDifference, True)
-    # The barrel: a black anodised ring, a bright chamfer in to the blades.
-    canvas.drawCircle(C, C, R_RIND + 70, paint(shader=radial(C, C, R_RIND + 70, [
-        (0.80, color('#0a0b0d')), (0.86, color('#1c1f23')), (0.9, color('#060708')), (1, color('#000000', 0))])))
-    canvas.drawCircle(C, C, R_RIND, paint(shader=radial(C, C, R_RIND, [
-        (0.86, color('#141619')), (0.95, color('#0b0c0e')), (0.985, color('#2a2e33')), (1, color('#5b6168'))])))
-    sweep = skia.GradientShader.MakeSweep(C, C, [c.toColor() for c in (
-        color('#30353b'), color('#9aa3ad'), color('#2a2e33'), color('#5d646c'), color('#24282c'), color('#a7b0ba'), color('#30353b'))])
-    canvas.drawCircle(C, C, R_PITH, paint(shader=sweep))
-    canvas.drawCircle(C, C, R_PITH - 0.5, paint(color('#000000', 0.25), stroke=1.5))
-    canvas.drawCircle(C, C, (R_PITH + R_RIND) / 2 + 4, paint(color('#e3a857', 0.75), stroke=2.2))
-    if engraving > 0:
-        _engrave(canvas, engraving)
-    # The blades.
-    flesh = disc(R_FLESH)
-    canvas.drawPath(flesh, paint(color('#07080a')))
-    light_dir = math.radians(-125)
-    for k in range(8):
-        seg = skia.Op(segment(g, k), flesh, skia.PathOp.kIntersect_PathOp)
-        mid = g['a'][k] + math.radians(45) * 0.5 + g['sweep'] * 0.5
-        lit = 0.5 + 0.5 * math.cos(mid - light_dir)
-        base = mix(color('#121417'), color('#3d434a'), lit ** 1.5)
-        hi = mix(color('#1b1e22'), color('#7c858f'), lit ** 2)
-        ox, oy = C + 200 * math.cos(mid), C + 200 * math.sin(mid)
-        tx, ty = -math.sin(mid), math.cos(mid)
-        canvas.drawPath(seg, paint(shader=linear((ox - 160 * tx, oy - 160 * ty), (ox + 160 * tx, oy + 160 * ty),
-                                                 [(0, base), (0.55, hi), (1, mix(base, color('#000000'), 0.4))])))
-        canvas.save()
-        canvas.clipPath(seg, doAntiAlias=True)
-        # The next blade overlaps this one: its shadow along the edge.
-        canvas.drawPath(edge(g, (k + 1) % 8), paint(color('#000000', 0.55), stroke=26, cap=skia.Paint.kButt_Cap, blur=7))
-        # Fine machining marks, concentric.
-        for r in range(int(g['rho']) + 14, int(R_FLESH), 11):
-            canvas.drawCircle(C, C, r, paint(color('#ffffff', 0.025 + 0.02 * lit), stroke=0.8))
-        canvas.restore()
-    canvas.save()
-    canvas.clipPath(flesh, doAntiAlias=True)
-    for k in range(8):
-        mid = g['a'][k]
-        lit = 0.5 + 0.5 * math.cos(mid - light_dir)
-        canvas.drawPath(edge(g, k), paint(color('#d9e1ea', (0.18 + 0.5 * lit) * rim_light), stroke=2.4))
-    canvas.restore()
-    canvas.drawPath(octagon(g), paint(color('#e8eef5', 0.55 * rim_light + 0.4 * light), stroke=3.2))
-    # Light from the opening on the blades round it.
-    if light > 0:
-        canvas.save()
-        canvas.clipPath(flesh, doAntiAlias=True)
-        r0 = g['rho']
-        canvas.drawCircle(C, C, r0 + 160, paint(shader=radial(C, C, r0 + 160, [
-            (0, color('#ffd796', 0.9 * light)), (r0 / (r0 + 160), color('#ffc46e', 0.55 * light)), (1, color('#ff9e3d', 0))]),
-            blend=skia.BlendMode.kPlus))
-        canvas.restore()
-    canvas.restore()
-
-
-def _engrave(canvas, alpha):
-    font = skia.Font(typeface('Inter-Medium'), 15)
-    text = ENGRAVING * 3
-    r = (R_PITH + R_RIND) / 2 - 8
-    widths = font.getWidths(font.textToGlyphs(text))
-    total = sum(widths)
-    scale = 2 * math.pi * r / total
-    font.setScaleX(scale)
-    p = paint(color('#d8dde3', 0.55 * alpha))
-    angle = -math.pi / 2
-    for ch, w in zip(text, widths):
-        w *= scale
-        mid = angle + w / 2 / r
-        canvas.save()
-        canvas.translate(C + r * math.cos(mid), C + r * math.sin(mid))
-        canvas.rotate(math.degrees(mid) + 90)
-        canvas.drawString(ch, -w / 2, 5, font, p)
-        canvas.restore()
-        angle += w / r

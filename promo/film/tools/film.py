@@ -162,7 +162,7 @@ def text(canvas, s, x, y, name, size, alpha=1.0, col='#ffffff', align='left', tr
     return total
 
 
-# --- The aperture (shots 1-4 and the end) -------------------------------------------------------
+# --- The logo (shots 1-4 and the end) -------------------------------------------------------
 
 def frame_in_logo(cx, cy, s):
     """The whole frame, in the icon's units, with room to spare."""
@@ -175,136 +175,65 @@ def logo_matrix(canvas, cx, cy, s):
     canvas.translate(-L.C, -L.C)
 
 
-def clicks_rho(t):
-    """The opening, stop by stop: each detent opens it quickly and settles."""
-    stops = [3.0, 10.0, 22.0, 38.0, 60.0, 96.0]
-    rho = stops[0]
-    for i, c in enumerate(T.CLICKS):
-        if t >= c:
-            x = (t - c) / 5.0
-            settle = 1 - math.exp(-6 * x) * math.cos(9 * x) if x < 2 else 1
-            rho = stops[i] + (stops[i + 1] - stops[i]) * clamp(settle, 0, 1.08)
-    return rho
-
-
-def iris_state(t):
-    """The aperture's opening, turn, scale and look at time t (frames)."""
-    s = {}
-    s['rho'] = clicks_rho(t)
-    # The blades turn as it opens (a third of a radian over the clicks), then hold.
-    s['rot'] = -0.35 * (s['rho'] - 3) / 93
-    s['light'] = 1 - smooth(progress(t, T.LIGHT_FADE))
-    s['reveal'] = smooth(progress(t, (T.IRIS_OPEN - 2, T.IRIS_OPEN + 26)))   # the metal out of the dark
-    s['morph'] = progress(t, T.MORPH)
-    s['leaf'] = ease_out(progress(t, T.LEAF), 2)
-    # A slow push in, all the way through the lemon's hold.
-    s['scale'] = 2.05 + 0.32 * smoother(progress(t, (T.IRIS_OPEN, T.OPEN[0]))) + 0.06 * progress(t, (150, 188))
+def logo_state(t):
+    """The logo's opening, turn and size at time t (frames): a lens closing down to the lemon, and
+    later opening all the way."""
+    st = {}
+    close = smoother(progress(t, T.IRIS))
+    # The blades stop at the lemon's opening with a small mechanical settle.
+    if t > T.IRIS[1] - 5:
+        x = (t - (T.IRIS[1] - 5)) / 6.0
+        close += 0.022 * math.sin(math.pi * x) * math.exp(-x)
+    st['rho'] = 392 - (392 - L.RHO_ICON) * close
+    st['rot'] = -0.9 * (1 - close)
+    st['lens'] = smooth(progress(t, T.LENS_IN))
+    st['sea'] = smooth(progress(t, T.SEA))
+    st['leaf'] = ease_out(progress(t, T.LEAF), 2)
+    # Toward us out of the dark, then a slow push through the hold.
+    st['scale'] = (1.42 + 0.36 * ease_out(progress(t, (T.LENS_IN[0], T.IRIS[1])), 2)
+                   + 0.22 * smoother(progress(t, (T.IRIS[1] - 10, T.OPEN[0] + 12))))
     if t >= T.OPEN[0]:
         o = smoother(progress(t, T.OPEN))
-        s['rho'] = 96 + (392 - 96) * o
-        s['rot'] = -0.35 - 0.55 * o
-        thr = ease_in(progress(t, T.THROUGH), 2.6)
-        s['scale'] = s['scale'] * (1 + 7.5 * thr)
-    return s
+        st['rho'] = L.RHO_ICON + (392 - L.RHO_ICON) * o
+        st['rot'] = -0.9 * o
+        st['scale'] *= 1 + 7.5 * ease_in(progress(t, T.THROUGH), 2.6)
+    return st
 
 
-def draw_iris(canvas, t, scene=None):
-    """Shots 1-4: the aperture; through its opening, scene (a function drawing what lies behind)."""
-    st = iris_state(t)
+def draw_logo(canvas, t, scene=None):
+    """Shots 1-4: the logo. A lens out of the dark closes down to the lemon; the blue comes up, the
+    leaf unfurls; then its aperture opens onto scene (a function drawing what lies behind)."""
+    st = logo_state(t)
     g = L.geometry(st['rho'], st['rot'])
     cx, cy, s = RW / 2, RH / 2, st['scale']
     hole = scene is not None and t >= T.OPEN[0]
     if hole:
         scene(canvas)
-
-    def metal_layer(c):
-        c.save()
-        logo_matrix(c, cx, cy, s)
-        L.metal(c, g, light=st['light'], hole=hole)
-        if not hole:
-            L.pupil(c, g, light=st['light'], mat=0)
-        c.restore()
-
-    def lemon_layer(c):
-        c.save()
-        logo_matrix(c, cx, cy, s)
+    canvas.save()
+    logo_matrix(canvas, cx, cy, s)
+    # The icon's blue behind it, coming up out of the dark.
+    if st['sea'] > 0:
+        canvas.save()
         if hole:
-            c.clipPath(L.opening(g), skia.ClipOp.kDifference, True)
-        L.sea(c, frame_in_logo(cx, cy, s))
-        L.leaf(c, st['leaf'])
-        c.restore()
-        c.save()
-        logo_matrix(c, cx, cy, s)
-        L.lemon(c, g, hole=hole)
-        o = progress(t, T.OPEN)
-        L.pupil(c, g, light=0, mat=1, hole=hole, glass=1 - smooth(o * 1.6), glints=1 - smooth(o * 2.5))
-        L.outline(c, g)
-        c.restore()
-
-    m = st['morph']
-    if m <= 0:
-        metal_layer(canvas)
-        # The metal comes out of the dark.
-        canvas.drawRect(skia.Rect(0, 0, RW, RH), paint(rgba('#000000', 1 - st['reveal'])))
-    elif m >= 1:
-        lemon_layer(canvas)
-    else:
-        a = layer(metal_layer)
-        b = layer(lemon_layer)
-        mask, edge = sweep_mask(m, cx, cy, s)
-        out = a * (1 - mask[..., None]) + b * mask[..., None]
-        out += edge[..., None] * np.array([1.0, 0.86, 0.62], np.float32)[None, None, :]
-        put(canvas, out)
-
-
-def layer(draw):
-    surf = skia.Surface.MakeRaster(skia.ImageInfo.Make(RW, RH, skia.ColorType.kRGBA_F16_ColorType, skia.AlphaType.kPremul_AlphaType))
-    c = surf.getCanvas()
-    c.clear(skia.Color4f(0, 0, 0, 1))
-    draw(c)
-    return surf.makeImageSnapshot().toarray(colorType=skia.ColorType.kRGBA_F32_ColorType)[..., :3]
-
-
-def put(canvas, arr):
-    rgba_ = np.dstack([np.clip(arr, 0, None), np.ones(arr.shape[:2], np.float32)]).astype(np.float16)
-    img = skia.Image.fromarray(rgba_, colorType=skia.ColorType.kRGBA_F16_ColorType)
-    canvas.drawImage(img, 0, 0)
-
-
-@functools.lru_cache(maxsize=1)
-def _angles():
-    yy, xx = np.mgrid[0:RH, 0:RW].astype(np.float32)
-    return xx, yy
-
-
-def sweep_mask(m, cx, cy, s):
-    """Metal to lemon, swept clockwise from the top like a dial's hand: the mask, and the warm light on the hand."""
-    xx, yy = _angles()
-    theta = (np.arctan2(yy - cy, xx - cx) + math.pi / 2) % (2 * math.pi)      # 0 at the top, clockwise
-    hand = smoother(m) * (2 * math.pi + 0.5) - 0.25
-    soft = 0.12
-    mask = np.clip((hand - theta) / soft + 0.5, 0, 1)
-    r = np.hypot(xx - cx, yy - cy) / s
-    edge = np.exp(-((theta - hand) / 0.03) ** 2) * np.exp(-((r - 230) / 150) ** 2) * (r < 392) * 0.32 * math.sin(math.pi * clamp(m))
-    return mask.astype(np.float32), edge.astype(np.float32)
-
-
-def draw_glint(canvas, t):
-    """Shot 1: a point of light crosses the dark and settles where the aperture will open."""
-    if t > T.IRIS_OPEN + 30:
-        return
-    p = ease_out(progress(t, T.GLINT), 4)
-    x = -300 + (RW / 2 + 300) * p
-    y = RH / 2 + 40 * (1 - p) ** 2
-    arrive = progress(t, (T.GLINT[1] - 4, T.GLINT[1] + 6))
-    pulse = math.sin(math.pi * arrive) if 0 < arrive < 1 else 0
-    fade = 1 - smooth(progress(t, (T.IRIS_OPEN + 6, T.IRIS_OPEN + 30)))
-    a = (0.9 + 0.5 * pulse) * fade * smooth(progress(t, (T.GLINT[0] - 2, T.GLINT[0] + 6)))
-    warm = rgba('#fff4e2')
-    glow(canvas, x, y, 46, warm, a)
-    glow(canvas, x, y, 260, rgba('#ffd9a0'), a * 0.22)
-    streak(canvas, x, y, 900 + 500 * pulse, 7, rgba('#cfe3ff'), a * 0.55)
-    streak(canvas, x, y, 300, 3, rgba('#ffffff'), a * 0.8)
+            canvas.clipPath(L.opening(g), skia.ClipOp.kDifference, True)
+        canvas.saveLayerAlpha(None, int(255 * st['sea']))
+        L.sea(canvas, frame_in_logo(cx, cy, s))
+        canvas.restore()
+        canvas.restore()
+    L.leaf(canvas, st['leaf'])
+    canvas.saveLayerAlpha(None, int(255 * st['lens']))
+    L.lemon(canvas, g, hole=hole)
+    o = progress(t, T.OPEN)
+    coating = clamp((st['rho'] - 150) / 200) * (1 - smooth(o * 3))
+    L.pupil(canvas, g, mat=1, hole=hole, glass=1 - smooth(o * 1.6), glints=1 - smooth(o * 2.5), coating=coating)
+    # The white round the pupil comes with the blades (a lens has none).
+    L.outline(canvas, g, clamp((360 - st['rho']) / 60))
+    # Light runs round the rind as the lens comes out of the dark.
+    run = progress(t, T.SHEEN)
+    if 0 < run < 1:
+        L.sheen(canvas, -150 + 170 * smoother(run), math.sin(math.pi * run))
+    canvas.restore()
+    canvas.restore()
 
 
 # --- The phone ------------------------------------------------------------------------------------
@@ -610,34 +539,39 @@ def draw_legal(canvas, t):
 
 
 def draw_reveal(canvas, t):
-    """Shot 9, the photo filling the frame: the edit, and a line that shows what it was."""
+    """Shot 9, the photo filling the frame as it is now. A line crosses it from the right and leaves
+    it as it was; a moment on that; then the line crosses back, slowly, and leaves it as it is now.
+    As it is now is always on the left, as it was on the right, and each is named in its corner."""
     after_img, before_img = photo('cinematic'), photo('original')
-    s = RW / after_img.width()
+    pw, ph = after_img.width(), after_img.height()
+    s = RW / pw
     drift = 1 + 0.04 * progress(t, (T.REVEAL[1], T.END[0] + 10))
+    b = smoother(progress(t, T.TO_BEFORE))      # as it was, spreading from the right
+    a = smoother(progress(t, T.TO_AFTER))       # then as it is now, spreading from the left
+    x = pw * a if a > 0 else pw * (1 - b)       # where the line is: after on its left, before on its right
     canvas.save()
     canvas.translate(RW / 2, RH / 2 + pose_card_offset())
     canvas.scale(s * drift, s * drift)
-    canvas.translate(-after_img.width() / 2, -after_img.height() / 2)
-    canvas.drawImage(after_img, 0, 0, SAMPLING)
-    w = progress(t, T.WIPE)
-    if 0 < w < 1:
-        # Across and back: before on the left of the line, after on its right.
-        x = after_img.width() * (0.5 * math.sin(math.pi * smoother(w)) ** 0.8)
+    canvas.translate(-pw / 2, -ph / 2)
+    canvas.drawImage(before_img, 0, 0, SAMPLING)
+    if x > 0:
         canvas.save()
-        canvas.clipRect(skia.Rect(0, 0, x, after_img.height()))
-        canvas.drawImage(before_img, 0, 0, SAMPLING)
+        canvas.clipRect(skia.Rect(0, 0, x, ph))
+        canvas.drawImage(after_img, 0, 0, SAMPLING)
         canvas.restore()
-        line = paint(rgba('#ffffff', 0.9), stroke=2.4 / (s * drift))
-        canvas.drawLine(x, 0, x, after_img.height(), line)
-        canvas.drawLine(x, 0, x, after_img.height(), paint(rgba('#ffe7b8', 0.35), stroke=18 / (s * drift), blur=8 / (s * drift)))
-        canvas.restore()
-        # The words, on either side of the line.
-        lx = RW / 2 + (x - after_img.width() / 2) * s * drift
-        a = smooth(progress(w, (0.1, 0.24))) * (1 - smooth(progress(w, (0.72, 0.86))))
-        text(canvas, 'BEFORE', lx - 44, RH - 150, 'Inter-SemiBold', 50, 0.9 * a, align='right', tracking=0.14)
-        text(canvas, 'AFTER', lx + 44, RH - 150, 'Inter-SemiBold', 50, 0.9 * a, tracking=0.14)
-        return
+    if 0 < x < pw:
+        canvas.drawLine(x, 0, x, ph, paint(rgba('#ffffff', 0.9), stroke=2.4 / (s * drift)))
+        canvas.drawLine(x, 0, x, ph, paint(rgba('#ffe7b8', 0.35), stroke=18 / (s * drift), blur=8 / (s * drift)))
     canvas.restore()
+    # The names stay put in their corners, each shown while its side holds the corner.
+    frac = x / pw
+    y = RH - 150
+    shown = smooth(progress(t, (T.TO_BEFORE[0] + 4, T.TO_BEFORE[1] + 4)))
+    before = shown * (1 - smooth(progress(frac, (0.72, 0.84))))
+    after = smooth(progress(t, (T.TO_AFTER[0] + 2, T.TO_AFTER[1]))) * smooth(progress(frac, (0.16, 0.28)))
+    gone = 1 - smooth(progress(t, (T.CLOSE[0], T.CLOSE[0] + 8)))
+    text(canvas, 'AFTER', 240, y, 'Inter-SemiBold', 50, 0.9 * after * gone, tracking=0.14)
+    text(canvas, 'BEFORE', RW - 240, y, 'Inter-SemiBold', 50, 0.9 * before * gone, align='right', tracking=0.14)
 
 
 def pose_card_offset():
@@ -688,8 +622,7 @@ def draw(canvas, t, f):
     """Frame f, at time t (frames; t differs from f for the shutter's samples)."""
     canvas.clear(skia.Color4f(0, 0, 0, 1))
     if t < T.OPEN[0]:
-        draw_iris(canvas, t)
-        draw_glint(canvas, t)
+        draw_logo(canvas, t)
         return
     if t < T.PULLBACK[0]:
         pose = phone_pose(t)
@@ -698,7 +631,7 @@ def draw(canvas, t, f):
             draw_world(c, pose)
             draw_phone(c, pose, f, warm=0.6)
 
-        draw_iris(canvas, t, scene=scene)
+        draw_logo(canvas, t, scene=scene)
         return
     if t < T.REVEAL[1]:
         pose = phone_pose(t)
@@ -770,9 +703,9 @@ def _vignette():
 
 def samples(f):
     """How many times frame f is drawn across its shutter (180 degrees): more where things move fast."""
-    fast = [(T.GLINT[0], T.GLINT[1] + 4, 6), (T.CLICKS[0], T.CLICKS[-1] + 8, 4), (T.MORPH[0], T.MORPH[1], 3),
-            (T.OPEN[0], T.PULLBACK[0] + 18, 8), (T.PRESS - 1, T.PRESS + 6, 3), (T.TURN[0], T.TURN[1] + 8, 8),
-            (T.REVEAL[0], T.REVEAL[1], 10), (T.CLOSE[0], T.CLOSE[1] + 6, 8)]
+    fast = [(T.IRIS[0], T.IRIS[1] + 4, 4), (T.OPEN[0], T.PULLBACK[0] + 18, 8), (T.PRESS - 1, T.PRESS + 6, 3),
+            (T.TURN[0], T.TURN[1] + 8, 8), (T.REVEAL[0], T.REVEAL[1], 10), (T.TO_BEFORE[0], T.TO_BEFORE[1], 24),
+            (T.TO_AFTER[0], T.TO_AFTER[1], 14), (T.CLOSE[0], T.CLOSE[1] + 6, 8)]
     for a, b, n in fast:
         if a <= f <= b:
             return n
