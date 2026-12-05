@@ -1,0 +1,124 @@
+/* Oscuru, as the app draws it: a 6.9-inch iPhone (440 x 956 points). One CSS pixel is one point. */
+
+@font-face {
+  font-family: "Oscuru SF";
+  src: local("SF Pro"), url("fonts/SF-Pro.ttf") format("truetype");
+  font-weight: 1 1000;
+}
+@font-face {
+  font-family: "Oscuru SF Rounded";
+  src: local("SF Pro Rounded Medium"), local("SFProRounded-Medium"), url("fonts/SF-Pro-Rounded-Medium.otf");
+  font-weight: 510;
+}
+@font-face {
+  font-family: "Oscuru SF Rounded";
+  src: local("SF Pro Rounded Semibold"), local("SFProRounded-Semibold"), url("fonts/SF-Pro-Rounded-Semibold.otf");
+  font-weight: 590;
+}
+@font-face {
+  font-family: "Oscuru SF Rounded";
+  src: local("SF Pro Rounded Bold"), local("SFProRounded-Bold"), url("fonts/SF-Pro-Rounded-Bold.otf");
+  font-weight: 700;
+}
+
+:root {
+  --accent: #e3a857;
+  --sf: "Oscuru SF", -apple-system, system-ui, sans-serif;
+  --sf-rounded: "Oscuru SF Rounded", ui-rounded, "Oscuru SF", -apple-system, system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body { background: #111; }
+body {
+  font-family: var(--sf);
+  color: #fff;
+  -webkit-font-smoothing: antialiased;
+  font-optical-sizing: auto;
+  font-kerning: normal;
+  text-rendering: geometricPrecision;
+}
+
+/* The gallery: every screen side by side. ?screen=<id> (or #<id>) shows one, alone, at its size. */
+.gallery { display: flex; flex-wrap: wrap; gap: 48px; padding: 48px; }
+.gallery figure { display: flex; flex-direction: column; gap: 12px; }
+.gallery figcaption { font: 500 14px/1.3 var(--sf); color: #aaa; }
+.gallery figcaption a { color: inherit; }
+body.single { background: #000; }
+body.single .gallery { display: block; padding: 0; }
+body.single figure { display: none; }
+body.single figure.shown { display: block; }
+body.single figcaption { display: none; }
+
+.screen {
+  position: relative;
+  width: 440px;
+  height: 956px;
+  overflow: hidden;
+  background: #000;
+  isolation: isolate;
+}
+.screen > *, .layer > * { position: absolute; }
+
+/* --- Text, as the system's text styles (Large size): size, weight, tracking from SF Pro's own
+   tracking table, and leading. `--b` is where the first baseline goes. ------------------------ */
+.t {
+  position: absolute;
+  white-space: nowrap;
+  font-size: var(--s);
+  line-height: var(--l);
+  /* SF Pro: ascent 1950, descent 494, of 2048 units. */
+  top: calc(var(--b) - (var(--l) - 1.193359375 * var(--s)) / 2 - 0.9521484375 * var(--s));
+  /* Chrome puts glyphs about half a pixel (at 3x) right of where Core Text puts them. */
+  margin-left: -0.17px;
+}
+.large-title { --s: 34px; --l: 41px; font-weight: 700; letter-spacing: 0.011474609em; }
+.body        { --s: 17px; --l: 22px; font-weight: 400; letter-spacing: -0.025390625em; }
+.headline    { --s: 17px; --l: 22px; font-weight: 590; letter-spacing: -0.025390625em; }
+.subheadline { --s: 15px; --l: 20px; font-weight: 400; letter-spacing: -0.015625em; }
+.footnote    { --s: 13px; --l: 18px; font-weight: 400; letter-spacing: -0.005859375em; }
+.caption     { --s: 12px; --l: 16px; font-weight: 400; letter-spacing: 0; }
+.caption2    { --s: 11px; --l: 13px; font-weight: 400; letter-spacing: 0.005859375em; }
+.medium   { font-weight: 510; }
+.semibold { font-weight: 590; }
+.bold     { font-weight: 700; }
+.secondary { color: rgba(235, 235, 245, 0.6); }
+.tnum { font-variant-numeric: tabular-nums; }
+
+/* --- Pictures and symbols ------------------------------------------------------------------ */
+.screen img { display: block; }
+
+.status-bar { left: 0; top: 0; width: 440px; height: 55px; z-index: 50; }
+svg.icon { position: absolute; overflow: visible; fill: currentColor; }
+
+/* Liquid Glass, over black: the plate is the system's own, from a screenshot. Symbols on glass are
+   drawn a touch under white. */
+.plate { background-size: 100% 100%; }
+.on-glass { color: rgb(249, 249, 249); }
+
+/* --- Home ----------------------------------------------------------------------------------- */
+.home .grid img { position: absolute; width: 145.3333px; height: 145.3333px; }
+
+/* --- A photo's conversation ----------------------------------------------------------------- */
+.thread { inset: 0; }
+.bubble { background: rgb(193, 143, 74); }            /* the accent at 85% over black */
+.bubble-text { color: #000; }
+.wrap { white-space: normal; }
+.composer-button { width: 42px; height: 42px; border-radius: 50%; background: rgb(38, 38, 38); }
+.field { background: rgb(38, 38, 38); border-radius: 21px; }
+.placeholder { color: rgba(235, 235, 245, 0.3); }
+.styles-icon { color: #fff; }
+.styles-icon .l1 { opacity: 0.25; }
+.styles-icon .l2 { opacity: 0.5; }
+.send-off { color: rgb(77, 77, 77); }
+.send-on { color: var(--accent); }
+
+/* --- A sheet over a screen ------------------------------------------------------------------ */
+/* Behind a sheet the screen is dimmed (the status bar is not), and its tint turns grey. */
+.dim { inset: 0; background: rgba(0, 0, 0, 0.48); z-index: 40; }
+.dimmed .bubble { background: rgb(121, 121, 121); }
+.sheet { inset: 0; z-index: 45; }
+.sheet-content { left: 0; top: 0; width: 440px; height: 956px; zoom: 0.9636364; }
+/* On the sheet's glass, secondary words are vibrant: a grey added to what is behind them. */
+.sheet .secondary { color: rgb(77, 77, 77); mix-blend-mode: plus-lighter; }
+.tint { color: var(--accent); }
