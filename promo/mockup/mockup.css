@@ -99,6 +99,12 @@ svg.icon { position: absolute; overflow: visible; fill: currentColor; }
 /* --- Home ----------------------------------------------------------------------------------- */
 .home .grid img { position: absolute; width: 145.3333px; height: 145.3333px; }
 
+/* Chosen: the photo a quarter darker, and a check (white on the accent). */
+.chosen { background: rgba(0, 0, 0, 0.25); }
+.check .l1 { fill: var(--accent); }
+.check .l2 { fill: #fff; }
+.disabled { opacity: 0.35; }
+
 /* --- A photo's conversation ----------------------------------------------------------------- */
 .thread { inset: 0; }
 .bubble { background: rgb(193, 143, 74); }            /* the accent at 85% over black */
@@ -119,6 +125,20 @@ svg.icon { position: absolute; overflow: visible; fill: currentColor; }
 .dimmed .bubble { background: rgb(121, 121, 121); }
 .sheet { inset: 0; z-index: 45; }
 .sheet-content { left: 0; top: 0; width: 440px; height: 956px; zoom: 0.9636364; }
-/* On the sheet's glass, secondary words are vibrant: a grey added to what is behind them. */
-.sheet .secondary { color: rgb(77, 77, 77); mix-blend-mode: plus-lighter; }
+/* On glass, secondary words are vibrant: a grey added to what is behind them. */
+.sheet .secondary, .secondary.vibrant { color: rgb(77, 77, 77); mix-blend-mode: plus-lighter; }
 .tint { color: var(--accent); }
+
+/* --- The camera ------------------------------------------------------------------------------ */
+.value { width: 84px; text-align: center; }
+.value-open { background: rgba(255, 255, 255, 0.16); border-radius: 12.17px; }
+.lens { width: 38px; text-align: center; }
+/* The system writes the f-number's ƒ with SF Pro's aperture sign (its cv10 form). */
+.aperture { font-feature-settings: "cv10" 1; }
+.round-button { width: 44px; height: 44px; border-radius: 50%; background: rgb(38, 38, 38); }
+
+/* --- Credits --------------------------------------------------------------------------------- */
+.rounded { font-family: var(--sf-rounded); font-weight: 590; }
+.balance { --s: 40px; --l: 48px; letter-spacing: 0.009626em; }
+.pack { --s: 22px; --l: 28px; letter-spacing: 0.015625em; width: 126.67px; text-align: center; }
+.card-line { width: 126.67px; text-align: center; }

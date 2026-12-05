@@ -159,3 +159,45 @@ plate('06-style', 0, 55, 440, 82, [(170, 95, 100, 22), (356, 95, 54, 19)], 'bar-
 for i in range(3):
     save(box('06-style', 196 + 78 * i, 350 + 2 / K, 72, 72), f'thread-attachment-{i + 1}.png')
 save(box('06-style', 16, 1618 / K, 408, 819 / K), 'card-IMG_2148-golden-hour.png')
+
+# --- Putting a style on photos, and Home after -------------------------------------------------
+# IMG_2148 as the conversation left it (cinematic); the four photos the style was put on.
+save(box('07-apply-style', 0, 332 + 2 / K, side, side), 'thumb-IMG_2148-cinematic.png')
+for i, photo in enumerate(['IMG_2147', 'IMG_2146', 'IMG_2145', 'IMG_2144'], start=1):
+    col, row = i % 3, i // 3
+    save(box('08-styled', col * (side + 2), 332 + 2 / K + row * (side + 2), side, side), f'thumb-{photo}-golden-hour.png')
+save(box('08-styled', 112, 172, 84, 84), 'tile-golden-hour.png')
+# While choosing, New Style cannot be used: drawn faded.
+save(box('07-apply-style', 16, 172, 84, 84), 'tile-new-disabled.png')
+plate('07-apply-style', 20, 62, 103, 44, [(30, 72, 84, 24)], 'glass-select-all.png')
+plate('07-apply-style', 335.33, 62, 84.67, 44, [(345, 72, 66, 24)], 'glass-cancel.png')
+# The bar at the bottom: the style and how many photos, and Apply, on glass over the photos.
+save(clean_local(box('07-apply-style', 20, 868, 130, 66), [(33.5, 887, 103, 32)], origin=(20, 868), threshold=16, ksize=21),
+     'bar-chosen-style.png')
+save(clean_local(box('07-apply-style', 330, 872, 88, 62), [(350, 894, 50, 22)], origin=(330, 872), threshold=16, ksize=21),
+     'bar-apply.png')
+
+# --- The camera --------------------------------------------------------------------------------
+# What the viewfinder shows (the simulator's stand-in for the sensor), with the lenses on glass
+# over it; with a value's dial open, the dial over it as the app drew it, its marks included.
+save(clean_local(box('09-camera', 0, 122, 440, 1760 / K), [(162, 663, 116, 18)], origin=(0, 122), threshold=40, ksize=21),
+     'viewfinder-lenses.png')
+save(box('10-camera-dial', 0, 122, 440, 1760 / K), 'viewfinder-dial-time.png')
+plate('09-camera', 16, 66, 44, 44, [(26, 76, 24, 24)], 'glass-circle-camera.png')
+# Zero processing or ProRAW: glass, and the accent behind the one in use.
+save(clean_local(box('09-camera', 118, 70, 196, 37), [(128, 79, 104, 18), (246, 79, 58, 18)], origin=(118, 70), threshold=40, ksize=21),
+     'glass-mode-zero.png')
+save(box('09-camera', 372, 75, 52, 26), 'histogram.png')
+save(white_alpha(box('09-camera', 179, 796.3333, 82, 82)), 'shutter.png')
+
+# --- Credits -----------------------------------------------------------------------------------
+# A sheet over Settings, at its full height: flat colours, cards and the accent prices kept.
+cards = [20, 156.67, 293.33]
+plate('11-credits', 0, 55, 440, 901, [
+    (28, 86, 22, 30),                                    # the back chevron, on glass
+    (180, 95, 80, 20), (188, 164, 64, 18), (110, 193, 220, 38),
+    *[(x + 25, 288, 77, 25) for x in cards],             # 250, 500, 1,000
+    *[(x + 30, 314, 67, 15) for x in cards],             # credits
+    *[(x + 18, 352, 91, 20) for x in cards],             # the prices, on the accent
+    (40, 422, 360, 37),
+], 'sheet-credits.png')

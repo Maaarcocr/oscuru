@@ -12,6 +12,7 @@ Status: first prototype (0.1).
 - `docs/photo-api.d.ts`: the scripting API, generated from `OscuruCore/PhotoAPI.swift` (`UPDATE_API_DOCS=1 swift test`).
 - `server/README.md`: the server: who someone is (their Apple ID, through the app transaction StoreKit gives the app), credits, the model it chooses and what goes through to it, setting it up.
 - `docs/expo.md`: building and publishing with Expo's build service.
+- `promo/mockup/README.md`: an HTML copy of the app's screens, to the pixel, for the promotional video.
 - `AGENTS.md` (this file): how to work here.
 
 ## Product rules (from the owner)

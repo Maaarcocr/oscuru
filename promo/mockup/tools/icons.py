@@ -9,7 +9,7 @@ import json
 import os
 
 from fontTools.pens.boundsPen import BoundsPen
-from fontTools.pens.recordingPen import RecordingPen
+from fontTools.pens.recordingPen import DecomposingRecordingPen
 from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont
@@ -31,6 +31,9 @@ ICONS = {
     'chevron-right-small': ('chevron.right', 0x10018A, 590),
     'photo-badge-plus': ('photo.badge.plus', 0x1010CF, 525),
     'xmark': ('xmark', 0x10017E, 470),
+    'check-selected': ('checkmark.circle.fill', 0x100063, 400, [[0], [1]]),
+    'xmark-semibold': ('xmark', 0x10017E, 478),
+    'grid': ('grid', 0x1004D7, 572),
     'styles': ('camera.filters', 0x1007D7, 508, [[0, 1], [4, 5], [2, 3]]),
 }
 
@@ -51,7 +54,7 @@ def main():
         x0, y0, x1, y1 = bounds.bounds
         out[name] = {'symbol': symbol, 'viewBox': '%g %g %g %g' % (x0, -y1, x1 - x0, y1 - y0)}
         if layers:
-            recording = RecordingPen()
+            recording = DecomposingRecordingPen(glyphs)
             glyph.draw(recording)
             contours, current = [], []
             for op, args in recording.value:

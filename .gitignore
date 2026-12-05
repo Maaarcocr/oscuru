@@ -33,3 +33,4 @@ __pycache__/
 
 # Apple's SF Pro fonts for the promo mockup, fetched by promo/mockup/fetch-fonts.sh (not ours to redistribute)
 promo/mockup/fonts/
+promo/mockup/renders/
