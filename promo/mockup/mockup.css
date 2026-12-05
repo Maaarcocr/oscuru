@@ -123,6 +123,8 @@ svg.icon { position: absolute; overflow: visible; fill: currentColor; }
 /* Behind a sheet the screen is dimmed (the status bar is not), and its tint turns grey. */
 .dim { inset: 0; background: rgba(0, 0, 0, 0.48); z-index: 40; }
 .dimmed .bubble { background: rgb(121, 121, 121); }
+/* What iOS draws again over the dim: the glass, darker than the dimmed screen under it. */
+.over-dim { inset: 0; z-index: 41; }
 .sheet { inset: 0; z-index: 45; }
 .sheet-content { left: 0; top: 0; width: 440px; height: 956px; zoom: 0.9636364; }
 /* On glass, secondary words are vibrant: a grey added to what is behind them. */
@@ -131,7 +133,7 @@ svg.icon { position: absolute; overflow: visible; fill: currentColor; }
 
 /* --- The camera ------------------------------------------------------------------------------ */
 .value { width: 84px; text-align: center; }
-.value-open { background: rgba(255, 255, 255, 0.16); border-radius: 12.17px; }
+.value-open { background: rgba(255, 255, 255, 0.16); border-radius: 15px; }  /* minHeight 30, Capsule() */
 .lens { width: 38px; text-align: center; }
 /* The system writes the f-number's ƒ with SF Pro's aperture sign (its cv10 form). */
 .aperture { font-feature-settings: "cv10" 1; }

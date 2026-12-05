@@ -46,17 +46,20 @@ symbols with the `translate` and `scale` properties, which are separate from it.
   on the `app-store-captures` artifact of the App Store screenshots workflow), with any text or
   symbol on them painted out. So the glass is exactly the system's, over what it was over. The
   camera dial is kept as the app drew it, its marks and numbers included, and so are the green
-  checks on the steps sheet, whose vibrancy CSS cannot reproduce.
+  checks on the steps sheet, whose vibrancy CSS cannot reproduce, and what shows beyond the
+  rounded bottom corners of a full-height sheet.
 - **Text is drawn by the page,** in SF Pro at the system's text styles (sizes, weights, leading),
   with Apple's tracking for each size from the font's own table, SF Pro Rounded where the app uses
   it, tabular figures where it asks for them, and SF Pro's aperture sign for "ƒ". Every line's
   baseline is set to the screenshot's (`--b`), and `mockup.js` measures and moves each one there.
 - **Symbols are SF Symbols,** taken from SF Pro (they are glyphs of the font) as SVG by
   `tools/icons.py`, each at the weight that matches the screenshot as Chrome draws it.
-- **What iOS does is done the same way:** continuous ("squircle") corners, and circular arcs where
-  they do not fit; the screen behind a sheet dimmed and its tint greyed; a sheet drawn at 424/440
-  of its size (CSS `zoom`); secondary words on glass added to what is behind them (vibrancy, as
-  `mix-blend-mode: plus-lighter`).
+- **What iOS does is done the same way:** continuous ("squircle") corners, and where they do not
+  fit across a short side (message bubbles), the continuous curve along the long sides and half
+  circles at the ends, as measured on the app's bubbles; the screen behind a sheet dimmed and its
+  tint greyed, with the glass over it taken from the screenshot (iOS draws it again, darker); a
+  sheet drawn at 424/440 of its size (CSS `zoom`); secondary words on glass added to what is behind
+  them (vibrancy, as `mix-blend-mode: plus-lighter`).
 
 What remains different is how text is antialiased: Core Text and Chrome's rasteriser do not draw
 the edges of letters alike, so the edges of words differ by a few levels. On screens with little

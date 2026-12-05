@@ -40,50 +40,54 @@ function drawIcons(root = document) {
 }
 
 // iOS's continuous ("squircle") rounded rectangle, as UIKit draws it: each corner's curve starts
-// 1.528 radii from the corner, so it eases into the straight sides.
-function roundedPath(w, h, r) {
-  // One corner, from the top edge to the right edge, with the corner at (0,0) and x to the left.
-  const c = [
-    [1.52866471, 0],
-    ['C', [1.08849323, 0], [0.86840689, 0], [0.66993427, 0.065496]],
-    ['L', [0.63149399, 0.074911]],
-    ['C', [0.37282392, 0.16906013], [0.16906013, 0.37282392], [0.07491176, 0.63149399]],
-    ['L', [0.06549569, 0.66993427]],
-    ['C', [0, 0.86840689], [0, 1.08849323], [0, 1.52866483]],
-  ];
-  // Map (a along the incoming edge from the corner, b along the outgoing edge) for each corner.
+// 1.528 radii from the corner, so it eases into the straight sides. A corner is drawn in two
+// halves, from the edge it comes in on to its 45 degree point and from there out along the next
+// edge, in units of the radius: (a along the incoming edge from the corner, b along the outgoing).
+const CONTINUOUS = {
+  in: [[1.52866471, 0], ['C', [1.08849323, 0], [0.86840689, 0], [0.66993427, 0.065496]],
+    ['L', [0.63149399, 0.074911]], ['C', [0.50215896, 0.12198557], [0.38655049, 0.1964638], [0.29150724, 0.29150724]]],
+  out: [['C', [0.1964638, 0.38655049], [0.12198557, 0.50215896], [0.07491176, 0.63149399]],
+    ['L', [0.06549569, 0.66993427]], ['C', [0, 0.86840689], [0, 1.08849323], [0, 1.52866483]]],
+};
+const CIRCULAR = { in: [[1, 0], ['A', [0.29289322, 0.29289322]]], out: [['A', [0, 1]]] };
+
+// The outline of a w x h box with corners of radius r. Where the continuous curve does not fit
+// across the short sides (a radius near half the height, as message bubbles have), iOS keeps it
+// along the long sides and ends them in half circles of half the height: the shape measured on the
+// app's bubbles (RoundedRectangle(cornerRadius: 19, style: .continuous), 38.33 points tall).
+function cornerPath(w, h, r) {
+  const fits = r * 1.52866483 <= Math.min(w, h) / 2;
+  if (!fits) r = Math.min(w, h) / 2;
+  // Map (a, b) for each corner, clockwise from the top right.
   const maps = [
-    (a, b) => [w - a * r, b * r],         // top right: in along top, out down the right
-    (a, b) => [w - b * r, h - a * r],     // bottom right: in down the right, out along the bottom
+    (a, b) => [w - a * r, b * r],         // top right: in along the top, out down the right
+    (a, b) => [w - b * r, h - a * r],     // bottom right: in up the right, out along the bottom
     (a, b) => [a * r, h - b * r],         // bottom left
     (a, b) => [b * r, a * r],             // top left
   ];
   const f = (v) => +v.toFixed(4);
   let d = '';
   maps.forEach((m, i) => {
-    const [sx, sy] = m(...c[0]);
+    // The top and bottom edges come into the corners 0 and 2; an edge has room if it is the long one.
+    const inLong = fits || (i % 2 === 0) === (w >= h);
+    const halves = [...(inLong ? CONTINUOUS : CIRCULAR).in, ...(fits || !inLong ? CONTINUOUS : CIRCULAR).out];
+    const [sx, sy] = m(...halves[0]);
     d += (i === 0 ? `M${f(w / 2)} 0L` : 'L') + `${f(sx)} ${f(sy)}`;
-    for (const seg of c.slice(1)) {
-      const [kind, ...pts] = seg;
-      d += kind + pts.map((q) => m(...q)).map(([x, y]) => `${f(x)} ${f(y)}`).join(' ');
+    for (const [kind, ...pts] of halves.slice(1)) {
+      const xy = pts.map((q) => m(...q)).map(([x, y]) => `${f(x)} ${f(y)}`).join(' ');
+      d += kind === 'A' ? `A${f(r)} ${f(r)} 0 0 1 ${xy}` : kind + xy;
     }
   });
   return d + 'Z';
 }
 
-// <div data-corner="18"> gets continuous corners of that radius. Where the continuous curve does
-// not fit (a radius near half the height, as bubbles and fields have), iOS draws circular arcs.
+// <div data-corner="18"> gets corners of that radius, as iOS draws them.
 function cutCorners(root = document) {
   for (const el of root.querySelectorAll('[data-corner]')) {
-    const r = +el.dataset.corner;
-    const w = el.offsetWidth, h = el.offsetHeight;
-    if (r * 1.52866483 > Math.min(w, h) / 2) {
-      el.style.borderRadius = `${r}px`;
-      el.style.clipPath = '';
-    } else {
-      el.style.borderRadius = '0';
-      el.style.clipPath = `path('${roundedPath(w, h, r)}')`;
-    }
+    // Its size unrounded (offsetWidth is a whole number), in its own CSS pixels.
+    const box = el.getBoundingClientRect(), z = el.currentCSSZoom || 1;
+    el.style.borderRadius = '0';
+    el.style.clipPath = `path('${cornerPath(box.width / z, box.height / z, +el.dataset.corner)}')`;
   }
 }
 

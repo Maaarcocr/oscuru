@@ -83,6 +83,44 @@ def plate(name, x, y, w, h, boxes, file, **kw):
     save(clean(box(name, x, y, w, h), boxes, origin=(x, y), **kw), file)
 
 
+def continuous_corner(radius):
+    """The curve of one of iOS's continuous corners (as mockup.js's roundedPath draws it), densely:
+    points (along one edge, along the other) from the corner, in the units of radius."""
+    c = [(1.52866471, 0), [(1.08849323, 0), (0.86840689, 0), (0.66993427, 0.065496)],
+         [(0.63149399, 0.074911)],
+         [(0.37282392, 0.16906013), (0.16906013, 0.37282392), (0.07491176, 0.63149399)],
+         [(0.06549569, 0.66993427)], [(0, 0.86840689), (0, 1.08849323), (0, 1.52866483)]]
+    points, current = [], np.array(c[0])
+    for segment in c[1:]:
+        ends = [np.array(p) for p in segment]
+        t = np.linspace(0, 1, 200)[:, None]
+        if len(ends) == 1:
+            points.append(current + (ends[0] - current) * t)
+        else:
+            p1, p2, p3 = ends
+            points.append((1 - t) ** 3 * current + 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t * t * p2 + t ** 3 * p3)
+        current = ends[-1]
+    return np.concatenate(points) * radius
+
+
+def outside_corner(arr, radius_px, band_px=2.0):
+    """The part of a bottom-left square of the screen that a sheet's continuous corner leaves
+    uncovered, with the corner's rim (band_px either side of the curve): opaque there,
+    transparent over the sheet."""
+    h, w = arr.shape[:2]
+    curve = continuous_corner(radius_px)
+    cx, cy = curve[:, 0], h - curve[:, 1]          # x from the left, y from the top of the square
+    yy, xx = np.mgrid[0:h, 0:w] + 0.5
+    # Outside: left of the curve on its row. Near it: within band_px of any point of it.
+    order = np.argsort(cy)
+    boundary = np.interp(yy[:, 0], cy[order], cx[order], left=-1, right=w + 1)
+    outside = xx < boundary[:, None]
+    near = np.zeros((h, w), bool)
+    for i in range(0, len(curve), 50):
+        near |= np.hypot(xx[..., None] - cx[None, None, i:i + 50], yy[..., None] - cy[None, None, i:i + 50]).min(axis=2) < band_px
+    return np.dstack([arr, np.where(outside | near, 255, 0).astype(np.uint8)])
+
+
 def round_mask(arr, radius_pt, feather_pt=1.0):
     """Keeps a disc in the middle (with a soft edge), so what is around comes from the page."""
     h, w = arr.shape[:2]
@@ -119,6 +157,10 @@ save(box('05-new-style', 16, 529 / K, 408, 819 / K), 'card-IMG_2148-original.png
 save(box('02-edit', 16, 1617 / K, 408, 819 / K), 'card-IMG_2148-cinematic.png')
 plate('02-edit', 20, 62, 44, 44, [(30, 72, 24, 24)], 'glass-circle-thread.png')
 plate('02-edit', 308, 62, 112, 44, [(318, 66, 92, 36)], 'glass-save-share.png')
+# Behind a sheet, the glass is drawn again over the dimmed screen (it ends darker than the rest,
+# about a third of itself rather than half): taken from that screenshot.
+plate('03-steps', 20, 62, 44, 44, [(30, 72, 24, 24)], 'glass-circle-thread-dimmed.png')
+plate('03-steps', 308, 62, 112, 44, [(318, 66, 92, 36)], 'glass-save-share-dimmed.png')
 
 # --- A version, full screen ------------------------------------------------------------------
 save(box('04-version', 0, 994 / K, 440, 880 / K), 'viewer-IMG_2148-cinematic.png')
@@ -153,6 +195,12 @@ plate('05-new-style', 0, 55, 440, 90, [(176, 95, 90, 22), (356, 95, 54, 19)], 'b
 # The pictures the person attached, each with the system's remove button on it.
 for i in range(3):
     save(box('05-new-style', 12 + 72 * i, 798, 64, 64), f'attachment-{i + 1}.png')
+
+# A sheet at its full height has the display's continuous corners at the bottom (62.33 pt), and
+# shows what it was opened over beyond them, with a faint rim: both taken as they are.
+corner = 96  # the corner's curve takes 1.5287 radii of each edge
+save(outside_corner(box('05-new-style', 0, 956 - corner, corner, corner), 187), 'sheet-corner-left.png')
+save(outside_corner(box('05-new-style', 440 - corner, 956 - corner, corner, corner)[:, ::-1], 187)[:, ::-1], 'sheet-corner-right.png')
 
 # The style made: the conversation scrolled on, under a bar whose Done shows what passes beneath.
 plate('06-style', 0, 55, 440, 82, [(170, 95, 100, 22), (356, 95, 54, 19)], 'bar-sheet-done-scrolled.png')
