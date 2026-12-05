@@ -66,6 +66,15 @@ passwords, nothing to restore: a new phone with the same Apple ID has the same c
 A pack is a consumable in App Store Connect. What each gives is `PACKS` in `src/apple.ts`, in US dollars of model
 use, as Cloudflare prices it (below). The app shows a hundred credits to the dollar.
 
+A new Apple ID starts with some credit, so the assistant can be tried before buying: `STARTING_CREDITS` in
+`cloudflare.config.ts`, now 100 ($1 of model use). The first time the server sees an Apple ID new to Oscuru (its
+first `/v1` request, with nothing bought and nothing spent), it records that credit as a purchase of Oscuru's own:
+`start-<account>`, product `start`, with the app transaction's environment (Production for the App Store, Sandbox
+for TestFlight). An Apple ID Oscuru already knew, from before there was a starting credit, gets none. It is given
+once, so a new device or a reinstall brings none, and it keeps the amount it was given with: a new amount is for the
+Apple IDs that arrive after it is deployed, which is how amounts are compared (Storage, below). It costs Oscuru only
+what is spent of it.
+
 | Product | Price | Credit |
 | --- | --- | --- |
 | `com.rudilosso.oscuru.credits.250` | $4.99 | $2.50 (250 credits) |
@@ -149,17 +158,22 @@ shape: `{ "type": "error", "error": { "type", "message" } }`.
 D1 database `oscuru`, two tables the Worker creates itself (`src/store.ts`), amounts in millionths of a dollar:
 
 - `purchases`: Apple's transaction ID, the account, the pack, its credit, sandbox or production, when, and when it
-  was refunded.
+  was refunded. Credit Oscuru gives is a purchase of its own: the starting credit (`start-<account>`), and any
+  given by hand (below).
 - `accounts`: the account and what it has spent.
 
-A balance is what was bought, less refunds, less what was spent. What each account spent on which models, day by
-day, is in the gateway's analytics and User Insights (by `account`), so the server keeps no history of its own.
+A balance is what was bought or given, less refunds, less what was spent. What each account spent on which models,
+day by day, is in the gateway's analytics and User Insights (by `account`), so the server keeps no history of its
+own.
 
 ```sh
 q() { npx cf d1 query ea3414bc-383f-4a98-82dd-472746eb19f4 --sql "$1"; }
-q "SELECT account, SUM(credit) / 1e6 AS bought FROM purchases WHERE refunded_at IS NULL GROUP BY account"
+q "SELECT account, SUM(credit) / 1e6 AS bought FROM purchases WHERE refunded_at IS NULL AND product LIKE 'com.rudilosso.oscuru.credits.%' GROUP BY account"
 q "SELECT id, spent / 1e6 AS spent FROM accounts ORDER BY updated_at DESC LIMIT 20"
 q "SELECT (SELECT SUM(credit) FROM purchases WHERE refunded_at IS NULL) / 1e6 - (SELECT SUM(spent) FROM accounts) / 1e6 AS owed"
+# Starting credits compared: for each amount given, on the App Store or TestFlight, how many Apple IDs got it, how much
+# of it they spent (counted as spent before anything bought), and how many went on to buy a pack.
+q "SELECT s.credit / 10000 AS starting_credits, s.environment, COUNT(*) AS apple_ids, SUM(MIN(COALESCE(a.spent, 0), s.credit)) / 1e6 AS starting_spent, SUM(EXISTS (SELECT 1 FROM purchases p WHERE p.account = s.account AND p.product LIKE 'com.rudilosso.oscuru.credits.%' AND p.refunded_at IS NULL)) AS bought_a_pack FROM purchases s LEFT JOIN accounts a ON a.id = s.account WHERE s.product = 'start' GROUP BY s.credit, s.environment"
 # A goodwill credit is a purchase of our own:
 q "INSERT INTO purchases VALUES ('gift-1', '<account>', 'gift', 1000000, 'Production', strftime('%s','now') * 1000, NULL)"
 ```
