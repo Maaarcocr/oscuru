@@ -1,0 +1,32 @@
+# macOS
+.DS_Store
+
+# Swift packages
+.build/
+.swiftpm/
+
+# Xcode: the project is generated from ios/project.yml and never committed
+ios/Oscuru.xcodeproj/
+ios/DerivedData*/
+ios/build/
+# On-device models, fetched by scripts/fetch-models.sh
+ios/ModelSources/
+ios/Models/
+xcuserdata/
+*.xcresult
+
+# Signing material
+*.p12
+*.p8
+*.mobileprovision
+*.key.pem
+*.certSigningRequest
+ios/Config/Signing.local.xcconfig
+/credentials.json
+/credentials/
+
+# Node (the server, and the Expo build tooling)
+node_modules/
+
+# Python bytecode
+__pycache__/

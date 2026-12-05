@@ -1,0 +1,167 @@
+# XcodeGen spec. Generate the project with `xcodegen generate` (the .xcodeproj is never committed).
+name: Oscuru
+
+options:
+  developmentLanguage: en
+  deploymentTarget:
+    iOS: "27.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+    SWIFT_EMIT_LOC_STRINGS: NO
+    # Swift symbols for the string catalog's keys (`Text(.libraryToday)`), in every target that has
+    # the catalog, so a missing key does not build.
+    STRING_CATALOG_GENERATE_SYMBOLS: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+  configs:
+    Debug:
+      DEAD_CODE_STRIPPING: NO
+
+packages:
+  OscuruKit:
+    path: Packages/OscuruKit
+
+targets:
+  Oscuru:
+    type: application
+    platform: iOS
+    sources:
+      - path: App/Sources
+      # The camera intent, shared with the extensions (the system wants it in all three).
+      - path: Shared
+      - path: App/Resources
+      - path: App/Assets.xcassets
+      - path: App/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      # The compiled on-device models (scripts/fetch-models.sh), bundled as a folder.
+      - path: Models
+        type: folder
+        buildPhase: resources
+        optional: true
+    dependencies:
+      - package: OscuruKit
+        product: OscuruCore
+      - package: OscuruKit
+        product: OscuruEngine
+      - package: OscuruKit
+        product: OscuruScripting
+      # What lets the Camera Control, the Action button and Control Center open Oscuru's camera.
+      - target: OscuruCapture
+      - target: OscuruControls
+    configFiles:
+      Debug: Config/Oscuru.xcconfig
+      Release: Config/Oscuru.xcconfig
+    settings:
+      base:
+        PRODUCT_NAME: Oscuru
+        # Signing lives in Config/Oscuru.xcconfig so a build service can set it for this target only.
+        PRODUCT_BUNDLE_IDENTIFIER: $(OSCURU_APP_BUNDLE_ID)
+        CODE_SIGN_STYLE: $(OSCURU_CODE_SIGN_STYLE)
+        CODE_SIGN_IDENTITY: $(OSCURU_CODE_SIGN_IDENTITY)
+        "CODE_SIGN_IDENTITY[sdk=iphoneos*]": $(OSCURU_CODE_SIGN_IDENTITY)
+        DEVELOPMENT_TEAM: $(OSCURU_DEVELOPMENT_TEAM)
+        PROVISIONING_PROFILE_SPECIFIER: $(OSCURU_PROVISIONING_PROFILE)
+        INFOPLIST_FILE: App/Info.plist
+        # iPhone only. Set on the target because XcodeGen's app preset defaults to "1,2".
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+
+  # The Lock Screen camera: a live view that hands over to the app (ExtensionKit, embedded in Extensions/).
+  OscuruCapture:
+    type: extensionkit-extension
+    platform: iOS
+    sources:
+      - path: Extensions/Capture/Sources
+      - path: Shared
+      - path: App/Resources/Localizable.xcstrings
+    configFiles:
+      Debug: Config/Oscuru.xcconfig
+      Release: Config/Oscuru.xcconfig
+    settings:
+      base:
+        PRODUCT_NAME: OscuruCapture
+        PRODUCT_BUNDLE_IDENTIFIER: $(OSCURU_APP_BUNDLE_ID).capture
+        INFOPLIST_FILE: Extensions/Capture/Info.plist
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Oscuru
+        # The extension needs its own camera purpose string, though it uses the app's permission.
+        INFOPLIST_KEY_NSCameraUsageDescription: Oscuru takes RAW photos with the camera, keeping exactly what the sensor saw.
+        CODE_SIGN_STYLE: $(OSCURU_CODE_SIGN_STYLE)
+        CODE_SIGN_IDENTITY: $(OSCURU_CODE_SIGN_IDENTITY)
+        "CODE_SIGN_IDENTITY[sdk=iphoneos*]": $(OSCURU_CODE_SIGN_IDENTITY)
+        DEVELOPMENT_TEAM: $(OSCURU_DEVELOPMENT_TEAM)
+        PROVISIONING_PROFILE_SPECIFIER: $(OSCURU_CAPTURE_PROVISIONING_PROFILE)
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+        SUPPORTS_MACCATALYST: NO
+
+  # The camera as a control: Control Center, the Lock Screen, the Action button and the Camera Control.
+  OscuruControls:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Extensions/Controls/Sources
+      - path: Shared
+      - path: App/Resources/Localizable.xcstrings
+    configFiles:
+      Debug: Config/Oscuru.xcconfig
+      Release: Config/Oscuru.xcconfig
+    settings:
+      base:
+        PRODUCT_NAME: OscuruControls
+        PRODUCT_BUNDLE_IDENTIFIER: $(OSCURU_APP_BUNDLE_ID).controls
+        INFOPLIST_FILE: Extensions/Controls/Info.plist
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Oscuru
+        CODE_SIGN_STYLE: $(OSCURU_CODE_SIGN_STYLE)
+        CODE_SIGN_IDENTITY: $(OSCURU_CODE_SIGN_IDENTITY)
+        "CODE_SIGN_IDENTITY[sdk=iphoneos*]": $(OSCURU_CODE_SIGN_IDENTITY)
+        DEVELOPMENT_TEAM: $(OSCURU_DEVELOPMENT_TEAM)
+        PROVISIONING_PROFILE_SPECIFIER: $(OSCURU_CONTROLS_PROVISIONING_PROFILE)
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+        SUPPORTS_MACCATALYST: NO
+
+  OscuruUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Tests/OscuruUITests
+    dependencies:
+      - target: Oscuru
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.rudilosso.oscuru.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Oscuru
+        CODE_SIGN_STYLE: Automatic
+
+schemes:
+  Oscuru:
+    build:
+      targets:
+        Oscuru: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - OscuruUITests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release

@@ -1,0 +1,13 @@
+{
+  "name": "oscuru-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "deploy": "cf deploy"
+  },
+  "devDependencies": {
+    "cf": "^1.0.0-rc.6",
+    "wrangler": "^4.169.0"
+  }
+}

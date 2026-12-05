@@ -1,0 +1,15 @@
+{
+  "width": 1320,
+  "height": 2868,
+  "accent": "#E3A857",
+  "screens": [
+    { "capture": "02-edit", "en": ["Edit your RAW photos", "in plain words."], "it": ["Modifica i tuoi RAW", "scrivendo cosa vuoi."] },
+    { "capture": "04-version", "en": ["Every version kept,", "the original untouched."], "it": ["Ogni versione resta.", "L’originale non si tocca."] },
+    { "capture": "06-style", "en": ["Turn pictures you love", "into your own style."], "it": ["Dalle foto che ami", "al tuo stile."] },
+    { "capture": "07-apply-style", "en": ["Your style on many photos,", "in one go."], "it": ["Il tuo stile su tante foto,", "in un colpo solo."] },
+    { "capture": "03-steps", "en": ["See every step", "it takes."], "it": ["Vedi ogni passaggio,", "uno per uno."] },
+    { "capture": "10-camera-dial", "en": ["A RAW camera.", "Every setting yours."], "it": ["Scatta in RAW.", "Decidi tu ogni valore."] },
+    { "capture": "11-credits", "en": ["No subscription.", "Pay for what you use."], "it": ["Nessun abbonamento.", "Paghi solo ciò che usi."] }
+  ],
+  "review": { "capture": "11-credits", "language": "en", "file": "in-app-purchase-review.png" }
+}

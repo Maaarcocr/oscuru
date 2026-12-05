@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "Captions on the App Store screenshots (compose.js).",
+  "dependencies": {
+    "playwright": "1.63.0"
+  }
+}

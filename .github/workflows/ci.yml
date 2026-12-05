@@ -1,0 +1,141 @@
+name: Verify
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  strings:
+    name: Strings complete in English and Italian
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n scripts/*.sh
+      - run: python3 scripts/check-strings.py
+
+  server:
+    name: Server tests (local Worker)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Type check
+        run: npm run check
+      - name: Unit tests
+        run: npm test
+      - name: End-to-end against a local Worker (Apple IDs, purchases, charging, refunds)
+        run: |
+          npx cf dev --mode test --port 8787 > wrangler.log 2>&1 &
+          for attempt in $(seq 1 60); do curl -s -o /dev/null http://127.0.0.1:8787/ && break; sleep 1; done
+          node test/e2e.mjs http://127.0.0.1:8787 || { tail -50 wrangler.log; exit 1; }
+
+  site:
+    name: oscuru.com builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Build the site without deploying it
+        run: npx cf deploy --dry-run
+
+  core:
+    name: Core tests (Linux)
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Editing state, colour pipeline, styles, transcript, agent loop, server client
+        run: swift test --package-path ios/Packages/OscuruKit
+
+  kit:
+    name: Engine and scripting tests (macOS)
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tool versions
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: On-device models
+        run: ./scripts/fetch-models.sh
+      - name: Core, Core Image engine (tables, colour, geometry, masks, segmentation, depth, RAW decoding) and JavaScriptCore runtime
+        run: swift test --package-path ios/Packages/OscuruKit
+
+  ios:
+    name: App build and UI tests (en + it)
+    needs: [strings, core, kit]
+    runs-on: xcode-27
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tool versions and project generator
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+          xcodegen --version
+      - name: Build Release for a real iOS device (unsigned)
+        run: |
+          ./scripts/fetch-models.sh
+          (cd ios && xcodegen generate)
+          xcodebuild build -project ios/Oscuru.xcodeproj -scheme Oscuru \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/DerivedData-Release CODE_SIGNING_ALLOWED=NO > release-build.log 2>&1 || {
+              grep -E 'error:|fatal error|Undefined symbol|ld: ' release-build.log | sort -u | head -80
+              tail -30 release-build.log
+              exit 1
+            }
+          tail -2 release-build.log
+      - name: Run the UI tests in English and Italian
+        run: |
+          ./scripts/test-ios.sh > ui-tests.log 2>&1 || {
+            grep -E 'error:|XCTAssert|failed|Failing tests' ui-tests.log | sort -u | head -80
+            tail -40 ui-tests.log
+            exit 1
+          }
+      - name: Export UI test screenshots
+        if: always()
+        run: |
+          mkdir -p ios/build/screenshots
+          for result in ios/build/*.xcresult; do
+            [[ -e "$result" ]] || continue
+            name="$(basename "$result" .xcresult)"
+            xcrun xcresulttool export attachments --path "$result" --output-path "ios/build/screenshots/$name" || true
+          done
+      - name: Save UI test screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-screenshots
+          path: ios/build/screenshots
+          if-no-files-found: warn
+      - name: Save logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-logs
+          path: |
+            release-build.log
+            ui-tests.log
+          if-no-files-found: ignore
