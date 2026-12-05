@@ -133,6 +133,6 @@ A new version number becomes a new version in App Store Connect, with the newest
 that number. App Store Connect has room for one version on its way at a time: while one is with App
 Review, or approved and not yet released, the listing says the new one waits, and is run again once
 that one is out. A version App Review turned back is still the one being made, so it takes the new
-number instead. `asc.py submit` sends it again: the submission App Review turned back takes nothing
-more (not even the credit packs, which must go with the version), so the rejected version is taken
-out of it and goes in a new submission with the packs.
+number instead. `asc.py submit` sends it again in the submission App Review turned back, which takes
+nothing more but still holds the version and the credit packs that went with it: the rejected
+version, with its new build and notes, is marked resolved and the submission goes back as it is.

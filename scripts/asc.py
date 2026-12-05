@@ -817,8 +817,8 @@ def submit(check=False):
     """Sends the App Store version waiting to be submitted to App Review, together with the in-app
     purchases ready to go with it (the first ones must go with a version): one review submission
     holding the version and each pack's own version. A submission App Review turned back (with
-    unresolved issues) takes nothing more, so its rejected items are taken out of it, which frees
-    them to go again, and everything goes in a new one. With `check`, only says whether it can."""
+    unresolved issues) takes nothing more: it is sent again as it is, its rejected items marked
+    resolved, once it holds the version and the packs. With `check`, only says whether it can."""
     app = app_id()
 
     def refused(what, reply):
@@ -849,30 +849,46 @@ def submit(check=False):
         sys.exit(f"Not submitting: {', '.join(blocked)} cannot go to review yet (asc.py listing --check says what each lacks).")
     ready = [p for p in purchases if p["attributes"].get("state") == "READY_TO_SUBMIT"]
 
-    reply = must(call("GET", "/v1/reviewSubmissions", query={"filter[app]": app, "filter[platform]": "IOS", "filter[state]": "UNRESOLVED_ISSUES"}), "read the review submissions App Review turned back")
-    rejected = []
-    for returned in reply.get("data", []):
-        items = must(call("GET", f"/v1/reviewSubmissions/{returned['id']}/items", query={"include": "appStoreVersion,inAppPurchaseVersion", "limit": 50}), "read what a turned back review submission holds").get("data", [])
+    def versions_of(purchase):
+        product = purchase["attributes"].get("productId")
+        return must(call("GET", f"/v2/inAppPurchases/{purchase['id']}/versions", query={"limit": 20}), f"read {product}'s versions").get("data", [])
+
+    reply = must(call("GET", "/v1/reviewSubmissions", query={"filter[app]": app, "filter[platform]": "IOS", "filter[state]": "UNRESOLVED_ISSUES"}), "read the review submission App Review turned back")
+    returned = (reply.get("data") or [None])[0]
+    if returned:
+        items = must(call("GET", f"/v1/reviewSubmissions/{returned['id']}/items", query={"include": "appStoreVersion,inAppPurchaseVersion", "limit": 50}), "read what the turned back review submission holds").get("data", [])
+        held = {}
         for item in items:
-            kind = next((k for k, v in (item.get("relationships") or {}).items() if (v or {}).get("data")), "item")
+            kind, linked = next(((k, v["data"]) for k, v in (item.get("relationships") or {}).items() if (v or {}).get("data")), ("item", {}))
             print(f"Turned back by App Review: {kind} {item['attributes'].get('state')}")
+            if item["attributes"].get("state") != "REMOVED":
+                held[linked.get("id")] = item
+        missing = [] if version["id"] in held else [f"version {name}"]
+        missing += [p["attributes"].get("productId") for p in ready if not any(v["id"] in held for v in versions_of(p))]
+        if missing:
+            sys.exit(f"The submission App Review turned back takes nothing more, and lacks {', '.join(missing)}: "
+                     "in App Store Connect, take its rejected items out (App Review, the submission), then run this again.")
+        if check:
+            print(f"Ready to send version {name} to App Review again, with {len(ready)} in-app purchases, in the submission App Review turned back.")
+            return
+        for item in held.values():
             if item["attributes"].get("state") == "REJECTED":
-                rejected.append(item)
-    if check:
-        taken_out = f", once {len(rejected)} rejected items are taken out of the submission App Review turned back" if rejected else ""
-        print(f"Ready to send version {name} to App Review, with {len(ready)} in-app purchases{taken_out}.")
+                body = {"data": {"type": "reviewSubmissionItems", "id": item["id"], "attributes": {"resolved": True}}}
+                must(call("PATCH", f"/v1/reviewSubmissionItems/{item['id']}", body), "mark a rejected item resolved")
+                print("A rejected item is marked resolved.")
+        body = {"data": {"type": "reviewSubmissions", "id": returned["id"], "attributes": {"submitted": True}}}
+        must(call("PATCH", f"/v1/reviewSubmissions/{returned['id']}", body), f"send version {name} to App Review again")
+        notice(f"Version {name} is with App Review again, with {len(ready)} in-app purchases. App Store Connect shows its progress.")
         return
-    for item in rejected:
-        body = {"data": {"type": "reviewSubmissionItems", "id": item["id"], "attributes": {"removed": True}}}
-        must(call("PATCH", f"/v1/reviewSubmissionItems/{item['id']}", body), "take a rejected item out of the submission App Review turned back")
-        print("A rejected item is out of the submission App Review turned back.")
+    if check:
+        print(f"Ready to send version {name} to App Review, with {len(ready)} in-app purchases.")
+        return
 
     # Each pack goes to review as its version waiting to be submitted (made if it has none).
     pack_versions = []
     for purchase in ready:
         product = purchase["attributes"].get("productId")
-        versions = must(call("GET", f"/v2/inAppPurchases/{purchase['id']}/versions", query={"limit": 20}), f"read {product}'s versions").get("data", [])
-        waiting = next((v for v in versions if v["attributes"].get("state") in ("PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW")), None)
+        waiting = next((v for v in versions_of(purchase) if v["attributes"].get("state") in ("PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW")), None)
         if not waiting:
             body = {"data": {"type": "inAppPurchaseVersions", "relationships": {"inAppPurchase": {"data": {"type": "inAppPurchases", "id": purchase["id"]}}}}}
             waiting = must(call("POST", "/v1/inAppPurchaseVersions", body), f"start a version of {product}")["data"]
