@@ -1,0 +1,39 @@
+name: Promo film edit
+# The film's photo, developed and edited by the app's own engine and script runtime (promo/film/README.md).
+on:
+  push:
+    paths:
+      - promo/film/edit/**
+      - promo/film/engine/**
+      - .github/workflows/promo-film.yml
+  workflow_dispatch:
+concurrency:
+  group: promo-film-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  render:
+    name: The edit, rendered by the engine (macOS)
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tool versions
+        run: swift --version
+      - name: Build
+        run: swift build --package-path promo/film/engine
+      - name: Render
+        run: |
+          photo=ios/Tests/Showcase/library/IMG_2148.jpg
+          run() { swift run --skip-build --package-path promo/film/engine promo-render "$@"; }
+          # The edit's scripts, and any variants of it in folders beside them.
+          if ls promo/film/edit/*.js >/dev/null 2>&1; then run "$photo" build/edit promo/film/edit/*.js; fi
+          for dir in promo/film/edit/*/; do
+            [ -d "$dir" ] && run "$photo" "build/edit/$(basename "$dir")" "$dir"*.js
+          done
+      - name: Save the renders
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: promo-film-edit
+          path: build/edit
+          if-no-files-found: warn
