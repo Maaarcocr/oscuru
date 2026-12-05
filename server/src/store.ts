@@ -71,10 +71,10 @@ const bound = (db: D1Database, sql: string, purchase: Purchase, refundedAt: numb
 
 /**
  * The credit an Apple ID starts with, so the assistant can be tried before buying: a purchase of
- * Oscuru's own, `start-<account>`, recorded the first time the server sees the Apple ID. Recorded
- * once, it keeps the amount it was given with, so amounts can be changed and compared. `credits` is
- * the app's credits, a hundred to the US dollar; anything but a positive number gives none.
- * `environment` is the app transaction's: Production for the App Store, Sandbox for TestFlight.
+ * Oscuru's own, `start-<account>`, given the first time the server sees a new Apple ID
+ * (`giveStartingCredit`). It keeps the amount it was given with, so amounts can be changed and
+ * compared. `credits` is the app's credits, a hundred to the US dollar; anything but a positive number
+ * gives none. `environment` is the app transaction's: Production for the App Store, Sandbox for TestFlight.
  */
 export function startingCredit(account: string, credits: string, environment: string): Purchase {
   const given = Number(credits);
@@ -87,6 +87,19 @@ export function startingCredit(account: string, credits: string, environment: st
     purchasedAt: Date.now(),
     refundedAt: null,
   };
+}
+
+/**
+ * Gives an Apple ID its starting credit if it is new to Oscuru: nothing bought (or given) and nothing
+ * spent. An Apple ID Oscuru already knows gets none, nor a second one.
+ */
+export async function giveStartingCredit(db: D1Database, credit: Purchase): Promise<void> {
+  await ready(db);
+  const sql = `INSERT INTO purchases (transaction_id, account, product, credit, environment, purchased_at, refunded_at)
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+    WHERE NOT EXISTS (SELECT 1 FROM purchases WHERE account = ?2) AND NOT EXISTS (SELECT 1 FROM accounts WHERE id = ?2)
+    ON CONFLICT (transaction_id) DO NOTHING`;
+  await bound(db, sql, credit, credit.refundedAt).run();
 }
 
 /** A purchase counts once, however often it arrives: from the app, again, and from Apple. A refund already recorded stays. */

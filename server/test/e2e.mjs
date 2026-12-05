@@ -71,6 +71,7 @@ const balance = async () => (await (await call("/v1/balance")).json()).balance;
 // What the app sends, as OscuruServer.swift writes it: the conversation in OpenAI's Responses format, and no model.
 const written = (words = "Make it warmer.", fields = {}) => ({ input: [{ role: "user", content: [{ type: "input_text", text: words }] }], stream: true, ...fields });
 const ask = (words, fields) => post("/v1/responses", written(words, fields));
+const notify = (signedPayload) => fetch(`${base}/apple/notifications`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signedPayload }) });
 // What the server puts in front of it.
 const settings = { model: "custom/oscuru", store: false, include: ["reasoning.encrypted_content"], prompt_cache_options: { mode: "implicit" } };
 const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
@@ -97,6 +98,11 @@ try {
   const empty = await ask();
   assert.equal(empty.status, 402, "no credit, no assistant");
   assert.equal((await empty.json()).error.type, "billing_error");
+
+  // 2c. An Apple ID Oscuru already knows (here, by a purchase Apple reported before its first request) gets none.
+  const known = `${someone}1`;
+  assert.equal((await notify(notification("ONE_TIME_CHARGE", purchase(known)))).status, 200);
+  close((await (await call("/v1/balance", {}, appTransaction(known))).json()).balance, 2.5, "the pack alone");
 
   // 3. Buying credits: only Apple-signed packs for this app count, and each counts once.
   assert.equal((await post("/v1/purchases", { transaction: "not.a.jws" })).status, 400);
@@ -174,7 +180,6 @@ try {
   close(after, before - 0.009);
 
   // 7. A refund takes the credit back; the balance can go below zero, and then the assistant waits for more.
-  const notify = (signedPayload) => fetch(`${base}/apple/notifications`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signedPayload }) });
   assert.equal((await notify(signJWS({ notificationType: "REFUND" }, forger))).status, 400, "unsigned notifications are refused");
   const refunded = purchase(someone, { transactionId: payloadOf(pack).transactionId, revocationDate: Date.now() });
   assert.equal((await notify(notification("REFUND", refunded))).status, 200);

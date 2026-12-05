@@ -66,13 +66,14 @@ passwords, nothing to restore: a new phone with the same Apple ID has the same c
 A pack is a consumable in App Store Connect. What each gives is `PACKS` in `src/apple.ts`, in US dollars of model
 use, as Cloudflare prices it (below). The app shows a hundred credits to the dollar.
 
-Every Apple ID starts with some credit, so the assistant can be tried before buying: `STARTING_CREDITS` in
-`cloudflare.config.ts`, now 100 ($1 of model use). The first time the server sees an Apple ID (its first `/v1`
-request), it records that credit as a purchase of Oscuru's own: `start-<account>`, product `start`, with the app
-transaction's environment (Production for the App Store, Sandbox for TestFlight). It is recorded once, so a new
-device or a reinstall brings none, and it keeps the amount it was given with: a new amount is for the Apple IDs that
-arrive after it is deployed, which is how amounts are compared (Storage, below). It costs Oscuru only what is spent
-of it.
+A new Apple ID starts with some credit, so the assistant can be tried before buying: `STARTING_CREDITS` in
+`cloudflare.config.ts`, now 100 ($1 of model use). The first time the server sees an Apple ID new to Oscuru (its
+first `/v1` request, with nothing bought and nothing spent), it records that credit as a purchase of Oscuru's own:
+`start-<account>`, product `start`, with the app transaction's environment (Production for the App Store, Sandbox
+for TestFlight). An Apple ID Oscuru already knew, from before there was a starting credit, gets none. It is given
+once, so a new device or a reinstall brings none, and it keeps the amount it was given with: a new amount is for the
+Apple IDs that arrive after it is deployed, which is how amounts are compared (Storage, below). It costs Oscuru only
+what is spent of it.
 
 | Product | Price | Credit |
 | --- | --- | --- |
