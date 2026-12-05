@@ -97,14 +97,18 @@ public struct RetryPolicy: Sendable {
 public enum Agent {
     /// The record for words that start a run: they go to the model with the photo's context and
     /// its pictures, so it starts from what the person sees. `attached` of the pictures, the first
-    /// ones, are the person's own; `intent` goes before the words for the model only (such as
-    /// "[New style]", which the prompt explains).
-    public static func instruction(_ text: String, context: AgentContext, pictures: [PictureRef], attached: Int = 0, intent: String? = nil) -> TranscriptEntry.User {
+    /// ones, are the person's own. Two things go before the words for the model only, and the
+    /// prompt explains both: `intent` (such as "[New style]"), and the mark of the `approach` the
+    /// person chose, faithful to their picture or a take of the assistant's own.
+    public static func instruction(
+        _ text: String, context: AgentContext, pictures: [PictureRef], attached: Int = 0, intent: String? = nil, approach: Approach? = nil
+    ) -> TranscriptEntry.User {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let preface = pictures.count <= attached ? "\n\n[No picture could be rendered. Work from the statistics, and say so in your note.]" : ""
-        let opening = intent.map { "\($0) " } ?? ""
+        let opening = [intent, approach?.mark].compactMap { $0 }.map { "\($0) " }.joined()
         return TranscriptEntry.User(
-            text: words, prompt: "\(opening)\(words)\n\n[Photo context]\n\(context.json.text())\(preface)", pictures: pictures, attached: attached > 0 ? attached : nil)
+            text: words, prompt: "\(opening)\(words)\n\n[Photo context]\n\(context.json.text())\(preface)", pictures: pictures, attached: attached > 0 ? attached : nil,
+            approach: approach)
     }
 
     /// The record for words sent while the assistant works: they join between two steps.

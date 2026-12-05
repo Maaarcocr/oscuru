@@ -1055,6 +1055,40 @@
       },
       "extractionState": "manual"
     },
+    "composer.editorial": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Editorial Take"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Taglio editoriale"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "composer.editorial.hint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off, the assistant keeps to your picture and does what you ask. On, it makes a bold take of its own."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disattivato, l’assistente resta fedele alla tua foto e fa quello che chiedi. Attivato, ne dà un’interpretazione audace tutta sua."
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "composer.placeholder": {
       "localizations": {
         "en": {
@@ -1067,6 +1101,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Descrivi il look che vuoi"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "composer.placeholder.editorial": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask for a bold take"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chiedi un taglio audace"
           }
         }
       },

@@ -227,6 +227,15 @@ public struct Conversation: Sendable {
     /// carries on by itself.
     public var wasInterrupted: Bool { halt == nil && (need != .nothing || !queued.isEmpty) }
 
+    /// How free a hand the person gave with their latest instruction that said: where the
+    /// composer's choice starts when the photo is opened again.
+    public var approach: Approach? {
+        for entry in entries.reversed() {
+            if case .user(let user) = entry.body, let approach = user.approach { return approach }
+        }
+        return nil
+    }
+
     /// The latest scripts the model asked for that have not run.
     public var pendingCalls: [ToolCall] {
         if case .tools(let calls) = need { return calls }
