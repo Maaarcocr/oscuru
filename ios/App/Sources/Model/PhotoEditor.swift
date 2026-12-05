@@ -75,7 +75,6 @@ final class PhotoEditor {
         runtime = ScriptRuntime(host: renderer)
         let conversation = Conversation(entries)
         self.conversation = conversation
-        approach = conversation.approach ?? .faithful
         // The transcript says what the photo's settings are; the library keeps a copy.
         let state = conversation.state ?? document.state
         self.state = state
@@ -237,11 +236,6 @@ final class PhotoEditor {
     /// conversation that makes a style.
     var intent: String?
 
-    /// How free a hand the assistant has with the next instruction: faithful to the person's
-    /// picture, or a take of its own. The person's choice in the composer; it starts as the
-    /// photo's latest instruction had it, and goes to the model with each instruction.
-    var approach: Approach
-
     /// Gives the assistant an instruction, with any `references` (pictures the person attached,
     /// such as the ones a style is made from) before the photo. While it works, the words join its
     /// work between two of its steps instead: nothing has to wait for it to finish.
@@ -254,8 +248,6 @@ final class PhotoEditor {
         }
         sending = text
         let intent = hasInstructions ? nil : self.intent
-        // A conversation that makes a style has its own brief; a photo's instructions say how free a hand.
-        let approach = self.intent == nil ? self.approach : nil
         let port = EditorPort(editor: self)
         let transcript = transcript
         start {
@@ -264,7 +256,7 @@ final class PhotoEditor {
             var pictures: [PictureRef] = []
             for image in references { pictures.append(try await transcript.store(image)) }
             for image in await port.openingImages() { pictures.append(try await transcript.store(image)) }
-            try await transcript.append(.user(Agent.instruction(text, context: context, pictures: pictures, attached: references.count, intent: intent, approach: approach)))
+            try await transcript.append(.user(Agent.instruction(text, context: context, pictures: pictures, attached: references.count, intent: intent)))
         }
     }
 

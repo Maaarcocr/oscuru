@@ -64,17 +64,13 @@ public struct TranscriptEntry: Codable, Equatable, Sendable, Identifiable {
         /// How many of the pictures, from the first, the person attached; the rest are of the photo.
         public var attached: Int?
         public var queued: Bool
-        /// How free a hand the person gave the assistant with these words, when they chose (an
-        /// instruction that starts a run on a photo); `prompt` starts with its mark.
-        public var approach: Approach?
 
-        public init(text: String, prompt: String, pictures: [PictureRef] = [], attached: Int? = nil, queued: Bool = false, approach: Approach? = nil) {
+        public init(text: String, prompt: String, pictures: [PictureRef] = [], attached: Int? = nil, queued: Bool = false) {
             self.text = text
             self.prompt = prompt
             self.pictures = pictures
             self.attached = attached
             self.queued = queued
-            self.approach = approach
         }
     }
 

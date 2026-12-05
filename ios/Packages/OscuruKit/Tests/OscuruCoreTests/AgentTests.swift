@@ -375,44 +375,6 @@ final class AgentTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.appending(path: "pictures").path).count, 4, "every picture is still sent")
     }
 
-    func testEachInstructionSaysHowFreeAHandTheAssistantHas() async throws {
-        let transcript = try Transcript(folder: folder)
-        let picture = try await transcript.store(LabeledImage(label: "The photo as it is now:", jpeg: Data([0xFF, 0xD8, 1])))
-        // The person's choice goes before their words as a mark, for the model only; the prompt says what each means.
-        let faithful = Agent.instruction("Warmer", context: context, pictures: [picture], approach: .faithful)
-        XCTAssertEqual(faithful.text, "Warmer")
-        XCTAssertEqual(faithful.approach, .faithful)
-        XCTAssertTrue(faithful.prompt.hasPrefix("[Faithful] Warmer\n\n[Photo context]"))
-        for approach in Approach.allCases {
-            XCTAssertTrue(Prompt.system.contains("## \(approach.mark)"), "the prompt says what \(approach.mark) asks for")
-        }
-        // A conversation that makes a style has a brief of its own, and no choice.
-        let style = Agent.instruction("Like these", context: context, pictures: [picture], intent: "[New style]")
-        XCTAssertNil(style.approach)
-        XCTAssertTrue(style.prompt.hasPrefix("[New style] Like these\n\n[Photo context]"))
-        XCTAssertNil(Conversation([]).approach, "nothing chosen yet")
-
-        try await transcript.append(.user(faithful))
-        try await run(transcript, FakeModel([{ _ in note("Warmer.") }]))
-        try await transcript.append(.user(Agent.instruction("Make something of it", context: context, pictures: [picture], approach: .editorial)))
-        let model = FakeModel([{ _ in note("A take.") }])
-        try await run(transcript, model)
-        // Each instruction keeps the mark it was given, so the choice can change from one to the next.
-        let told = model.requests[0].input.map(words)
-        XCTAssertTrue(told.contains { $0.hasPrefix("[Faithful] Warmer") })
-        XCTAssertTrue(told.contains { $0.hasPrefix("[Editorial] Make something of it") })
-
-        // The choice is in the transcript and nowhere else: the photo opened again starts from the
-        // latest, and a summary of a long conversation says which it was.
-        let reopened = Conversation(try await Transcript(folder: folder).entries)
-        XCTAssertEqual(reopened.approach, .editorial)
-        XCTAssertTrue(Compaction.text(of: reopened.entries[...]).contains("[Person, editorial]\nMake something of it"))
-        XCTAssertTrue(Compaction.instructions.contains("editorial"))
-        // Records written before there was a choice read as they always did.
-        let old = try JSONDecoder().decode(TranscriptEntry.User.self, from: Data(#"{"text":"Warmer","prompt":"Warmer","pictures":[],"queued":false}"#.utf8))
-        XCTAssertNil(old.approach)
-    }
-
     func testPicturesAreLetGoRarelyAndManyAtOnce() async throws {
         let transcript = try Transcript(folder: folder)
         try await instruct(transcript, "Many steps")

@@ -51,7 +51,7 @@ public enum Compaction {
         Use this structure:
 
         ## Goal
-        What the person is after with this photo. Their messages may be marked faithful (the picture is theirs: the colourist does what was asked and nothing else) or editorial (they want the colourist's own bold take). Say which the latest marked message was, in those words: the colourist carries on that way.
+        What the person is after with this photo, and how free a hand they gave the colourist: to keep to their picture and do what they ask, or to make a bold take of its own.
 
         ## Preferences
         What they liked, disliked, and asked to keep or avoid, in their own words where it matters.
@@ -71,7 +71,7 @@ public enum Compaction {
         for entry in entries {
             switch entry.body {
             case .user(let user):
-                lines.append("[Person\(user.approach.map { ", \($0.rawValue)" } ?? "")]\n\(user.text)")
+                lines.append("[Person]\n\(user.text)")
             case .assistant(let assistant):
                 let said = assistant.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !said.isEmpty { lines.append("[Colourist]\n\(said)") }

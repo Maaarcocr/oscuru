@@ -4,8 +4,7 @@ import SwiftUI
 
 /// Where the person says what they want. Beside the words: their styles, to try on this photo or
 /// to save its look as one, or, in a conversation that makes a style (`attaching`), pictures with
-/// the look they want; how free a hand the assistant has with the words (faithful to their
-/// picture, or an editorial take of its own); and Stop while the assistant works.
+/// the look they want; and Stop while the assistant works.
 struct Composer: View {
     @Environment(AppModel.self) private var model
     let editor: PhotoEditor
@@ -51,8 +50,7 @@ struct Composer: View {
             HStack(alignment: .bottom, spacing: 8) {
                 if attaching { attachButton } else { stylesButton }
                 if canUse {
-                    if !attaching { approachButton }
-                    TextField(placeholder, text: $draft, axis: .vertical)
+                    TextField(editor.isWorking ? .composerWorking : .composerPlaceholder, text: $draft, axis: .vertical)
                         .lineLimit(1...6)
                         .focused($focused)
                         .padding(.horizontal, 16)
@@ -234,33 +232,6 @@ struct Composer: View {
         .buttonStyle(.plain)
         .accessibilityLabel(.stylesTitle)
         .accessibilityIdentifier("composer.styles")
-    }
-
-    /// What the empty field says: what the words will be read as.
-    private var placeholder: LocalizedStringResource {
-        if editor.isWorking { return .composerWorking }
-        return editor.approach == .editorial && !attaching ? .composerPlaceholderEditorial : .composerPlaceholder
-    }
-
-    /// Whose picture the next instruction makes: off, the assistant keeps to the person's and does
-    /// what the words say; lit, it makes an editorial take of its own.
-    private var approachButton: some View {
-        let editorial = editor.approach == .editorial
-        return Button {
-            editor.approach = editorial ? .faithful : .editorial
-        } label: {
-            Image(systemName: "wand.and.stars")
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(editorial ? Color.black : Color.white)
-                .frame(width: 42, height: 42)
-                .background(editorial ? Color.accentColor : Color(white: 0.15), in: Circle())
-        }
-        .buttonStyle(.plain)
-        .sensoryFeedback(.selection, trigger: editorial)
-        .accessibilityLabel(.composerEditorial)
-        .accessibilityHint(.composerEditorialHint)
-        .accessibilityAddTraits(editorial ? .isSelected : [])
-        .accessibilityIdentifier("composer.editorial")
     }
 
     /// Send, or stop while the assistant is working and there is nothing to send. Words sent while
