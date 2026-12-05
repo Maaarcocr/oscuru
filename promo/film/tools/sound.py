@@ -213,6 +213,15 @@ def chime(freq, dur=2.0, level=1.0):
     return s * env(n, 0.002, dur, 0.1) * level
 
 
+def cymbal(dur, rising=False):
+    """A cymbal: bright noise and its shimmer, struck and dying away, or swelling (reversed) up to its end."""
+    n = int(dur * SR)
+    t = secs(n)
+    x = highpass(stereo_noise(n), 3500) + 0.6 * bandpass(stereo_noise(n), 6500, 2.5)
+    e = (t / dur) ** 3 * np.clip((dur - t) / 0.01, 0, 1) if rising else np.exp(-t * 2.2) * np.clip(t / 0.002, 0, 1)
+    return x * e[:, None]
+
+
 def whoosh(dur, f0, f1, q=1.6, shape=None, stereo=True):
     """Noise through a band that sweeps from f0 to f1 (Hz), under an envelope."""
     n = int(dur * SR)
@@ -269,40 +278,56 @@ def score():
     # From the world on: a pulse, bass, a bright arpeggio; a bar is four beats.
     chords = [('D', ['D2', 'A3', 'D4', 'F#4', 'A4']), ('B', ['B1', 'F#3', 'B3', 'D4', 'F#4']),
               ('G', ['G1', 'D3', 'G3', 'B3', 'D4']), ('A', ['A1', 'E3', 'A3', 'C#4', 'E4'])]
-    bars = range(0, 9)
-    for b in bars:
+    inhale, land = beat(28), beat(30)      # 575, 599: into the photo on A, the wipe on D
+    for b in range(7):
         name, notes = chords[b % 4]
         start = beat(4 * b)
-        if start >= T.END[0] - 6:
-            break
-        # The reveal is a breath: only the pad.
-        breath = T.REVEAL[0] - 4 <= start < T.WIPE[1]
         length = T.seconds(BEAT * 4)
         place(music, pad([note(n) for n in notes[1:]], length + 0.9, cutoff=1400 + 300 * min(b, 6), attack=0.08, release=0.9),
               start, gain=0.22 + 0.02 * min(b, 5))
         bass = pluck(note(notes[0]) * 2, length, bright=0.25, decay=0.999)
-        place(music, lowpass(bass, 500), start, gain=0.0 if breath else 0.55)
+        place(music, lowpass(bass, 500), start, gain=0.55)
         # The pulse: half time under the camera, held back at the turn, driving while it works.
-        if not breath and b != 2:
+        if b != 2:
             hits = (0, 2) if b < 4 else (0, 1, 2, 3)
             for k in hits:
                 place(music, kick(0.7 if k % 2 == 0 else 0.4), beat(4 * b + k), gain=0.7)
-        if b >= 4 and not breath:
+        if b >= 4:
             for k in range(4):
                 hat = highpass(rng.standard_normal(int(0.06 * SR)), 7000) * np.exp(-secs(int(0.06 * SR)) * 70)
                 place(music, hat, beat(4 * b + k) + BEAT / 2, gain=0.07, pan=0.35)
         # The arpeggio, in eighths, once the conversation starts.
-        if b >= 3 and not breath:
+        if b >= 3:
             arp = notes[2:] + [notes[3]]
             for e in range(8):
                 nm = arp[e % len(arp)]
                 f = note(nm[:-1] + str(int(nm[-1]) + 1))
                 place(music, pluck(f, 0.6, bright=0.6), start + e * BEAT / 2, gain=0.16 + 0.015 * (b - 3), pan=-0.4 + 0.8 * (e % 2))
-    # The end: the iris closes; the lemon's motif again, fuller, and the chord held to the last frame.
+    # The reveal: as we push into the photo the drums drop out and the score breathes in on A,
+    # under a rising cymbal, and lands on D with the wipe, on the beat: the before and after.
+    rise = T.seconds(land - inhale)
+    place(music, pad([note(n) for n in ('E3', 'A3', 'C#4', 'E4', 'A4')], rise + 0.3, cutoff=2400, attack=rise * 0.85, release=0.25),
+          inhale, gain=2.0)
+    place(music, cymbal(rise + 0.4, rising=True), land - (rise + 0.4) * T.FPS, gain=0.16)
+    d_add9 = [note(n) for n in ('D3', 'A3', 'D4', 'F#4', 'A4', 'E5')]
+    place(music, pad(d_add9, T.seconds(T.CLOSE[0] - land) + 1.0, cutoff=3200, attack=0.03, release=1.0), land, gain=2.8)
+    place(music, lowpass(pluck(note('D2'), 3.0, bright=0.3, decay=0.9995), 500), land, gain=0.7)
+    place(music, kick(1.0), land, gain=0.8)
+    place(music, cymbal(2.6), land, gain=0.14)
+    # The arpeggio carries on through the wipe and falls away as the iris closes.
+    eighths = int((T.CLOSE[0] + BEAT - land) / (BEAT / 2))
+    for e in range(eighths):
+        nm = ('D5', 'F#5', 'A5', 'F#5')[e % 4]
+        place(music, pluck(note(nm), 0.7, bright=0.6), land + e * BEAT / 2, gain=0.2 * (1 - 0.6 * e / eighths), pan=-0.4 + 0.8 * (e % 2))
+    # The iris closes on G and the wordmark lands on D: a warm close. The lemon's motif again, fuller,
+    # and the chord held to the last frame.
+    place(music, pad([note(n) for n in ('G3', 'B3', 'D4', 'A4')], T.seconds(T.WORDMARK - 8 - T.CLOSE[0]) + 0.4, cutoff=2600,
+                     attack=0.5, release=0.4), T.CLOSE[0], gain=2.4)
+    place(music, lowpass(pluck(note('G2'), 1.4, bright=0.3, decay=0.999), 500), T.CLOSE[0], gain=0.5)
     for i, (nm, off) in enumerate((('D5', 0), ('A5', 3), ('F#5', 6), ('D6', 10))):
         place(music, pluck(note(nm), 3.0, bright=0.8), T.WORDMARK - 8 + off, gain=0.55 - 0.05 * i, pan=-0.3 + 0.2 * i)
-    place(music, pad([note('D3'), note('A3'), note('D4'), note('F#4'), note('A4'), note('E5')], T.seconds(T.FRAMES - T.CLOSE[0]) + 0.5,
-                      cutoff=2600, attack=0.6, release=1.2), T.CLOSE[0], gain=0.36)
+    place(music, pad(d_add9, T.seconds(T.FRAMES - T.WORDMARK + 8) + 0.5, cutoff=3000, attack=0.15, release=0.1), T.WORDMARK - 8, gain=2.6)
+    place(music, lowpass(pluck(note('D2'), 3.2, bright=0.3, decay=0.9997), 500), T.WORDMARK - 8, gain=0.6)
     place(music, sub_drop(3.0, 55, 30), T.WORDMARK - 2, gain=0.5)
     # Fade to silence on the last frames.
     tail = np.ones(N)
@@ -349,7 +374,7 @@ def effects():
     span = len(w) / SR
     tt = secs(len(w))
     w *= (np.clip(tt / 0.6, 0, 1) * np.clip((span - tt) / 1.2, 0, 1) * (0.75 + 0.25 * np.sin(tt * 0.9)))[:, None]
-    place(fx, w, 236, gain=0.22)
+    place(fx, w, 236, gain=0.12)
     # The shot.
     place(fx, shutter(), T.BLINK - 0.5, gain=0.75)
     place(fx, chime(note('E6'), 0.5, 0.3), T.LAST_SHOT, gain=0.12, pan=0.4)

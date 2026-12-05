@@ -67,7 +67,7 @@ WORDMARK = 664
 TAGLINE = 676
 
 LEGAL = 'Screen images simulated. Sequences shortened.'
-LEGAL_SPAN = (240, 590)
+LEGAL_SPAN = (240, 568)
 
 PROMPT = 'Make it cinematic and bring back the sky'
 NOTE1 = 'Starting with a restrained cinematic grade.'

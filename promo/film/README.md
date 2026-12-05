@@ -33,8 +33,9 @@ end card: **Shoot RAW.** **Say the rest.**
 | 9 | Reveal | 564–636 | 23.5–26.5 | We push into the photo until it fills the frame. A wipe sweeps across it, BEFORE then AFTER. |
 | 10 | End card | 636–720 | 26.5–30.0 | The iris closes into the lemon. **Oscuru**, then *Shoot RAW. Say the rest.*, with space reserved beneath for the App Store badge. |
 
-The legal super "Screen images simulated. Sequences shortened." is on screen from 240 to 590,
-whenever the phone is.
+The legal super "Screen images simulated. Sequences shortened." is on screen from 240 to 568,
+from the camera's first frame until the push into the photo begins. It fades out then because the
+phone sweeps across its place.
 
 All of the timing lives in `tools/timeline.py`. The compositor, the sound and the screen recording
 all read it from there, so a cue moved there moves everywhere.
@@ -64,9 +65,11 @@ where the world arrives. Key of D.
 | 452 | 0:18.85 | Send whoosh. |
 | 461–552 | 0:19.23 | Working ticks; a chime at each step (492, 522) and when it's done (552). |
 | 479, 527 | 0:19.98 | Bars 6 (Bm) and 7 (G). |
-| 566–630 | 0:23.61 | The reveal is a breath: pad only. Whoosh and sub into the photo, then the wipe. |
-| 636–664 | 0:26.53 | The iris closes: the detents again, faster. |
-| 664 | 0:27.69 | **Sonic logo** again, fuller, over the full chord, with a sub drop. |
+| 566 | 0:23.61 | Into the photo: the drums drop out and a whoosh carries us in. |
+| 575 | 0:23.98 | Bar 8 (A): the score breathes in, the A chord swelling under a rising cymbal. |
+| 599 | 0:24.98 | **The wipe lands on D**, on the beat: kick, crash, bass, the full chord and a sub hit. The arpeggio carries on through the before and after. |
+| 636–664 | 0:26.53 | The iris closes on G: the detents again, faster. |
+| 664 | 0:27.69 | **Sonic logo** again, fuller, over the full D chord held to the end, with a sub drop. |
 | 704–720 | 0:29.36 | Fade to silence. |
 
 The stems are `build/audio/music.wav` and `build/audio/effects.wav`, and their mix is

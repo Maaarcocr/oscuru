@@ -383,7 +383,7 @@ COMPOSER = Pose(u=0, v=330, k=4.1, roll=0, yaw=10, pitch=2, dx=520, dy=120)
 COMPOSER_IN = Pose(u=0, v=360, k=4.6, roll=0, yaw=8, pitch=1.5, dx=540, dy=150)
 WORK = Pose(u=0, v=130, k=3.25, roll=0, yaw=9, pitch=2, dx=520, dy=0)
 WORK_IN = Pose(u=0, v=150, k=3.6, roll=0, yaw=6, pitch=1.5, dx=500, dy=0)
-DONE_CARD = Pose(u=0, v=197.33, k=4.2, roll=0, yaw=4, pitch=1, dx=360, dy=0)
+DONE_CARD = Pose(u=0, v=197.33, k=4.2, roll=0, yaw=4, pitch=1, dx=480, dy=0)
 CARD_FULL = Pose(u=0, v=197.33, k=RW / 408 * 1.0, roll=0, yaw=0, pitch=0, dx=0, dy=0)
 
 
