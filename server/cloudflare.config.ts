@@ -34,6 +34,11 @@ export default defineConfig(({ mode }) => ({
       // of models, and how one is picked) is changed in Cloudflare's dashboard, with no deploy and no app
       // release. Any name AI Gateway knows works here ("openai/gpt-6.2-sol", "cloudflare/auto").
       MODEL: bindings.text("custom/oscuru"),
+      // The credits every Apple ID starts with, so the assistant can be tried before buying (a hundred to the US
+      // dollar: 100 is $1 of model use). Given the first time the server sees an Apple ID and kept at what it was
+      // then, so a new amount is for Apple IDs that arrive after it, and amounts can be compared (server/README.md).
+      // The test mode's is its own, which the end-to-end test expects.
+      STARTING_CREDITS: bindings.text(mode === "test" ? "50" : "100"),
       APPLE_TEST_ROOT_CA: mode === "test" && bindings.text(TEST_ROOT_CA),
     },
   },

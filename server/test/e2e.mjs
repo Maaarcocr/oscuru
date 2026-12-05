@@ -76,8 +76,8 @@ const settings = { model: "custom/oscuru", store: false, include: ["reasoning.en
 const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
 // What the fake gateway logs a request as costing.
 const COST = 0.007;
-// What every Apple ID starts with, in US dollars: 100 credits (STARTING_CREDIT in src/store.ts).
-const STARTING = 1;
+// What every Apple ID starts with, in US dollars: the test mode's 50 credits (STARTING_CREDITS in cloudflare.config.ts).
+const STARTING = 0.5;
 
 try {
 
@@ -87,7 +87,8 @@ try {
   assert.equal((await call("/v1/balance", {}, signJWS(payloadOf(token), forger))).status, 401, "a forged app transaction is refused");
   assert.equal((await call("/v1/balance", {}, appTransaction(someone, { bundleId: "com.other.app" }))).status, 401, "another app's");
 
-  // 2b. Every Apple ID starts with 100 credits, spent like any other; once they are gone, the assistant waits for more.
+  // 2b. An Apple ID's first request gives it its starting credit, spent like any other; once it is gone, the
+  // assistant waits for more.
   close(await balance(), STARTING);
   const first = await ask("use up the starting credit");
   assert.equal(first.status, 200, await first.clone().text());
@@ -110,7 +111,7 @@ try {
   // 4. Another phone with the same Apple ID has the same credits: its app transaction names the same download.
   const otherPhone = appTransaction(someone, { deviceVerificationNonce: "another-phone" });
   assert.notEqual(otherPhone, token);
-  close((await (await call("/v1/balance", {}, otherPhone)).json()).balance, 2.5);
+  close((await (await call("/v1/balance", {}, otherPhone)).json()).balance, 2.5, "and no second starting credit");
 
   // 5. Asking the assistant: the request goes on to Cloudflare as the app wrote it, with the server's settings
   // (the model above all) put in front; the answer streams through, then what Cloudflare logged it as costing and

@@ -1,13 +1,6 @@
 // What the server keeps, in D1: every purchase (so each counts once, and a refund can take it
-// back) and what each Apple ID has spent. A balance is the starting credit, plus what was bought,
-// less refunds, less what was spent. Amounts are millionths of a US dollar.
-
-/**
- * What every Apple ID starts with, so the assistant can be tried before buying: $1, 100 credits.
- * It is part of the balance, not a purchase, so nothing is written for it; changing it changes every
- * Apple ID's balance, those that have spent it included.
- */
-export const STARTING_CREDIT = 1_000_000;
+// back) and what each Apple ID has spent. A balance is what was bought, less refunds, less what was
+// spent. Amounts are millionths of a US dollar.
 
 export interface Purchase {
   transactionId: string;
@@ -43,8 +36,8 @@ async function ready(db: D1Database): Promise<void> {
   created = true;
 }
 
-const BALANCE = `SELECT ${STARTING_CREDIT}
-  + (SELECT COALESCE(SUM(credit), 0) FROM purchases WHERE account = ?1 AND refunded_at IS NULL)
+const BALANCE = `SELECT
+  (SELECT COALESCE(SUM(credit), 0) FROM purchases WHERE account = ?1 AND refunded_at IS NULL)
   - COALESCE((SELECT spent FROM accounts WHERE id = ?1), 0) AS balance`;
 
 const balanceOf = (rows: D1Result) => Number((rows.results[0] as { balance?: number } | undefined)?.balance ?? 0);
@@ -75,6 +68,26 @@ const bound = (db: D1Database, sql: string, purchase: Purchase, refundedAt: numb
   db
     .prepare(sql)
     .bind(purchase.transactionId, purchase.account, purchase.product, purchase.credit, purchase.environment, purchase.purchasedAt, refundedAt);
+
+/**
+ * The credit an Apple ID starts with, so the assistant can be tried before buying: a purchase of
+ * Oscuru's own, `start-<account>`, recorded the first time the server sees the Apple ID. Recorded
+ * once, it keeps the amount it was given with, so amounts can be changed and compared. `credits` is
+ * the app's credits, a hundred to the US dollar; anything but a positive number gives none.
+ * `environment` is the app transaction's: Production for the App Store, Sandbox for TestFlight.
+ */
+export function startingCredit(account: string, credits: string, environment: string): Purchase {
+  const given = Number(credits);
+  return {
+    transactionId: `start-${account}`,
+    account,
+    product: "start",
+    credit: Number.isFinite(given) && given > 0 ? Math.round(given * 10_000) : 0,
+    environment,
+    purchasedAt: Date.now(),
+    refundedAt: null,
+  };
+}
 
 /** A purchase counts once, however often it arrives: from the app, again, and from Apple. A refund already recorded stays. */
 export async function record(db: D1Database, purchase: Purchase): Promise<void> {

@@ -1,14 +1,15 @@
 import { purchaseFrom, verifyAppTransaction, verifyNotification, verifyTransaction } from "./apple";
 import { handleChat } from "./chat";
 import { type Env, error } from "./http";
-import { balance, record, setRefunded, setRefundedById } from "./store";
+import { balance, record, setRefunded, setRefundedById, startingCredit } from "./store";
 
 // Oscuru's server: credits for the assistant, bought in the app, and the assistant's requests to the
 // model the server names, passed on to AI Gateway as they come. The app is the source of
 // truth for everything else; the server keeps only purchases and what each Apple ID has spent (store.ts).
 //
 // Who someone is: their Apple ID for this app, proven by the app transaction StoreKit gives the
-// app (Apple-signed), sent as the bearer token. No accounts, sign-up or passwords.
+// app (Apple-signed), sent as the bearer token. No accounts, sign-up or passwords: an Apple ID's
+// first request gives it its starting credit (STARTING_CREDITS in cloudflare.config.ts).
 //
 //   POST /v1/responses       the assistant's requests, charged to the caller's credit (chat.ts)
 //   GET  /v1/balance         { balance } in US dollars (the app shows a hundred credits to the dollar)
@@ -46,7 +47,11 @@ export default {
 // Each app transaction is checked once per instance: the app sends the same one with every request.
 const known = new Map<string, string>();
 
-/** The caller's Apple ID for this app, from the app transaction it sends, or the error to answer with. */
+/**
+ * The caller's Apple ID for this app, from the app transaction it sends, or the error to answer with.
+ * An Apple ID seen for the first time is given its starting credit; after that, giving it again
+ * changes nothing (`record`).
+ */
 async function accountOf(request: Request, env: Env): Promise<string | Response> {
   const jws = (request.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
   if (!jws) return error(401, "authentication_error", "Sign in to the App Store to use the assistant.");
@@ -55,6 +60,7 @@ async function accountOf(request: Request, env: Env): Promise<string | Response>
     const app = await verifyAppTransaction(env, jws);
     if (!app?.appTransactionId) return error(401, "authentication_error", "This copy of Oscuru could not be verified with the App Store.");
     account = app.appTransactionId;
+    await record(env.DB, startingCredit(account, env.STARTING_CREDITS, String(app.receiptType ?? "")));
     if (known.size >= 1000) known.clear();
     known.set(jws, account);
   }

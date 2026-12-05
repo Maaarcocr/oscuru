@@ -10,6 +10,8 @@ export interface Env extends AppleEnv {
   GATEWAY_ID: string;
   /** The model every request is given (chat.ts): a name AI Gateway knows, by default an alias on the gateway. */
   MODEL: string;
+  /** The credits an Apple ID is given the first time the server sees it (`startingCredit` in store.ts). */
+  STARTING_CREDITS: string;
 }
 
 /** An error in one shape, `{ type, error: { type, message } }`, so the app reads every error the same way. */
