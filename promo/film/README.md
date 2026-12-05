@@ -10,7 +10,7 @@ browser from the HTML mock-up (`../mockup`), and the sound synthesised. The edit
 | Length | 30.03 s: 720 frames at 23.976 fps (24000/1001) |
 | Picture | 1920 x 1080, progressive, BT.709, drawn at 3840 x 2160 and brought down |
 | Sound | 48 kHz, 24-bit stereo, -24 LKFS integrated, true peaks under -2 dBTP (ATSC A/85) |
-| Masters | `build/Oscuru-30-ProRes422HQ.mov` (ProRes 422 HQ, 10-bit 4:2:2, PCM) for broadcast; `build/Oscuru-30.mp4` (H.264 High, AAC 320k) for review and the web |
+| Masters | `build/Oscuru-30-ProRes422HQ.mov` (ProRes 422 HQ, 10-bit 4:2:2, PCM) for broadcast; `build/Oscuru-30.mp4` (H.264 High, AAC 320k) for the web; `build/Oscuru-30-review.mp4` (H.264, about 15 Mbit/s) to pass around |
 
 ## The film
 
@@ -142,3 +142,7 @@ These are the things this build cannot settle itself:
 - **Broadcast delivery.** The master is 23.976p. For a 29.97 interlaced air master, apply 2:3
   pulldown, which gives 900 frames. Titles sit inside title-safe (90%) and the action inside
   action-safe (93%). Add slate, bars and tone, and any captions, per the network's spec.
+- **Measured.** The ProRes sound is -24.0 LKFS integrated, -3.9 dBTP true peak, with a 10.4 LU
+  loudness range. Its decoded luma runs from 62 to 945 against the 10-bit legal range of 64–940.
+  The overshoot is codec ringing at hard edges, and it is within EBU R103's tolerance. Run the
+  network's own QC on the delivered file.

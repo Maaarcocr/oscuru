@@ -2,7 +2,8 @@
 # The masters, from the rendered frames (build/frames, 16-bit PNG) and the mix (build/audio/mix.wav):
 #
 #   build/Oscuru-30-ProRes422HQ.mov   1920x1080 23.976p, ProRes 422 HQ 10-bit, BT.709, PCM 24-bit 48 kHz
-#   build/Oscuru-30.mp4               the same in H.264 (High, 4:2:0) and AAC, for review and the web
+#   build/Oscuru-30.mp4               the same in H.264 (High, 4:2:0) and AAC, at high quality, for the web
+#   build/Oscuru-30-review.mp4        a lighter H.264 (about 15 Mbit/s), to pass around for review
 #
 # The sound is brought to -24 LKFS integrated with true peaks under -2 dBTP (ATSC A/85): measured,
 # gained, limited, and measured again.
@@ -39,4 +40,9 @@ ffmpeg -hide_banner -loglevel error -stats -y -framerate 24000/1001 -i $B/frames
   -x264-params "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv" \
   -c:a aac -b:a 320k -ar 48000 -shortest -movflags +faststart -metadata title="Oscuru :30" $B/Oscuru-30.mp4
 
-ls -l $B/Oscuru-30-ProRes422HQ.mov $B/Oscuru-30.mp4
+ffmpeg -hide_banner -loglevel error -stats -y -i $B/Oscuru-30.mp4 \
+  -c:v libx264 -preset slow -crf 20 -maxrate 16M -bufsize 32M -profile:v high -level 4.1 -tune film \
+  -x264-params "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv" \
+  -c:a copy -movflags +faststart -metadata title="Oscuru :30" $B/Oscuru-30-review.mp4
+
+ls -l $B/Oscuru-30-ProRes422HQ.mov $B/Oscuru-30.mp4 $B/Oscuru-30-review.mp4
