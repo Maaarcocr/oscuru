@@ -839,7 +839,12 @@ def submit(check=False):
     reply = must(call("GET", f"/v1/apps/{app}/appStoreVersions", query={"filter[platform]": "IOS", "limit": 20}), "read the versions")
     version = next((v for v in reply["data"] if v["attributes"].get("appVersionState") in EDITABLE), None)
     if not version:
-        sys.exit("No version is waiting to be submitted: " + ", ".join(f"{v['attributes'].get('versionString')} {v['attributes'].get('appVersionState')}" for v in reply["data"]))
+        states = ", ".join(f"{v['attributes'].get('versionString')} {v['attributes'].get('appVersionState')}" for v in reply["data"])
+        if check:
+            # The answer a check is for, when a version is with App Review: not a failure.
+            print(f"No version is waiting to be submitted: {states}.")
+            return
+        sys.exit(f"No version is waiting to be submitted: {states}")
     name = version["attributes"].get("versionString")
     purchases = must(call("GET", f"/v1/apps/{app}/inAppPurchasesV2", query={"limit": 50}), "read the in-app purchases").get("data", [])
     for purchase in purchases:
