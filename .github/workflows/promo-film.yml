@@ -28,7 +28,7 @@ jobs:
           # The edit's scripts, and any variants of it in folders beside them.
           if ls promo/film/edit/*.js >/dev/null 2>&1; then run "$photo" build/edit promo/film/edit/*.js; fi
           for dir in promo/film/edit/*/; do
-            [ -d "$dir" ] && run "$photo" "build/edit/$(basename "$dir")" "$dir"*.js
+            if [ -d "$dir" ]; then run "$photo" "build/edit/$(basename "$dir")" "$dir"*.js; fi
           done
       - name: Save the renders
         if: always()
