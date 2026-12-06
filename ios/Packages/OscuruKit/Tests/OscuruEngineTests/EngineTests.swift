@@ -772,6 +772,25 @@ final class EngineTests: XCTestCase {
     XCTAssertEqual(Double(muted.at(300, 220).g), Double(plain.at(300, 220).g), accuracy: 2, "green keeps its own")
   }
 
+  /// A local adjustment's own hue, HSL, grade and curves reach the photo inside its mask only,
+  /// through a colour cube in Display P3, red fastest, as the global one.
+  func testColourToolsInsideAMaskChangeItsAreaOnly() throws {
+    _ = try engine.open(id: "c", url: try makePNG("red.png", width: 400, height: 300) { _, _ in (0.7, 0.2, 0.2) })
+    let (_, plain) = try render("c")
+    let left: JSONValue = ["area": ["type": "linear", "from": [0.3, 0.5], "to": [0.4, 0.5]]]
+    let (_, turned) = try render("c", try recipe { try $0.setLocal(name: "turn", settings: ["mask": left, "adjust": ["hue": 120]]) })
+    let inside = turned.at(20, 150)
+    XCTAssertGreaterThan(inside.g, inside.r + 40, "red turned 120° is green")
+    XCTAssertEqual(Double(turned.at(380, 150).r), Double(plain.at(380, 150).r), accuracy: 1, "outside the mask nothing changes")
+
+    let (_, graded) = try render("c", try recipe {
+      try $0.setLocal(name: "grade", settings: ["mask": left, "hsl": ["red": ["saturation": -100]], "curves": ["rgb": [[0, 0.2], [1, 1]]]])
+    })
+    let grey = graded.at(20, 150)
+    XCTAssertLessThan(abs(grey.r - grey.b), (plain.at(20, 150).r - plain.at(20, 150).b) / 3, "red loses its colour")
+    XCTAssertEqual(Double(graded.at(380, 150).g), Double(plain.at(380, 150).g), accuracy: 1)
+  }
+
   func testAMaskPreviewPaintsItsAreaAndSaysHowMuchItCovers() throws {
     _ = try engine.open(id: "m", url: try makePNG("plain.png", width: 400, height: 300, paint: grey(0.5)))
     let ellipse = try Mask.parse("mask", ["area": ["type": "radial", "x": 0.5, "y": 0.5, "width": 0.5, "height": 0.5, "feather": 0]])

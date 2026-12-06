@@ -210,18 +210,99 @@ public enum ColorPipeline {
         }
     }
 
-    /// `localTone` as a table like the tone stage's (red, green, blue interleaved, the same value for
-    /// each), or nil when it changes nothing.
-    public static func localToneTable(_ adjust: [String: Double], size: Int = toneTableSize) -> [Float]? {
+    /// `localTone` followed by a local adjustment's curves (master, then each channel), as a table
+    /// like the tone stage's (red, green, blue interleaved), or nil when it changes nothing.
+    public static func localToneTable(_ adjust: [String: Double], curves: [String: [[Double]]] = [:], size: Int = toneTableSize) -> [Float]? {
         let keys = ["exposureEV", "contrast", "highlights", "shadows", "dehaze"]
-        if keys.allSatisfy({ (adjust[$0] ?? 0) == 0 }) { return nil }
+        if keys.allSatisfy({ (adjust[$0] ?? 0) == 0 }) && curves.values.allSatisfy(LocalAdjustment.isIdentity(curve:)) { return nil }
         let tone = localTone(adjust)
+        let master = curve(curves["rgb"] ?? EditingState.identityCurve)
+        let channels = ["red", "green", "blue"].map { curve(curves[$0] ?? EditingState.identityCurve) }
         var table = [Float](repeating: 0, count: size * 3)
         for i in 0..<size {
-            let value = Float(tone(Double(i) / Double(size - 1)))
-            for channel in 0..<3 { table[i * 3 + channel] = value }
+            let shared = master(tone(Double(i) / Double(size - 1)))
+            for channel in 0..<3 { table[i * 3 + channel] = Float(channels[channel](shared)) }
         }
         return table
+    }
+
+    /// The colour part of a local adjustment, on encoded Display P3: every hue turned by `hue`
+    /// degrees, hues pulled toward the centre of the mask's colour range by `uniformity`, then its
+    /// colour ranges and grade as the photo's own colour stage does them. Each keeps luma.
+    public static func localColor(_ adjustment: LocalAdjustment) -> ((inout Double, inout Double, inout Double) -> Void)? {
+        let turn = adjustment.adjust["hue"] ?? 0
+        let uniformity = (adjustment.adjust["uniformity"] ?? 0) / 100
+        let centre = uniformity > 0 ? adjustment.mask.color?.hue : nil
+        var colorState = EditingState()
+        colorState.hsl = adjustment.hsl
+        colorState.grading = adjustment.grading
+        let stage = colorIsIdentity(colorState) ? nil : ColorStage(colorState)
+        if turn == 0 && centre == nil && stage == nil { return nil }
+        return { r, g, b in
+            let high = Swift.max(r, g, b)
+            let chroma = high - Swift.min(r, g, b)
+            if chroma > 1e-5, turn != 0 || centre != nil {
+                var hue = ColorPipeline.hue(r, g, b, max: high, chroma: chroma)
+                hue += turn
+                if let centre {
+                    // Signed shortest way round the wheel to the centre; near-greys have no reliable hue.
+                    let away = (hue - centre + 540).truncatingRemainder(dividingBy: 360) - 180
+                    hue -= away * uniformity * smoothstep(0.04, 0.25, chroma / high) * smoothstep(0.02, 0.12, high)
+                }
+                setHue(&r, &g, &b, hue)
+            }
+            stage?.apply(&r, &g, &b)
+            r = clamp01(r)
+            g = clamp01(g)
+            b = clamp01(b)
+        }
+    }
+
+    /// `localColor` as a 3D table laid out like `colorCube`, or nil when it changes nothing.
+    public static func localColorCube(_ adjustment: LocalAdjustment, size: Int = cubeSize) -> [Float]? {
+        guard let color = localColor(adjustment) else { return nil }
+        var cube = [Float](repeating: 1, count: size * size * size * 4)
+        let step = 1 / Double(size - 1)
+        var offset = 0
+        for blue in 0..<size {
+            for green in 0..<size {
+                for red in 0..<size {
+                    var r = Double(red) * step
+                    var g = Double(green) * step
+                    var b = Double(blue) * step
+                    color(&r, &g, &b)
+                    cube[offset] = Float(r)
+                    cube[offset + 1] = Float(g)
+                    cube[offset + 2] = Float(b)
+                    offset += 4
+                }
+            }
+        }
+        return cube
+    }
+
+    /// Gives a colour another hue (degrees, any value) with the same colourfulness, keeping its luma.
+    static func setHue(_ r: inout Double, _ g: inout Double, _ b: inout Double, _ hue: Double) {
+        let high = Swift.max(r, g, b)
+        let chroma = high - Swift.min(r, g, b)
+        let low = high - chroma
+        let y = luma(r, g, b)
+        let h = ((hue.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)) / 60
+        let x = chroma * (1 - abs(h.truncatingRemainder(dividingBy: 2) - 1))
+        let turned: (Double, Double, Double)
+        switch Int(h) {
+        case 0: turned = (chroma, x, 0)
+        case 1: turned = (x, chroma, 0)
+        case 2: turned = (0, chroma, x)
+        case 3: turned = (0, x, chroma)
+        case 4: turned = (x, 0, chroma)
+        default: turned = (chroma, 0, x)
+        }
+        let fix = y - luma(turned.0 + low, turned.1 + low, turned.2 + low)
+        r = turned.0 + low + fix
+        g = turned.1 + low + fix
+        b = turned.2 + low + fix
+        fitGamut(&r, &g, &b)
     }
 
     /// Linear-light gains for a local white balance shift (each −100 to 100), keeping luma the same.

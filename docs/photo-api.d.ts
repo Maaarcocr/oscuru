@@ -156,14 +156,22 @@ interface PhotoDocument {
    * where it applies, and what it changes there, relative to the rest of the photo. They apply in
    * order, after the global tone and colour, to the frame as cropped. Check a mask with
    * `photo.show("mask", { mask: name })` before relying on it.
+   *
+   * Inside its mask an adjustment has the photo's colour tools too: tone curves, HSL per colour
+   * range and a colour grade, which work as the global ones do but only there. With a mask's
+   * `color` range, `adjust.hue`, `saturation`, `exposureEV` and `uniformity` change one colour in
+   * one place (a jacket, a sky, skin). Inside the mask, in this order: white balance, tone
+   * (exposure, dehaze, contrast, highlights, shadows), curves, hue and uniformity, HSL, grading,
+   * saturation, clarity.
    */
   readonly local: {
     /**
      * Creates the local adjustment `name`, or changes it if it exists. A new one needs a mask.
      * A mask given replaces the old one; adjust values left out keep their value (0 for a new
-     * one).
+     * one). A curve given replaces that channel's curve; hsl and grading values left out keep
+     * theirs, as in `curves.set`, `hsl.adjust` and `grading.set`.
      */
-    set(name: string, settings: { mask?: Mask; adjust?: Partial<LocalSettings> }): void;
+    set(name: string, settings: LocalChanges): void;
     get(name: string): LocalAdjustment;
     list(): LocalAdjustment[];
     remove(name: string): void;
@@ -332,16 +340,37 @@ interface LocalSettings {
   tint: number;
   /** Saturation inside the area. -100 removes its colour. Range -100 to 100. Default 0. */
   saturation: number;
+  /** Turns every colour inside the area around the colour wheel by this many degrees: positive turns red toward yellow, yellow toward green, blue toward magenta. Range -180 to 180 °. Default 0. */
+  hue: number;
+  /** Evens out colour inside the area: pulls each hue toward the centre of the mask's colour range (`mask.color.hue`), so blotches of red and yellow on skin become one tone. 100 makes them all that hue. Needs a mask with a colour range. Range 0 to 100. Default 0. */
+  uniformity: number;
   /** Mid-size local contrast inside the area. Negative softens. Range -100 to 100. Default 0. */
   clarity: number;
   /** Positive removes a veil inside the area, negative adds one. Range -100 to 100. Default 0. */
   dehaze: number;
 }
 
+interface LocalChanges {
+  mask?: Mask;
+  adjust?: Partial<LocalSettings>;
+  /** Tone curves inside the mask, as `curves.set` (a straight line [[0, 0], [1, 1]] undoes one). */
+  curves?: Partial<Record<CurveChannel, CurvePoint[]>>;
+  /** Colour ranges inside the mask, as `hsl.adjust`. */
+  hsl?: Partial<Record<ColorRange, Partial<HSLAdjustments>>>;
+  /** A colour grade inside the mask, as `grading.set` and `grading.configure`. */
+  grading?: Partial<Record<GradingRange, Partial<ColorGrading>> & GradingMix>;
+}
+
 interface LocalAdjustment {
   name: string;
   mask: Mask;
   adjust: LocalSettings;
+  /** Only the channels that are not a straight line; left out when none is. */
+  curves?: Partial<Record<CurveChannel, CurvePoint[]>>;
+  /** Only the colour ranges that are changed; left out when none is. */
+  hsl?: Partial<Record<ColorRange, HSLAdjustments>>;
+  /** Left out when there is no grade. */
+  grading?: Record<GradingRange, ColorGrading> & GradingMix;
 }
 
 /**

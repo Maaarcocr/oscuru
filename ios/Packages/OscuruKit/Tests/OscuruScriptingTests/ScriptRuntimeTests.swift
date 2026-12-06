@@ -272,6 +272,34 @@ final class ScriptRuntimeTests: XCTestCase {
         XCTAssertTrue(mistake.error?.message.contains("needs a mask") ?? false)
     }
 
+    func testColourToolsInsideAMaskFromAScript() async {
+        let outcome = await run(
+            """
+            const image = photo.current;
+            image.local.set("skin", {
+              mask: { area: { type: "people" }, color: { hue: 25, range: 50 } },
+              adjust: { hue: 4, uniformity: 30 },
+              hsl: { red: { hue: 10 } },
+              grading: { shadows: { hue: 200, saturation: 0.1 }, balance: 0.2 },
+              curves: { rgb: [[0, 0.05], [1, 0.95]] },
+            });
+            image.local.set("skin", { hsl: { red: { saturation: -10 } } });
+            image.local.get("skin");
+            """)
+        XCTAssertNil(outcome.error)
+        let skin = outcome.state.local.first
+        XCTAssertEqual(skin?.adjust["uniformity"], 30)
+        XCTAssertEqual(skin?.hsl["red"], ["hue": 10, "saturation": -10, "luminance": 0], "hsl values left out keep theirs")
+        XCTAssertEqual(skin?.grading.shadows["hue"], 200)
+        XCTAssertEqual(skin?.grading.balance, 0.2)
+        XCTAssertEqual(skin?.curves["rgb"], [[0, 0.05], [1, 0.95]])
+        XCTAssertTrue(outcome.returnValue?.contains("\"hsl\":{\"red\"") ?? false)
+
+        let mistake = await run("photo.current.local.set('jacket', { mask: { area: { type: 'subject' } }, adjust: { uniformity: 40 } })")
+        XCTAssertEqual(mistake.error?.name, "RangeError")
+        XCTAssertTrue(mistake.error?.message.contains("needs one: mask.color") ?? false)
+    }
+
     func testShowingAMaskSaysHowMuchItCovers() async {
         let outcome = await run(
             """

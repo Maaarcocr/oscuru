@@ -82,6 +82,10 @@ public enum Specs {
         ParamSpec("temperature", -100, 100, "Positive is warmer than the rest of the photo, negative cooler."),
         ParamSpec("tint", -100, 100, "Positive is more magenta than the rest of the photo, negative greener."),
         ParamSpec("saturation", -100, 100, "Saturation inside the area. -100 removes its colour."),
+        ParamSpec("hue", -180, 180, unit: "°", "Turns every colour inside the area around the colour wheel by this many degrees: positive turns red toward yellow, yellow toward green, blue toward magenta."),
+        ParamSpec(
+            "uniformity", 0, 100,
+            "Evens out colour inside the area: pulls each hue toward the centre of the mask's colour range (`mask.color.hue`), so blotches of red and yellow on skin become one tone. 100 makes them all that hue. Needs a mask with a colour range."),
         ParamSpec("clarity", -100, 100, "Mid-size local contrast inside the area. Negative softens."),
         ParamSpec("dehaze", -100, 100, "Positive removes a veil inside the area, negative adds one."),
     ]
@@ -217,6 +221,15 @@ public struct EditingState: Codable, Equatable, Sendable {
     public var frames: FrameMerge?
 
     static let identityCurve: [[Double]] = [[0, 0], [1, 1]]
+    /// Every curve channel a straight line.
+    static var identityCurves: [String: [[Double]]] { Dictionary(uniqueKeysWithValues: Specs.curveChannels.map { ($0, identityCurve) }) }
+    /// Every colour range unchanged.
+    static var neutralHSL: [String: [String: Double]] { Dictionary(uniqueKeysWithValues: Specs.colorRanges.map { ($0, defaults(Specs.hsl)) }) }
+    /// No tint in any tonal range.
+    static var neutralGrading: Grading {
+        let zero = defaults(Specs.grading)
+        return Grading(shadows: zero, midtones: zero, highlights: zero, blending: 0.5, balance: 0)
+    }
 
     static func defaults(_ specs: [ParamSpec]) -> [String: Double] {
         Dictionary(uniqueKeysWithValues: specs.map { ($0.name, $0.defaultValue) })
@@ -233,10 +246,9 @@ public struct EditingState: Codable, Equatable, Sendable {
         global["tint"] = start(defaults.tint, Specs.global[7])
         self.global = global
         calibration = EditingState.defaults(Specs.calibration)
-        curves = Dictionary(uniqueKeysWithValues: Specs.curveChannels.map { ($0, EditingState.identityCurve) })
-        let zero = ["hue": 0.0, "saturation": 0.0, "luminance": 0.0]
-        hsl = Dictionary(uniqueKeysWithValues: Specs.colorRanges.map { ($0, zero) })
-        grading = Grading(shadows: zero, midtones: zero, highlights: zero, blending: 0.5, balance: 0)
+        curves = EditingState.identityCurves
+        hsl = EditingState.neutralHSL
+        grading = EditingState.neutralGrading
         detail = [
             "sharpening": start(defaults.sharpening, Specs.detail[0]),
             "noiseReduction": start(defaults.noiseReduction, Specs.detail[1]),
@@ -306,7 +318,7 @@ public struct EditingState: Codable, Equatable, Sendable {
         }
         let name = LocalAdjustment.cleanName(raw)
         let path = "local \"\(name)\""
-        let input = try checkKeys(path, settings, ["mask", "adjust"])
+        let input = try checkKeys(path, settings, ["mask", "adjust", "curves", "hsl", "grading"])
         let index = local.firstIndex { $0.name.lowercased() == name.lowercased() }
         var adjustment: LocalAdjustment
         if let index {
@@ -320,6 +332,32 @@ public struct EditingState: Codable, Equatable, Sendable {
         }
         if let values = input["adjust"], values != .null {
             for (key, value) in try checkNumbers("\(path).adjust", values, Specs.localAdjustments) { adjustment.adjust[key] = value }
+        }
+        if let value = input["curves"], value != .null {
+            for (channel, points) in try checkKeys("\(path).curves", value, Specs.curveChannels) {
+                adjustment.curves[channel] = try EditingState.normalizeCurve("\(path).curves.\(channel)", points)
+            }
+        }
+        if let value = input["hsl"], value != .null {
+            for (color, values) in try checkKeys("\(path).hsl", value, Specs.colorRanges) {
+                for (key, number) in try checkNumbers("\(path).hsl.\(color)", values, Specs.hsl) { adjustment.hsl[color, default: [:]][key] = number }
+            }
+        }
+        if let value = input["grading"], value != .null {
+            let members = try checkKeys("\(path).grading", value, Specs.gradingRanges + Specs.gradingMix.map(\.name))
+            for range in Specs.gradingRanges {
+                guard let member = members[range] else { continue }
+                var values = adjustment.grading[range]
+                for (key, number) in try checkNumbers("\(path).grading.\(range)", member, Specs.grading) { values[key] = number }
+                adjustment.grading[range] = values
+            }
+            let mix = try checkNumbers("\(path).grading", .object(members.filter { !Specs.gradingRanges.contains($0.key) }), Specs.gradingMix)
+            if let blending = mix["blending"] { adjustment.grading.blending = blending }
+            if let balance = mix["balance"] { adjustment.grading.balance = balance }
+        }
+        if (adjustment.adjust["uniformity"] ?? 0) > 0, adjustment.mask.color == nil {
+            throw StateError(
+                "\(path).adjust.uniformity evens colours toward the centre of the mask's colour range, so its mask needs one: mask.color, e.g. { hue: 25, range: 50 } for skin")
         }
         if let index { local[index] = adjustment } else { local.append(adjustment) }
     }

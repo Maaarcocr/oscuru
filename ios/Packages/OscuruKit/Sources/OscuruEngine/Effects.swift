@@ -129,6 +129,15 @@ enum Effects {
       tone.colorSpace = displayP3
       adjusted = tone.outputImage ?? adjusted
     }
+    let cubeEntries = pass.cubeSize * pass.cubeSize * pass.cubeSize
+    if pass.cubeSize >= 2, pass.cube.count == cubeEntries * 4 * MemoryLayout<Float32>.size {
+      let color = CIFilter.colorCubeWithColorSpace()
+      color.inputImage = adjusted
+      color.cubeDimension = Float(pass.cubeSize)
+      color.cubeData = pass.cube
+      color.colorSpace = displayP3
+      adjusted = color.outputImage ?? adjusted
+    }
     if pass.saturation != 1 {
       let controls = CIFilter.colorControls()
       controls.inputImage = adjusted
