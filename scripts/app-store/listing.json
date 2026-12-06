@@ -1,5 +1,5 @@
 {
-  "version": "1.0.2",
+  "version": "1.0.3",
   "copyright": "2026 Marco Concetto Rudilosso",
   "primaryCategory": "PHOTO_AND_VIDEO",
   "contentRightsDeclaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
@@ -18,7 +18,7 @@
       "promotionalText": "Say how you want a photo to look, and Oscuru edits the RAW file, step by step, keeping every version and the original.",
       "description": "Oscuru is a RAW camera and photo editor that you talk to. Say what you want, \"make it cinematic and bring back the sky\", and its assistant edits the photo the way a colourist would: exposure, curves, colour, local adjustments, step by step. You see each step it takes, every version is kept, and the original is never touched. Nothing is generated or painted in: it develops what your camera recorded.\n\nMake a style from pictures you love, or describe one in words: the assistant makes the look on a copy of one of your photos, names it and saves it. Put it on as many photos as you like, in one go.\n\nShoot RAW with a camera where every setting is yours: shutter speed, ISO, focus and exposure on a dial, a histogram, a level and a grid. Develop and share full-quality photos, or save them to your library.\n\nNo account and no subscription. The assistant is paid for with credits you buy once and keep; everything else is free. Your photos stay on your iPhone and are sent to the AI model only when you ask it for something, after you have said it may.",
       "keywords": "camera,editor,ai,assistant,dng,proraw,color,grading,preset,filter,manual,develop,style,look,film",
-      "whatsNew": "Every new Apple ID now starts with 100 free credits to try the assistant. The assistant also works from shorter, simpler instructions, so it does what you ask more directly."
+      "whatsNew": "The assistant now edits more gently, guided by professional editing practice so photos don't look overcooked. Local adjustments can now change colour too, with hue, saturation and luminance, curves and colour grading inside any mask. A new colour calibration tunes the red, green and blue primaries, and there's no longer a limit on how many local adjustments a photo can have."
     },
     "it": {
       "screenshots": "it",
@@ -27,7 +27,7 @@
       "promotionalText": "Scrivi come vuoi la foto e Oscuru modifica il file RAW, passo dopo passo, conservando ogni versione e l'originale.",
       "description": "Oscuru è una fotocamera RAW e un editor di foto con cui parli. Scrivi cosa vuoi, \"rendila cinematografica e recupera il cielo\", e il suo assistente modifica la foto come farebbe un colorist: esposizione, curve, colore, regolazioni locali, passo dopo passo. Vedi ogni passaggio che compie, ogni versione resta e l'originale non viene mai toccato. Non genera né dipinge nulla: sviluppa ciò che la tua fotocamera ha registrato.\n\nCrea uno stile dalle foto che ami, o descrivilo a parole: l'assistente crea il look su una copia di una delle tue foto, gli dà un nome e lo salva. Applicalo a tutte le foto che vuoi, in un colpo solo.\n\nScatta in RAW con una fotocamera in cui decidi tu ogni valore: tempo, ISO, messa a fuoco ed esposizione su una ghiera, l'istogramma, la livella e la griglia. Sviluppa e condividi le foto a piena qualità, o salvale nella tua libreria.\n\nNessun account e nessun abbonamento. L'assistente si paga con crediti che compri una volta e restano tuoi; tutto il resto è gratis. Le tue foto restano sul tuo iPhone e vengono inviate al modello di IA solo quando gli chiedi qualcosa, dopo che hai detto che può farlo.",
       "keywords": "fotocamera,editor,ia,assistente,dng,proraw,colore,correzione,preset,filtri,manuale,stile,pellicola",
-      "whatsNew": "Ogni nuovo ID Apple ora parte con 100 crediti gratuiti per provare l'assistente. L'assistente lavora anche con istruzioni più brevi e semplici, così fa in modo più diretto ciò che chiedi."
+      "whatsNew": "L'assistente ora ritocca con più delicatezza, guidato dalle pratiche dei fotoritoccatori professionisti, così le foto non sembrano esagerate. Le regolazioni locali ora possono cambiare anche il colore, con tonalità, saturazione e luminanza, curve e color grading dentro qualsiasi maschera. La nuova calibrazione del colore regola i primari rosso, verde e blu, e non c'è più un limite al numero di regolazioni locali per foto."
     }
   },
   "review": {
