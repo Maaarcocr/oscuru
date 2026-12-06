@@ -47,6 +47,9 @@ final class ScriptSession {
         case "getHistogram": return try analysis().histogram.json
         case "getStatistics": return try analysis().statistics
         case "adjust": try draft.adjust(argument(0))
+        case "calibration.set": try draft.setCalibration(argument(0))
+        case "calibration.get": return .object(draft.calibration.mapValues { .number($0) })
+        case "calibration.reset": try draft.reset(section: "calibration", defaults: defaults)
         case "curves.set": try draft.setCurve(channel: argument(0), points: argument(1))
         case "curves.get": return .array((draft.curves[try choice(argument(0), in: Specs.curveChannels, "curve channel")] ?? []).map { .array($0.map { .number($0) }) })
         case "curves.reset":

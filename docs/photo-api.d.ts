@@ -53,8 +53,8 @@ interface PhotoEditor {
   guide(topic?: string): string;
 
   /**
-   * The person's saved styles: looks they can put on any photo. A style carries tone, colour,
-   * grain and halation, and white balance as a shift from as shot; each photo keeps its own
+   * The person's saved styles: looks they can put on any photo. A style carries calibration,
+   * tone, colour, grain and halation, and white balance as a shift from as shot; each photo keeps its own
    * exposure, crop, detail and local adjustments.
    */
   readonly styles: {
@@ -90,10 +90,24 @@ interface PhotoDocument {
    */
   adjust(settings: Partial<GlobalAdjustments>): void;
 
+  /**
+   * Calibration: the hue and saturation of the three primaries every colour is mixed from, and a
+   * tint in the shadows. A primary moved moves every colour with some of it in it, smoothly and
+   * together, so it changes the character of all the colour at once where HSL changes one range:
+   * richer, cleaner colour from blueSaturation up, skin moved from redHue. It works on linear
+   * light before tone and colour; greys stay grey. Values left out keep their current value.
+   */
+  readonly calibration: {
+    set(settings: Partial<Calibration>): void;
+    get(): Calibration;
+    /** All back to 0. */
+    reset(): void;
+  };
+
   readonly curves: {
     /**
      * Replaces one tone curve. Points are [input, output] pairs from 0 (black) to 1 (white) on
-     * display-referred (gamma-encoded) values; 2 to 16 points with distinct inputs, in any order.
+     * display-referred (gamma-encoded) values; 2 or more points with distinct inputs, in any order.
      * The curve is a smooth spline through the points that never overshoots; it is flat before the
      * first point and after the last. "rgb" is the master curve; the channel curves apply after it.
      */
@@ -155,7 +169,7 @@ interface PhotoDocument {
      * Creates the local adjustment `name`, or changes it if it exists. A new one needs a mask.
      * A mask given replaces the old one; adjust values left out keep their value (0 for a new
      * one). A curve given replaces that channel's curve; hsl and grading values left out keep
-     * theirs, as in `curves.set`, `hsl.adjust` and `grading.set`. At most 8 per photo.
+     * theirs, as in `curves.set`, `hsl.adjust` and `grading.set`.
      */
     set(name: string, settings: LocalChanges): void;
     get(name: string): LocalAdjustment;
@@ -204,7 +218,7 @@ interface PhotoDocument {
 type CurveChannel = "rgb" | "red" | "green" | "blue";
 type ColorRange = "red" | "orange" | "yellow" | "green" | "aqua" | "blue" | "purple" | "magenta";
 type GradingRange = "shadows" | "midtones" | "highlights";
-type ResetSection = "all" | "light" | "color" | "curves" | "hsl" | "grading" | "detail" | "effects" | "local" | "crop" | "frames";
+type ResetSection = "all" | "light" | "color" | "calibration" | "curves" | "hsl" | "grading" | "detail" | "effects" | "local" | "crop" | "frames";
 /** [input, output], both 0 to 1. */
 type CurvePoint = [number, number];
 /** Part of the frame, as fractions from its top-left corner. */
@@ -239,6 +253,23 @@ interface GlobalAdjustments {
   saturation: number;
   /** Negative darkens the corners of the cropped frame, positive lightens them. Range -100 to 100. Default 0. */
   vignette: number;
+}
+
+interface Calibration {
+  /** Turns the red primary: positive toward orange and yellow, negative toward magenta. Every colour with red in it moves with it: skin, warm light, foliage a little. Range -100 to 100. Default 0. */
+  redHue: number;
+  /** Colourfulness of the red primary: everything with red in it, skin above all. Range -100 to 100. Default 0. */
+  redSaturation: number;
+  /** Turns the green primary: positive toward cyan, negative toward yellow. Moves foliage, and skin a little. Range -100 to 100. Default 0. */
+  greenHue: number;
+  /** Colourfulness of the green primary: foliage above all. Range -100 to 100. Default 0. */
+  greenSaturation: number;
+  /** Turns the blue primary: positive toward purple, negative toward cyan. Moves skies and water, and the shadows of warm colours. Range -100 to 100. Default 0. */
+  blueHue: number;
+  /** Colourfulness of the blue primary: positive gives the rich, clean colour of many film looks. Range -100 to 100. Default 0. */
+  blueSaturation: number;
+  /** Tint of the shadows only: negative greener, positive more magenta. For a cast the white balance cannot reach. Range -100 to 100. Default 0. */
+  shadowTint: number;
 }
 
 interface HSLAdjustments {
@@ -425,13 +456,13 @@ interface LinearArea { type: "linear"; from: [number, number]; to: [number, numb
 /** The whole frame: use it with `luminance`, `color` or `depth` to pick tones, colours or distances anywhere. */
 interface FrameArea { type: "frame"; }
 /**
- * A shape drawn by hand: its corners in order ([x, y], -0.5 to 1.5; 3 to 400 of them), filled.
+ * A shape drawn by hand: its corners in order ([x, y], -0.5 to 1.5; 3 or more of them), filled.
  * feather: how soft its edge is, as a fraction of the frame's long edge (0 to 0.1, default 0.003).
  */
 interface OutlineArea { type: "outline"; points: [number, number][]; feather?: number; }
 /**
  * Brush strokes painted by hand: each stroke is the [x, y] points the brush passes through (one point
- * paints a dot; 1 to 40 strokes). size: the brush's diameter as a fraction of the frame's long edge
+ * paints a dot; one or more strokes). size: the brush's diameter as a fraction of the frame's long edge
  * (0.002 to 0.5, default 0.03). feather: its soft edge, same units (0 to 0.1, default size / 4). Paint
  * fixes with it: join a stroke to add what a mask missed, or subtract one to remove what it took.
  */
@@ -460,6 +491,7 @@ interface CropSettings {
 
 interface EditingState {
   global: GlobalAdjustments;
+  calibration: Calibration;
   curves: Record<CurveChannel, CurvePoint[]>;
   hsl: Record<ColorRange, HSLAdjustments>;
   grading: Record<GradingRange, ColorGrading> & GradingMix;
@@ -475,7 +507,8 @@ interface EditingState {
 /**
  * A saved style: a look saved from a photo edited in Oscuru. `look` holds the global settings
  * but exposure (each photo keeps its own), white balance as a shift from each photo's own
- * as-shot value, curves, hsl, grading, grain and halation. Applying it sets exactly these.
+ * as-shot value, calibration, curves, hsl, grading, grain and halation. Applying it sets exactly
+ * these.
  */
 interface SavedStyle {
   name: string;
@@ -488,6 +521,7 @@ interface SavedStyle {
     grading: Record<GradingRange, ColorGrading> & GradingMix;
     grain: GrainSettings;
     halation: HalationSettings;
+    calibration: Calibration;
   };
 }
 

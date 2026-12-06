@@ -90,8 +90,18 @@ public enum Specs {
         ParamSpec("dehaze", -100, 100, "Positive removes a veil inside the area, negative adds one."),
     ]
 
+    /// Calibration: the hue and saturation of the red, green and blue primaries, and a tint in the shadows.
+    public static let calibration: [ParamSpec] = [
+        ParamSpec("redHue", -100, 100, "Turns the red primary: positive toward orange and yellow, negative toward magenta. Every colour with red in it moves with it: skin, warm light, foliage a little."),
+        ParamSpec("redSaturation", -100, 100, "Colourfulness of the red primary: everything with red in it, skin above all."),
+        ParamSpec("greenHue", -100, 100, "Turns the green primary: positive toward cyan, negative toward yellow. Moves foliage, and skin a little."),
+        ParamSpec("greenSaturation", -100, 100, "Colourfulness of the green primary: foliage above all."),
+        ParamSpec("blueHue", -100, 100, "Turns the blue primary: positive toward purple, negative toward cyan. Moves skies and water, and the shadows of warm colours."),
+        ParamSpec("blueSaturation", -100, 100, "Colourfulness of the blue primary: positive gives the rich, clean colour of many film looks."),
+        ParamSpec("shadowTint", -100, 100, "Tint of the shadows only: negative greener, positive more magenta. For a cast the white balance cannot reach."),
+    ]
+
     public static let maskAreas = ["object", "subject", "people", "radial", "linear", "frame", "outline", "brush"]
-    public static let maxLocalAdjustments = 8
 
     public static let cropAngle = ParamSpec(
         "angle", -45, 45, unit: "°",
@@ -100,9 +110,8 @@ public enum Specs {
     public static let colorRanges = ["red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"]
     public static let curveChannels = ["rgb", "red", "green", "blue"]
     public static let gradingRanges = ["shadows", "midtones", "highlights"]
-    public static let resetSections = ["all", "light", "color", "curves", "hsl", "grading", "detail", "effects", "local", "crop", "frames"]
+    public static let resetSections = ["all", "light", "color", "calibration", "curves", "hsl", "grading", "detail", "effects", "local", "crop", "frames"]
 
-    public static let maxCurvePoints = 16
     public static let minCurveGap = 0.004
     public static let minCropSize = 0.05
 
@@ -196,6 +205,8 @@ public struct Crop: Codable, Equatable, Sendable {
 /// Every mutating function validates first, so a state that exists is always a valid one.
 public struct EditingState: Codable, Equatable, Sendable {
     public var global: [String: Double]
+    /// Calibration, by `Specs.calibration` name: all 0 for an untouched photo.
+    public internal(set) var calibration: [String: Double]
     public var curves: [String: [[Double]]]
     public var hsl: [String: [String: Double]]
     public var grading: Grading
@@ -234,6 +245,7 @@ public struct EditingState: Codable, Equatable, Sendable {
         global["temperature"] = start(defaults.temperature, Specs.global[6])
         global["tint"] = start(defaults.tint, Specs.global[7])
         self.global = global
+        calibration = EditingState.defaults(Specs.calibration)
         curves = EditingState.identityCurves
         hsl = EditingState.neutralHSL
         grading = EditingState.neutralGrading
@@ -256,6 +268,11 @@ public struct EditingState: Codable, Equatable, Sendable {
     /// Sets global adjustments to the given absolute values. Settings left out keep their value.
     public mutating func adjust(_ settings: JSONValue) throws {
         for (key, value) in try checkNumbers("adjust", settings, Specs.global) { global[key] = value }
+    }
+
+    /// Sets calibration values. Settings left out keep their value.
+    public mutating func setCalibration(_ settings: JSONValue) throws {
+        for (key, value) in try checkNumbers("calibration", settings, Specs.calibration) { calibration[key] = value }
     }
 
     public mutating func setCurve(channel: JSONValue, points: JSONValue) throws {
@@ -310,9 +327,6 @@ public struct EditingState: Codable, Equatable, Sendable {
         } else {
             guard let mask = input["mask"], mask != .null else {
                 throw StateError("\(path) does not exist yet, so it needs a mask. Existing: \(local.isEmpty ? "none" : local.map(\.name).joined(separator: ", "))")
-            }
-            guard local.count < Specs.maxLocalAdjustments else {
-                throw StateError("a photo can have at most \(Specs.maxLocalAdjustments) local adjustments; remove one first")
             }
             adjustment = LocalAdjustment(name: name, mask: try Mask.parse("\(path).mask", mask))
         }
@@ -404,6 +418,7 @@ public struct EditingState: Codable, Equatable, Sendable {
         case "all": self = fresh
         case "light": restore(Specs.lightKeys)
         case "color": restore(Specs.colorKeys)
+        case "calibration": calibration = fresh.calibration
         case "curves": curves = fresh.curves
         case "hsl": hsl = fresh.hsl
         case "grading": grading = fresh.grading
@@ -422,8 +437,8 @@ public struct EditingState: Codable, Equatable, Sendable {
     /// Checks and normalizes curve control points: sorted by input, inside 0–1, with distinct inputs.
     public static func normalizeCurve(_ path: String, _ points: JSONValue) throws -> [[Double]] {
         guard let list = points.arrayValue else { throw StateError("\(path) must be an array of [input, output] points") }
-        guard list.count >= 2, list.count <= Specs.maxCurvePoints else {
-            throw StateError("\(path) needs between 2 and \(Specs.maxCurvePoints) points, got \(list.count)")
+        guard list.count >= 2 else {
+            throw StateError("\(path) needs at least 2 points, got \(list.count)")
         }
         var result: [[Double]] = []
         for (index, point) in list.enumerated() {
@@ -448,6 +463,7 @@ public struct EditingState: Codable, Equatable, Sendable {
         func numbers(_ values: [String: Double]) -> JSONValue { .object(values.mapValues { .number($0) }) }
         var json: JSONValue = [
             "global": numbers(global),
+            "calibration": numbers(calibration),
             "curves": .object(curves.mapValues { points in .array(points.map { .array($0.map { .number($0) }) }) }),
             "hsl": .object(hsl.mapValues(numbers)),
             "grading": [
@@ -479,6 +495,7 @@ public struct EditingState: Codable, Equatable, Sendable {
         guard json.objectValue != nil else { throw StateError("editing state must be an object") }
         self.init()
         if let value = json["global"] { try adjust(value) }
+        if let value = json["calibration"], value != .null { try setCalibration(value) }
         if let value = json["curves"] {
             for (channel, points) in try checkKeys("curves", value, Specs.curveChannels) { try setCurve(channel: .string(channel), points: points) }
         }
@@ -507,6 +524,19 @@ public struct EditingState: Codable, Equatable, Sendable {
         }
     }
 
+    // MARK: Codable
+
+    /// Kept in the same JSON scripts and the model see, and read back through `init(json:)`, so a
+    /// saved state is checked like any other and one saved before a setting existed still opens,
+    /// with that setting as an untouched photo has it.
+    public init(from decoder: Decoder) throws {
+        try self.init(json: JSONValue(from: decoder))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        try json.encode(to: encoder)
+    }
+
     // MARK: Changes
 
     public struct Change: Equatable, Sendable {
@@ -529,7 +559,7 @@ public struct EditingState: Codable, Equatable, Sendable {
                 changes.append(Change(path: path, from: old, to: new))
             }
         }
-        let order = ["global", "curves", "hsl", "grading", "detail", "grain", "halation", "local", "crop", "frames"]
+        let order = ["global", "calibration", "curves", "hsl", "grading", "detail", "grain", "halation", "local", "crop", "frames"]
         let old = before.json
         let new = json
         for section in order { compare(section, old[section] ?? .null, new[section] ?? .null) }

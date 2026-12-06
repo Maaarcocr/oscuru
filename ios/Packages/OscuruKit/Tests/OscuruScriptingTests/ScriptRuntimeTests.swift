@@ -107,6 +107,24 @@ final class ScriptRuntimeTests: XCTestCase {
             ["global.exposureEV", "global.highlights", "curves.rgb", "hsl.blue.luminance", "hsl.blue.saturation", "grading.shadows.hue", "grading.shadows.saturation"])
     }
 
+    func testAScriptCalibrates() async {
+        let outcome = await run(
+            """
+            const doc = photo.current;
+            doc.calibration.set({ redHue: 8, blueSaturation: 25 });
+            [doc.calibration.get().blueSaturation, doc.getState().calibration.redHue];
+            """)
+        XCTAssertNil(outcome.error)
+        XCTAssertEqual(outcome.returnValue, "[25,8]")
+        XCTAssertEqual(outcome.changes.map(\.path), ["calibration.blueSaturation", "calibration.redHue"])
+
+        let reset = await run("photo.current.calibration.reset(); photo.current.calibration.get().redHue", state: outcome.state)
+        XCTAssertEqual(reset.returnValue, "0")
+        XCTAssertEqual(reset.state.calibration, EditingState().calibration)
+        let wrong = await run("photo.current.calibration.set({ redHue: 150 })")
+        XCTAssertEqual(wrong.error?.name, "RangeError")
+    }
+
     func testChangesAreRelativeToTheStateAndStartFromAsShotWhiteBalance() async {
         let outcome = await run(
             """

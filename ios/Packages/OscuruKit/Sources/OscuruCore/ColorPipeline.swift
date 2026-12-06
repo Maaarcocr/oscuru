@@ -2,9 +2,10 @@ import Foundation
 
 /// The point operations of the pipeline, evaluated in display-referred (gamma-encoded) Display P3:
 ///
+///     matrix  calibration of the primaries, on linear light (in the engine, before the rest)
 ///     tone    per channel: dehaze veil → blacks / whites → contrast → highlights (+) / shadows (−)
 ///             → master curve → channel curve
-///     colour  HSL ranges → vibrance → saturation → colour grading
+///     colour  shadow tint → HSL ranges → vibrance → saturation → colour grading
 ///
 /// The renderer does not run this per pixel. It applies `toneTables` as a 1D table per channel and
 /// `colorCube` as a 3D table, both in Display P3, so what the tests check here is exactly what
@@ -118,15 +119,24 @@ public enum ColorPipeline {
     /// changes nothing. Entry i is the output for input i / (size − 1).
     public static func toneTables(_ state: EditingState, size: Int = toneTableSize) -> [Float]? {
         if toneIsIdentity(state) { return nil }
+        let tone = toneStage(state)
+        var table = [Float](repeating: 0, count: size * 3)
+        for i in 0..<size {
+            let output = tone(Double(i) / Double(size - 1))
+            for channel in 0..<3 { table[i * 3 + channel] = Float(output[channel]) }
+        }
+        return table
+    }
+
+    /// The whole tone stage: one input value to red, green and blue.
+    static func toneStage(_ state: EditingState) -> @Sendable (Double) -> [Double] {
         let basic = basicTone(state)
         let master = curve(state.curves["rgb"]!)
         let channels = [curve(state.curves["red"]!), curve(state.curves["green"]!), curve(state.curves["blue"]!)]
-        var table = [Float](repeating: 0, count: size * 3)
-        for i in 0..<size {
-            let shared = master(basic(Double(i) / Double(size - 1)))
-            for channel in 0..<3 { table[i * 3 + channel] = Float(channels[channel](shared)) }
+        return { input in
+            let shared = master(basic(input))
+            return channels.map { $0(shared) }
         }
-        return table
     }
 
     // MARK: Base curve
@@ -395,13 +405,14 @@ public enum ColorPipeline {
     static func gradeIsOff(_ grade: [String: Double]) -> Bool { (grade["saturation"] ?? 0) == 0 && (grade["luminance"] ?? 0) == 0 }
 
     static func colorIsIdentity(_ state: EditingState) -> Bool {
-        state.value("vibrance") == 0 && state.value("saturation") == 0 && state.value("dehaze") == 0
+        state.calibration["shadowTint"] == 0 && state.value("vibrance") == 0 && state.value("saturation") == 0 && state.value("dehaze") == 0
             && state.hsl.values.allSatisfy { $0.values.allSatisfy { $0 == 0 } }
             && gradeIsOff(state.grading.shadows) && gradeIsOff(state.grading.midtones) && gradeIsOff(state.grading.highlights)
     }
 
     /// The colour stage for one state, ready to apply to any number of colours.
     struct ColorStage {
+        let shadowTint: (Double, Double, Double)?
         let hslHue: [Double]
         let hslSaturation: [Double]
         let hslLuminance: [Double]
@@ -414,6 +425,15 @@ public enum ColorPipeline {
         let rangePower: Double
 
         init(_ state: EditingState) {
+            let tint = state.calibration["shadowTint"] ?? 0
+            if tint == 0 {
+                shadowTint = nil
+            } else {
+                // Positive toward magenta, negative toward green, at most a few hundredths.
+                let direction = tintDirection(tint > 0 ? 300 : 120)
+                let strength = abs(tint) / 100 * 0.08
+                shadowTint = (direction.0 * strength, direction.1 * strength, direction.2 * strength)
+            }
             hslHue = Specs.colorRanges.map { (state.hsl[$0]?["hue"] ?? 0) / 100 }
             hslSaturation = Specs.colorRanges.map { (state.hsl[$0]?["saturation"] ?? 0) / 100 }
             hslLuminance = Specs.colorRanges.map { (state.hsl[$0]?["luminance"] ?? 0) / 100 }
@@ -433,11 +453,10 @@ public enum ColorPipeline {
             rangePower = 2 + 3 * (1 - grading.blending)
         }
 
-        func apply(_ r: inout Double, _ g: inout Double, _ b: inout Double) {
-            var maxValue = Swift.max(r, g, b)
-            var chroma = maxValue - Swift.min(r, g, b)
-
-            if hslActive, chroma > 1e-5 {
+        static func shiftRanges(_ r: inout Double, _ g: inout Double, _ b: inout Double, hue hslHue: [Double], saturation hslSaturation: [Double], luminance hslLuminance: [Double]) {
+            let maxValue = Swift.max(r, g, b)
+            let chroma = maxValue - Swift.min(r, g, b)
+            if chroma > 1e-5 {
                 let hue = ColorPipeline.hue(r, g, b, max: maxValue, chroma: chroma)
                 // Near-greys and near-blacks have no reliable hue: fade the adjustment out there.
                 let mask = smoothstep(0.04, 0.25, chroma / maxValue) * smoothstep(0.02, 0.12, maxValue)
@@ -482,9 +501,22 @@ public enum ColorPipeline {
                     b *= factor
                 }
                 fitGamut(&r, &g, &b)
-                maxValue = Swift.max(r, g, b)
-                chroma = maxValue - Swift.min(r, g, b)
             }
+        }
+
+        func apply(_ r: inout Double, _ g: inout Double, _ b: inout Double) {
+            if let shadowTint {
+                let weight = pow(1 - clamp01(luma(r, g, b)), 3)
+                r += shadowTint.0 * weight
+                g += shadowTint.1 * weight
+                b += shadowTint.2 * weight
+                fitGamut(&r, &g, &b)
+            }
+            if hslActive {
+                ColorStage.shiftRanges(&r, &g, &b, hue: hslHue, saturation: hslSaturation, luminance: hslLuminance)
+            }
+            let maxValue = Swift.max(r, g, b)
+            let chroma = maxValue - Swift.min(r, g, b)
 
             var factor = saturation
             if vibrance != 0, chroma > 1e-5 {
@@ -546,17 +578,17 @@ public enum ColorPipeline {
         return cube
     }
 
-    /// Runs one Display P3 colour through the tone and colour stages exactly (no cube lookup).
+    /// Runs one Display P3 colour through the tone and colour stages exactly (no cube lookup). The
+    /// calibration matrix is not here: the engine applies it on linear light, before these.
     public static func apply(_ state: EditingState, to input: (Double, Double, Double)) -> (Double, Double, Double) {
         var r = clamp01(input.0)
         var g = clamp01(input.1)
         var b = clamp01(input.2)
         if !toneIsIdentity(state) {
-            let basic = basicTone(state)
-            let master = curve(state.curves["rgb"]!)
-            r = curve(state.curves["red"]!)(master(basic(r)))
-            g = curve(state.curves["green"]!)(master(basic(g)))
-            b = curve(state.curves["blue"]!)(master(basic(b)))
+            let tone = toneStage(state)
+            r = tone(r)[0]
+            g = tone(g)[1]
+            b = tone(b)[2]
         }
         if !colorIsIdentity(state) { ColorStage(state).apply(&r, &g, &b) }
         return (r, g, b)

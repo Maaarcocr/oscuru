@@ -69,8 +69,8 @@ public enum PhotoAPI {
           guide(topic?: string): string;
 
           /**
-           * The person's saved styles: looks they can put on any photo. A style carries tone, colour,
-           * grain and halation, and white balance as a shift from as shot; each photo keeps its own
+           * The person's saved styles: looks they can put on any photo. A style carries calibration,
+           * tone, colour, grain and halation, and white balance as a shift from as shot; each photo keeps its own
            * exposure, crop, detail and local adjustments.
            */
           readonly styles: {
@@ -106,10 +106,24 @@ public enum PhotoAPI {
            */
           adjust(settings: Partial<GlobalAdjustments>): void;
 
+          /**
+           * Calibration: the hue and saturation of the three primaries every colour is mixed from, and a
+           * tint in the shadows. A primary moved moves every colour with some of it in it, smoothly and
+           * together, so it changes the character of all the colour at once where HSL changes one range:
+           * richer, cleaner colour from blueSaturation up, skin moved from redHue. It works on linear
+           * light before tone and colour; greys stay grey. Values left out keep their current value.
+           */
+          readonly calibration: {
+            set(settings: Partial<Calibration>): void;
+            get(): Calibration;
+            /** All back to 0. */
+            reset(): void;
+          };
+
           readonly curves: {
             /**
              * Replaces one tone curve. Points are [input, output] pairs from 0 (black) to 1 (white) on
-             * display-referred (gamma-encoded) values; 2 to \(Specs.maxCurvePoints) points with distinct inputs, in any order.
+             * display-referred (gamma-encoded) values; 2 or more points with distinct inputs, in any order.
              * The curve is a smooth spline through the points that never overshoots; it is flat before the
              * first point and after the last. "rgb" is the master curve; the channel curves apply after it.
              */
@@ -171,7 +185,7 @@ public enum PhotoAPI {
              * Creates the local adjustment `name`, or changes it if it exists. A new one needs a mask.
              * A mask given replaces the old one; adjust values left out keep their value (0 for a new
              * one). A curve given replaces that channel's curve; hsl and grading values left out keep
-             * theirs, as in `curves.set`, `hsl.adjust` and `grading.set`. At most \(Specs.maxLocalAdjustments) per photo.
+             * theirs, as in `curves.set`, `hsl.adjust` and `grading.set`.
              */
             set(name: string, settings: LocalChanges): void;
             get(name: string): LocalAdjustment;
@@ -228,6 +242,10 @@ public enum PhotoAPI {
 
         interface GlobalAdjustments {
         \(fields(Specs.global) { $0.name == "temperature" || $0.name == "tint" ? "Starts at the as-shot value (getMetadata().asShot)." : nil })
+        }
+
+        interface Calibration {
+        \(fields(Specs.calibration))
         }
 
         interface HSLAdjustments {
@@ -365,13 +383,13 @@ public enum PhotoAPI {
         /** The whole frame: use it with `luminance`, `color` or `depth` to pick tones, colours or distances anywhere. */
         interface FrameArea { type: "frame"; }
         /**
-         * A shape drawn by hand: its corners in order ([x, y], -0.5 to 1.5; 3 to 400 of them), filled.
+         * A shape drawn by hand: its corners in order ([x, y], -0.5 to 1.5; 3 or more of them), filled.
          * feather: how soft its edge is, as a fraction of the frame's long edge (0 to 0.1, default 0.003).
          */
         interface OutlineArea { type: "outline"; points: [number, number][]; feather?: number; }
         /**
          * Brush strokes painted by hand: each stroke is the [x, y] points the brush passes through (one point
-         * paints a dot; 1 to 40 strokes). size: the brush's diameter as a fraction of the frame's long edge
+         * paints a dot; one or more strokes). size: the brush's diameter as a fraction of the frame's long edge
          * (0.002 to 0.5, default 0.03). feather: its soft edge, same units (0 to 0.1, default size / 4). Paint
          * fixes with it: join a stroke to add what a mask missed, or subtract one to remove what it took.
          */
@@ -400,6 +418,7 @@ public enum PhotoAPI {
 
         interface EditingState {
           global: GlobalAdjustments;
+          calibration: Calibration;
           curves: Record<CurveChannel, CurvePoint[]>;
           hsl: Record<ColorRange, HSLAdjustments>;
           grading: Record<GradingRange, ColorGrading> & GradingMix;
@@ -415,7 +434,8 @@ public enum PhotoAPI {
         /**
          * A saved style: a look saved from a photo edited in Oscuru. `look` holds the global settings
          * but exposure (each photo keeps its own), white balance as a shift from each photo's own
-         * as-shot value, curves, hsl, grading, grain and halation. Applying it sets exactly these.
+         * as-shot value, calibration, curves, hsl, grading, grain and halation. Applying it sets exactly
+         * these.
          */
         interface SavedStyle {
           name: string;
@@ -428,6 +448,7 @@ public enum PhotoAPI {
             grading: Record<GradingRange, ColorGrading> & GradingMix;
             grain: GrainSettings;
             halation: HalationSettings;
+            calibration: Calibration;
           };
         }
 

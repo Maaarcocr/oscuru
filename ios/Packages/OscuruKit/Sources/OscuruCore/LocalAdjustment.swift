@@ -143,12 +143,8 @@ public struct Mask: Codable, Equatable, Sendable {
         return .object(members)
     }
 
-    static let maxAreas = 8
     /// As many as Vision's object selection takes (`ObjectSelection.maxPoints`).
     static let maxObjectPoints = 13
-    static let maxOutlinePoints = 400
-    static let maxStrokes = 40
-    static let maxStrokePoints = 400
 
     /// Checks a mask from a script or a saved document.
     public static func parse(_ path: String, _ value: JSONValue) throws -> Mask {
@@ -189,7 +185,7 @@ public struct Mask: Codable, Equatable, Sendable {
     /// One area, or a list of them.
     static func parseAreas(_ path: String, _ value: JSONValue) throws -> [MaskArea] {
         guard let list = value.arrayValue else { return [try parseArea(path, value)] }
-        guard !list.isEmpty, list.count <= maxAreas else { throw StateError("\(path) must list 1 to \(maxAreas) areas, got \(list.count)") }
+        guard !list.isEmpty else { throw StateError("\(path) must list at least one area") }
         return try list.enumerated().map { try parseArea("\(path)[\($0.offset)]", $0.element) }
     }
 
@@ -206,9 +202,10 @@ public struct Mask: Codable, Equatable, Sendable {
             }
             return [try checkNumber("\(path)[0]", pair[0], range), try checkNumber("\(path)[1]", pair[1], range)]
         }
-        func points(_ path: String, _ value: JSONValue?, count: ClosedRange<Int>, within range: (min: Double, max: Double) = position) throws -> [[Double]] {
-            guard let list = value?.arrayValue, count.contains(list.count) else {
-                throw StateError("\(path) must be a list of \(count.lowerBound) to \(count.upperBound) [x, y] points, got \((value ?? .null).described)")
+        func points(_ path: String, _ value: JSONValue?, atLeast least: Int, atMost most: Int = .max, within range: (min: Double, max: Double) = position) throws -> [[Double]] {
+            guard let list = value?.arrayValue, (least...most).contains(list.count) else {
+                let wanted = most == .max ? "\(least) or more" : "\(least) to \(most)"
+                throw StateError("\(path) must be a list of \(wanted) [x, y] points, got \((value ?? .null).described)")
             }
             return try list.enumerated().map { try point("\(path)[\($0.offset)]", $0.element, within: range) }
         }
@@ -233,23 +230,23 @@ public struct Mask: Codable, Equatable, Sendable {
             }
         case "object":
             let input = try checkKeys(path, value, ["type", "points", "exclude"])
-            area.points = try points("\(path).points", input["points"], count: 1...maxObjectPoints, within: (0, 1))
+            area.points = try points("\(path).points", input["points"], atLeast: 1, atMost: maxObjectPoints, within: (0, 1))
             if let value = input["exclude"], value != .null {
-                area.exclude = try points("\(path).exclude", value, count: 0...maxObjectPoints, within: (0, 1))
+                area.exclude = try points("\(path).exclude", value, atLeast: 0, atMost: maxObjectPoints, within: (0, 1))
             }
             guard area.points.count + area.exclude.count <= maxObjectPoints else {
                 throw StateError("\(path) can have at most \(maxObjectPoints) points and exclude points together, got \(area.points.count + area.exclude.count)")
             }
         case "outline":
             let input = try checkKeys(path, value, ["type", "points", "feather"])
-            area.points = try points("\(path).points", input["points"], count: 3...maxOutlinePoints)
+            area.points = try points("\(path).points", input["points"], atLeast: 3)
             area.feather = try input["feather"].map { try checkNumber("\(path).feather", $0, (0, 0.1)) } ?? 0.003
         case "brush":
             let input = try checkKeys(path, value, ["type", "strokes", "size", "feather"])
-            guard let strokes = input["strokes"]?.arrayValue, (1...maxStrokes).contains(strokes.count) else {
-                throw StateError("\(path).strokes must be a list of 1 to \(maxStrokes) strokes, each a list of [x, y] points, got \((input["strokes"] ?? .null).described)")
+            guard let strokes = input["strokes"]?.arrayValue, !strokes.isEmpty else {
+                throw StateError("\(path).strokes must be a list of one or more strokes, each a list of [x, y] points, got \((input["strokes"] ?? .null).described)")
             }
-            area.strokes = try strokes.enumerated().map { try points("\(path).strokes[\($0.offset)]", $0.element, count: 1...maxStrokePoints) }
+            area.strokes = try strokes.enumerated().map { try points("\(path).strokes[\($0.offset)]", $0.element, atLeast: 1) }
             area.size = try input["size"].map { try checkNumber("\(path).size", $0, (0.002, 0.5)) } ?? 0.03
             area.feather = try input["feather"].map { try checkNumber("\(path).feather", $0, (0, 0.1)) } ?? area.size / 4
         default:

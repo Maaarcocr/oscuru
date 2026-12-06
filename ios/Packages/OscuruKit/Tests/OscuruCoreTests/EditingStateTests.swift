@@ -33,7 +33,7 @@ final class EditingStateTests: XCTestCase {
         XCTAssertEqual(Specs.colorRanges, ["red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"])
         XCTAssertEqual(Specs.curveChannels, ["rgb", "red", "green", "blue"])
         XCTAssertEqual(Specs.gradingRanges, ["shadows", "midtones", "highlights"])
-        XCTAssertEqual(Specs.resetSections, ["all", "light", "color", "curves", "hsl", "grading", "detail", "effects", "local", "crop", "frames"])
+        XCTAssertEqual(Specs.resetSections, ["all", "light", "color", "calibration", "curves", "hsl", "grading", "detail", "effects", "local", "crop", "frames"])
         XCTAssertEqual(Specs.grain.map(\.name), ["amount", "size", "roughness"])
         XCTAssertEqual(Specs.halation.map(\.name), ["amount", "radius", "threshold"])
         XCTAssertEqual(Specs.maskAreas, ["object", "subject", "people", "radial", "linear", "frame", "outline", "brush"])
@@ -217,7 +217,7 @@ final class EditingStateTests: XCTestCase {
             try state.setCurve(channel: "luma", points: [[0, 0], [1, 1]]),
             "curve channel must be one of \"rgb\", \"red\", \"green\", \"blue\", got \"luma\"")
         assertStateError(try state.setCurve(channel: 1, points: [[0, 0], [1, 1]]), contains: "curve channel must be one of", "got 1")
-        assertStateError(try state.setCurve(channel: "red", points: [[0, 0]]), contains: "curves.red needs between 2 and 16 points")
+        assertStateError(try state.setCurve(channel: "red", points: [[0, 0]]), contains: "curves.red needs at least 2 points")
         XCTAssertEqual(state, EditingState())
     }
 
@@ -227,15 +227,13 @@ final class EditingStateTests: XCTestCase {
         XCTAssertEqual(try EditingState.normalizeCurve("c", [[1, 0], [0, 1]]), [[0, 1], [1, 0]])
     }
 
-    func testNormalizeCurveAcceptsTwoToSixteenPoints() throws {
+    func testNormalizeCurveAcceptsTwoOrMorePoints() throws {
         XCTAssertEqual(try EditingState.normalizeCurve("c", [[0.2, 0.3], [0.9, 0.4]]).count, 2)
-        let sixteen = JSONValue.array((0..<16).map { [.number(Double($0) / 15), .number(Double($0) / 15)] })
-        XCTAssertEqual(try EditingState.normalizeCurve("c", sixteen).count, 16)
+        let many = JSONValue.array((0..<100).map { [.number(Double($0) / 99), .number(Double($0) / 99)] })
+        XCTAssertEqual(try EditingState.normalizeCurve("c", many).count, 100)
 
-        assertStateError(try EditingState.normalizeCurve("c", []), "c needs between 2 and 16 points, got 0")
-        assertStateError(try EditingState.normalizeCurve("c", [[0, 0]]), "c needs between 2 and 16 points, got 1")
-        let seventeen = JSONValue.array((0..<17).map { [.number(Double($0) / 16), .number(Double($0) / 16)] })
-        assertStateError(try EditingState.normalizeCurve("c", seventeen), "c needs between 2 and 16 points, got 17")
+        assertStateError(try EditingState.normalizeCurve("c", []), "c needs at least 2 points, got 0")
+        assertStateError(try EditingState.normalizeCurve("c", [[0, 0]]), "c needs at least 2 points, got 1")
     }
 
     func testNormalizeCurveRejectsAnythingThatIsNotAListOfPairs() {
@@ -557,7 +555,7 @@ final class EditingStateTests: XCTestCase {
         var state = try global(["exposureEV": 1])
         assertStateError(
             try state.reset(section: "everything", defaults: PhotoDefaults()),
-            "reset section must be one of \"all\", \"light\", \"color\", \"curves\", \"hsl\", \"grading\", \"detail\", \"effects\", \"local\", \"crop\", \"frames\", got \"everything\"")
+            "reset section must be one of \"all\", \"light\", \"color\", \"calibration\", \"curves\", \"hsl\", \"grading\", \"detail\", \"effects\", \"local\", \"crop\", \"frames\", got \"everything\"")
         assertStateError(try state.reset(section: 3, defaults: PhotoDefaults()), contains: "reset section must be one of", "got 3")
         XCTAssertEqual(state.value("exposureEV"), 1)
     }
@@ -566,7 +564,7 @@ final class EditingStateTests: XCTestCase {
 
     func testJSONHasTheShapeScriptsAndTheModelSee() throws {
         let json = try richState().json
-        XCTAssertEqual(Set(json.objectValue?.keys.map { $0 } ?? []), ["global", "curves", "hsl", "grading", "detail", "grain", "halation", "local", "crop"])
+        XCTAssertEqual(Set(json.objectValue?.keys.map { $0 } ?? []), ["global", "calibration", "curves", "hsl", "grading", "detail", "grain", "halation", "local", "crop"])
         XCTAssertEqual(json["global"]?.objectValue?.count, 14)
         XCTAssertEqual(json["global"]?["temperature"], 4800)
         XCTAssertEqual(json["global"]?["exposureEV"], -0.35)
@@ -630,7 +628,7 @@ final class EditingStateTests: XCTestCase {
         assertStateError(try _ = EditingState(json: ["global": nil]), "adjust must be an object, got null")
         assertStateError(try _ = EditingState(json: ["global": ["contrast": nil]]), contains: "adjust.contrast must be a finite number")
         assertStateError(try _ = EditingState(json: ["curves": ["luma": [[0, 0], [1, 1]]]]), contains: "curves has no setting \"luma\"", "rgb, red, green, blue")
-        assertStateError(try _ = EditingState(json: ["curves": ["rgb": [[0, 0]]]]), "curves.rgb needs between 2 and 16 points, got 1")
+        assertStateError(try _ = EditingState(json: ["curves": ["rgb": [[0, 0]]]]), "curves.rgb needs at least 2 points, got 1")
         assertStateError(try _ = EditingState(json: ["curves": ["red": [[0, 0], [1, 2]]]]), "curves.red[1][1] must be between 0 and 1, got 2")
         assertStateError(try _ = EditingState(json: ["curves": []]), "curves must be an object, got an array")
         assertStateError(try _ = EditingState(json: ["hsl": ["teal": [:]]]), contains: "hsl has no setting \"teal\"")
