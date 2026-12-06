@@ -69,8 +69,8 @@ public enum PhotoAPI {
           guide(topic?: string): string;
 
           /**
-           * The person's saved styles: looks they can put on any photo. A style carries tone, colour,
-           * grain and halation, and white balance as a shift from as shot; each photo keeps its own
+           * The person's saved styles: looks they can put on any photo. A style carries calibration,
+           * tone, colour, grain and halation, and white balance as a shift from as shot; each photo keeps its own
            * exposure, crop, detail and local adjustments.
            */
           readonly styles: {
@@ -105,6 +105,20 @@ public enum PhotoAPI {
            * nudge a setting read it first: `adjust({ exposureEV: getState().global.exposureEV + 0.3 })`.
            */
           adjust(settings: Partial<GlobalAdjustments>): void;
+
+          /**
+           * Calibration: the hue and saturation of the three primaries every colour is mixed from, and a
+           * tint in the shadows. A primary moved moves every colour with some of it in it, smoothly and
+           * together, so it changes the character of all the colour at once where HSL changes one range:
+           * richer, cleaner colour from blueSaturation up, skin moved from redHue. It works on linear
+           * light before tone and colour; greys stay grey. Values left out keep their current value.
+           */
+          readonly calibration: {
+            set(settings: Partial<Calibration>): void;
+            get(): Calibration;
+            /** All back to 0. */
+            reset(): void;
+          };
 
           readonly curves: {
             /**
@@ -220,6 +234,10 @@ public enum PhotoAPI {
 
         interface GlobalAdjustments {
         \(fields(Specs.global) { $0.name == "temperature" || $0.name == "tint" ? "Starts at the as-shot value (getMetadata().asShot)." : nil })
+        }
+
+        interface Calibration {
+        \(fields(Specs.calibration))
         }
 
         interface HSLAdjustments {
@@ -375,6 +393,7 @@ public enum PhotoAPI {
 
         interface EditingState {
           global: GlobalAdjustments;
+          calibration: Calibration;
           curves: Record<CurveChannel, CurvePoint[]>;
           hsl: Record<ColorRange, HSLAdjustments>;
           grading: Record<GradingRange, ColorGrading> & GradingMix;
@@ -390,7 +409,8 @@ public enum PhotoAPI {
         /**
          * A saved style: a look saved from a photo edited in Oscuru. `look` holds the global settings
          * but exposure (each photo keeps its own), white balance as a shift from each photo's own
-         * as-shot value, curves, hsl, grading, grain and halation. Applying it sets exactly these.
+         * as-shot value, calibration, curves, hsl, grading, grain and halation. Applying it sets exactly
+         * these.
          */
         interface SavedStyle {
           name: string;
@@ -403,6 +423,7 @@ public enum PhotoAPI {
             grading: Record<GradingRange, ColorGrading> & GradingMix;
             grain: GrainSettings;
             halation: HalationSettings;
+            calibration: Calibration;
           };
         }
 

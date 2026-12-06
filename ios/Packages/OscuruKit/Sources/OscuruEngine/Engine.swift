@@ -12,7 +12,7 @@ import os
 /// all photos, so two of them never need their memory at once.
 ///
 /// Pipeline, in order: develop (exposure, white balance, noise reduction, in linear light; for RAW
-/// files, Apple's decoder with its looks off, then Oscuru's base curve) → local highlight and shadow recovery → local contrast → tone tables → colour cube →
+/// files, Apple's decoder with its looks off, then Oscuru's base curve) → calibration → local highlight and shadow recovery → local contrast → tone tables → colour cube →
 /// halation → flips, rotation, straightening, crop → local adjustments → vignette → grain → output.
 public final class Engine: @unchecked Sendable {
   /// What the engine is doing for a photo, or waiting to do: for seeing where time goes.
@@ -411,6 +411,18 @@ public final class Engine: @unchecked Sendable {
     /// Everything that is done to the whole of a developed picture, up to and with its framing.
     func finished(_ developed: CIImage) -> CIImage {
       var image = developed
+
+      if let matrix = recipe.colorMatrix, matrix.count == 9 {
+        // On linear light, in the context's working space (linear sRGB primaries).
+        let filter = CIFilter.colorMatrix()
+        filter.inputImage = image
+        filter.rVector = CIVector(x: CGFloat(matrix[0]), y: CGFloat(matrix[1]), z: CGFloat(matrix[2]), w: 0)
+        filter.gVector = CIVector(x: CGFloat(matrix[3]), y: CGFloat(matrix[4]), z: CGFloat(matrix[5]), w: 0)
+        filter.bVector = CIVector(x: CGFloat(matrix[6]), y: CGFloat(matrix[7]), z: CGFloat(matrix[8]), w: 0)
+        filter.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+        filter.biasVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+        image = filter.outputImage ?? image
+      }
 
       if recipe.shadowAmount > 0 || recipe.highlightAmount < 1 {
         let filter = CIFilter.highlightShadowAdjust()

@@ -2,6 +2,7 @@ import Foundation
 
 /// The part of an edit that carries over to another photo: its look.
 ///
+/// Calibration is part of the look and carries over.
 /// Crop, detail and local adjustments belong to the photo they were made on and are left out, and
 /// so is exposure: each photo needs its own. Grain and halation are part of the look and carry
 /// over. White balance is kept as a shift from the as-shot value, so "a little warmer" stays a
@@ -15,6 +16,8 @@ public struct Look: Codable, Equatable, Sendable {
     public var grading: Grading
     public var grain: [String: Double]
     public var halation: [String: Double]
+    /// Nil in styles saved before calibration existed: those were made with none.
+    public var calibration: [String: Double]?
 
     /// The photo's own: what a look leaves as it is. White balance travels as a shift instead.
     static let ownGlobals: Set<String> = ["exposureEV", "temperature", "tint"]
@@ -29,6 +32,7 @@ public struct Look: Codable, Equatable, Sendable {
         grading = state.grading
         grain = state.grain
         halation = state.halation
+        calibration = state.calibration
     }
 
     /// The photo's state with this look in place of its own. Its exposure, crop and detail settings stay.
@@ -47,6 +51,8 @@ public struct Look: Codable, Equatable, Sendable {
         result.grading = grading
         result.grain = grain
         result.halation = halation
+        let fresh = EditingState()
+        result.calibration = fresh.calibration.merging(calibration ?? [:]) { $1 }.filter { fresh.calibration[$0.key] != nil }
         return result
     }
 }
@@ -92,6 +98,7 @@ public struct Style: Codable, Equatable, Sendable, Identifiable {
                 ],
                 "grain": numbers(look.grain),
                 "halation": numbers(look.halation),
+                "calibration": numbers(EditingState.defaults(Specs.calibration).merging(look.calibration ?? [:]) { $1 }),
             ],
         ]
     }
