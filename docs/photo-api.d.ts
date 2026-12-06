@@ -93,7 +93,7 @@ interface PhotoDocument {
   readonly curves: {
     /**
      * Replaces one tone curve. Points are [input, output] pairs from 0 (black) to 1 (white) on
-     * display-referred (gamma-encoded) values; 2 to 16 points with distinct inputs, in any order.
+     * display-referred (gamma-encoded) values; 2 or more points with distinct inputs, in any order.
      * The curve is a smooth spline through the points that never overshoots; it is flat before the
      * first point and after the last. "rgb" is the master curve; the channel curves apply after it.
      */
@@ -147,7 +147,7 @@ interface PhotoDocument {
     /**
      * Creates the local adjustment `name`, or changes it if it exists. A new one needs a mask.
      * A mask given replaces the old one; adjust values left out keep their value (0 for a new
-     * one). At most 8 per photo.
+     * one).
      */
     set(name: string, settings: { mask?: Mask; adjust?: Partial<LocalSettings> }): void;
     get(name: string): LocalAdjustment;
@@ -396,13 +396,13 @@ interface LinearArea { type: "linear"; from: [number, number]; to: [number, numb
 /** The whole frame: use it with `luminance`, `color` or `depth` to pick tones, colours or distances anywhere. */
 interface FrameArea { type: "frame"; }
 /**
- * A shape drawn by hand: its corners in order ([x, y], -0.5 to 1.5; 3 to 400 of them), filled.
+ * A shape drawn by hand: its corners in order ([x, y], -0.5 to 1.5; 3 or more of them), filled.
  * feather: how soft its edge is, as a fraction of the frame's long edge (0 to 0.1, default 0.003).
  */
 interface OutlineArea { type: "outline"; points: [number, number][]; feather?: number; }
 /**
  * Brush strokes painted by hand: each stroke is the [x, y] points the brush passes through (one point
- * paints a dot; 1 to 40 strokes). size: the brush's diameter as a fraction of the frame's long edge
+ * paints a dot; one or more strokes). size: the brush's diameter as a fraction of the frame's long edge
  * (0.002 to 0.5, default 0.03). feather: its soft edge, same units (0 to 0.1, default size / 4). Paint
  * fixes with it: join a stroke to add what a mask missed, or subtract one to remove what it took.
  */

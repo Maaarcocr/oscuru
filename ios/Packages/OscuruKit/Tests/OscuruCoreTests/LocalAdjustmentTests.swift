@@ -84,8 +84,8 @@ final class LocalAdjustmentTests: XCTestCase {
         assertError(try state.removeLocal(name: "sky"), contains: "no local adjustment named", "Existing: none")
         XCTAssertTrue(state.local.isEmpty, "nothing half-made is left behind")
 
-        for index in 0..<Specs.maxLocalAdjustments { try state.setLocal(name: .string("area \(index)"), settings: ["mask": radial]) }
-        assertError(try state.setLocal(name: "one more", settings: ["mask": radial]), contains: "at most \(Specs.maxLocalAdjustments) local adjustments")
+        for index in 0..<50 { try state.setLocal(name: .string("area \(index)"), settings: ["mask": radial]) }
+        XCTAssertEqual(state.local.count, 50, "a photo takes as many local adjustments as it needs")
     }
 
     func testMasksComeBackAsTheyWereGiven() throws {
@@ -151,9 +151,9 @@ final class LocalAdjustmentTests: XCTestCase {
         func set(_ mask: JSONValue) throws { try state.setLocal(name: "x", settings: ["mask": mask]) }
         assertError(try set(["area": ["type": "object"]]), contains: "points must be a list of 1 to 13")
         assertError(try set(["area": ["type": "object", "points": [[1.2, 0.5]]]]), contains: "points[0][0]")
-        assertError(try set(["area": ["type": "outline", "points": [[0, 0], [1, 1]]]]), contains: "3 to 400")
-        assertError(try set(["area": ["type": "brush", "strokes": []]]), contains: "1 to 40 strokes")
-        assertError(try set(["area": .array([])]), contains: "1 to 8 areas")
+        assertError(try set(["area": ["type": "outline", "points": [[0, 0], [1, 1]]]]), contains: "3 or more")
+        assertError(try set(["area": ["type": "brush", "strokes": []]]), contains: "one or more strokes")
+        assertError(try set(["area": .array([])]), contains: "at least one area")
         assertError(try set(["area": ["type": "frame"], "measure": "before"]), contains: "\"current\" or \"original\"")
         assertError(try set(["area": ["type": "frame"], "grow": 0.2]), contains: "grow")
     }

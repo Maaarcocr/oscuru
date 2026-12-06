@@ -87,7 +87,6 @@ public enum Specs {
     ]
 
     public static let maskAreas = ["object", "subject", "people", "radial", "linear", "frame", "outline", "brush"]
-    public static let maxLocalAdjustments = 8
 
     public static let cropAngle = ParamSpec(
         "angle", -45, 45, unit: "°",
@@ -98,7 +97,6 @@ public enum Specs {
     public static let gradingRanges = ["shadows", "midtones", "highlights"]
     public static let resetSections = ["all", "light", "color", "curves", "hsl", "grading", "detail", "effects", "local", "crop", "frames"]
 
-    public static let maxCurvePoints = 16
     public static let minCurveGap = 0.004
     public static let minCropSize = 0.05
 
@@ -299,9 +297,6 @@ public struct EditingState: Codable, Equatable, Sendable {
             guard let mask = input["mask"], mask != .null else {
                 throw StateError("\(path) does not exist yet, so it needs a mask. Existing: \(local.isEmpty ? "none" : local.map(\.name).joined(separator: ", "))")
             }
-            guard local.count < Specs.maxLocalAdjustments else {
-                throw StateError("a photo can have at most \(Specs.maxLocalAdjustments) local adjustments; remove one first")
-            }
             adjustment = LocalAdjustment(name: name, mask: try Mask.parse("\(path).mask", mask))
         }
         if let values = input["adjust"], values != .null {
@@ -384,8 +379,8 @@ public struct EditingState: Codable, Equatable, Sendable {
     /// Checks and normalizes curve control points: sorted by input, inside 0–1, with distinct inputs.
     public static func normalizeCurve(_ path: String, _ points: JSONValue) throws -> [[Double]] {
         guard let list = points.arrayValue else { throw StateError("\(path) must be an array of [input, output] points") }
-        guard list.count >= 2, list.count <= Specs.maxCurvePoints else {
-            throw StateError("\(path) needs between 2 and \(Specs.maxCurvePoints) points, got \(list.count)")
+        guard list.count >= 2 else {
+            throw StateError("\(path) needs at least 2 points, got \(list.count)")
         }
         var result: [[Double]] = []
         for (index, point) in list.enumerated() {
