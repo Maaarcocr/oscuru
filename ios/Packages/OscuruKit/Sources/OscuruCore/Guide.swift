@@ -35,9 +35,13 @@ public enum Guide {
                 const clamp = (v) => Math.max(-100, Math.min(100, v));
                 // Hold the bright skin and open the shadows a little. No global contrast: midtone contrast is what makes skin harsh.
                 doc.adjust({ highlights: clamp(g.highlights - 25), shadows: clamp(g.shadows + 10), vibrance: clamp(g.vibrance + 10) });
-                // The skin looked pink: turn red a little toward orange (positive hue), and make orange a touch quieter and lighter.
-                doc.hsl.adjust("red", { hue: 8, saturation: -6 });
-                doc.hsl.adjust("orange", { saturation: -5, luminance: 8 });
+                // The skin looked pink and blotchy: in the skin alone, red turned a little toward orange (positive hue),
+                // orange a touch quieter and lighter, and its hues pulled a little together. The rest of the photo keeps its colour.
+                doc.local.set("skin", {
+                  mask: { area: { type: "people" }, color: { hue: 25, range: 60 } },
+                  adjust: { uniformity: 20 },
+                  hsl: { red: { hue: 8, saturation: -6 }, orange: { saturation: -5, luminance: 8 } },
+                });
                 // A warm subject on a cooler ground: the background a little darker and cooler.
                 doc.local.set("background", {
                   mask: { area: { type: "people" }, invert: true, refine: 0.4 },
@@ -101,7 +105,7 @@ public enum Guide {
             topic: "skin",
             about: "skin tones in any photo of people",
             text: """
-                Skin goes wrong in hue before anything else. Set white balance first, on the skin, then move red and orange a little toward where the skin should sit: positive hue turns red toward orange and orange toward yellow, negative the other way. Take a little saturation out of orange and add a little luminance for clean, soft skin. Midtone contrast and clarity are what make faces harsh: keep them off skin, and smooth with negative clarity in a mask on the person, never so far that it looks like plastic; a touch of fine grain helps. Vibrance protects skin, saturation does not. Any grade moves skin first: after one, look at a face up close, and if the skin has gone off, correct it inside a people mask. Different skins and different lights want different amounts; match the person, not a template.
+                Skin goes wrong in hue before anything else. Set white balance first, on the skin, then move red and orange a little toward where the skin should sit: positive hue turns red toward orange and orange toward yellow, negative the other way. Take a little saturation out of orange and add a little luminance for clean, soft skin. Midtone contrast and clarity are what make faces harsh: keep them off skin, and smooth with negative clarity in a mask on the person, never so far that it looks like plastic; a touch of fine grain helps. Vibrance protects skin, saturation does not. Blotchy skin (red patches, yellow or green casts in places) is evened inside a people mask narrowed to the skin's colour (mask.color around 25, range 40 to 60): `uniformity` pulls its hues together, as retouchers do in Capture One's skin tone tool; a little goes a long way, and lips and eyes should keep their colour. Any grade moves skin first: after one, look at a face up close, and if the skin has gone off, correct it inside a people mask, with that mask's own hue, hsl or grading, so the rest of the photo keeps its look. Different skins and different lights want different amounts; match the person, not a template.
                 """),
         Note(
             topic: "portrait",
@@ -125,7 +129,7 @@ public enum Guide {
             topic: "mixed-light",
             about: "concerts, stage and LED light, street lights, mixed indoor light",
             text: """
-                Decide which light is white, usually the one on the subject's face, and let the others keep their colour: people saw them. Warm sodium street lights stay warm; a blue stage wash can stay blue. When one colour of LED floods everything, raise that colour's luminance rather than its saturation, so it glows instead of going neon, and bring a little warmth back into the shadows with grading for skin. Soften blown lights with negative dehaze and highlights inside a mask limited to the brightest tones. A local warm or cool shift fixes one area lit differently from the rest. If the true colour of the light cannot be known, say so and choose a look. If the colour cannot be saved, black and white is the classic answer: offer it.
+                Decide which light is white, usually the one on the subject's face, and let the others keep their colour: people saw them. Warm sodium street lights stay warm; a blue stage wash can stay blue. When one colour of LED floods everything, raise that colour's luminance rather than its saturation, so it glows instead of going neon, and bring a little warmth back into the shadows with grading for skin. Soften blown lights with negative dehaze and highlights inside a mask limited to the brightest tones. A local warm or cool shift fixes one area lit differently from the rest; where one light has stained one thing (a green cast from foliage on a face, a magenta LED on a wall), a mask on it with a colour range and its own hue, hsl or grading takes the cast out there alone. If the true colour of the light cannot be known, say so and choose a look. If the colour cannot be saved, black and white is the classic answer: offer it.
                 """),
         Note(
             topic: "night",
@@ -155,7 +159,7 @@ public enum Guide {
             topic: "cinematic",
             about: "cinematic grading, teal and orange, a graded look",
             text: """
-                Colourists set contrast before colour: decide the curve (how deep the blacks, how soft the highlights roll off) and the exposure balance, then grade. A cinematic look usually holds back the extremes, with a gentle S in the middle, softer highlights and blacks that are not crushed, and colour that is a little more restrained than life. Teal and orange works because skin sits in the orange: the shadows and background go toward its complement, teal, while skin moves little. Push the shadows' tint, not the skin's; check faces up close, and if the skin has gone off, bring it back inside a people mask. One clear colour idea reads as graded; many read as a mess.
+                Colourists set contrast before colour: decide the curve (how deep the blacks, how soft the highlights roll off) and the exposure balance, then grade. A cinematic look usually holds back the extremes, with a gentle S in the middle, softer highlights and blacks that are not crushed, and colour that is a little more restrained than life. Teal and orange works because skin sits in the orange: the shadows and background go toward its complement, teal, while skin moves little. Push the shadows' tint, not the skin's; check faces up close, and if the skin has gone off, bring it back inside a people mask with that mask's own hue or hsl. A grade can also be local: the background graded through an inverted people mask leaves skin alone. One clear colour idea reads as graded; many read as a mess.
                 """),
         Note(
             topic: "examples",

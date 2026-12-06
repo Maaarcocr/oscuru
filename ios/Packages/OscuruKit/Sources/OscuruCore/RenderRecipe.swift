@@ -57,6 +57,9 @@ public struct RenderRecipe: Equatable, Sendable {
         /// Float32 RGB triples in encoded Display P3, `toneTableSize` of them; empty for no tone change.
         public var toneTable = Data()
         public var toneTableSize = 0
+        /// Float32 RGBA over encoded Display P3, `cubeSize`³ entries, red fastest; empty for no colour change.
+        public var cube = Data()
+        public var cubeSize = 0
         /// Linear RGB gains, or nil for no white balance change.
         public var gains: [Double]?
         /// 1 is unchanged.
@@ -154,9 +157,13 @@ public struct RenderRecipe: Equatable, Sendable {
         for adjustment in state.local where !adjustment.isIdentity {
             let adjust = adjustment.adjust
             var pass = LocalPass(mask: adjustment.mask)
-            if let table = ColorPipeline.localToneTable(adjust) {
+            if let table = ColorPipeline.localToneTable(adjust, curves: adjustment.curves) {
                 pass.toneTableSize = ColorPipeline.toneTableSize
                 pass.toneTable = table.withUnsafeBufferPointer { Data(buffer: $0) }
+            }
+            if let table = ColorPipeline.localColorCube(adjustment) {
+                pass.cubeSize = ColorPipeline.cubeSize
+                pass.cube = table.withUnsafeBufferPointer { Data(buffer: $0) }
             }
             let temperature = adjust["temperature"] ?? 0
             let tint = adjust["tint"] ?? 0

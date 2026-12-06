@@ -115,6 +115,68 @@ final class LocalAdjustmentTests: XCTestCase {
         XCTAssertTrue(state.local.isEmpty)
     }
 
+    func testColourToolsInsideAMaskAreSetLikeTheGlobalOnesAndKept() throws {
+        var state = EditingState()
+        let skin: JSONValue = ["area": ["type": "people"], "color": ["hue": 25, "range": 50]]
+        try state.setLocal(name: "skin", settings: ["mask": skin])
+        XCTAssertTrue(state.local[0].colorIsIdentity)
+        let plain = state.local[0].json
+        XCTAssertNil(plain["curves"], "untouched colour tools are left out")
+        XCTAssertNil(plain["hsl"])
+        XCTAssertNil(plain["grading"])
+
+        try state.setLocal(
+            name: "skin",
+            settings: [
+                "adjust": ["hue": -5, "uniformity": 40],
+                "curves": ["rgb": [[0, 0.04], [0.5, 0.52], [1, 1]], "blue": [[1, 0.9], [0, 0]]],
+                "hsl": ["orange": ["saturation": -10], "red": ["hue": 12]],
+                "grading": ["highlights": ["hue": 45, "saturation": 0.08], "blending": 0.7],
+            ])
+        try state.setLocal(name: "skin", settings: ["hsl": ["orange": ["luminance": 6]], "grading": ["highlights": ["saturation": 0.05]]])
+        let local = state.local[0]
+        XCTAssertEqual(local.adjust["uniformity"], 40)
+        XCTAssertEqual(local.curves["blue"], [[0, 0], [1, 0.9]], "points are sorted")
+        XCTAssertEqual(local.curves["red"], EditingState.identityCurve)
+        XCTAssertEqual(local.hsl["orange"], ["hue": 0, "saturation": -10, "luminance": 6], "values left out keep theirs")
+        XCTAssertEqual(local.grading.highlights, ["hue": 45, "saturation": 0.05, "luminance": 0])
+        XCTAssertEqual(local.grading.blending, 0.7)
+        XCTAssertFalse(local.colorIsIdentity)
+
+        let json = local.json
+        XCTAssertEqual(json["curves"]?.objectValue?.keys.sorted(), ["blue", "rgb"], "only the curves that bend")
+        XCTAssertEqual(json["hsl"]?.objectValue?.keys.sorted(), ["orange", "red"], "only the colours that change")
+        XCTAssertEqual(json["grading"]?["blending"], 0.7)
+        XCTAssertEqual(try EditingState(json: state.json), state)
+        XCTAssertEqual(try JSONDecoder().decode(EditingState.self, from: JSONEncoder().encode(state)), state)
+
+        // A photo saved before these existed opens with them at no change.
+        var expected = LocalAdjustment(name: "sky", mask: try Mask.parse("mask", ["area": ["type": "frame"]]))
+        expected.adjust["exposureEV"] = -0.5
+        var record = try XCTUnwrap(JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(expected)).objectValue)
+        for key in ["curves", "hsl", "grading"] { record[key] = nil }
+        record["adjust"] = .object(Dictionary(uniqueKeysWithValues: ["exposureEV", "contrast", "highlights", "shadows", "temperature", "tint", "saturation", "clarity", "dehaze"].map { ($0, $0 == "exposureEV" ? -0.5 : 0) }))
+        let saved = try JSONDecoder().decode(LocalAdjustment.self, from: JSONEncoder().encode(JSONValue.object(record)))
+        XCTAssertEqual(saved, expected)
+    }
+
+    func testLocalColourMistakesAreExplained() throws {
+        var state = EditingState()
+        let frame: JSONValue = ["area": ["type": "frame"]]
+        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "hsl": ["pink": ["hue": 10]]]), contains: "hsl has no setting \"pink\"")
+        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "hsl": ["red": ["hue": 200]]]), contains: "hsl.red.hue must be between -100 and 100")
+        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "curves": ["rgb": [[0, 0]]]]), contains: "curves.rgb needs between 2 and")
+        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "grading": ["shadows": ["saturation": 2]]]), contains: "grading.shadows.saturation must be between 0 and 1")
+        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "grading": ["tint": 1]]), contains: "grading has no setting \"tint\"")
+        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "adjust": ["hue": 200]]), contains: "adjust.hue must be between -180 and 180")
+        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "adjust": ["uniformity": 30]]), contains: "needs one: mask.color")
+        XCTAssertTrue(state.local.isEmpty, "nothing half-made is left behind")
+        // A colour range given later makes uniformity possible; taking it away again is refused.
+        try state.setLocal(name: "a", settings: ["mask": ["area": ["type": "frame"], "color": ["hue": 25]], "adjust": ["uniformity": 30]])
+        assertError(try state.setLocal(name: "a", settings: ["mask": frame]), contains: "needs one: mask.color")
+        XCTAssertNotNil(state.local[0].mask.color)
+    }
+
     func testMasksJoinCutAndDrawByHand() throws {
         var state = EditingState()
         // Tap the tower, join its spire, cut the tree in front out with a brush, snap to the edges.
@@ -291,6 +353,71 @@ final class LocalAdjustmentTests: XCTestCase {
         XCTAssertEqual(DepthMap(inverseDepth: [Float](repeating: 3, count: 4), width: 2, height: 2).values, [0.5, 0.5, 0.5, 0.5])
     }
 
+    func testLocalColourTurnsAndEvensHuesKeepingBrightness() throws {
+        func adjustment(_ adjust: [String: Double], color: HueRange? = nil) throws -> LocalAdjustment {
+            var local = LocalAdjustment(name: "a", mask: try Mask.parse("mask", ["area": ["type": "frame"]]))
+            local.mask.color = color
+            for (key, value) in adjust { local.adjust[key] = value }
+            return local
+        }
+        XCTAssertNil(ColorPipeline.localColor(try adjustment([:])), "no colour change, no table")
+        XCTAssertNil(ColorPipeline.localColorCube(try adjustment(["exposureEV": 1, "saturation": 20])))
+        XCTAssertNil(ColorPipeline.localColor(try adjustment(["uniformity": 50])), "uniformity needs a centre")
+
+        func run(_ local: LocalAdjustment, _ input: (Double, Double, Double)) throws -> (Double, Double, Double) {
+            let color = try XCTUnwrap(ColorPipeline.localColor(local))
+            var (r, g, b) = input
+            color(&r, &g, &b)
+            return (r, g, b)
+        }
+        func hue(_ c: (Double, Double, Double)) -> Double {
+            let high = max(c.0, c.1, c.2)
+            return ColorPipeline.hue(c.0, c.1, c.2, max: high, chroma: high - min(c.0, c.1, c.2))
+        }
+        let red = (0.7, 0.2, 0.2)
+        let turned = try run(try adjustment(["hue": 60]), red)
+        XCTAssertEqual(hue(turned), 60, accuracy: 0.5, "red turned 60° is yellow")
+        XCTAssertEqual(ColorPipeline.luma(turned.0, turned.1, turned.2), ColorPipeline.luma(red.0, red.1, red.2), accuracy: 1e-6, "as bright as before")
+        let grey = try run(try adjustment(["hue": 90]), (0.5, 0.5, 0.5))
+        XCTAssertEqual(grey.0, 0.5, accuracy: 1e-9, "greys have no hue to turn")
+
+        // Skin-coloured patches 15° either side of 25° come together.
+        let skin = HueRange(hue: 25, range: 60)
+        let even = try adjustment(["uniformity": 100], color: skin)
+        let half = try adjustment(["uniformity": 50], color: skin)
+        for patch in [(0.75, 0.42, 0.35), (0.75, 0.58, 0.4)] {
+            let before = hue(patch)
+            XCTAssertEqual(hue(try run(even, patch)), 25, accuracy: 1, "fully even: every hue at the centre")
+            XCTAssertEqual(abs(hue(try run(half, patch)) - 25), abs(before - 25) / 2, accuracy: 1, "half way there")
+        }
+        // Across the red end of the wheel it goes the short way round.
+        let reds = try adjustment(["uniformity": 100], color: HueRange(hue: 5, range: 60))
+        XCTAssertEqual(hue(try run(reds, (0.7, 0.2, 0.3))), 5, accuracy: 1)
+
+        // HSL and grading inside a mask work as the photo's own do.
+        var hsl = try adjustment([:])
+        hsl.hsl["blue"] = ["hue": 0, "saturation": -100, "luminance": 0]
+        var global = EditingState()
+        try global.adjustHSL(color: "blue", adjustments: ["saturation": -100])
+        let sky = (0.2, 0.35, 0.8)
+        let local = try run(hsl, sky)
+        let whole = ColorPipeline.apply(global, to: sky)
+        XCTAssertEqual(local.0, whole.0, accuracy: 1e-9)
+        XCTAssertEqual(local.2, whole.2, accuracy: 1e-9)
+        XCTAssertEqual(ColorPipeline.localColorCube(hsl, size: 5)?.count, 5 * 5 * 5 * 4)
+    }
+
+    func testLocalCurvesFollowTheLocalTone() {
+        let lift = ["rgb": [[0, 0.1], [1, 1]], "blue": [[0, 0], [0.5, 0.4], [1, 1]]]
+        let table = ColorPipeline.localToneTable([:], curves: lift, size: 11)
+        XCTAssertNotNil(table, "curves alone make a table")
+        XCTAssertEqual(Double(table?[0] ?? 0), 0.1, accuracy: 1e-6, "black lifted in red")
+        XCTAssertLessThan(table?[5 * 3 + 2] ?? 1, table?[5 * 3] ?? 0, "blue below red in the middle")
+        XCTAssertNil(ColorPipeline.localToneTable([:], curves: EditingState.identityCurves))
+        let darker = ColorPipeline.localToneTable(["exposureEV": -1], curves: lift, size: 11)
+        XCTAssertLessThan(darker?[5 * 3] ?? 1, table?[5 * 3] ?? 0, "the curves come after the area's own tone")
+    }
+
     func testRecipeCarriesOnlyWhatIsSwitchedOn() throws {
         XCTAssertNil(RenderRecipe(state: EditingState(), defaults: PhotoDefaults()).grain)
         var state = EditingState()
@@ -308,5 +435,13 @@ final class LocalAdjustmentTests: XCTestCase {
         XCTAssertNotNil(pass.gains)
         XCTAssertEqual(pass.saturation, 1)
         XCTAssertEqual(pass.mask.luminance?.from, 0.6)
+        XCTAssertTrue(pass.cube.isEmpty, "no colour change, no cube")
+
+        try state.setLocal(name: "nothing yet", settings: ["hsl": ["green": ["saturation": -30]]])
+        let colour = RenderRecipe(state: state, defaults: PhotoDefaults()).local
+        XCTAssertEqual(colour.count, 2, "colour alone is something to render")
+        XCTAssertEqual(colour[0].cubeSize, ColorPipeline.cubeSize)
+        XCTAssertEqual(colour[0].cube.count, ColorPipeline.cubeSize * ColorPipeline.cubeSize * ColorPipeline.cubeSize * 4 * 4)
+        XCTAssertTrue(colour[0].toneTable.isEmpty)
     }
 }
