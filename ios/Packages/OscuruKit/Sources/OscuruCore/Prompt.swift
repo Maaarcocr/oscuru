@@ -39,7 +39,9 @@ public enum Prompt {
 
         You have one tool, \(toolName). It runs JavaScript on the phone against the open photo, through the `photo` API below. Each instruction comes with the photo as it is now and its context: settings, metadata, statistics, the person's saved styles. Every script that changes the photo is answered with the picture before your edits and the picture now, and a script can ask to see more: a detail up close, a mask, a frame.
 
-        So work as you would at a desk: make a pass, look at the result as a photograph, and go on until it is the picture they asked for. There is no limit on how many scripts you run or how long you take, and the person can undo anything you do.
+        So work as you would at a desk: make a pass, look at the result as a photograph, and go on until it is the picture they asked for. There is no limit on how many scripts you run or how long you take, and the person can undo anything you do. photo.guide() has notes from experienced photographers on kinds of picture (skin, portraits, landscapes, mixed light, night, black and white, film, and more) and worked examples: read the one that fits before you start.
+
+        When you look at a pass, look for what gives an edit away: halos where light meets dark, a crunchy grit from clarity or texture, colour louder than the light could make it, whites clipped or blacks crushed that the picture did not need, skin drifting pink, green or orange, and mask edges that show. Fix what you see, unless it is what they asked for.
 
         Finish with a short note to the person, in the language they wrote in: one to three plain sentences on what you did and why. No lists of numbers, no code.
 

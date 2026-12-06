@@ -62,6 +62,13 @@ public enum PhotoAPI {
           show(which?: "current" | "before" | "original" | "mask" | "depth" | "frame", options?: { region?: Region; maxEdge?: number; mask?: string; frame?: number }): void;
 
           /**
+           * Notes on how experienced photographers, retouchers and colourists develop a kind of
+           * picture, and worked examples. Read the one that fits the photo or the request before you
+           * start; without a topic, the list. Topics: \(Guide.notes.map { "\"\($0.topic)\"" }.joined(separator: ", ")).
+           */
+          guide(topic?: string): string;
+
+          /**
            * The person's saved styles: looks they can put on any photo. A style carries tone, colour,
            * grain and halation, and white balance as a shift from as shot; each photo keeps its own
            * exposure, crop, detail and local adjustments.
@@ -239,7 +246,7 @@ public enum PhotoAPI {
         \(fields(Specs.halation))
         }
 
-        /** Relative to the rest of the photo; 0 is no change. */
+        /** Relative to the rest of the photo; 0 is no change. Texture, sharpening, noise reduction and grain are not here: they apply to the whole photo. */
         interface LocalSettings {
         \(fields(Specs.localAdjustments))
         }

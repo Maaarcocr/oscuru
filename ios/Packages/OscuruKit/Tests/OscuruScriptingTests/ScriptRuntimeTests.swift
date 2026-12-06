@@ -399,6 +399,32 @@ final class ScriptRuntimeTests: XCTestCase {
         XCTAssertEqual(deleted.returnValue, "0")
     }
 
+    // MARK: The guide
+
+    func testTheGuideListsItsTopicsAndGivesANote() async {
+        let index = await run("photo.guide()")
+        XCTAssertNil(index.error)
+        XCTAssertTrue(index.returnValue?.contains("black-and-white") ?? false)
+        let skin = await run("photo.guide('Skin')")
+        XCTAssertNil(skin.error)
+        XCTAssertTrue(skin.returnValue?.contains("hue") ?? false)
+        XCTAssertTrue(skin.changes.isEmpty)
+        let unknown = await run("photo.guide('sky replacement')")
+        XCTAssertTrue(unknown.error?.message.contains("There is no guide on \"sky replacement\"") ?? false)
+        XCTAssertTrue(unknown.error?.message.contains("- skin:") ?? false)
+        let wrong = await run("photo.guide(3)")
+        XCTAssertNotNil(wrong.error)
+    }
+
+    /// The guide's worked examples are scripts the model may copy: each runs as written.
+    func testTheGuidesWorkedExamplesRun() async {
+        for example in Guide.examples {
+            let outcome = await run(example.code)
+            XCTAssertNil(outcome.error, "\(example.title): \(outcome.error?.message ?? "")")
+            XCTAssertFalse(outcome.changes.isEmpty, example.title)
+        }
+    }
+
     // MARK: The environment
 
     func testTheContextIsAREPL() async {
