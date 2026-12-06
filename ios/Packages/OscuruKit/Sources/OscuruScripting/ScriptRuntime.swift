@@ -218,7 +218,6 @@ public final class ScriptRuntime: @unchecked Sendable {
             getHistogram: bind("getHistogram"),
             getStatistics: bind("getStatistics"),
             adjust: bind("adjust"),
-            profile: group("profile", ["set", "get", "list"]),
             calibration: group("calibration", ["set", "get", "reset"]),
             curves: group("curves", ["set", "get", "reset"]),
             hsl: group("hsl", ["adjust", "get", "reset"]),

@@ -53,8 +53,8 @@ interface PhotoEditor {
   guide(topic?: string): string;
 
   /**
-   * The person's saved styles: looks they can put on any photo. A style carries the profile and
-   * calibration, tone, colour, grain and halation, and white balance as a shift from as shot; each photo keeps its own
+   * The person's saved styles: looks they can put on any photo. A style carries calibration,
+   * tone, colour, grain and halation, and white balance as a shift from as shot; each photo keeps its own
    * exposure, crop, detail and local adjustments.
    */
   readonly styles: {
@@ -89,19 +89,6 @@ interface PhotoDocument {
    * nudge a setting read it first: `adjust({ exposureEV: getState().global.exposureEV + 0.3 })`.
    */
   adjust(settings: Partial<GlobalAdjustments>): void;
-
-  /**
-   * The profile the photo is developed through: a rendering beneath every other tone and colour
-   * setting, as a raw developer's camera profiles are. Every photo opens on "neutral", the light
-   * as measured, which looks flat; the others are Oscuru's own starting points for a kind of
-   * picture (`list()` says what each is for), and your other settings work on top of one.
-   */
-  readonly profile: {
-    /** Develops through `name` at `amount`: 0 is the same as neutral, 100 the profile as made (default), 200 twice as far. */
-    set(name: ProfileName, amount?: number): void;
-    get(): ProfileChoice;
-    list(): Array<{ name: ProfileName; about: string }>;
-  };
 
   /**
    * Calibration: the hue and saturation of the three primaries every colour is mixed from, and a
@@ -220,11 +207,10 @@ interface PhotoDocument {
   revert(): void;
 }
 
-type ProfileName = "neutral" | "standard" | "portrait" | "landscape" | "vivid" | "flat" | "monochrome";
 type CurveChannel = "rgb" | "red" | "green" | "blue";
 type ColorRange = "red" | "orange" | "yellow" | "green" | "aqua" | "blue" | "purple" | "magenta";
 type GradingRange = "shadows" | "midtones" | "highlights";
-type ResetSection = "all" | "light" | "color" | "profile" | "calibration" | "curves" | "hsl" | "grading" | "detail" | "effects" | "local" | "crop" | "frames";
+type ResetSection = "all" | "light" | "color" | "calibration" | "curves" | "hsl" | "grading" | "detail" | "effects" | "local" | "crop" | "frames";
 /** [input, output], both 0 to 1. */
 type CurvePoint = [number, number];
 /** Part of the frame, as fractions from its top-left corner. */
@@ -259,12 +245,6 @@ interface GlobalAdjustments {
   saturation: number;
   /** Negative darkens the corners of the cropped frame, positive lightens them. Range -100 to 100. Default 0. */
   vignette: number;
-}
-
-interface ProfileChoice {
-  name: ProfileName;
-  /** 0 to 200. Default 100. */
-  amount: number;
 }
 
 interface Calibration {
@@ -482,7 +462,6 @@ interface CropSettings {
 
 interface EditingState {
   global: GlobalAdjustments;
-  profile: ProfileChoice;
   calibration: Calibration;
   curves: Record<CurveChannel, CurvePoint[]>;
   hsl: Record<ColorRange, HSLAdjustments>;
@@ -499,8 +478,8 @@ interface EditingState {
 /**
  * A saved style: a look saved from a photo edited in Oscuru. `look` holds the global settings
  * but exposure (each photo keeps its own), white balance as a shift from each photo's own
- * as-shot value, the profile and calibration, curves, hsl, grading, grain and halation. Applying
- * it sets exactly these.
+ * as-shot value, calibration, curves, hsl, grading, grain and halation. Applying it sets exactly
+ * these.
  */
 interface SavedStyle {
   name: string;
@@ -513,7 +492,6 @@ interface SavedStyle {
     grading: Record<GradingRange, ColorGrading> & GradingMix;
     grain: GrainSettings;
     halation: HalationSettings;
-    profile: ProfileChoice;
     calibration: Calibration;
   };
 }

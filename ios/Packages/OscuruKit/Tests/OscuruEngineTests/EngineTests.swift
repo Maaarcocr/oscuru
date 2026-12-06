@@ -706,14 +706,6 @@ final class EngineTests: XCTestCase {
     XCTAssertGreaterThan(sky.b - sky.r, plain.b - plain.r + 5, "more blue saturation should make a sky more colourful")
   }
 
-  func testAProfileChangesThePicture() throws {
-    let url = try makePNG("dark-grey.png", width: 16, height: 16, paint: grey(0.3))
-    _ = try engine.open(id: "a", url: url)
-    let plain = try render("a").1.mean
-    let standard = try render("a", try recipe { try $0.setProfile(name: "standard") }).1.mean
-    XCTAssertLessThan(standard.g, plain.g - 1, "standard's contrast should deepen a dark grey")
-  }
-
   func testGrainAddsTextureWithoutChangingBrightnessTheSameEveryTime() throws {
     _ = try engine.open(id: "g", url: try makePNG("grey.png", width: 400, height: 300, paint: grey(0.5)))
     let (_, plain) = try render("g")

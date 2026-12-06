@@ -107,24 +107,21 @@ final class ScriptRuntimeTests: XCTestCase {
             ["global.exposureEV", "global.highlights", "curves.rgb", "hsl.blue.luminance", "hsl.blue.saturation", "grading.shadows.hue", "grading.shadows.saturation"])
     }
 
-    func testAScriptChoosesAProfileAndCalibrates() async {
+    func testAScriptCalibrates() async {
         let outcome = await run(
             """
             const doc = photo.current;
-            const names = doc.profile.list().map((p) => p.name);
-            doc.profile.set("portrait", 70);
             doc.calibration.set({ redHue: 8, blueSaturation: 25 });
-            [names.join(" "), doc.profile.get().name, doc.profile.get().amount, doc.calibration.get().blueSaturation, doc.getState().profile.name];
+            [doc.calibration.get().blueSaturation, doc.getState().calibration.redHue];
             """)
         XCTAssertNil(outcome.error)
-        XCTAssertEqual(outcome.returnValue, "[\"\(Profile.names.joined(separator: " "))\",\"portrait\",70,25,\"portrait\"]")
-        XCTAssertEqual(outcome.state.profile, ProfileChoice(name: "portrait", amount: 70))
-        XCTAssertEqual(outcome.changes.map(\.path), ["profile.amount", "profile.name", "calibration.blueSaturation", "calibration.redHue"])
+        XCTAssertEqual(outcome.returnValue, "[25,8]")
+        XCTAssertEqual(outcome.changes.map(\.path), ["calibration.blueSaturation", "calibration.redHue"])
 
-        let reset = await run("photo.current.profile.set('standard'); photo.current.calibration.reset(); photo.current.profile.get().amount", state: outcome.state)
-        XCTAssertEqual(reset.returnValue, "100")
+        let reset = await run("photo.current.calibration.reset(); photo.current.calibration.get().redHue", state: outcome.state)
+        XCTAssertEqual(reset.returnValue, "0")
         XCTAssertEqual(reset.state.calibration, EditingState().calibration)
-        let wrong = await run("photo.current.profile.set('Adobe Color')")
+        let wrong = await run("photo.current.calibration.set({ redHue: 150 })")
         XCTAssertEqual(wrong.error?.name, "RangeError")
     }
 

@@ -107,7 +107,7 @@ public enum Specs {
     public static let colorRanges = ["red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"]
     public static let curveChannels = ["rgb", "red", "green", "blue"]
     public static let gradingRanges = ["shadows", "midtones", "highlights"]
-    public static let resetSections = ["all", "light", "color", "profile", "calibration", "curves", "hsl", "grading", "detail", "effects", "local", "crop", "frames"]
+    public static let resetSections = ["all", "light", "color", "calibration", "curves", "hsl", "grading", "detail", "effects", "local", "crop", "frames"]
 
     public static let maxCurvePoints = 16
     public static let minCurveGap = 0.004
@@ -203,8 +203,6 @@ public struct Crop: Codable, Equatable, Sendable {
 /// Every mutating function validates first, so a state that exists is always a valid one.
 public struct EditingState: Codable, Equatable, Sendable {
     public var global: [String: Double]
-    /// The profile the photo is developed through: "neutral" at 100 for an untouched photo.
-    public internal(set) var profile: ProfileChoice
     /// Calibration, by `Specs.calibration` name: all 0 for an untouched photo.
     public internal(set) var calibration: [String: Double]
     public var curves: [String: [[Double]]]
@@ -236,7 +234,6 @@ public struct EditingState: Codable, Equatable, Sendable {
         global["temperature"] = start(defaults.temperature, Specs.global[6])
         global["tint"] = start(defaults.tint, Specs.global[7])
         self.global = global
-        profile = ProfileChoice()
         calibration = EditingState.defaults(Specs.calibration)
         curves = Dictionary(uniqueKeysWithValues: Specs.curveChannels.map { ($0, EditingState.identityCurve) })
         let zero = ["hue": 0.0, "saturation": 0.0, "luminance": 0.0]
@@ -261,13 +258,6 @@ public struct EditingState: Codable, Equatable, Sendable {
     /// Sets global adjustments to the given absolute values. Settings left out keep their value.
     public mutating func adjust(_ settings: JSONValue) throws {
         for (key, value) in try checkNumbers("adjust", settings, Specs.global) { global[key] = value }
-    }
-
-    /// Develops the photo through the profile `name`, at `amount` (default 100).
-    public mutating func setProfile(name nameValue: JSONValue, amount amountValue: JSONValue = .null) throws {
-        let name = try oneOf("profile", nameValue, Profile.names)
-        let amount = amountValue == .null ? Profile.defaultAmount : try checkNumber("profile amount", amountValue, Profile.amountRange)
-        profile = ProfileChoice(name: name, amount: amount)
     }
 
     /// Sets calibration values. Settings left out keep their value.
@@ -395,7 +385,6 @@ public struct EditingState: Codable, Equatable, Sendable {
         case "all": self = fresh
         case "light": restore(Specs.lightKeys)
         case "color": restore(Specs.colorKeys)
-        case "profile": profile = fresh.profile
         case "calibration": calibration = fresh.calibration
         case "curves": curves = fresh.curves
         case "hsl": hsl = fresh.hsl
@@ -441,7 +430,6 @@ public struct EditingState: Codable, Equatable, Sendable {
         func numbers(_ values: [String: Double]) -> JSONValue { .object(values.mapValues { .number($0) }) }
         var json: JSONValue = [
             "global": numbers(global),
-            "profile": profile.json,
             "calibration": numbers(calibration),
             "curves": .object(curves.mapValues { points in .array(points.map { .array($0.map { .number($0) }) }) }),
             "hsl": .object(hsl.mapValues(numbers)),
@@ -474,10 +462,6 @@ public struct EditingState: Codable, Equatable, Sendable {
         guard json.objectValue != nil else { throw StateError("editing state must be an object") }
         self.init()
         if let value = json["global"] { try adjust(value) }
-        if let value = json["profile"], value != .null {
-            let members = try checkKeys("profile", value, ["name", "amount"])
-            try setProfile(name: members["name"] ?? .null, amount: members["amount"] ?? .null)
-        }
         if let value = json["calibration"], value != .null { try setCalibration(value) }
         if let value = json["curves"] {
             for (channel, points) in try checkKeys("curves", value, Specs.curveChannels) { try setCurve(channel: .string(channel), points: points) }
@@ -542,7 +526,7 @@ public struct EditingState: Codable, Equatable, Sendable {
                 changes.append(Change(path: path, from: old, to: new))
             }
         }
-        let order = ["global", "profile", "calibration", "curves", "hsl", "grading", "detail", "grain", "halation", "local", "crop", "frames"]
+        let order = ["global", "calibration", "curves", "hsl", "grading", "detail", "grain", "halation", "local", "crop", "frames"]
         let old = before.json
         let new = json
         for section in order { compare(section, old[section] ?? .null, new[section] ?? .null) }

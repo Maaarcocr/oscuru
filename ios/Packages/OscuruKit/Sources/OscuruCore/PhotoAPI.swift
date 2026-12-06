@@ -69,8 +69,8 @@ public enum PhotoAPI {
           guide(topic?: string): string;
 
           /**
-           * The person's saved styles: looks they can put on any photo. A style carries the profile and
-           * calibration, tone, colour, grain and halation, and white balance as a shift from as shot; each photo keeps its own
+           * The person's saved styles: looks they can put on any photo. A style carries calibration,
+           * tone, colour, grain and halation, and white balance as a shift from as shot; each photo keeps its own
            * exposure, crop, detail and local adjustments.
            */
           readonly styles: {
@@ -105,19 +105,6 @@ public enum PhotoAPI {
            * nudge a setting read it first: `adjust({ exposureEV: getState().global.exposureEV + 0.3 })`.
            */
           adjust(settings: Partial<GlobalAdjustments>): void;
-
-          /**
-           * The profile the photo is developed through: a rendering beneath every other tone and colour
-           * setting, as a raw developer's camera profiles are. Every photo opens on "neutral", the light
-           * as measured, which looks flat; the others are Oscuru's own starting points for a kind of
-           * picture (`list()` says what each is for), and your other settings work on top of one.
-           */
-          readonly profile: {
-            /** Develops through `name` at `amount`: 0 is the same as neutral, 100 the profile as made (default), 200 twice as far. */
-            set(name: ProfileName, amount?: number): void;
-            get(): ProfileChoice;
-            list(): Array<{ name: ProfileName; about: string }>;
-          };
 
           /**
            * Calibration: the hue and saturation of the three primaries every colour is mixed from, and a
@@ -236,7 +223,6 @@ public enum PhotoAPI {
           revert(): void;
         }
 
-        type ProfileName = \(union(Profile.names));
         type CurveChannel = \(union(Specs.curveChannels));
         type ColorRange = \(union(Specs.colorRanges));
         type GradingRange = \(union(Specs.gradingRanges));
@@ -248,12 +234,6 @@ public enum PhotoAPI {
 
         interface GlobalAdjustments {
         \(fields(Specs.global) { $0.name == "temperature" || $0.name == "tint" ? "Starts at the as-shot value (getMetadata().asShot)." : nil })
-        }
-
-        interface ProfileChoice {
-          name: ProfileName;
-          /** \(formatNumber(Profile.amountRange.min)) to \(formatNumber(Profile.amountRange.max)). Default \(formatNumber(Profile.defaultAmount)). */
-          amount: number;
         }
 
         interface Calibration {
@@ -413,7 +393,6 @@ public enum PhotoAPI {
 
         interface EditingState {
           global: GlobalAdjustments;
-          profile: ProfileChoice;
           calibration: Calibration;
           curves: Record<CurveChannel, CurvePoint[]>;
           hsl: Record<ColorRange, HSLAdjustments>;
@@ -430,8 +409,8 @@ public enum PhotoAPI {
         /**
          * A saved style: a look saved from a photo edited in Oscuru. `look` holds the global settings
          * but exposure (each photo keeps its own), white balance as a shift from each photo's own
-         * as-shot value, the profile and calibration, curves, hsl, grading, grain and halation. Applying
-         * it sets exactly these.
+         * as-shot value, calibration, curves, hsl, grading, grain and halation. Applying it sets exactly
+         * these.
          */
         interface SavedStyle {
           name: string;
@@ -444,7 +423,6 @@ public enum PhotoAPI {
             grading: Record<GradingRange, ColorGrading> & GradingMix;
             grain: GrainSettings;
             halation: HalationSettings;
-            profile: ProfileChoice;
             calibration: Calibration;
           };
         }

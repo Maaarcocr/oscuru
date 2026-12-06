@@ -47,9 +47,6 @@ final class ScriptSession {
         case "getHistogram": return try analysis().histogram.json
         case "getStatistics": return try analysis().statistics
         case "adjust": try draft.adjust(argument(0))
-        case "profile.set": try draft.setProfile(name: argument(0), amount: argument(1))
-        case "profile.get": return draft.profile.json
-        case "profile.list": return .array(Profile.all.map { ["name": .string($0.name), "about": .string($0.about)] })
         case "calibration.set": try draft.setCalibration(argument(0))
         case "calibration.get": return .object(draft.calibration.mapValues { .number($0) })
         case "calibration.reset": try draft.reset(section: "calibration", defaults: defaults)

@@ -3,10 +3,9 @@ import Foundation
 /// The point operations of the pipeline, evaluated in display-referred (gamma-encoded) Display P3:
 ///
 ///     matrix  calibration of the primaries, on linear light (in the engine, before the rest)
-///     tone    per channel: profile tone → dehaze veil → blacks / whites → contrast → highlights (+) / shadows (−)
+///     tone    per channel: dehaze veil → blacks / whites → contrast → highlights (+) / shadows (−)
 ///             → master curve → channel curve
-///     colour  shadow tint → profile HSL → HSL ranges → vibrance → saturation (and the profile's)
-///             → colour grading
+///     colour  shadow tint → HSL ranges → vibrance → saturation → colour grading
 ///
 /// The renderer does not run this per pixel. It applies `toneTables` as a 1D table per channel and
 /// `colorCube` as a 3D table, both in Display P3, so what the tests check here is exactly what
@@ -112,7 +111,7 @@ public enum ColorPipeline {
     }
 
     static func toneIsIdentity(_ state: EditingState) -> Bool {
-        profileTone(state) == nil && state.value("blacks") == 0 && state.value("whites") == 0 && state.value("contrast") == 0 && state.value("highlights") <= 0
+        state.value("blacks") == 0 && state.value("whites") == 0 && state.value("contrast") == 0 && state.value("highlights") <= 0
             && state.value("shadows") >= 0 && state.value("dehaze") == 0 && Specs.curveChannels.allSatisfy(state.isIdentityCurve)
     }
 
@@ -129,20 +128,13 @@ public enum ColorPipeline {
         return table
     }
 
-    /// The profile's tone at its amount, or nil when it has none.
-    static func profileTone(_ state: EditingState) -> (@Sendable (Double) -> Double)? {
-        let choice = state.profile
-        return choice.isNeutral ? nil : choice.profile.toneFunction(strength: choice.strength)
-    }
-
     /// The whole tone stage: one input value to red, green and blue.
     static func toneStage(_ state: EditingState) -> @Sendable (Double) -> [Double] {
-        let profile = profileTone(state) ?? { $0 }
         let basic = basicTone(state)
         let master = curve(state.curves["rgb"]!)
         let channels = [curve(state.curves["red"]!), curve(state.curves["green"]!), curve(state.curves["blue"]!)]
         return { input in
-            let shared = master(basic(profile(input)))
+            let shared = master(basic(input))
             return channels.map { $0(shared) }
         }
     }
@@ -332,7 +324,7 @@ public enum ColorPipeline {
     static func gradeIsOff(_ grade: [String: Double]) -> Bool { (grade["saturation"] ?? 0) == 0 && (grade["luminance"] ?? 0) == 0 }
 
     static func colorIsIdentity(_ state: EditingState) -> Bool {
-        state.profile.isNeutral && state.calibration["shadowTint"] == 0 && state.value("vibrance") == 0 && state.value("saturation") == 0 && state.value("dehaze") == 0
+        state.calibration["shadowTint"] == 0 && state.value("vibrance") == 0 && state.value("saturation") == 0 && state.value("dehaze") == 0
             && state.hsl.values.allSatisfy { $0.values.allSatisfy { $0 == 0 } }
             && gradeIsOff(state.grading.shadows) && gradeIsOff(state.grading.midtones) && gradeIsOff(state.grading.highlights)
     }
@@ -340,10 +332,6 @@ public enum ColorPipeline {
     /// The colour stage for one state, ready to apply to any number of colours.
     struct ColorStage {
         let shadowTint: (Double, Double, Double)?
-        let profileHue: [Double]
-        let profileSaturation: [Double]
-        let profileLuminance: [Double]
-        let profileActive: Bool
         let hslHue: [Double]
         let hslSaturation: [Double]
         let hslLuminance: [Double]
@@ -365,20 +353,13 @@ public enum ColorPipeline {
                 let strength = abs(tint) / 100 * 0.08
                 shadowTint = (direction.0 * strength, direction.1 * strength, direction.2 * strength)
             }
-            let choice = state.profile
-            let profile = choice.profile
-            let strength = choice.isNeutral ? 0 : choice.strength
-            profileHue = profile.hslMoves("hue", strength: strength)
-            profileSaturation = profile.hslMoves("saturation", strength: strength)
-            profileLuminance = profile.hslMoves("luminance", strength: strength)
-            profileActive = !(profileHue + profileSaturation + profileLuminance).allSatisfy { $0 == 0 }
             hslHue = Specs.colorRanges.map { (state.hsl[$0]?["hue"] ?? 0) / 100 }
             hslSaturation = Specs.colorRanges.map { (state.hsl[$0]?["saturation"] ?? 0) / 100 }
             hslLuminance = Specs.colorRanges.map { (state.hsl[$0]?["luminance"] ?? 0) / 100 }
             hslActive = !state.hsl.values.allSatisfy { $0.values.allSatisfy { $0 == 0 } }
             vibrance = state.value("vibrance") / 100
             // Dehaze also restores (or washes out) some colour.
-            saturation = (1 + state.value("saturation") / 100) * (1 + 0.2 * (state.value("dehaze") / 100)) * profile.saturation(strength: strength)
+            saturation = (1 + state.value("saturation") / 100) * (1 + 0.2 * (state.value("dehaze") / 100))
             let grading = state.grading
             gradingActive = !gradeIsOff(grading.shadows) || !gradeIsOff(grading.midtones) || !gradeIsOff(grading.highlights)
             tints = [grading.shadows, grading.midtones, grading.highlights].map { grade in
@@ -449,9 +430,6 @@ public enum ColorPipeline {
                 g += shadowTint.1 * weight
                 b += shadowTint.2 * weight
                 fitGamut(&r, &g, &b)
-            }
-            if profileActive {
-                ColorStage.shiftRanges(&r, &g, &b, hue: profileHue, saturation: profileSaturation, luminance: profileLuminance)
             }
             if hslActive {
                 ColorStage.shiftRanges(&r, &g, &b, hue: hslHue, saturation: hslSaturation, luminance: hslLuminance)
