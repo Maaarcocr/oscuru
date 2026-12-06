@@ -46,6 +46,13 @@ interface PhotoEditor {
   show(which?: "current" | "before" | "original" | "mask" | "depth" | "frame", options?: { region?: Region; maxEdge?: number; mask?: string; frame?: number }): void;
 
   /**
+   * Notes on how experienced photographers, retouchers and colourists develop a kind of
+   * picture, and worked examples. Read the one that fits the photo or the request before you
+   * start; without a topic, the list. Topics: "skin", "portrait", "landscape", "backlight", "mixed-light", "night", "noise", "black-and-white", "film", "cinematic", "examples".
+   */
+  guide(topic?: string): string;
+
+  /**
    * The person's saved styles: looks they can put on any photo. A style carries tone, colour,
    * grain and halation, and white balance as a shift from as shot; each photo keeps its own
    * exposure, crop, detail and local adjustments.
@@ -220,7 +227,7 @@ interface GlobalAdjustments {
   dehaze: number;
   /** Saturation that favours muted colours and protects skin tones. Range -100 to 100. Default 0. */
   vibrance: number;
-  /** Uniform saturation. -100 is black and white, +100 doubles colourfulness. Range -100 to 100. Default 0. */
+  /** Uniform saturation. -100 is black and white, +100 doubles colourfulness. It applies after HSL, so HSL luminance set first decides how bright each colour turns in black and white, as colour filters would. Range -100 to 100. Default 0. */
   saturation: number;
   /** Negative darkens the corners of the cropped frame, positive lightens them. Range -100 to 100. Default 0. */
   vignette: number;
@@ -278,7 +285,7 @@ interface HalationSettings {
   threshold: number;
 }
 
-/** Relative to the rest of the photo; 0 is no change. */
+/** Relative to the rest of the photo; 0 is no change. Texture, sharpening, noise reduction and grain are not here: they apply to the whole photo. */
 interface LocalSettings {
   /** Brightness of the area, in stops. Range -4 to 4 stops. Default 0. */
   exposureEV: number;

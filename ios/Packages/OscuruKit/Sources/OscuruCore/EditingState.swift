@@ -34,7 +34,7 @@ public enum Specs {
         ParamSpec("clarity", -100, 100, "Mid-size local contrast. Negative gives a soft glow."),
         ParamSpec("dehaze", -100, 100, "Approximate global dehaze: positive removes a veil (deeper blacks, more colour), negative adds one."),
         ParamSpec("vibrance", -100, 100, "Saturation that favours muted colours and protects skin tones."),
-        ParamSpec("saturation", -100, 100, "Uniform saturation. -100 is black and white, +100 doubles colourfulness."),
+        ParamSpec("saturation", -100, 100, "Uniform saturation. -100 is black and white, +100 doubles colourfulness. It applies after HSL, so HSL luminance set first decides how bright each colour turns in black and white, as colour filters would."),
         ParamSpec("vignette", -100, 100, "Negative darkens the corners of the cropped frame, positive lightens them."),
     ]
 

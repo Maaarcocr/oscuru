@@ -230,7 +230,7 @@ public final class ScriptRuntime: @unchecked Sendable {
             reset: bind("reset"),
             revert: bind("revert"),
           });
-          const photo = Object.freeze({ current, show: bind("show"), styles: group("styles", ["list", "get", "apply", "save", "delete"]) });
+          const photo = Object.freeze({ current, show: bind("show"), guide: bind("guide"), styles: group("styles", ["list", "get", "apply", "save", "delete"]) });
           const describe = (value) => {
             if (typeof value === "string") return value;
             if (value instanceof Error) return value.name + ": " + value.message;

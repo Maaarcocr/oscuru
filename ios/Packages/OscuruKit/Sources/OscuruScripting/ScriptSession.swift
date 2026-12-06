@@ -111,6 +111,11 @@ final class ScriptSession {
         case "reset": try draft.reset(section: argument(0) == .null ? "all" : argument(0), defaults: defaults)
         case "revert": draft = request.state
         case "show": try show(which: argument(0), options: argument(1))
+        case "guide":
+            guard argument(0) != .null else { return .string(Guide.index) }
+            guard let topic = argument(0).stringValue else { throw StateError("guide takes a topic as a string, got \(argument(0).described)") }
+            guard let note = Guide.note(topic) else { throw Failure(message: "There is no guide on \"\(topic)\". " + Guide.index) }
+            return .string(note.text)
         case "styles.list": return .array(host.styleNames().map { .string($0) })
         case "styles.get": return try savedStyle(argument(0)).json
         case "styles.apply":
