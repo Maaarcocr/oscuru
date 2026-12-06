@@ -691,6 +691,29 @@ final class EngineTests: XCTestCase {
     return (sum / Double(pixels.width * pixels.height)).squareRoot()
   }
 
+  func testCalibrationMovesColoursAndLeavesGreysAlone() throws {
+    let greyURL = try makePNG("grey-calibration.png", width: 16, height: 16, paint: grey(0.5))
+    let skyURL = try makePNG("sky.png", width: 16, height: 16) { _, _ in (0.25, 0.4, 0.75) }
+    _ = try engine.open(id: "grey", url: greyURL)
+    _ = try engine.open(id: "sky", url: skyURL)
+    let calibrated = try recipe { try $0.setCalibration(["blueSaturation": 80, "blueHue": 40, "redHue": 30]) }
+    XCTAssertNotNil(calibrated.colorMatrix)
+    let grey = try render("grey", calibrated).1.mean
+    XCTAssertEqual(grey.r, grey.g, accuracy: 1.5)
+    XCTAssertEqual(grey.g, grey.b, accuracy: 1.5)
+    let plain = try render("sky").1.mean
+    let sky = try render("sky", try recipe { try $0.setCalibration(["blueSaturation": 80]) }).1.mean
+    XCTAssertGreaterThan(sky.b - sky.r, plain.b - plain.r + 5, "more blue saturation should make a sky more colourful")
+  }
+
+  func testAProfileChangesThePicture() throws {
+    let url = try makePNG("dark-grey.png", width: 16, height: 16, paint: grey(0.3))
+    _ = try engine.open(id: "a", url: url)
+    let plain = try render("a").1.mean
+    let standard = try render("a", try recipe { try $0.setProfile(name: "standard") }).1.mean
+    XCTAssertLessThan(standard.g, plain.g - 1, "standard's contrast should deepen a dark grey")
+  }
+
   func testGrainAddsTextureWithoutChangingBrightnessTheSameEveryTime() throws {
     _ = try engine.open(id: "g", url: try makePNG("grey.png", width: 400, height: 300, paint: grey(0.5)))
     let (_, plain) = try render("g")

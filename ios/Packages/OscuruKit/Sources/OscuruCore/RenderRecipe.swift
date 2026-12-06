@@ -70,6 +70,9 @@ public struct RenderRecipe: Equatable, Sendable {
     }
 
     public var exposureEV: Double = 0
+    /// Calibration of the primaries: a 3×3 matrix, row-major, on linear light in the engine's
+    /// working space, first thing after development. Nil for none.
+    public var colorMatrix: [Double]?
     /// White balance, or nil to leave the photo as shot.
     public var temperature: Double?
     public var tint: Double?
@@ -112,6 +115,7 @@ public struct RenderRecipe: Equatable, Sendable {
     public init(state: EditingState, defaults: PhotoDefaults) {
         let base = EditingState(defaults: defaults)
         exposureEV = state.value("exposureEV")
+        colorMatrix = ColorPipeline.calibrationMatrix(state.calibration)
         if state.value("temperature") != base.value("temperature") || state.value("tint") != base.value("tint") {
             temperature = state.value("temperature")
             tint = state.value("tint")
