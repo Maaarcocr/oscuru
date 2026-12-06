@@ -617,7 +617,7 @@ final class PhotoAPITests: XCTestCase {
         XCTAssertTrue(text.contains("Range -5 to 5 stops. Default 0."))
         XCTAssertTrue(text.contains("Range 2000 to 25000 K. Starts at the as-shot value"))
         XCTAssertTrue(text.contains(#"type ColorRange = "red" | "orange" | "yellow" | "green" | "aqua" | "blue" | "purple" | "magenta";"#))
-        XCTAssertTrue(text.contains("2 to 16 points"))
+        XCTAssertTrue(text.contains("2 or more points"))
         XCTAssertTrue(text.contains("show(which?:"))
         XCTAssertTrue(text.contains("readonly styles:"))
         XCTAssertEqual(Prompt.tool["parameters"]?["required"], ["code"], "the script is all the tool takes")
