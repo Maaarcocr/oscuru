@@ -94,7 +94,11 @@ def main():
         if not entry or "settings" not in entry:
             continue
         got = entry["settings"] or {}
-        for name, value in jobs[i]["settings"].items():
+        asked = jobs[i]["settings"]
+        for name, value in asked.items():
+            # The plugin sends temperature and tint without WhiteBalance (see Runner.lua).
+            if name == "WhiteBalance" and ("Temperature" in asked or "Tint" in asked):
+                continue
             if not same(value, got.get(name)):
                 ignored.setdefault(name, []).append({"job": i, "asked": value, "got": got.get(name)})
     report["settingsNotTaken"] = {k: v[:3] for k, v in ignored.items()}
