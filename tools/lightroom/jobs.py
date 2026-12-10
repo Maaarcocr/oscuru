@@ -144,7 +144,11 @@ def profile_jobs(looks):
             extra = {"clearLook": True}
             settings = {"CameraProfile": "Adobe Standard"}
         elif profile in by_name:
-            extra = {"look": {"Name": profile, "UUID": by_name[profile]["uuid"], "Amount": 1.0}}
+            full = by_name[profile].get("look")
+            if isinstance(full, dict) and full.get("Parameters"):
+                extra = {"look": dict(full, Name=profile, UUID=by_name[profile]["uuid"], Amount=1.0)}
+            else:
+                extra = {"look": {"Name": profile, "UUID": by_name[profile]["uuid"], "Amount": 1.0}}
             settings = {}
         else:
             continue
@@ -261,6 +265,11 @@ def main():
         jobs.append(job)
 
     def look_settings(look):
+        # The whole look from the profile's XMP when profiles.py could read it: Lightroom ignored
+        # looks given by name and UUID alone, unless it had already seen them in full.
+        full = look.get("look")
+        if isinstance(full, dict) and full.get("Parameters"):
+            return dict(full, Name=look["name"], UUID=look["uuid"], Amount=1.0)
         return {"Name": look["name"], "UUID": look["uuid"], "Amount": 1.0}
 
     # For the smoke run, a look a preset already uses, if any: the shape Lightroom itself gives.
