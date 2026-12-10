@@ -177,21 +177,18 @@ local function render(job, file, defaults)
         if full and job.look.Amount then settings.Look.Amount = job.look.Amount end
     end
     if job.clearLook then settings.Look = {} end
-    -- White balance: "Custom" resets temperature and tint to Lightroom's own (5500, 10), so the
-    -- job's values go in afterwards, both together, the one it leaves out kept as shot; a value
-    -- that still did not take is applied once more on its own.
-    local asShot = photo:getDevelopSettings()
+    -- White balance: on a newly imported photo, temperature and tint sent with (or right after)
+    -- WhiteBalance = "Custom" came back as Lightroom's own Custom values. So WhiteBalance is not
+    -- sent; temperature and tint go in on their own, after the rest has settled (Lightroom turns
+    -- the white balance to Custom itself), and are checked and sent again until they hold.
     local balance = nil
     if settings.Temperature ~= nil or settings.Tint ~= nil then
-        balance = {
-            Temperature = settings.Temperature or asShot.Temperature,
-            Tint = settings.Tint or asShot.Tint,
-        }
+        balance = { Temperature = settings.Temperature, Tint = settings.Tint }
         settings.Temperature, settings.Tint = nil, nil
+        if settings.WhiteBalance == "Custom" then settings.WhiteBalance = nil end
     end
     withWrite("Oscuru: settings", function()
         photo:applyDevelopSettings(settings, "Oscuru " .. job.id)
-        if balance then photo:applyDevelopSettings(balance, "Oscuru white balance") end
         if job.preset then
             local preset = findPreset(job.preset)
             if not preset then error("no preset " .. job.preset) end
@@ -199,11 +196,17 @@ local function render(job, file, defaults)
         end
     end)
     if balance then
-        local now = photo:getDevelopSettings()
-        for name, value in pairs(balance) do
-            if now[name] ~= value then
-                withWrite("Oscuru: white balance again", function() photo:applyDevelopSettings({ [name] = value }, "Oscuru " .. name) end)
+        for attempt = 1, 5 do
+            LrTasks.sleep(0.3 * attempt)
+            withWrite("Oscuru: white balance", function() photo:applyDevelopSettings(copyTable(balance), "Oscuru white balance") end)
+            LrTasks.sleep(0.3)
+            local now = photo:getDevelopSettings()
+            local held = true
+            for name, value in pairs(balance) do
+                if now[name] ~= value then held = false end
             end
+            if held then break end
+            if attempt == 5 then error("white balance did not hold: asked " .. JSON.encode(balance) .. ", got " .. JSON.encode({ Temperature = now.Temperature, Tint = now.Tint, WhiteBalance = now.WhiteBalance })) end
         end
     end
     local folder = path("work", "export-" .. job.id)

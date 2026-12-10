@@ -23,7 +23,11 @@ local imports, photosByPath = 0, {}
 local function newPhoto(path)
     local settings = { Exposure2012 = 0, CameraProfile = "Adobe Color", WhiteBalance = "As Shot", Sharpness = 40 }
     local photo = { path = path }
-    function photo:applyDevelopSettings(s) for k, v in pairs(s) do settings[k] = v end end
+    function photo:applyDevelopSettings(s)
+        for k, v in pairs(s) do settings[k] = v end
+        -- As Lightroom does: a temperature or tint of its own makes the white balance Custom.
+        if s.Temperature ~= nil or s.Tint ~= nil then settings.WhiteBalance = "Custom" end
+    end
     function photo:applyDevelopPreset(p)
         for k, v in pairs(p:getSetting()) do settings[k] = v end
         settings.Mask = "from preset"
