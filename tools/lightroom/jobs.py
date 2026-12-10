@@ -278,6 +278,8 @@ def main():
             add(p, "preset-" + key(presets[0]["name"]), {}, preset=presets[0]["uuid"])
         if looks:
             add(p, "look-" + key(looks[0]["name"]), {}, look=look_settings(looks[0]))
+            if os.path.exists(chart):
+                add(chart, "look-" + key(looks[0]["name"]), {}, look=look_settings(looks[0]))
         if preset_look:
             add(p, "look-from-preset-" + key(preset_look["name"]), {}, look=preset_look["settings"]["Look"])
         add(p, "baseline-again", {})
@@ -287,8 +289,8 @@ def main():
         if os.path.exists(hald):
             add(hald, "baseline", {})
             add(hald, "hsl-red-hue-p100", {"HueAdjustmentRed": 100})
-            if looks:
-                add(hald, "look-" + key(looks[0]["name"]), {}, look=look_settings(looks[0]))
+            if preset_look:
+                add(hald, "preset-with-look-" + key(preset_look["name"]), {}, preset=preset_look["uuid"])
     else:
         sweep = photos[:SWEEP_PHOTOS]
         for p in sweep:
@@ -318,12 +320,13 @@ def main():
                 add(p, label, {}, preset=preset["uuid"])
             if os.path.exists(hald):
                 add(hald, label, {}, preset=preset["uuid"])
+        # Looks on the chart, not the HALD: a rendered file stores a look but does not draw it.
         for look in looks:
             label = "look-%s" % key(look["name"])
             for p in photos[:PRESET_PHOTOS]:
                 add(p, label, {}, look=look_settings(look))
-            if os.path.exists(hald):
-                add(hald, label, {}, look=look_settings(look))
+            if os.path.exists(chart):
+                add(chart, label, {}, look=look_settings(look))
 
     ids = [j["id"] for j in jobs]
     if len(ids) != len(set(ids)):

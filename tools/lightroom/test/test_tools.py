@@ -117,7 +117,8 @@ class Tools(unittest.TestCase):
         self.assertIn("jobs (full)", run(os.path.join(TOOLS, "jobs.py"), root))
         with open(os.path.join(root, "queue", "jobs.json")) as f:
             full = json.load(f)["jobs"]
-        self.assertTrue(any(j["id"] == "hald__look-Vintage-01" for j in full))
+        self.assertTrue(any(j["id"] == "IMG-0__look-Vintage-01" for j in full))
+        self.assertFalse(any(j["id"].startswith("hald__look") for j in full))
         self.assertTrue(all(j.get("base") == "rendered" for j in full if j["id"].startswith("hald__")))
         run(os.path.join(TOOLS, "jobs.py"), root, "--smoke")
         with open(os.path.join(root, "queue", "jobs.json")) as f:

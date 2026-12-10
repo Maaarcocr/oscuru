@@ -172,24 +172,35 @@ local function render(job, file, defaults)
         if full and job.look.Amount then settings.Look.Amount = job.look.Amount end
     end
     if job.clearLook then settings.Look = {} end
-    -- White balance goes in after the rest: with "Custom" in the same call, Lightroom kept the
-    -- as-shot temperature.
-    local balance = {}
-    for _, name in ipairs({ "Temperature", "Tint" }) do
-        if settings[name] ~= nil then
-            balance[name] = settings[name]
-            settings[name] = nil
-        end
+    -- White balance: "Custom" resets temperature and tint to Lightroom's own (5500, 10), so the
+    -- job's values go in afterwards, both together, the one it leaves out kept as shot; a value
+    -- that still did not take is applied once more on its own.
+    local asShot = photo:getDevelopSettings()
+    local balance = nil
+    if settings.Temperature ~= nil or settings.Tint ~= nil then
+        balance = {
+            Temperature = settings.Temperature or asShot.Temperature,
+            Tint = settings.Tint or asShot.Tint,
+        }
+        settings.Temperature, settings.Tint = nil, nil
     end
     withWrite("Oscuru: settings", function()
         photo:applyDevelopSettings(settings, "Oscuru " .. job.id)
-        if next(balance) then photo:applyDevelopSettings(balance, "Oscuru white balance") end
+        if balance then photo:applyDevelopSettings(balance, "Oscuru white balance") end
         if job.preset then
             local preset = findPreset(job.preset)
             if not preset then error("no preset " .. job.preset) end
             photo:applyDevelopPreset(preset)
         end
     end)
+    if balance then
+        local now = photo:getDevelopSettings()
+        for name, value in pairs(balance) do
+            if now[name] ~= value then
+                withWrite("Oscuru: white balance again", function() photo:applyDevelopSettings({ [name] = value }, "Oscuru " .. name) end)
+            end
+        end
+    end
     local folder = path("work", "export-" .. job.id)
     if LrFileUtils.exists(folder) then LrFileUtils.delete(folder) end
     LrFileUtils.createAllDirectories(folder)
