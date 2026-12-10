@@ -19,11 +19,12 @@ Nothing here ships in the app.
 
 The chart is synthetic (`chart/`, `make-chart`): flat patches in the camera's own linear RGB, written over one of the test photos with Oscuru's own DNG code. That gives Lightroom and Oscuru the exact same input with the iPhone's colour matrices. `sources/chart.json` lists each patch's rectangle and camera RGB value.
 
-Renders are 16-bit TIFFs, ZIP-compressed, in ProPhoto RGB, 1024 px on the long edge. HALD renders are full size in sRGB, and detail crops are full size. A full run is about 2,800 renders with 8 photos, plus one set per preset and look Lightroom has.
+Renders are 16-bit TIFFs, ZIP-compressed, in ProPhoto RGB, 1024 px on the long edge. HALD renders are full size in sRGB, and detail crops are full size. A full run is about 3,000 renders with the 14 photos, plus one set per preset and look Lightroom has.
 
 ## The pieces
 
 - `OscuruRenders.lrplugin`: the Lightroom Classic plugin. It loads by itself from `~/Library/Application Support/Adobe/Lightroom/Modules`. On start it writes `out/alive.json` and `out/presets.json` (every develop preset with its settings). Then it watches `queue/`. When `queue/go` appears, it renders `queue/jobs.json` into `out/renders/<id>.tif`. For each job it appends a line to `out/manifest.jsonl`, including the settings Lightroom ended up with. Jobs that already have a render are skipped, so a run can be restarted. Jobs with a preset or a look get a fresh copy of the photo, so nothing they leave on it (masks, looks) leaks into other jobs.
+- `fetch-photos.sh` downloads the test photos.
 - `jobs.py` writes the job list. `--smoke` writes a short list with one job of every kind.
 - `profiles.py` finds Adobe's look profiles (`out/looks.json`) and copies them to `out/adobe-xmp/`. Those files are Adobe's data and never go into git.
 - `hald.py` makes the identity HALD and turns rendered HALDs into `.cube` files.
@@ -39,9 +40,9 @@ Renders are 16-bit TIFFs, ZIP-compressed, in ProPhoto RGB, 1024 px on the long e
 
 ## On the day
 
-Before the trial:
-1. Put 8 varied iPhone RAW DNGs in `~/oscuru-calibration/photos`: a face, sky, foliage, a night shot, saturated colours, a high-contrast scene, and a grey card if there is one. The first four by name get the full sweeps.
-2. Turn on Remote Control in the Claude desktop app, with this repository's folder.
+Before the trial, turn on Remote Control in the Claude desktop app, with this repository's folder.
+
+The test photos are downloaded by `fetch-photos.sh` (which `run.sh setup` calls): 14 raw files from raw.pixls.us (CC0) and PIXLS.US Play Raw (mostly CC BY-SA). There are 11 iPhones (iPhone 6s to 17 Pro Max, one ProRAW) and 3 other cameras for faces. They cover a ColorChecker, skin, foliage, night, strong colour, sky and high contrast. `photos/SOURCES.md` lists each file's source and licence. They are for calibration only, never for git or the app. The first four by name get every sweep. Photos of your own can be added to the folder too.
 
 Then:
 1. Start the Lightroom plan's 7-day trial, install Lightroom Classic, open it once and sign in.

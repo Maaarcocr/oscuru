@@ -37,13 +37,13 @@ case "${1:-}" in
     mkdir -p "$ROOT/photos" "$ROOT/sources" "$ROOT/queue" "$ROOT/out" "$MODULES"
     rm -rf "$MODULES/OscuruRenders.lrplugin"
     cp -R "$HERE/OscuruRenders.lrplugin" "$MODULES/"
-    first="$(ls "$ROOT"/photos/*.[dD][nN][gG] 2>/dev/null | head -1 || true)"
-    if [ -z "$first" ]; then echo "put the test photos (iPhone DNGs) in $ROOT/photos first" >&2; exit 1; fi
-    echo "photos: $(ls "$ROOT"/photos/*.[dD][nN][gG] | wc -l | tr -d ' ')"
-    # The chart needs a DNG without lens corrections in pixels; try each photo until one works.
+    [ -f "$ROOT/photos/SOURCES.md" ] || "$HERE/fetch-photos.sh"
+    # The chart needs a Bayer DNG with no border and no lens corrections in pixels; CHART_FROM
+    # first (fetch-photos.sh's newest iPhone that qualifies), then each photo until one works.
     (cd "$HERE/chart" && swift build -c release >/dev/null)
     made=""
-    for photo in "$ROOT"/photos/*.[dD][nN][gG]; do
+    for photo in "$ROOT/photos/${CHART_FROM:-08-band-stage.dng}" "$ROOT"/photos/*.[dD][nN][gG]; do
+      [ -f "$photo" ] || continue
       if "$HERE/chart/.build/release/make-chart" "$photo" "$ROOT/sources/chart.dng" "$ROOT/sources/chart.json"; then made=1; break; fi
     done
     [ -n "$made" ] || echo "warning: no photo could carry the chart; the run goes on without it" >&2

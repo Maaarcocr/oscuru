@@ -3,7 +3,8 @@
     python3 -I jobs.py <root> [--smoke]
 
 <root> is ~/oscuru-calibration. It reads:
-  photos/*.dng          the test photos (sorted by name; the first SWEEP_PHOTOS get every sweep)
+  photos/*              the test raw files (sorted by name; the first SWEEP_PHOTOS get every sweep;
+                        fetch-photos.sh downloads a set)
   sources/chart.dng     the synthetic chart (make-chart), if there
   sources/hald8.tif     the identity HALD (hald.py make), if there
   out/presets.json      Lightroom's own develop presets, written by the plugin when it starts
@@ -20,6 +21,7 @@ import random
 import re
 import sys
 
+RAW_EXTENSIONS = {".dng", ".arw", ".nef", ".cr2", ".cr3", ".raf", ".orf", ".rw2"}
 SWEEP_PHOTOS = 4
 DETAIL_PHOTOS = 3
 PRESET_PHOTOS = 3
@@ -203,7 +205,7 @@ def main():
         sys.exit(__doc__)
     root = os.path.expanduser(sys.argv[1])
     smoke = "--smoke" in sys.argv
-    photos = sorted(glob.glob(os.path.join(root, "photos", "*.dng")) + glob.glob(os.path.join(root, "photos", "*.DNG")))
+    photos = sorted(p for p in glob.glob(os.path.join(root, "photos", "*")) if os.path.splitext(p)[1].lower() in RAW_EXTENSIONS)
     if not photos:
         sys.exit("no photos in %s/photos" % root)
     names = {}

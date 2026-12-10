@@ -126,7 +126,13 @@ for level in levels {
 let white = 65535.0
 let samples = pixels.map { UInt16(max(0, min(white, ($0 * white).rounded()))) }
 let frame = RGBFrame(width: width, height: height, samples: samples, blackLevel: 0, whiteLevel: white)
-let chart = try DNG.replacingFrame(of: source, with: frame)
+let chart: Data
+do {
+    chart = try DNG.replacingFrame(of: source, with: frame)
+} catch {
+    FileHandle.standardError.write("make-chart: \(arguments[1]) cannot carry the chart: \(error)\n".data(using: .utf8)!)
+    exit(1)
+}
 try chart.write(to: URL(fileURLWithPath: arguments[2]))
 
 struct Description: Codable {
