@@ -192,6 +192,14 @@ def validation(rng, count):
     return jobs
 
 
+def uses_ai(preset):
+    """Presets with masks (the Adaptive ones: subject, sky, people) make Lightroom compute AI masks,
+    which asks in dialogs that stop an unattended run, and they are local adjustments a Style does
+    not carry yet. Left out until masks are in scope."""
+    text = json.dumps(preset.get("settings") or {})
+    return preset.get("folder", "").lower().startswith("adaptive") or "Mask" in text or "Corrections" in text
+
+
 def load(path, default):
     try:
         with open(path) as f:
@@ -214,7 +222,7 @@ def main():
         names[p] = stem if stem not in names.values() else "%s-%d" % (stem, len(names))
     chart = os.path.join(root, "sources", "chart.dng")
     hald = os.path.join(root, "sources", "hald8.tif")
-    presets = load(os.path.join(root, "out", "presets.json"), [])
+    presets = [p for p in load(os.path.join(root, "out", "presets.json"), []) if not uses_ai(p)]
     looks = load(os.path.join(root, "out", "looks.json"), [])
     jobs = []
 
