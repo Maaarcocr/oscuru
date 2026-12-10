@@ -4,8 +4,8 @@
 
 <root> is ~/oscuru-calibration. It reads:
   photos/*              the test raw files (sorted by name; the first SWEEP_PHOTOS get every sweep;
-                        fetch-photos.sh downloads a set)
-  sources/chart.dng     the synthetic chart (make-chart), if there
+                        run.py setup downloads a set)
+  sources/chart.dng     the synthetic chart (make_chart.py), if there
   sources/hald8.tif     the identity HALD (hald.py make), if there
   out/presets.json      Lightroom's own develop presets, written by the plugin when it starts
   out/looks.json        Adobe's profiles with looks (profiles.py), if there

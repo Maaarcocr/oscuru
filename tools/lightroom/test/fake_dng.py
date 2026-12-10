@@ -1,5 +1,5 @@
 """A small Bayer DNG laid out like the iPhone's (preview directory, raw picture in a sub-directory),
-with an AsShotNeutral: enough to try make-chart without an iPhone. Not a photo Lightroom can open."""
+with an AsShotNeutral: enough to try make_chart.py without an iPhone. Not a photo Lightroom can open."""
 import struct
 import sys
 

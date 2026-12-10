@@ -12,9 +12,14 @@ import shutil
 import sys
 
 SEARCH = [
+    # Mac
     "/Applications/Adobe Lightroom Classic",
     "/Library/Application Support/Adobe/CameraRaw",
     "~/Library/Application Support/Adobe/CameraRaw",
+    # Windows
+    os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Adobe", "Adobe Lightroom Classic"),
+    os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "Adobe", "CameraRaw"),
+    os.path.join(os.environ.get("APPDATA", "~"), "Adobe", "CameraRaw"),
 ]
 
 

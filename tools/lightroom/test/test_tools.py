@@ -20,6 +20,7 @@ sys.path.insert(0, TOOLS)
 sys.path.insert(0, HERE)
 import fake_dng  # noqa: E402
 import hald  # noqa: E402
+import make_chart  # noqa: E402
 import tiff16  # noqa: E402
 
 
@@ -145,6 +146,26 @@ class Tools(unittest.TestCase):
         self.assertEqual(report["haldBaselineWorstError"], 0)
         self.assertEqual(report["baselineRepeatDifference"]["IMG-0__baseline-again"], 0)
 
+
+    def test_chart_keeps_the_camera_and_its_neutral(self):
+        camera = os.path.join(self.dir, "camera.dng")
+        fake_dng.make(camera)
+        out = os.path.join(self.dir, "chart.dng")
+        subprocess.run([sys.executable, "-I", os.path.join(TOOLS, "make_chart.py"), camera, out, os.path.join(self.dir, "chart.json")], check=True, capture_output=True)
+        with open(out, "rb") as f:
+            data = f.read()
+        tags = make_chart.read_tags(data)
+        self.assertEqual(tags[262][2], [34892])
+        self.assertEqual(tags[50708][2].rstrip(b"\0"), b"Test camera")
+        self.assertEqual(tags[50728][2], [500, 1000, 1000, 1000, 700, 1000])
+        with open(os.path.join(self.dir, "chart.json")) as f:
+            chart = json.load(f)
+        self.assertEqual(chart["neutral"], [0.5, 1.0, 0.7])
+        # The brightest grey is the neutral at white, and the pixels say so.
+        top = [p for p in chart["patches"] if p["name"] == "grey +0.00 EV"][0]
+        width = tags[256][2][0]
+        offset = tags[273][2][0] + ((top["y"] + 5) * width + top["x"] + 5) * 6
+        self.assertEqual(list(struct.unpack_from("<3H", data, offset)), [32768, 65535, 45874])
 
     @unittest.skipUnless(shutil.which("lua5.1"), "needs lua5.1 (Lightroom's Lua)")
     def test_plugin_against_a_pretend_lightroom(self):
