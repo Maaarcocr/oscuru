@@ -60,7 +60,7 @@ local fakes = {
         developPresetFolders = function() return { folder } end,
         versionString = function() return "pretend 14" end,
     },
-    LrDate = { currentTime = function() return os.time() end, timeToW3CDate = function(t) return tostring(t) end },
+    LrDate = { currentTime = (function() local t = os.time(); return function() t = t + 1; return t end end)(), timeToW3CDate = function(t) return tostring(t) end },
     LrTasks = { pcall = pcall, sleep = function() end, startAsyncTask = function(fn) fn() end },
     LrPathUtils = {
         child = function(a, b) return a .. "/" .. b end,

@@ -96,19 +96,24 @@ end
 -- at their default (a smoke run's second baseline came out different from the first).
 local function importPhoto(file, base)
     local photo = withWrite("Oscuru: import", function(catalog)
-        return catalog:findPhotoByPath(file) or catalog:addPhoto(file)
+        if catalog:findPhotoByPath(file) then error("already in the catalog: " .. file) end
+        return catalog:addPhoto(file)
     end)
     if not photo then error("could not import " .. file) end
     withWrite("Oscuru: base", function() photo:applyDevelopSettings(copyTable(base or {}), "Oscuru base") end)
     return photo
 end
 
+-- Copies live in a folder of their own for each run: a path Lightroom has seen before brings
+-- back that photo's old catalog entry, and looks applied to those did not take.
+local runFolder = "run"
+
 local function photoFor(job, bases)
     local base = (bases or {})[job.base or "raw"] or {}
     local source = path(job.source)
     if not LrFileUtils.exists(source) then error("missing source " .. job.source) end
-    local copy = path("work", job.id .. "." .. LrPathUtils.extension(source))
-    LrFileUtils.createAllDirectories(path("work"))
+    local copy = path("work", runFolder, job.id .. "." .. LrPathUtils.extension(source))
+    LrFileUtils.createAllDirectories(path("work", runFolder))
     if LrFileUtils.exists(copy) then LrFileUtils.delete(copy) end
     assert(LrFileUtils.copy(source, copy), "could not copy " .. source)
     return importPhoto(copy, base), copy
@@ -236,6 +241,7 @@ function Runner.runIfAsked(force)
     local go = path("queue", "go")
     if not force and not LrFileUtils.exists(go) then return end
     State.running = true
+    runFolder = "run-" .. string.format("%d", LrDate.currentTime())
     local ok, err = LrTasks.pcall(function()
         local text = LrFileUtils.readFile(path("queue", "jobs.json"))
         if not text then error("no queue/jobs.json") end
