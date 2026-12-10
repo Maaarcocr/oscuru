@@ -30,8 +30,9 @@ VALIDATION_PER_PHOTO = 40
 BASES = {
     # Raw files: Lightroom's default profile, the camera's white balance, and nothing that looks at
     # detail or the lens, so tone and colour are measured on their own.
+    # Lightroom's default profile, Adobe Color, is a look on top of Adobe Standard, so it is left
+    # as Lightroom sets it; the other Adobe Raw profiles are looks too (profile jobs below).
     "raw": {
-        "CameraProfile": "Adobe Color",
         "WhiteBalance": "As Shot",
         "Sharpness": 0,
         "LuminanceSmoothing": 0,
@@ -52,7 +53,7 @@ PRESENCE = ["Texture", "Clarity2012", "Dehaze", "Vibrance", "Saturation"]
 POINT_PRESENCE = ["Vibrance", "Saturation"]  # the ones a HALD can measure
 COLOURS = ["Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"]
 CALIBRATION = ["RedHue", "RedSaturation", "GreenHue", "GreenSaturation", "BlueHue", "BlueSaturation", "ShadowTint"]
-PROFILES = ["Adobe Standard", "Adobe Neutral", "Adobe Landscape", "Adobe Portrait", "Adobe Vivid", "Adobe Monochrome"]
+PROFILES = ["Adobe Standard", "Adobe Neutral", "Adobe Landscape", "Adobe Portrait", "Adobe Vivid", "Adobe Monochrome"]  # besides Adobe Color
 CURVE_KEYS = {"rgb": "ToneCurvePV2012", "red": "ToneCurvePV2012Red", "green": "ToneCurvePV2012Green", "blue": "ToneCurvePV2012Blue"}
 
 
@@ -129,12 +130,28 @@ def raw_sweeps():
         jobs.append(("temperature-%d" % t, {"WhiteBalance": "Custom", "Temperature": t}))
     for t in (-100, -50, -20, 20, 50, 100):
         jobs.append(("tint-%s" % fmt(t), {"WhiteBalance": "Custom", "Tint": t}))
-    for profile in PROFILES:
-        jobs.append(("profile-%s" % key(profile).lower(), {"CameraProfile": profile}))
-    # Exposure under each profile, for the base curve each profile uses.
-    for profile in ["Adobe Color", "Adobe Standard"]:
-        for v in (-2, 2):
-            jobs.append(("profile-%s-exposure-%s" % (key(profile).lower(), fmt(v)), {"CameraProfile": profile, "Exposure2012": v}))
+    return jobs
+
+
+def profile_jobs(looks):
+    """Adobe's raw profiles. Adobe Color and its siblings are looks over Adobe Standard; Adobe
+    Standard itself is the camera profile with no look. Each also under exposure, for its curve."""
+    by_name = {l["name"]: l for l in looks}
+    jobs = []
+    for profile in ["Adobe Color"] + PROFILES:
+        label = "profile-%s" % key(profile).lower()
+        if profile == "Adobe Standard":
+            extra = {"clearLook": True}
+            settings = {"CameraProfile": "Adobe Standard"}
+        elif profile in by_name:
+            extra = {"look": {"Name": profile, "UUID": by_name[profile]["uuid"], "Amount": 1.0}}
+            settings = {}
+        else:
+            continue
+        jobs.append((label, settings, extra))
+        if profile in ("Adobe Color", "Adobe Standard"):
+            for v in (-2, 2):
+                jobs.append(("%s-exposure-%s" % (label, fmt(v)), dict(settings, Exposure2012=v), extra))
     return jobs
 
 
@@ -252,7 +269,10 @@ def main():
         add(p, "hsl-red-hue-p100", {"HueAdjustmentRed": 100})
         add(p, "curve-rgb-128-p64", {"ToneCurvePV2012": curve([(0, 0), (128, 192), (255, 255)]), "ToneCurveName2012": "Custom"})
         add(p, "temperature-3000", {"WhiteBalance": "Custom", "Temperature": 3000})
-        add(p, "profile-adobe-standard", {"CameraProfile": "Adobe Standard"})
+        add(p, "tint-p50", {"WhiteBalance": "Custom", "Tint": 50})
+        for label, settings, extra in profile_jobs(looks):
+            if label in ("profile-adobe-standard", "profile-adobe-landscape"):
+                add(p, label, settings, **extra)
         add(p, "grain-amount100", {"GrainAmount": 100}, size={"crop100": {"cx": 0.5, "cy": 0.5, "px": 1024}})
         if presets:
             add(p, "preset-" + key(presets[0]["name"]), {}, preset=presets[0]["uuid"])
@@ -274,18 +294,20 @@ def main():
         for p in sweep:
             for label, settings in raw_sweeps() + point_sweeps() + vignette_sweeps():
                 add(p, label, settings)
+            for label, settings, extra in profile_jobs(looks):
+                add(p, label, settings, **extra)
         for p in photos[:DETAIL_PHOTOS]:
             for label, settings in detail_sweeps():
                 add(p, label, settings, size={"crop100": {"cx": 0.5, "cy": 0.5, "px": 1024}})
         if os.path.exists(chart):
             for label, settings in raw_sweeps() + point_sweeps():
                 add(chart, label, settings)
+            for label, settings, extra in profile_jobs(looks):
+                add(chart, label, settings, **extra)
         if os.path.exists(hald):
             add(hald, "baseline", {})
             for label, settings in point_sweeps():
                 add(hald, label, settings)
-            for profile in PROFILES:
-                add(hald, "profile-%s" % key(profile).lower(), {"CameraProfile": profile})
         rng = random.Random(20261210)
         for p in photos:
             for label, settings in validation(rng, VALIDATION_PER_PHOTO):

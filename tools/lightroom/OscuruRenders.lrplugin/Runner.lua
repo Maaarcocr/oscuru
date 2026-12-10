@@ -158,13 +158,32 @@ local function cropSettings(photo, crop)
     return { HasCrop = true, CropLeft = left, CropTop = top, CropRight = left + fw, CropBottom = top + fh, CropAngle = 0 }
 end
 
+-- The whole look Lightroom gives back after applying one by name and UUID, by UUID: a rendered
+-- file (the HALD) takes a look only in that full shape, so its jobs come after a photo's.
+local fullLooks = {}
+
 local function render(job, file, defaults)
     local photo, copy = photoFor(job, defaults.bases)
     local settings = copyTable(job.settings or {})
     if job.size and job.size.crop100 then merge(settings, cropSettings(photo, job.size.crop100)) end
-    if job.look then settings.Look = copyTable(job.look) end
+    if job.look then
+        local full = job.look.UUID and fullLooks[job.look.UUID]
+        settings.Look = copyTable(full or job.look)
+        if full and job.look.Amount then settings.Look.Amount = job.look.Amount end
+    end
+    if job.clearLook then settings.Look = {} end
+    -- White balance goes in after the rest: with "Custom" in the same call, Lightroom kept the
+    -- as-shot temperature.
+    local balance = {}
+    for _, name in ipairs({ "Temperature", "Tint" }) do
+        if settings[name] ~= nil then
+            balance[name] = settings[name]
+            settings[name] = nil
+        end
+    end
     withWrite("Oscuru: settings", function()
         photo:applyDevelopSettings(settings, "Oscuru " .. job.id)
+        if next(balance) then photo:applyDevelopSettings(balance, "Oscuru white balance") end
         if job.preset then
             local preset = findPreset(job.preset)
             if not preset then error("no preset " .. job.preset) end
@@ -190,6 +209,9 @@ local function render(job, file, defaults)
     assert(LrFileUtils.move(rendered, file), "could not move " .. rendered)
     LrFileUtils.delete(folder)
     local final = photo:getDevelopSettings()
+    if job.look and job.look.UUID and type(final.Look) == "table" and final.Look.UUID == job.look.UUID and final.Look.Parameters then
+        fullLooks[job.look.UUID] = final.Look
+    end
     LrFileUtils.delete(copy)
     return final
 end

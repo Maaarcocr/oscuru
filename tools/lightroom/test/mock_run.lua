@@ -139,7 +139,8 @@ for _, job in ipairs(queue.jobs) do
     end
     if job.preset then assert(r.settings.Mask == "from preset" and r.settings.Exposure2012 == 0.7, job.id .. ": preset not applied") end
     if job.look then assert(r.settings.Look and r.settings.Look.UUID == job.look.UUID, job.id .. ": look not applied") end
-    if not job.preset and not job.look then assert(r.settings.Mask == nil and r.settings.Look == nil, job.id .. ": leftovers from a preset or look") end
+    if job.clearLook then assert(type(r.settings.Look) == "table" and next(r.settings.Look) == nil, job.id .. ": look not cleared") end
+    if not job.preset and not job.look and not job.clearLook then assert(r.settings.Mask == nil and r.settings.Look == nil, job.id .. ": leftovers from a preset or look") end
     if job.size and job.size.crop100 then
         assert(r.settings.HasCrop == true and math.abs((r.settings.CropRight - r.settings.CropLeft) - 1024 / 4032) < 1e-9, job.id .. ": crop")
         assert(r.export.LR_size_doConstrain == false, job.id .. ": crop must export at full size")
