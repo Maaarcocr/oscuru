@@ -241,7 +241,12 @@ def main():
     hald = os.path.join(root, "sources", "hald8.tif")
     presets = [p for p in load(os.path.join(root, "out", "presets.json"), []) if not uses_ai(p)]
     # Adaptive profiles are computed by AI per photo; they failed or did nothing in the smoke run.
-    looks = [l for l in load(os.path.join(root, "out", "looks.json"), []) if "adaptive" not in (l.get("group", "") + l.get("name", "")).lower()]
+    # Camera-matching profiles (Profiles/Camera/<maker>/<model>) belong to one camera each, and
+    # share names across models; they are left out.
+    looks = [l for l in load(os.path.join(root, "out", "looks.json"), [])
+             if "adaptive" not in (l.get("group", "") + l.get("name", "")).lower()
+             and not re.search(r"[\\/]Profiles[\\/]Camera[\\/]", l.get("file", ""))]
+    look_names = [l["name"] for l in looks]
     jobs = []
 
     def add(source, label, settings, **extra):
@@ -323,6 +328,8 @@ def main():
         # Looks on the chart, not the HALD: a rendered file stores a look but does not draw it.
         for look in looks:
             label = "look-%s" % key(look["name"])
+            if look_names.count(look["name"]) > 1:
+                label += "-" + key(look["uuid"])[:8]
             for p in photos[:PRESET_PHOTOS]:
                 add(p, label, {}, look=look_settings(look))
             if os.path.exists(chart):
