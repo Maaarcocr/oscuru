@@ -1,9 +1,6 @@
--- Works through queue/jobs.json. For each job: the photo (imported once), its baseline settings
--- with the job's settings over them, a preset or a profile look if the job names one, and one
--- export to out/renders/<id>.tif. A job whose file exists is skipped, so a run can be restarted.
---
--- Jobs that apply a preset or a look get a fresh copy of their photo, because applying the
--- baseline afterwards might not take away masks or a look. Everything else reuses one photo.
+-- Works through queue/jobs.json. For each job: a fresh copy of its photo with the base settings,
+-- the job's settings over them, a preset or a profile look if the job names one, and one export
+-- to out/renders/<id>.tif. A job whose file exists is skipped, so a run can be restarted.
 local LrApplication = import "LrApplication"
 local LrDate = import "LrDate"
 local LrExportSession = import "LrExportSession"
@@ -94,37 +91,27 @@ function Runner.announce()
     if not ok then writeFile(path("out", "alive-error.txt"), tostring(err)) end
 end
 
--- One photo per source file, imported once, with its baseline (the job file's `base` settings
--- applied, then read back whole).
-local photos = {}
-
+-- Every job gets its own copy of its photo, imported fresh, with the base settings applied:
+-- putting a shared photo back to its baseline missed settings Lightroom leaves out when they are
+-- at their default (a smoke run's second baseline came out different from the first).
 local function importPhoto(file, base)
     local photo = withWrite("Oscuru: import", function(catalog)
         return catalog:findPhotoByPath(file) or catalog:addPhoto(file)
     end)
     if not photo then error("could not import " .. file) end
     withWrite("Oscuru: base", function() photo:applyDevelopSettings(copyTable(base or {}), "Oscuru base") end)
-    local baseline = photo:getDevelopSettings()
-    return { photo = photo, baseline = baseline }
+    return photo
 end
 
 local function photoFor(job, bases)
-    local baseName = job.base or "raw"
-    local base = (bases or {})[baseName] or {}
+    local base = (bases or {})[job.base or "raw"] or {}
     local source = path(job.source)
     if not LrFileUtils.exists(source) then error("missing source " .. job.source) end
-    if job.preset or job.look then
-        -- A fresh copy, so nothing from this job stays on the photo the others use.
-        local extension = LrPathUtils.extension(source)
-        local copy = path("work", job.id .. "." .. extension)
-        LrFileUtils.createAllDirectories(path("work"))
-        if LrFileUtils.exists(copy) then LrFileUtils.delete(copy) end
-        assert(LrFileUtils.copy(source, copy), "could not copy " .. source)
-        return importPhoto(copy, base), copy
-    end
-    local key = source .. "|" .. baseName
-    if not photos[key] then photos[key] = importPhoto(source, base) end
-    return photos[key], nil
+    local copy = path("work", job.id .. "." .. LrPathUtils.extension(source))
+    LrFileUtils.createAllDirectories(path("work"))
+    if LrFileUtils.exists(copy) then LrFileUtils.delete(copy) end
+    assert(LrFileUtils.copy(source, copy), "could not copy " .. source)
+    return importPhoto(copy, base), copy
 end
 
 local function exportSettings(job, defaults, photo, folder)
@@ -172,9 +159,8 @@ local function cropSettings(photo, crop)
 end
 
 local function render(job, file, defaults)
-    local entry, copy = photoFor(job, defaults.bases)
-    local photo = entry.photo
-    local settings = merge(copyTable(entry.baseline), job.settings)
+    local photo, copy = photoFor(job, defaults.bases)
+    local settings = copyTable(job.settings or {})
     if job.size and job.size.crop100 then merge(settings, cropSettings(photo, job.size.crop100)) end
     if job.look then settings.Look = copyTable(job.look) end
     withWrite("Oscuru: settings", function()
@@ -203,8 +189,9 @@ local function render(job, file, defaults)
     if LrFileUtils.exists(file) then LrFileUtils.delete(file) end
     assert(LrFileUtils.move(rendered, file), "could not move " .. rendered)
     LrFileUtils.delete(folder)
-    if copy then LrFileUtils.delete(copy) end
-    return photo:getDevelopSettings()
+    local final = photo:getDevelopSettings()
+    LrFileUtils.delete(copy)
+    return final
 end
 
 local function writeStatus(status)

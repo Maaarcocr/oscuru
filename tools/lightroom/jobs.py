@@ -223,7 +223,8 @@ def main():
     chart = os.path.join(root, "sources", "chart.dng")
     hald = os.path.join(root, "sources", "hald8.tif")
     presets = [p for p in load(os.path.join(root, "out", "presets.json"), []) if not uses_ai(p)]
-    looks = load(os.path.join(root, "out", "looks.json"), [])
+    # Adaptive profiles are computed by AI per photo; they failed or did nothing in the smoke run.
+    looks = [l for l in load(os.path.join(root, "out", "looks.json"), []) if "adaptive" not in (l.get("group", "") + l.get("name", "")).lower()]
     jobs = []
 
     def add(source, label, settings, **extra):
@@ -240,6 +241,9 @@ def main():
     def look_settings(look):
         return {"Name": look["name"], "UUID": look["uuid"], "Amount": 1.0}
 
+    # For the smoke run, a look a preset already uses, if any: the shape Lightroom itself gives.
+    preset_look = next((p for p in presets if isinstance((p.get("settings") or {}).get("Look"), dict)), None)
+
     if smoke:
         p = photos[0]
         add(p, "baseline", {})
@@ -254,6 +258,8 @@ def main():
             add(p, "preset-" + key(presets[0]["name"]), {}, preset=presets[0]["uuid"])
         if looks:
             add(p, "look-" + key(looks[0]["name"]), {}, look=look_settings(looks[0]))
+        if preset_look:
+            add(p, "look-from-preset-" + key(preset_look["name"]), {}, look=preset_look["settings"]["Look"])
         add(p, "baseline-again", {})
         if os.path.exists(chart):
             add(chart, "baseline", {})
