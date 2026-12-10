@@ -1,0 +1,258 @@
+-- Works through queue/jobs.json. For each job: the photo (imported once), its baseline settings
+-- with the job's settings over them, a preset or a profile look if the job names one, and one
+-- export to out/renders/<id>.tif. A job whose file exists is skipped, so a run can be restarted.
+--
+-- Jobs that apply a preset or a look get a fresh copy of their photo, because applying the
+-- baseline afterwards might not take away masks or a look. Everything else reuses one photo.
+local LrApplication = import "LrApplication"
+local LrDate = import "LrDate"
+local LrExportSession = import "LrExportSession"
+local LrFileUtils = import "LrFileUtils"
+local LrPathUtils = import "LrPathUtils"
+local LrTasks = import "LrTasks"
+
+local JSON = require "JSON"
+local State = require "State"
+
+local Runner = {}
+
+local root = LrPathUtils.child(LrPathUtils.getStandardFilePath("home"), "oscuru-calibration")
+local function path(...)
+    local p = root
+    for _, part in ipairs({ ... }) do p = LrPathUtils.child(p, part) end
+    return p
+end
+
+local function writeFile(file, text)
+    LrFileUtils.createAllDirectories(LrPathUtils.parent(file))
+    local f = assert(io.open(file, "wb"))
+    f:write(text)
+    f:close()
+end
+
+local function appendLine(file, text)
+    LrFileUtils.createAllDirectories(LrPathUtils.parent(file))
+    local f = assert(io.open(file, "ab"))
+    f:write(text, "\n")
+    f:close()
+end
+
+local function copyTable(t)
+    if type(t) ~= "table" then return t end
+    local c = {}
+    for k, v in pairs(t) do c[k] = copyTable(v) end
+    return c
+end
+
+local function merge(into, from)
+    for k, v in pairs(from or {}) do into[k] = copyTable(v) end
+    return into
+end
+
+local function withWrite(name, fn)
+    local catalog = LrApplication.activeCatalog()
+    local result
+    catalog:withWriteAccessDo(name, function() result = fn(catalog) end, { timeout = 300 })
+    return result
+end
+
+-- Every develop preset Lightroom has, with its settings: what we validate imports against.
+local function presetList()
+    local list = {}
+    for _, folder in ipairs(LrApplication.developPresetFolders()) do
+        for _, preset in ipairs(folder:getDevelopPresets()) do
+            local ok, settings = LrTasks.pcall(function() return preset:getSetting() end)
+            list[#list + 1] = {
+                folder = folder:getName(),
+                name = preset:getName(),
+                uuid = preset:getUuid(),
+                settings = ok and settings or nil,
+            }
+        end
+    end
+    return list
+end
+
+local function findPreset(wanted)
+    for _, folder in ipairs(LrApplication.developPresetFolders()) do
+        for _, preset in ipairs(folder:getDevelopPresets()) do
+            if preset:getUuid() == wanted or (folder:getName() .. "/" .. preset:getName()) == wanted then return preset end
+        end
+    end
+    return nil
+end
+
+function Runner.announce()
+    local ok, err = LrTasks.pcall(function()
+        writeFile(path("out", "alive.json"), JSON.encode({
+            plugin = "Oscuru renders 1.0",
+            lightroom = LrApplication.versionString(),
+            time = LrDate.timeToW3CDate(LrDate.currentTime()),
+        }))
+        writeFile(path("out", "presets.json"), JSON.encode(presetList()))
+    end)
+    if not ok then writeFile(path("out", "alive-error.txt"), tostring(err)) end
+end
+
+-- One photo per source file, imported once, with its baseline (the job file's `base` settings
+-- applied, then read back whole).
+local photos = {}
+
+local function importPhoto(file, base)
+    local photo = withWrite("Oscuru: import", function(catalog)
+        return catalog:findPhotoByPath(file) or catalog:addPhoto(file)
+    end)
+    if not photo then error("could not import " .. file) end
+    withWrite("Oscuru: base", function() photo:applyDevelopSettings(copyTable(base or {}), "Oscuru base") end)
+    local baseline = photo:getDevelopSettings()
+    return { photo = photo, baseline = baseline }
+end
+
+local function photoFor(job, bases)
+    local baseName = job.base or "raw"
+    local base = (bases or {})[baseName] or {}
+    local source = path(job.source)
+    if not LrFileUtils.exists(source) then error("missing source " .. job.source) end
+    if job.preset or job.look then
+        -- A fresh copy, so nothing from this job stays on the photo the others use.
+        local extension = LrPathUtils.extension(source)
+        local copy = path("work", job.id .. "." .. extension)
+        LrFileUtils.createAllDirectories(path("work"))
+        if LrFileUtils.exists(copy) then LrFileUtils.delete(copy) end
+        assert(LrFileUtils.copy(source, copy), "could not copy " .. source)
+        return importPhoto(copy, base), copy
+    end
+    local key = source .. "|" .. baseName
+    if not photos[key] then photos[key] = importPhoto(source, base) end
+    return photos[key], nil
+end
+
+local function exportSettings(job, defaults, photo, folder)
+    local settings = {
+        LR_format = "TIFF",
+        LR_export_bitDepth = 16,
+        LR_export_colorSpace = job.colorSpace or defaults.colorSpace or "ProPhotoRGB",
+        LR_tiff_compressionMethod = defaults.compression or "compressionMethod_ZIP",
+        LR_tiff_preserveTransparency = false,
+        LR_outputSharpeningOn = false,
+        LR_export_destinationType = "specificFolder",
+        LR_export_destinationPathPrefix = folder,
+        LR_export_useSubfolder = false,
+        LR_collisionHandling = "overwrite",
+        LR_reimportExportedPhoto = false,
+        LR_renamingTokensOn = false,
+        LR_minimizeEmbeddedMetadata = true,
+        LR_removeLocationMetadata = true,
+        LR_includeVideoFiles = false,
+        LR_useWatermark = false,
+        LR_size_doConstrain = false,
+    }
+    local size = job.size or defaults.size or { longEdge = 1024 }
+    if size.longEdge then
+        settings.LR_size_doConstrain = true
+        settings.LR_size_doNotEnlarge = true
+        settings.LR_size_resizeType = "longEdge"
+        settings.LR_size_units = "pixels"
+        settings.LR_size_maxWidth = size.longEdge
+        settings.LR_size_maxHeight = size.longEdge
+    end
+    return merge(settings, defaults.lightroom)
+end
+
+-- A crop of `px` pixels a side around (cx, cy), at full size: for grain, sharpening and noise,
+-- which a smaller export would hide.
+local function cropSettings(photo, crop)
+    local dims = photo:getRawMetadata("dimensions") or {}
+    local width, height = dims.width or 4032, dims.height or 3024
+    local fw, fh = math.min(1, crop.px / width), math.min(1, crop.px / height)
+    local cx, cy = crop.cx or 0.5, crop.cy or 0.5
+    local left = math.max(0, math.min(1 - fw, cx - fw / 2))
+    local top = math.max(0, math.min(1 - fh, cy - fh / 2))
+    return { HasCrop = true, CropLeft = left, CropTop = top, CropRight = left + fw, CropBottom = top + fh, CropAngle = 0 }
+end
+
+local function render(job, file, defaults)
+    local entry, copy = photoFor(job, defaults.bases)
+    local photo = entry.photo
+    local settings = merge(copyTable(entry.baseline), job.settings)
+    if job.size and job.size.crop100 then merge(settings, cropSettings(photo, job.size.crop100)) end
+    if job.look then settings.Look = copyTable(job.look) end
+    withWrite("Oscuru: settings", function()
+        photo:applyDevelopSettings(settings, "Oscuru " .. job.id)
+        if job.preset then
+            local preset = findPreset(job.preset)
+            if not preset then error("no preset " .. job.preset) end
+            photo:applyDevelopPreset(preset)
+        end
+    end)
+    local folder = path("work", "export-" .. job.id)
+    if LrFileUtils.exists(folder) then LrFileUtils.delete(folder) end
+    LrFileUtils.createAllDirectories(folder)
+    local exportJob = copyTable(job)
+    if exportJob.size and exportJob.size.crop100 then exportJob.size = { full = true } end
+    local session = LrExportSession({ photosToExport = { photo }, exportSettings = exportSettings(exportJob, defaults, photo, folder) })
+    session:doExportOnCurrentTask()
+    local rendered
+    for _, rendition in session:renditions() do
+        local ok, result = rendition:waitForRender()
+        if not ok then error("render failed: " .. tostring(result)) end
+        rendered = result
+    end
+    if not rendered then error("nothing rendered") end
+    LrFileUtils.createAllDirectories(LrPathUtils.parent(file))
+    if LrFileUtils.exists(file) then LrFileUtils.delete(file) end
+    assert(LrFileUtils.move(rendered, file), "could not move " .. rendered)
+    LrFileUtils.delete(folder)
+    if copy then LrFileUtils.delete(copy) end
+    return photo:getDevelopSettings()
+end
+
+local function writeStatus(status)
+    writeFile(path("out", "status.json"), JSON.encode(status))
+end
+
+function Runner.runIfAsked(force)
+    if State.running then return end
+    local go = path("queue", "go")
+    if not force and not LrFileUtils.exists(go) then return end
+    State.running = true
+    local ok, err = LrTasks.pcall(function()
+        local text = LrFileUtils.readFile(path("queue", "jobs.json"))
+        if not text then error("no queue/jobs.json") end
+        local queue = JSON.decode(text)
+        local defaults = { bases = queue.bases, colorSpace = queue.colorSpace, size = queue.size, compression = queue.compression, lightroom = queue.lightroom }
+        local jobs = queue.jobs or {}
+        local status = { total = #jobs, done = 0, skipped = 0, failed = 0, started = LrDate.timeToW3CDate(LrDate.currentTime()) }
+        for index, job in ipairs(jobs) do
+            if State.stopping then break end
+            local file = path("out", "renders", job.id .. ".tif")
+            if LrFileUtils.exists(file) then
+                status.skipped = status.skipped + 1
+            else
+                status.current = job.id
+                writeStatus(status)
+                local started = LrDate.currentTime()
+                local jobOk, result = LrTasks.pcall(render, job, file, defaults)
+                local line = { id = job.id, ok = jobOk, seconds = LrDate.currentTime() - started }
+                if jobOk then
+                    status.done = status.done + 1
+                    line.settings = result
+                else
+                    status.failed = status.failed + 1
+                    line.error = tostring(result)
+                end
+                appendLine(path("out", "manifest.jsonl"), JSON.encode(line))
+            end
+            if index % 10 == 0 then writeStatus(status) end
+        end
+        status.current = nil
+        status.finished = LrDate.timeToW3CDate(LrDate.currentTime())
+        writeStatus(status)
+    end)
+    if not ok then writeFile(path("out", "run-error.txt"), tostring(err)) end
+    if LrFileUtils.exists(go) then LrFileUtils.delete(go) end
+    writeFile(path("out", "finished"), LrDate.timeToW3CDate(LrDate.currentTime()))
+    State.running = false
+end
+
+return Runner
