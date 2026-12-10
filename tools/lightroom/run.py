@@ -79,10 +79,37 @@ def fetch_photos():
                 time.sleep(2 * (attempt + 1))
         if not os.path.exists(target):
             sys.exit("could not download %s" % name)
+        if strip_gps(target):
+            print("removed GPS from %s" % name)
         lines.append("| %s | %s | %s | %s | %s |" % (name, camera, covers, licence, page))
     with open(path("photos", "SOURCES.md"), "w") as f:
         f.write("\n".join(lines) + "\n")
     print("%d photos in %s" % (len(PHOTOS), path("photos")))
+
+
+def strip_gps(file):
+    """Empties a TIFF-based raw's GPS directory in place, so Lightroom has no location to look up
+    (its address lookup asks in a dialog that stops the run). Returns whether there was one."""
+    import struct
+    with open(file, "r+b") as f:
+        head = f.read(8)
+        if head[:2] not in (b"II", b"MM"):
+            return False
+        end = "<" if head[:2] == b"II" else ">"
+        ifd = struct.unpack(end + "I", head[4:8])[0]
+        f.seek(ifd)
+        count = struct.unpack(end + "H", f.read(2))[0]
+        entries = f.read(count * 12)
+        for i in range(count):
+            tag, typ, n, value = struct.unpack_from(end + "HHII", entries, i * 12)
+            if tag == 34853 and value:
+                f.seek(value)
+                if struct.unpack(end + "H", f.read(2))[0] == 0:
+                    return False
+                f.seek(value)
+                f.write(struct.pack(end + "H", 0))
+                return True
+    return False
 
 
 def wait_for(target, seconds, what):
