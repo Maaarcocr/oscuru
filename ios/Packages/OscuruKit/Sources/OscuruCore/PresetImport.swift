@@ -192,7 +192,7 @@ public enum PresetImport {
                         continue
                     }
                     let scaled = member == "LocalToningHue" ? number
-                        // Measured: ±2 EV at ±0.5, +5 / −5 at ±1 (FittedModel.localExposureEV).
+                        // Measured: ±2 EV at ±0.5, +4.75 / −5 at ±1 (FittedModel.localExposureEV).
                         : member == "LocalExposure2012" ? FittedModel.localExposureEV(number * amount) : number * scale * amount
                     settings[member] = .number(min(spec.max, max(spec.min, scaled)))
                 }

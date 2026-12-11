@@ -1,8 +1,10 @@
 name: Verify
+# Once per push. A pull request shows the checks of its head commit, so a pull_request trigger
+# as well would run everything twice for every push to a PR's branch (the two events have
+# different refs, so the concurrency group below never cancels one for the other).
 on:
   push:
     branches: [main, "claude/**"]
-  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
