@@ -12,13 +12,20 @@ import Foundation
 /// an export of the same plan look the same.
 public struct RenderPlan: Codable, Equatable, Sendable {
     /// Bumped whenever the meaning of a stage changes, so renderers can refuse a plan they predate.
-    public static let version = 1
+    public static let version = 2
     public var version = RenderPlan.version
 
     /// What the RAW developer does before the stages (pipeline stage 1).
     public var raw: RawDevelopment
-    /// Where each local adjustment applies, by index; stages refer to these.
+    /// Where each local adjustment applies, by index; stages refer to these. After the local
+    /// adjustments' masks come those of `areas`, in order.
     public var masks: [MaskPlan]
+    /// Parts of the picture developed from another merge of the shot's frames (`FrameMerge.areas`).
+    /// Each is developed like the photo itself, through the same geometry, and laid over the
+    /// framed picture by its mask right after geometry, later ones over earlier ones. Masks are
+    /// measured on the picture without them. Stage 1 develops `raw.frames.way` alone; each area's
+    /// `way` is developed the same way, at the same size.
+    public var areas: [FrameArea]
     public var stages: [Stage]
     public var output: Output
     /// The long edge, in pixels, of the coarse tier: neighbourhoods wider than the detail tier
@@ -27,11 +34,23 @@ public struct RenderPlan: Codable, Equatable, Sendable {
     /// full size bilinearly, so a preview and an export get the same fields.
     public var proxyEdge = 1024
 
-    public init(raw: RawDevelopment, masks: [MaskPlan] = [], stages: [Stage], output: Output = Output()) {
+    public init(raw: RawDevelopment, masks: [MaskPlan] = [], areas: [FrameArea] = [], stages: [Stage], output: Output = Output()) {
         self.raw = raw
         self.masks = masks
+        self.areas = areas
         self.stages = stages
         self.output = output
+    }
+
+    /// One of `areas`: the merge it is developed from, and its mask (`masks[mask]`).
+    public struct FrameArea: Codable, Equatable, Sendable {
+        public var mask: Int
+        public var way: FrameMerge.Way
+
+        public init(mask: Int, way: FrameMerge.Way) {
+            self.mask = mask
+            self.way = way
+        }
     }
 
     // MARK: Stages
@@ -505,9 +524,11 @@ extension RenderPlan {
         raw.luminanceSmoothing = d["LuminanceSmoothing"]
         raw.colorNoiseReduction = d["ColorNoiseReduction"]
         raw.lensProfileEnable = d["LensProfileEnable"] != 0
-        raw.frames = state.frames
+        raw.frames = state.frames.map { FrameMerge(way: $0.way) }
         self.raw = raw
-        masks = state.local.map { MaskPlan(mask: $0.mask) }
+        let frameAreas = state.frames?.areas ?? []
+        masks = state.local.map { MaskPlan(mask: $0.mask) } + frameAreas.map { MaskPlan(mask: $0.mask) }
+        areas = frameAreas.enumerated().map { FrameArea(mask: state.local.count + $0.offset, way: $0.element.way) }
         self.output = output
         var stages: [Stage] = []
 
@@ -526,8 +547,11 @@ extension RenderPlan {
         let exposure = d["Exposure2012"] + (camera.map { FittedModel.defaultExposure(make: $0) } ?? 0)
         if exposure != 0 || !localGains.isEmpty { stages.append(.exposure(Exposure(gain: pow(2, exposure), local: localGains))) }
 
+        // A RAW gets the fitted base: profile maps and base curve. Any other file is already a
+        // picture, so like Camera Raw's embedded profile it keeps its own colours and tones.
         let fitted = FittedModelParameters.fitted.profile
-        stages.append(.profile(Profile(maps: [HueSatMap(fitted.standard), HueSatMap(fitted.colorLook)], shadowTint: d["ShadowTint"] / 100)))
+        let maps = camera == nil ? [] : [HueSatMap(fitted.standard), HueSatMap(fitted.colorLook)]
+        if !maps.isEmpty || d["ShadowTint"] != 0 { stages.append(.profile(Profile(maps: maps, shadowTint: d["ShadowTint"] / 100))) }
 
         func amounts(_ develop: Develop, prefix: String) -> AdaptiveTone.Amounts {
             AdaptiveTone.Amounts(
@@ -550,7 +574,10 @@ extension RenderPlan {
             let basic = ColorPipeline.basicTone(tone)
             return Local(mask: index, value: RenderPlan.table(.sRGB) { ColorPipeline.decode(basic(ColorPipeline.encode($0))) })
         }
-        stages.append(.toneCurve(ToneCurve(curve: RenderPlan.baseToneCurve(d), local: localCurves)))
+        let baseCurve = RenderPlan.baseToneCurve(d, raw: camera != nil)
+        if let baseCurve { stages.append(.toneCurve(ToneCurve(curve: baseCurve, local: localCurves))) } else if !localCurves.isEmpty {
+            stages.append(.toneCurve(ToneCurve(curve: RenderPlan.table(.sRGB) { $0 }, local: localCurves)))
+        }
 
         if let profile = state.profile, let cube = ColorPipeline.profileCube(profile, size: 33) {
             stages.append(.creativeProfile(Cube(size: 33, input: .gamma18, output: .gamma18, values: RenderPlan.rgb(cube))))
@@ -658,14 +685,16 @@ extension RenderPlan {
         return Geometry(outputAspect: outWidth / outHeight, homography: rounded)
     }
 
-    /// Scene light to display light: the fitted base curve (`FittedModel`, its colour look), then
-    /// the photo's Contrast, Whites and Blacks (provisional until their fit lands).
-    static func baseToneCurve(_ d: Develop) -> Table {
+    /// Scene light to display light: for a RAW the fitted base curve (`FittedModel`, its colour
+    /// look), for any other file none; then the photo's Contrast, Whites and Blacks (provisional
+    /// until their fit lands). Nil when it changes nothing.
+    static func baseToneCurve(_ d: Develop, raw: Bool = true) -> Table? {
         let profile = FittedModelParameters.fitted.profile
         let basic = ColorPipeline.basicTone(d)
         let contrastLike = ["Contrast2012", "Whites2012", "Blacks2012"].contains { d[$0] != 0 }
-        return table(.log2(minEV: -16, maxEV: 8)) { x in
-            let display = FittedModel.interp(x, profile.curveKnots, profile.colorLook.curve)
+        guard raw || contrastLike else { return nil }
+        return table(raw ? .log2(minEV: -16, maxEV: 8) : .sRGB) { x in
+            let display = raw ? FittedModel.interp(x, profile.curveKnots, profile.colorLook.curve) : x
             return contrastLike ? ColorPipeline.decode(basic(ColorPipeline.encode(Swift.max(0, display)))) : display
         }
     }
