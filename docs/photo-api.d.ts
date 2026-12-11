@@ -538,10 +538,11 @@ interface SkyArea { type: "sky"; }
 /**
  * An ellipse. x, y: its centre (-0.5 to 1.5). width, height: its full size as fractions of the
  * frame's width and height (0.02 to 3). angle: degrees clockwise (-180 to 180, default 0).
- * feather: how soft the edge is, from 0 (hard) to 1 (fading from the centre); default 0.5.
+ * feather: how soft the edge is, from 0 (hard) to 1 (fading from the centre, and a little past
+ * the ellipse, as Lightroom's radial masks do); default 0.5.
  */
 interface RadialArea { type: "radial"; x: number; y: number; width: number; height: number; angle?: number; feather?: number; }
-/** A straight gradient: full strength at `from`, fading to nothing at `to`; [x, y] points (-0.5 to 1.5). A sky: from [0.5, 0] to [0.5, 0.45]. */
+/** A straight gradient: full strength at `from`, fading smoothly (as Lightroom's) to nothing at `to`; [x, y] points (-0.5 to 1.5). A sky: from [0.5, 0] to [0.5, 0.45]. */
 interface LinearArea { type: "linear"; from: [number, number]; to: [number, number]; }
 /** The whole frame: use it with `luminance`, `color` or `depth` to pick tones, colours or distances anywhere. */
 interface FrameArea { type: "frame"; }

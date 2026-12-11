@@ -318,14 +318,14 @@ final class ReferenceRendererTests: XCTestCase {
         // A hard circle a little larger than a bright square: snapping pulls the mask in to the square.
         let picture = ReferenceImage(width: 200, height: 200) { x, y in (50..<150).contains(x) && (50..<150).contains(y) ? [0.9, 0.9, 0.9] : [0.1, 0.1, 0.1] }
         var area = MaskArea(type: "radial")
-        area.width = 0.54
-        area.height = 0.54
+        area.width = 0.56
+        area.height = 0.56
         area.feather = 0
         var mask = Mask(area: area)
         mask.refine = 1
         let snapped = ReferenceRenderer.mask(mask, width: 200, height: 200, measured: picture, inputs: .init(), proxyEdge: 100)
         let loose = ReferenceRenderer.mask(Mask(area: area), width: 200, height: 200, measured: picture, inputs: .init())
-        XCTAssertEqual(loose[100 * 200 + 47], 1)
+        XCTAssertGreaterThan(loose[100 * 200 + 47], 0.5)
         XCTAssertLessThan(snapped[100 * 200 + 47], 0.5)
         XCTAssertGreaterThan(snapped[100 * 200 + 53], 0.9)
     }
