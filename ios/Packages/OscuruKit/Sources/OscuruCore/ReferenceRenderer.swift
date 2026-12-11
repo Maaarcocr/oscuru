@@ -888,6 +888,15 @@ public enum ReferenceRenderer {
             let x = index % image.width
             let y = index / image.width
             var p = rgbTone(image[x, y], tone.curve.evaluate)
+            if let balance = tone.balance {
+                for local in balance.local {
+                    guard let w = weight(local.mask)?[index], w > 0 else { continue }
+                    var scene = rgbTone(p, balance.toScene.evaluate)
+                    for c in 0..<3 { scene[c] = Swift.max(0, scene[c] * local.value[c]) }
+                    let adjusted = rgbTone(scene, balance.toDisplay.evaluate)
+                    for c in 0..<3 { p[c] += (adjusted[c] - p[c]) * Double(w) }
+                }
+            }
             for local in tone.localTones {
                 guard let w = weight(local.mask)?[index], w > 0 else { continue }
                 var adjusted = p

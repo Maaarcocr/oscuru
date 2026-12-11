@@ -432,4 +432,31 @@ extension LocalAdjustmentTests {
         try state.setLocal(name: "nothing yet", settings: ["settings": ["SaturationAdjustmentGreen": -30]])
         XCTAssertTrue(kinds(state).contains("pointColor"), "colour alone is something to render")
     }
+
+    /// Measured: local Temperature and Tint shift the rendered colours (FittedModel.exposure with a
+    /// gain per channel, after the base curve), not the scene light before the profile.
+    func testLocalWhiteBalanceIsOnDisplayLight() throws {
+        var state = EditingState()
+        try state.setLocal(name: "warm", settings: ["mask": ["area": ["type": "frame"]], "settings": ["LocalTemperature": 40, "LocalTint": -20]])
+        let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1)
+        var tone: RenderPlan.ToneCurve?
+        for stage in plan.stages {
+            if case .exposure(let e) = stage { XCTAssertTrue(e.local.isEmpty, "no scene gain for white balance") }
+            if case .toneCurve(let t) = stage { tone = t }
+        }
+        let balance = try XCTUnwrap(tone?.balance)
+        XCTAssertEqual(balance.local.map(\.mask), [0])
+        let g = FittedModel.localWhiteBalanceGains(temperature: 0.4, tint: -0.2)
+        for p in [[0.3, 0.2, 0.1], [0.05, 0.06, 0.08], [0.7, 0.75, 0.6]] {
+            var scene = ReferenceRenderer.rgbTone(p, balance.toScene.evaluate)
+            for c in 0..<3 { scene[c] *= balance.local[0].value[c] }
+            let got = ReferenceRenderer.rgbTone(scene, balance.toDisplay.evaluate)
+            // FittedModel.exposure's form with per-channel gains.
+            let e = FittedModelParameters.fitted.exposure
+            var x = ReferenceRenderer.rgbTone(p) { FittedModel.interp($0, e.knots, e.displayToScene) }
+            for c in 0..<3 { x[c] *= pow(2, g[c]) }
+            let want = ReferenceRenderer.rgbTone(x) { FittedModel.interp($0, e.displayToScene, e.knots) }
+            for c in 0..<3 { XCTAssertEqual(got[c], want[c], accuracy: 3e-3, "\(p)") }
+        }
+    }
 }

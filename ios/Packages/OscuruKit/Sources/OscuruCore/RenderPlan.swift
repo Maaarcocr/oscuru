@@ -350,11 +350,42 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// Local adjustments' Whites, Blacks and Contrast: fixed curves (measured: the same on
         /// every picture), each blended by its mask after the curve and before `levels`.
         public var localTones: [Local<LocalTone>] = []
+        /// Local adjustments' Temperature and Tint, right after the curve and before `localTones`;
+        /// nil when none has any.
+        public var balance: Balance?
 
-        public init(curve: Table, levels: Levels? = nil, localTones: [Local<LocalTone>] = []) {
+        public init(curve: Table, levels: Levels? = nil, localTones: [Local<LocalTone>] = [], balance: Balance? = nil) {
             self.curve = curve
             self.levels = levels
             self.localTones = localTones
+            self.balance = balance
+        }
+    }
+
+    /// Local Temperature and Tint, on display light (measured: Camera Raw shifts the rendered
+    /// colours, not the scene's, so gains before the profile miss by 2–4 ΔE00): each pixel goes to
+    /// scene light through `toScene` (as `rgbTone`), takes its adjustment's per-channel gains
+    /// (`FittedModel.localWhiteBalanceGains`, as factors), and comes back through `toDisplay` (as
+    /// `rgbTone`), blended in by the mask. `FittedModel.exposure` with a gain per channel.
+    public struct Balance: Codable, Equatable, Sendable {
+        public var toScene: Table
+        public var toDisplay: Table
+        public var local: [Local<[Double]>]
+
+        public init(toScene: Table, toDisplay: Table, local: [Local<[Double]>]) {
+            self.toScene = toScene
+            self.toDisplay = toDisplay
+            self.local = local
+        }
+
+        /// The fitted curves around `local`'s gains.
+        public static func fitted(_ local: [Local<[Double]>]) -> Balance {
+            let e = FittedModelParameters.fitted.exposure
+            let top = e.displayToScene[e.displayToScene.count - 1]
+            return Balance(
+                toScene: RenderPlan.table(.sRGB) { FittedModel.interp($0, e.knots, e.displayToScene) },
+                toDisplay: RenderPlan.table(.log2(minEV: -14, maxEV: Foundation.log2(top))) { FittedModel.interp($0, e.displayToScene, e.knots) },
+                local: local)
         }
     }
 
@@ -579,11 +610,14 @@ extension RenderPlan {
         let localGains: [Local<[Double]>] = state.local.enumerated().compactMap { index, adjustment in
             let a = adjustment.develop
             let ev = a["LocalExposure2012"]
-            // Measured: per-channel gains on scene light (FittedModel.localWhiteBalanceGains).
-            let balance = a["LocalTemperature"] != 0 || a["LocalTint"] != 0
-                ? FittedModel.localWhiteBalanceGains(temperature: a["LocalTemperature"] / 100, tint: a["LocalTint"] / 100).map { pow(2, $0) } : [1, 1, 1]
-            let gains = balance.map { $0 * pow(2, ev) }
-            return gains == [1, 1, 1] ? nil : Local(mask: index, value: gains)
+            return ev == 0 ? nil : Local(mask: index, value: [Double](repeating: pow(2, ev), count: 3))
+        }
+        // Local Temperature and Tint: per-channel gains on display light (ToneCurve.balance).
+        let localBalance: [Local<[Double]>] = state.local.enumerated().compactMap { index, adjustment in
+            let a = adjustment.develop
+            guard a["LocalTemperature"] != 0 || a["LocalTint"] != 0 else { return nil }
+            let gains = FittedModel.localWhiteBalanceGains(temperature: a["LocalTemperature"] / 100, tint: a["LocalTint"] / 100).map { pow(2, $0) }
+            return Local(mask: index, value: gains)
         }
         let exposure = d["Exposure2012"] + (camera.map { FittedModel.defaultExposure(make: $0) } ?? 0)
         if exposure != 0 || !localGains.isEmpty { stages.append(.exposure(Exposure(gain: pow(2, exposure), local: localGains))) }
@@ -623,8 +657,10 @@ extension RenderPlan {
         let baseCurve = RenderPlan.baseToneCurve(d, raw: camera != nil)
         let levels = ["Whites2012", "Blacks2012", "Contrast2012"].contains { d[$0] != 0 }
             ? Levels(whites: d["Whites2012"], blacks: d["Blacks2012"], contrast: d["Contrast2012"]) : nil
-        if baseCurve != nil || levels != nil || !localLevels.isEmpty {
-            stages.append(.toneCurve(ToneCurve(curve: baseCurve ?? RenderPlan.table(.sRGB) { $0 }, levels: levels, localTones: localLevels)))
+        if baseCurve != nil || levels != nil || !localLevels.isEmpty || !localBalance.isEmpty {
+            stages.append(.toneCurve(ToneCurve(
+                curve: baseCurve ?? RenderPlan.table(.sRGB) { $0 }, levels: levels, localTones: localLevels,
+                balance: localBalance.isEmpty ? nil : Balance.fitted(localBalance))))
         }
 
         if let profile = state.profile, let cube = ColorPipeline.profileCube(profile, size: 33) {
