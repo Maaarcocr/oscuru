@@ -58,8 +58,38 @@ final class PresetImportTests: XCTestCase {
            <crs:Saturation>-10</crs:Saturation>
            <crs:MaskGroupBasedCorrections>
             <rdf:Seq>
-             <rdf:li><rdf:Description crs:What="Correction"><crs:CorrectionMasks><rdf:Seq><rdf:li><rdf:Description crs:What="Mask/Image"/></rdf:li></rdf:Seq></crs:CorrectionMasks></rdf:Description></rdf:li>
-             <rdf:li><rdf:Description crs:What="Correction"/></rdf:li>
+             <rdf:li>
+              <rdf:Description crs:What="Correction" crs:CorrectionAmount="1" crs:CorrectionActive="true" crs:CorrectionName="Dark sky"
+                crs:LocalExposure2012="-0.125" crs:LocalSaturation="0.2" crs:LocalToningHue="210" crs:LocalToningSaturation="0.1" crs:LocalMoire="0.3">
+               <crs:CorrectionMasks>
+                <rdf:Seq>
+                 <rdf:li crs:What="Mask/Image" crs:MaskActive="true" crs:MaskBlendMode="0" crs:MaskInverted="false" crs:MaskValue="1" crs:MaskSubType="2"/>
+                 <rdf:li crs:What="Mask/Gradient" crs:MaskBlendMode="1" crs:MaskInverted="false" crs:ZeroX="0.5" crs:ZeroY="0.4" crs:FullX="0.5" crs:FullY="0.7"/>
+                 <rdf:li>
+                  <rdf:Description crs:What="Mask/RangeMask" crs:MaskBlendMode="1" crs:MaskInverted="true" crs:MaskSubType="0">
+                   <crs:CorrectionRangeMask crs:Version="3" crs:Type="2" crs:Invert="false" crs:LumRange="0.4 0.5 1 1" crs:LumFeather="50"/>
+                  </rdf:Description>
+                 </rdf:li>
+                </rdf:Seq>
+               </crs:CorrectionMasks>
+               <crs:MainCurve><rdf:Seq><rdf:li>0, 10</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:MainCurve>
+              </rdf:Description>
+             </rdf:li>
+             <rdf:li>
+              <rdf:Description crs:What="Correction" crs:CorrectionAmount="0.5" crs:CorrectionName="Background" crs:LocalClarity2012="-0.4">
+               <crs:CorrectionMasks>
+                <rdf:Seq>
+                 <rdf:li crs:What="Mask/Image" crs:MaskBlendMode="0" crs:MaskInverted="true" crs:MaskSubType="1"/>
+                 <rdf:li crs:What="Mask/CircularGradient" crs:MaskBlendMode="1" crs:MaskInverted="true" crs:Top="0.1" crs:Left="0.2" crs:Bottom="0.9" crs:Right="0.8" crs:Angle="10" crs:Feather="60" crs:Flipped="true"/>
+                </rdf:Seq>
+               </crs:CorrectionMasks>
+              </rdf:Description>
+             </rdf:li>
+             <rdf:li>
+              <rdf:Description crs:What="Correction" crs:CorrectionName="Lips" crs:LocalSaturation="0.3">
+               <crs:CorrectionMasks><rdf:Seq><rdf:li crs:What="Mask/Image" crs:MaskSubType="3" crs:MaskSubCategoryID="6"/></rdf:Seq></crs:CorrectionMasks>
+              </rdf:Description>
+             </rdf:li>
             </rdf:Seq>
            </crs:MaskGroupBasedCorrections>
           </rdf:Description>
@@ -72,7 +102,31 @@ final class PresetImportTests: XCTestCase {
         XCTAssertEqual(preset.name, "Soft Teal")
         XCTAssertEqual(preset.profile, "Adobe Monochrome")
         XCTAssertEqual(preset.localAdjustments, 2)
-        XCTAssertEqual(preset.unsupported, ["SharpenRadius"])
+        XCTAssertEqual(preset.unsupported, ["SharpenRadius", "mask \"Dark sky\": LocalMoire", "mask \"Lips\": image 3"])
+        let sky = try XCTUnwrap(preset.look.local.first { $0.name == "Dark sky" })
+        XCTAssertEqual(sky.mask.area.type, "sky")
+        XCTAssertEqual(sky.mask.subtract.first?.from, [0.5, 0.7])
+        XCTAssertEqual(sky.mask.subtract.first?.to, [0.5, 0.4])
+        let band = try XCTUnwrap(sky.mask.luminance)
+        XCTAssertEqual(band.from, 0.45, accuracy: 1e-9)
+        XCTAssertEqual(band.to, 1, accuracy: 1e-9)
+        XCTAssertEqual(band.feather, 0.05, accuracy: 1e-9)
+        XCTAssertEqual(sky.develop["LocalExposure2012"], -0.5)
+        XCTAssertEqual(sky.develop["LocalSaturation"], 20)
+        XCTAssertEqual(sky.develop["LocalToningHue"], 210)
+        XCTAssertEqual(sky.develop["LocalToningSaturation"], 10)
+        XCTAssertEqual(sky.develop.curve("ToneCurvePV2012"), [[0, 10], [255, 255]])
+        let background = try XCTUnwrap(preset.look.local.first { $0.name == "Background" })
+        XCTAssertEqual(background.mask.area.type, "subject")
+        XCTAssertTrue(background.mask.area.invert)
+        // An inverted subtraction is an intersection; a flipped ellipse is everything outside it.
+        let ellipse = try XCTUnwrap(background.mask.intersect.first)
+        XCTAssertEqual(ellipse.type, "radial")
+        XCTAssertTrue(ellipse.invert)
+        XCTAssertEqual(ellipse.width, 0.6, accuracy: 1e-9)
+        XCTAssertEqual(ellipse.feather, 0.6, accuracy: 1e-9)
+        // The correction's amount scales what it changes.
+        XCTAssertEqual(background.develop["LocalClarity2012"], -20)
         XCTAssertEqual(preset.look.settings["LensProfileEnable"], 1)
         let settings = preset.look.settings
         XCTAssertEqual(settings["Temperature"], 5200)
@@ -129,7 +183,15 @@ final class PresetImportTests: XCTestCase {
             \t\t\tGrainAmount = 25,
             \t\t\tVignetteAmount = -10, -- lens vignetting
             \t\t\tGradientBasedCorrections = {
-            \t\t\t\t{ What = "Correction", Exposure = 0.5, },
+            \t\t\t\t{
+            \t\t\t\t\tWhat = "Correction",
+            \t\t\t\t\tCorrectionAmount = 1,
+            \t\t\t\t\tCorrectionActive = true,
+            \t\t\t\t\tLocalExposure2012 = -0.25,
+            \t\t\t\t\tCorrectionMasks = {
+            \t\t\t\t\t\t{ What = "Mask/Gradient", MaskValue = 1, ZeroX = 0.5, ZeroY = 0.5, FullX = 0.5, FullY = 0, },
+            \t\t\t\t\t},
+            \t\t\t\t},
             \t\t\t},
             \t\t\t["Dehaze"] = 5,
             \t\t},
@@ -143,6 +205,8 @@ final class PresetImportTests: XCTestCase {
         XCTAssertNil(preset.profile)
         XCTAssertEqual(preset.localAdjustments, 1)
         XCTAssertEqual(preset.unsupported, [])
+        XCTAssertEqual(preset.look.local.first?.mask.area.from, [0.5, 0])
+        XCTAssertEqual(preset.look.local.first?.develop["LocalExposure2012"], -1)
         XCTAssertEqual(preset.look.settings["VignetteAmount"], -10)
         XCTAssertEqual(preset.look.settings["Contrast2012"], 15)
         XCTAssertEqual(preset.look.settings["Vibrance"], -8)

@@ -6,10 +6,10 @@ import Foundation
 
 /// A Lightroom or Camera Raw develop preset, read as a look.
 ///
-/// Oscuru's settings are Camera Raw's own, so a preset's global settings carry over by name. What
-/// Oscuru does not have yet (lens corrections, the finer sharpening and vignette controls, local
-/// masks, creative profiles) is listed, so the assistant can say what is missing and make up for
-/// it with the tools it has.
+/// Oscuru's settings are Camera Raw's own, so a preset's global settings carry over by name, and
+/// its masks become local adjustments. What Oscuru does not have (the finer sharpening controls,
+/// Upright, colour-range masks, parts of people) is listed, so the assistant can say what is
+/// missing and make up for it with the tools it has.
 public struct ImportedPreset: Equatable, Sendable {
     /// The preset's name, or the file's name when it has none.
     public var name: String
@@ -19,7 +19,7 @@ public struct ImportedPreset: Equatable, Sendable {
     public var profile: String?
     /// Camera Raw settings in the preset that Oscuru has no counterpart for, by name.
     public var unsupported: [String]
-    /// Local adjustments (masks, gradients, brushes) the preset has; they are not imported.
+    /// How many of the preset's masks carried over, as the look's local adjustments.
     public var localAdjustments: Int
 
     /// What the assistant reads about the import.
@@ -65,7 +65,8 @@ public enum PresetImport {
         /// The look's table references (`RGBTable`, `LookTable`) and the tables by name (`Table_…`).
         var lookTables: [String: String] = [:]
         var tables: [String: String] = [:]
-        var localAdjustments = 0
+        /// Each local adjustment list (`localKeys`) as the file has it: corrections, each an object.
+        var local: [String: [JSONValue]] = [:]
     }
 
     /// Keys that describe the preset rather than the edit.
@@ -115,9 +116,13 @@ public enum PresetImport {
         let splits = splitNames.map { settings[$0]?.doubleValue ?? DevelopSpecs.spec(named: $0)!.defaultValue }
         if !(splits[0] < splits[1] && splits[1] < splits[2]) { for name in splitNames { settings[name] = nil } }
 
+        let (local, localNotes) = localAdjustments(raw.local)
+        unsupported += localNotes
+
         let name = raw.name.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackName
         let profile = raw.lookName ?? raw.settings["CameraProfile"]?.stringValue
         var look = Look(settings: settings)
+        look.local = local
         if let lookName = raw.lookName {
             func table(_ key: String) -> String? { raw.lookTables[key].flatMap { raw.tables["Table_\($0)"] } }
             let (rgb, lookTable) = (table("RGBTable"), table("LookTable"))
@@ -127,7 +132,174 @@ public enum PresetImport {
             }
         }
         return ImportedPreset(
-            name: name, look: look, profile: profile, unsupported: unsupported.sorted(), localAdjustments: raw.localAdjustments)
+            name: name, look: look, profile: profile, unsupported: unsupported.sorted(), localAdjustments: local.count)
+    }
+
+    // MARK: - Local adjustments
+
+    /// Local settings as Camera Raw stores them (−1…1), times what makes them Oscuru's (Camera
+    /// Raw's own slider units); measured on Lightroom Classic's renders.
+    static let localScales: [String: Double] = [
+        "LocalExposure2012": 4, "LocalContrast2012": 100, "LocalHighlights2012": 100, "LocalShadows2012": 100, "LocalWhites2012": 100,
+        "LocalBlacks2012": 100, "LocalClarity2012": 100, "LocalTexture": 100, "LocalDehaze": 100, "LocalSaturation": 100, "LocalTemperature": 100,
+        "LocalTint": 100, "LocalSharpness": 100, "LocalLuminanceNoise": 100, "LocalHue": 180, "LocalToningHue": 1, "LocalToningSaturation": 100,
+    ]
+    /// A local adjustment's curves by Camera Raw's name for them inside a correction.
+    static let localCurves = ["MainCurve": "ToneCurvePV2012", "RedCurve": "ToneCurvePV2012Red", "GreenCurve": "ToneCurvePV2012Green", "BlueCurve": "ToneCurvePV2012Blue"]
+    /// Correction members that describe it rather than what it changes.
+    static let correctionMetadata: Set<String> = [
+        "What", "CorrectionActive", "CorrectionAmount", "CorrectionName", "CorrectionSyncID", "CorrectionReferenceX", "CorrectionReferenceY",
+        "CorrectionMasks", "LocalCurveRefineSaturation", "CorrectionRangeMask",
+    ]
+
+    /// A preset's masks as local adjustments, with notes on what of them could not come along.
+    static func localAdjustments(_ lists: [String: [JSONValue]]) -> ([LocalAdjustment], [String]) {
+        var state = EditingState()
+        var notes: [String] = []
+        for key in lists.keys.sorted() where !["MaskGroupBasedCorrections", "GradientBasedCorrections", "CircularGradientBasedCorrections"].contains(key) {
+            notes.append("\(key) (\(lists[key]!.count))")
+        }
+        var index = 0
+        for key in ["MaskGroupBasedCorrections", "GradientBasedCorrections", "CircularGradientBasedCorrections"] {
+            for correction in lists[key] ?? [] {
+                index += 1
+                guard correction["CorrectionActive"].flatMap(bool) != false else { continue }
+                var name = LocalAdjustment.cleanName(correction["CorrectionName"]?.stringValue ?? "")
+                if name.isEmpty { name = "Mask \(index)" }
+                while state.local.contains(where: { $0.name == name }) { name += " 2" }
+                let (mask, maskNotes) = self.mask(correction["CorrectionMasks"]?.arrayValue ?? [])
+                notes += maskNotes.map { "mask \"\(name)\": \($0)" }
+                guard let mask else { continue }
+                let amount = correction["CorrectionAmount"].flatMap(number) ?? 1
+                var settings: [String: JSONValue] = [:]
+                for (member, value) in correction.objectValue ?? [:] where !correctionMetadata.contains(member) {
+                    if let target = localCurves[member] {
+                        if let points = curve(value), !points.allSatisfy({ abs($0[0] - $0[1]) < 1e-6 }) {
+                            settings[target] = .array(points.map { .array($0.map { .number($0) }) })
+                        }
+                        continue
+                    }
+                    guard let number = number(value) else { continue }
+                    if number == 0 { continue }
+                    guard let scale = localScales[member], let spec = DevelopSpecs.spec(named: member) else {
+                        if !["LocalPointColors", "LocalColorVariance"].contains(member) { notes.append("mask \"\(name)\": \(member)") }
+                        continue
+                    }
+                    let scaled = member == "LocalToningHue" ? number : number * scale * amount
+                    settings[member] = .number(min(spec.max, max(spec.min, scaled)))
+                }
+                do {
+                    try state.setLocal(name: .string(name), settings: ["mask": mask.json, "settings": .object(settings)])
+                } catch {
+                    notes.append("mask \"\(name)\": \(error)")
+                }
+            }
+        }
+        return (state.local, notes)
+    }
+
+    /// A correction's masks as one `Mask`: adding (blend mode 0) joins an area, subtracting (1)
+    /// cuts one out, subtracting an inverted one intersects; luminance and depth ranges narrow it.
+    static func mask(_ masks: [JSONValue]) -> (Mask?, [String]) {
+        var notes: [String] = []
+        var joined: [MaskArea] = []
+        var subtract: [MaskArea] = []
+        var intersect: [MaskArea] = []
+        var luminance: ValueRange?
+        var depth: ValueRange?
+        for item in masks where item["MaskActive"].flatMap(bool) != false {
+            let what = item["What"]?.stringValue ?? ""
+            let inverted = item["MaskInverted"].flatMap(bool) ?? false
+            let mode = item["MaskBlendMode"].flatMap(number) ?? 0
+            if what == "Mask/RangeMask" {
+                let range = item["CorrectionRangeMask"] ?? item
+                if range["Invert"].flatMap(bool) == true {
+                    notes.append("an inverted range")
+                    continue
+                }
+                switch range["Type"].flatMap(number) {
+                case 2:
+                    let values = (range["LumRange"]?.stringValue ?? "").split(separator: " ").compactMap { Double($0) }
+                    if values.count == 4, let band = band(low: (values[0], values[1]), high: (values[2], values[3])) { luminance = band } else { notes.append("a luminance range") }
+                case 3:
+                    let low = range["DepthMin"].flatMap(number) ?? 0
+                    let high = range["DepthMax"].flatMap(number) ?? 1
+                    let feather = (range["DepthFeather"].flatMap(number) ?? 0) / 100 * 0.25
+                    if let band = band(low: (low - feather, low + feather), high: (high - feather, high + feather)) { depth = band } else { notes.append("a depth range") }
+                default:
+                    notes.append("a colour range")
+                }
+                continue
+            }
+            guard var area = self.area(item) else {
+                notes.append(what.isEmpty ? "an unknown mask" : what.replacingOccurrences(of: "Mask/", with: "").lowercased() + " " + (item["MaskSubType"]?.stringValue ?? ""))
+                continue
+            }
+            if mode == 1 && inverted {
+                intersect.append(area)
+            } else if mode == 1 {
+                subtract.append(area)
+            } else {
+                area.invert = area.invert != inverted
+                joined.append(area)
+            }
+        }
+        if joined.isEmpty, !intersect.isEmpty { joined.append(intersect.removeFirst()) }
+        if joined.isEmpty, luminance != nil || depth != nil { joined.append(MaskArea(type: "frame")) }
+        guard let first = joined.first else { return (nil, notes.isEmpty ? ["no mask Oscuru has"] : notes) }
+        var mask = Mask(area: first)
+        mask.add = Array(joined.dropFirst())
+        mask.subtract = subtract
+        mask.intersect = intersect
+        mask.luminance = luminance
+        mask.depth = depth
+        return (mask, notes)
+    }
+
+    /// A band from its two soft edges (each from where it starts to where it is full), or nil
+    /// when it is too narrow to keep.
+    static func band(low: (Double, Double), high: (Double, Double)) -> ValueRange? {
+        let from = min(1, max(0, (low.0 + low.1) / 2))
+        let to = min(1, max(0, (high.0 + high.1) / 2))
+        guard to - from >= 0.02 else { return nil }
+        let feather = min(0.5, max(0.001, max(low.1 - low.0, high.1 - high.0) / 2))
+        return ValueRange(from: from, to: to, feather: feather)
+    }
+
+    /// One of a correction's masks as an area, or nil when Oscuru has none like it.
+    static func area(_ item: JSONValue) -> MaskArea? {
+        func value(_ key: String) -> Double? { item[key].flatMap(number) }
+        let position = { (v: Double) in min(1.5, max(-0.5, v)) }
+        switch item["What"]?.stringValue {
+        case "Mask/Gradient":
+            guard let zeroX = value("ZeroX"), let zeroY = value("ZeroY"), let fullX = value("FullX"), let fullY = value("FullY") else { return nil }
+            var area = MaskArea(type: "linear")
+            area.from = [position(fullX), position(fullY)]
+            area.to = [position(zeroX), position(zeroY)]
+            guard hypot(area.to[0] - area.from[0], area.to[1] - area.from[1]) >= 0.01 else { return nil }
+            return area
+        case "Mask/CircularGradient":
+            guard let top = value("Top"), let left = value("Left"), let bottom = value("Bottom"), let right = value("Right") else { return nil }
+            var area = MaskArea(type: "radial")
+            area.x = position((left + right) / 2)
+            area.y = position((top + bottom) / 2)
+            area.width = min(3, max(0.02, abs(right - left)))
+            area.height = min(3, max(0.02, abs(bottom - top)))
+            area.angle = min(180, max(-180, value("Angle") ?? 0))
+            area.feather = min(1, max(0, (value("Feather") ?? 50) / 100))
+            area.invert = item["Flipped"].flatMap(bool) ?? false
+            return area
+        case "Mask/Image":
+            switch (value("MaskSubType"), value("MaskSubCategoryID")) {
+            case (1, _): return MaskArea(type: "subject")
+            case (2, _), (0, 50006): return MaskArea(type: "sky")
+            default: return nil
+            }
+        case "Mask/AllPhoto"?:
+            return MaskArea(type: "frame")
+        default:
+            return nil
+        }
     }
 
     static func number(_ value: JSONValue) -> Double? {
@@ -181,7 +353,78 @@ public enum PresetImport {
         guard parser.parse(), reader.sawCameraRaw else {
             throw StateError("\(fileName) is not a Lightroom or Camera Raw preset")
         }
-        return reader.preset
+        var preset = reader.preset
+        let tree = XMPTree()
+        let treeParser = XMLParser(data: data)
+        treeParser.shouldProcessNamespaces = true
+        treeParser.delegate = tree
+        if treeParser.parse() {
+            for element in tree.root.all(where: { $0.namespace == XMPReader.crs && PresetImport.localKeys.contains($0.name) }) {
+                preset.local[element.name, default: []] += element.value.arrayValue ?? []
+            }
+        }
+        return preset
+    }
+
+    /// An XMP document as a tree, for the nested structures (local adjustments) the flat reader skips.
+    final class XMPTree: NSObject, XMLParserDelegate {
+        final class Node {
+            let namespace: String
+            let name: String
+            let attributes: [String: String]
+            var children: [Node] = []
+            var text = ""
+
+            init(namespace: String, name: String, attributes: [String: String]) {
+                self.namespace = namespace
+                self.name = name
+                self.attributes = attributes
+            }
+
+            func all(where match: (Node) -> Bool) -> [Node] {
+                (match(self) ? [self] : []) + children.flatMap { $0.all(where: match) }
+            }
+
+            /// As JSON: an rdf:Seq, Bag or Alt inside becomes a list of its items; crs: attributes and
+            /// crs: elements (also those inside an rdf:Description) become an object's members; a
+            /// node with neither is its text.
+            var value: JSONValue {
+                if let list = children.first(where: { $0.namespace == XMPReader.rdf && ["Seq", "Bag", "Alt"].contains($0.name) }) {
+                    return .array(list.children.filter { $0.namespace == XMPReader.rdf && $0.name == "li" }.map(\.value))
+                }
+                var members: [String: JSONValue] = [:]
+                func take(_ node: Node) {
+                    for (key, value) in node.attributes {
+                        let (namespace, local) = XMPReader.split(key)
+                        if namespace == XMPReader.crs || namespace == "crs" { members[local] = .string(value) }
+                    }
+                    for child in node.children {
+                        if child.namespace == XMPReader.crs {
+                            members[child.name] = child.value
+                        } else if child.namespace == XMPReader.rdf, child.name == "Description" {
+                            take(child)
+                        }
+                    }
+                }
+                take(self)
+                return members.isEmpty ? .string(text.trimmingCharacters(in: .whitespacesAndNewlines)) : .object(members)
+            }
+        }
+
+        let root = Node(namespace: "", name: "", attributes: [:])
+        private var stack: [Node] = []
+
+        func parser(
+            _ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String] = [:]
+        ) {
+            let node = Node(namespace: namespaceURI ?? "", name: name, attributes: attributes)
+            (stack.last ?? root).children.append(node)
+            stack.append(node)
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) { stack.last?.text += string }
+
+        func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) { _ = stack.popLast() }
     }
 
     /// Reads the crs: settings of an XMP preset: attributes and simple elements, lists (curves),
@@ -210,8 +453,6 @@ public enum PresetImport {
                 sawCameraRaw = true
                 path.append(name)
                 if path.count == 1 { items = [] }
-            } else if namespaceURI == XMPReader.rdf, name == "li", path.count == 1, inLocal {
-                preset.localAdjustments += 1
             }
             if namespaceURI == XMPReader.rdf, name == "Description" {
                 for (key, value) in attributes {
@@ -284,7 +525,7 @@ public enum PresetImport {
         preset.name = table["title"]?.stringValue ?? table["internalName"]?.stringValue
         for (key, value) in settings {
             if PresetImport.localKeys.contains(key) {
-                preset.localAdjustments += value.arrayValue?.count ?? value.objectValue?.count ?? 0
+                preset.local[key, default: []] += value.arrayValue ?? value.objectValue.map { Array($0.values) } ?? []
             } else {
                 preset.settings[key] = value
             }

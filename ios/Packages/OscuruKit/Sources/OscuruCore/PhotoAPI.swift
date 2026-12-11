@@ -302,7 +302,8 @@ public enum PhotoAPI {
           refine?: number;
         }
 
-        type MaskArea = ObjectArea | SubjectArea | PeopleArea | RadialArea | LinearArea | FrameArea | OutlineArea | BrushArea;
+        /** Every area also takes `invert?: boolean`: true turns it inside out before it joins the mask (everywhere but the area). */
+        type MaskArea = (ObjectArea | SubjectArea | PeopleArea | SkyArea | RadialArea | LinearArea | FrameArea | OutlineArea | BrushArea) & { invert?: boolean };
 
         /**
          * The object at these points, selected by Vision on the device: tap one or a few points on the thing
@@ -315,6 +316,11 @@ public enum PhotoAPI {
         interface SubjectArea { type: "subject"; }
         /** Every person in the photo, found by the phone's on-device image analysis. Empty when there are none. */
         interface PeopleArea { type: "people"; }
+        /**
+         * The sky, found from the phone's depth estimate (what is at no distance from infinity and reaches the
+         * top of the frame), its edge following branches and roofs. Empty when there is none.
+         */
+        interface SkyArea { type: "sky"; }
         /**
          * An ellipse. x, y: its centre (-0.5 to 1.5). width, height: its full size as fractions of the
          * frame's width and height (0.02 to 3). angle: degrees clockwise (-180 to 180, default 0).

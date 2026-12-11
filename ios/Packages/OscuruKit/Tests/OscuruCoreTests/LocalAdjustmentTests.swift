@@ -72,7 +72,7 @@ final class LocalAdjustmentTests: XCTestCase {
         assertError(try state.setLocal(name: "", settings: ["mask": radial]), contains: "needs a name")
         assertError(try state.setLocal(name: "sky", settings: ["mask": radial, "settings": ["LocalExposure2012": 9]]), contains: "settings.LocalExposure2012 must be between -4 and 4")
         assertError(try state.setLocal(name: "sky", settings: ["mask": radial, "brush": 1]), contains: "has no setting \"brush\"")
-        assertError(try state.setLocal(name: "sky", settings: ["mask": ["area": ["type": "sky"]]]), contains: "area.type must be one of", "\"radial\"", "got \"sky\"")
+        assertError(try state.setLocal(name: "sky", settings: ["mask": ["area": ["type": "cloud"]]]), contains: "area.type must be one of", "\"radial\"", "got \"cloud\"")
         assertError(try state.setLocal(name: "sky", settings: ["mask": ["area": ["type": "radial", "x": 0.5]]]), contains: "needs x, y, width and height")
         assertError(
             try state.setLocal(name: "sky", settings: ["mask": ["area": ["type": "linear", "from": [0.5, 0.2], "to": [0.5, 0.2]]]]),

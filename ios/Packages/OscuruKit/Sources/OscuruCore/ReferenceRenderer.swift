@@ -116,8 +116,8 @@ public enum ReferenceRenderer {
     /// The plan up to output: display-light linear ProPhoto.
     ///
     /// A frame longer than twice `proxyEdge` takes its coarse-tier inputs from a first pass of the
-    /// whole plan at twice `proxyEdge` on the long edge (the developed image resampled straight to
-    /// that size), area-averaged to the coarse tier, so tiled exports need no full-size pass for
+    /// whole plan at exactly twice the coarse tier's size (the developed image resampled straight to
+    /// it), 2 × 2-averaged to the coarse tier, so tiled exports need no full-size pass for
     /// them. Up to that size the coarse inputs come from the frame itself.
     public static func renderLinear(_ plan: RenderPlan, developed: ReferenceImage, width: Int, height: Int, inputs: MaskInputs = MaskInputs()) -> ReferenceImage {
         let geometry = plan.stages.lazy.compactMap { stage -> RenderPlan.Geometry? in
@@ -127,8 +127,9 @@ public enum ReferenceRenderer {
         var coarse: Coarse?
         let limit = 2 * plan.proxyEdge
         if Swift.max(width, height) > limit {
-            let (w, h) = proxySize(width: width, height: height, edge: limit)
-            coarse = pass(plan, framed: resample(developed, geometry: geometry, width: w, height: h), inputs: inputs, coarse: nil).1
+            // Exactly twice the coarse tier, so its coarse pictures are 2 × 2 averages on the same grid.
+            let (pw, ph) = proxySize(width: width, height: height, edge: plan.proxyEdge)
+            coarse = pass(plan, framed: resample(developed, geometry: geometry, width: 2 * pw, height: 2 * ph), inputs: inputs, coarse: nil).1
         }
         return pass(plan, framed: resample(developed, geometry: geometry, width: width, height: height), inputs: inputs, coarse: coarse).0
     }
@@ -477,7 +478,8 @@ public enum ReferenceRenderer {
     ///   positive) or to the strokes' edge (`size` wide, round ends); the weight is
     ///   ½ erfc(−s / (σ √2)), σ = feather / 2 of the long edge and at least half a pixel: a straight
     ///   edge blurred by a Gaussian of σ.
-    /// - Subject, people and object: the platform's matte, or nothing.
+    /// - Subject, people, object and sky: the platform's matte, or nothing.
+    /// - An inverted area is one minus all that.
     static func area(_ area: MaskArea, width: Int, height: Int, inputs: MaskInputs) -> [Float] {
         var values = [Float](repeating: 0, count: width * height)
         let longEdge = Double(Swift.max(width, height))
@@ -513,7 +515,7 @@ public enum ReferenceRenderer {
             each { px, py in Swift.min(1, Swift.max(0, 1 - ((px - fx) * dx + (py - fy) * dy) / length2)) }
         case "frame":
             values = [Float](repeating: 1, count: width * height)
-        case "subject", "people", "object":
+        case "subject", "people", "object", "sky":
             if let matte = inputs.matte(area) { values = matte.resized(width: width, height: height) }
         case "outline":
             let polygon = area.points.map { ($0[0] * Double(width), $0[1] * Double(height)) }
@@ -542,7 +544,7 @@ public enum ReferenceRenderer {
         default:
             values = [Float](repeating: 1, count: width * height)
         }
-        return values
+        return area.invert ? values.map { 1 - $0 } : values
     }
 
     static func segmentDistance(_ px: Double, _ py: Double, _ a: (Double, Double), _ b: (Double, Double)) -> Double {
