@@ -548,14 +548,15 @@ public enum FittedModel {
 
     public static let order = ["saturation", "hsl", "bw", "vibrance", "curves", "grade"]
 
-    /// All point colour controls in `settings` on one linear ProPhoto RGB colour.
-    public static func point(_ st: Settings, _ input: RGB, _ P: Parameters = .fitted) -> RGB {
+    /// All point colour controls in `settings` on one linear ProPhoto RGB colour. `raw`: the photo
+    /// is a RAW, whose black and white uses the fitted monochrome treatment (`monochrome`).
+    public static func point(_ st: Settings, _ input: RGB, raw: Bool = false, _ P: Parameters = .fitted) -> RGB {
         var lin = input
         let grey = st["ConvertToGrayscale"] != 0
         for stage in order {
             switch stage {
             case "hsl" where !grey: lin = hsl(lin, P.hsl, st)
-            case "bw" where grey: lin = blackAndWhite(lin, P.blackAndWhite, st)
+            case "bw" where grey: lin = raw ? monochrome(lin, st, P) : blackAndWhite(lin, P.blackAndWhite, st)
             case "vibrance" where st["Vibrance"] != 0: lin = vibrance(lin, P.presence, st["Vibrance"])
             case "saturation" where st["Saturation"] != 0: lin = saturation(lin, P.presence, st["Saturation"])
             case "curves": lin = curves(lin, P.parametric, st)
