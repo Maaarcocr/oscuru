@@ -888,6 +888,41 @@ public enum FittedModel {
         return amount == 0 ? 1 : pow(p, amount > 0 ? 1 : -1)
     }
 
+    /// Post-crop vignette (Style 1, highlight priority): its strength w (0...1) at (u, v), the position
+    /// as a signed fraction of the frame from the centre (-0.5...0.5).
+    public static func postCropVignetteWeight(u: Double, v: Double, midpoint: Double, feather: Double, roundness: Double, _ P: Parameters = .fitted) -> Double {
+        let V = P.postCropVignette
+        let d = (2 * u * 2 * u + 2 * v * 2 * v).squareRoot() / 2.0.squareRoot()
+        var m = clip(midpoint, 0, 100)
+        let f = clip(feather, 0, 100), r = clip(roundness, -100, 100)
+        if r < 0 { m += (100 - m) * pow(-r / 100, V.roundnessPower) }
+        let step = V.grid[1] - V.grid[0], last = V.grid.count - 2
+        let mi = min(Int((m / step).rounded(.down)), last), fi = min(Int((f / step).rounded(.down)), last)
+        let tm = m / step - Double(mi), tf = f / step - Double(fi)
+        let radii = (0..<V.levels.count).map { j -> Double in
+            let a = (1 - tf) * V.radii[mi][fi][j] + tf * V.radii[mi][fi + 1][j]
+            let b = (1 - tf) * V.radii[mi + 1][fi][j] + tf * V.radii[mi + 1][fi + 1][j]
+            return (1 - tm) * a + tm * b
+        }
+        return interp(d, radii, V.levels)
+    }
+
+    /// Post-crop vignette darkening (amount < 0) as a change in rendered exposure: apply T(2^ev * U(x))
+    /// after the tone curve. 0 for amount >= 0 (see `postCropVignetteWhiteBlend`).
+    public static func postCropVignette(u: Double, v: Double, amount: Double, midpoint: Double, feather: Double, roundness: Double, _ P: Parameters = .fitted) -> Double {
+        let a = clip(-amount / 100, 0, 1)
+        let w = postCropVignetteWeight(u: u, v: v, midpoint: midpoint, feather: feather, roundness: roundness, P)
+        return P.postCropVignette.k * log2(max(1 - a * w, pow(2, -12)))
+    }
+
+    /// Post-crop vignette lightening (amount > 0): the fraction t of the way to white,
+    /// y' = y + (1 - y) * t in linear light. 0 for amount <= 0.
+    public static func postCropVignetteWhiteBlend(u: Double, v: Double, amount: Double, midpoint: Double, feather: Double, roundness: Double, _ P: Parameters = .fitted) -> Double {
+        let a = clip(amount / 100, 0, 1)
+        let w = postCropVignetteWeight(u: u, v: v, midpoint: midpoint, feather: feather, roundness: roundness, P)
+        return 1 - pow(1 - a * w, P.postCropVignette.kLight)
+    }
+
     /// Manual distortion: the normalised source point that output point `dst` samples.
     public static func distortionSource(_ dst: SIMD2<Double>, amount: Double, _ P: Parameters = .fitted) -> SIMD2<Double> {
         let s = 1 + amount * (amount > 0 ? P.lens.distortionPositive : P.lens.distortionNegative)
