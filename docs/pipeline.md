@@ -21,13 +21,14 @@ From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM p
    - Linearize: black level, white level, linearization table.
    - DNG opcode lists 1 and 2, among them lens shading gain maps.
    - Demosaic, or the merge of a shot's kept frames (`frames.way`). Each of the plan's `areas` is another way, developed by its own call the same way and at the same size.
-   - Lens corrections: the file's own opcode vignetting always applies (measured: Lightroom applies an iPhone DNG's FixVignetteRadial with the lens profile on or off); in full, unscaled (neither `lensProfileEnable` nor `lensProfileVignettingScale` touches it, measured); the rest when `lensProfileEnable` is on: gain maps and lateral chromatic aberration (red and blue moved onto green) are applied here. The shared distortion (WarpRectilinear) is only reported, for the geometry stage, so that every photo is resampled once.
+   - Lens corrections: the file's own vignetting always applies, in full and unscaled, whatever `lensProfileEnable` says: every gain map in opcode lists 2 and 3 and FixVignetteRadial (measured: Lightroom applies an iPhone DNG's own opcode vignetting with the lens profile on or off, and no Camera Raw setting scales it). Only the file's lens geometry follows `lensProfileEnable`: lateral chromatic aberration (red and blue moved onto green) is applied here, and the shared distortion (WarpRectilinear) is only reported, for the geometry stage, so that every photo is resampled once. A file with a required opcode this stage can't apply is not developed here.
    - White balance: `asShot` uses the file's own neutral exactly; otherwise kelvin and tint give a camera neutral. ColorMatrix and ForwardMatrix are interpolated between the file's two illuminants for that white.
    - Calibration (`redHue`…`blueSaturation`): a 3×3 on white-balanced camera RGB that moves the camera's own primaries in hue and saturation, then puts white back. Its constants are fitted.
    - Highlight reconstruction where channels clip.
    - Noise reduction (luminance smoothing with detail and contrast, colour with detail and smoothness), on linear data.
    - Baseline exposure, from the file.
-   - The file's embedded profile (HueSatMap, LookTable, ToneCurve, ProRAW's gain table map) is read and reported, not applied.
+   - ProRAW's ProfileGainTableMap (DNG 1.6, tag 52525) is applied here, after baseline exposure, as the DNG specification describes (measured: without it a ProRAW's shadows come out 0.9–1.0 stop darker than Lightroom's).
+   - The rest of the file's embedded profile (HueSatMap, LookTable, ToneCurve) is read and reported, not applied.
 
    Out: scene-linear ProPhoto, upright (the file's orientation applied, its warp reported in upright terms), Y = 1 a neutral at the sensor's clip point, and the file's facts.
 

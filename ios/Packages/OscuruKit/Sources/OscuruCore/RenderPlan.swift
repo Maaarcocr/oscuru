@@ -112,10 +112,9 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         public var colorNoiseReduction = 0.0
         public var colorNoiseReductionDetail = 50.0
         public var colorNoiseReductionSmoothness = 50.0
-        /// Whether the file's lens corrections (DNG opcode lists, ProRAW's own) apply, and how much
-        /// of their vignetting correction (0…200, 100 as the file says).
+        /// Whether the file's own lens geometry applies: lateral chromatic aberration and the
+        /// shared distortion. The file's own vignetting (gain maps, FixVignetteRadial) always applies.
         public var lensProfileEnable = true
-        public var lensProfileVignettingScale = 100.0
         /// How a shot's kept frames are merged; nil for the file's own single picture.
         public var frames: FrameMerge?
 
@@ -351,17 +350,11 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// Local adjustments' Whites, Blacks and Contrast: fixed curves (measured: the same on
         /// every picture), each blended by its mask after the curve and before `levels`.
         public var localTones: [Local<LocalTone>] = []
-        /// No longer made by the plan (empty); kept until the GPU renderer moves to `localTones`.
-        public var localLevels: [Local<Levels>] = []
-        /// No longer made by the plan (empty); kept until the GPU renderer moves to `localTones`.
-        public var local: [Local<Table>] = []
 
-        public init(curve: Table, levels: Levels? = nil, localTones: [Local<LocalTone>] = [], localLevels: [Local<Levels>] = [], local: [Local<Table>] = []) {
+        public init(curve: Table, levels: Levels? = nil, localTones: [Local<LocalTone>] = []) {
             self.curve = curve
             self.levels = levels
             self.localTones = localTones
-            self.localLevels = localLevels
-            self.local = local
         }
     }
 
@@ -826,9 +819,52 @@ extension RenderPlan {
         var colourState = state
         colourState.develop.restore(["ShadowTint", "Dehaze"], from: Develop.photo)
         guard curves || !ColorPipeline.colorIsIdentity(colourState) || (raw && look != nil && d.convertToGrayscale) else { return nil }
-        let settings = fittedSettings(d)
-        let model = FittedModel.PointModel(settings, raw: raw, look: look?.name, lookAmount: look?.amount ?? 1)
-        return displayCube { model.apply($0) }
+        return pointColorCube(pointSettings(fittedSettings(d)), raw: raw, look: look?.name, lookAmount: look?.amount ?? 1)
+    }
+
+    /// The settings point colour reads (the rest change other stages), so a cube is kept for as
+    /// long as they stay the same.
+    static func pointSettings(_ settings: FittedSettings) -> FittedSettings {
+        let prefixes = [
+            "ColorGrade", "SplitToning", "HueAdjustment", "SaturationAdjustment", "LuminanceAdjustment", "GrayMixer", "Parametric", "ConvertToGrayscale",
+        ]
+        return FittedSettings(
+            settings.numbers.filter { key, _ in key == "Saturation" || key == "Vibrance" || prefixes.contains { key.hasPrefix($0) } }, curves: settings.curves)
+    }
+
+    struct PointKey: Hashable {
+        var numbers: [String: Double]
+        var curves: [String: [Double]]
+        var raw: Bool
+        var look: String?
+        var lookAmount: Double
+        var size: Int
+    }
+
+    nonisolated(unsafe) static var pointCubes: [(PointKey, Cube)] = []
+    static let pointCubesLock = NSLock()
+    /// As many recent cubes as a strip of style tiles and the photo's own need.
+    static let pointCubesKept = 16
+
+    /// The point-colour cube for `settings`, from the last few made when one matches.
+    static func pointColorCube(_ settings: FittedSettings, raw: Bool, look: String?, lookAmount: Double, size: Int = pointColorSize) -> Cube {
+        let key = PointKey(numbers: settings.numbers, curves: settings.curves, raw: raw, look: look, lookAmount: lookAmount, size: size)
+        pointCubesLock.lock()
+        if let index = pointCubes.firstIndex(where: { $0.0 == key }) {
+            let kept = pointCubes.remove(at: index)
+            pointCubes.append(kept)
+            pointCubesLock.unlock()
+            return kept.1
+        }
+        pointCubesLock.unlock()
+        let model = FittedModel.PointModel(settings, raw: raw, look: look, lookAmount: lookAmount)
+        let cube = displayCube(size: size) { model.apply($0) }
+        pointCubesLock.lock()
+        pointCubes.removeAll { $0.0 == key }
+        pointCubes.append((key, cube))
+        if pointCubes.count > pointCubesKept { pointCubes.removeFirst() }
+        pointCubesLock.unlock()
+        return cube
     }
 
     /// A local adjustment's curves, HSL, grading and saturation (`FittedModel.point`, as the

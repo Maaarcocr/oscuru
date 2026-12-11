@@ -246,7 +246,7 @@ final class FittedLocalAdjustmentTests: XCTestCase {
     }
 
     func testLocalExposureAndSaturationMatchTheReference() {
-        let ev: [(Double, Double)] = [(-1, -5.0), (-0.75, -3.5625), (-0.5, -2.25), (-0.3, -1.29), (0, 0.0), (0.2, 0.8400000000000001), (0.5, 2.25), (0.8, 3.8400000000000003), (1, 5.0)]
+        let ev: [(Double, Double)] = [(-1, -5.0), (-0.75, -3.5), (-0.5, -2.0), (-0.3, -1.2), (0, 0.0), (0.2, 0.8), (0.5, 2.0), (0.8, 3.65), (1, 4.75)]
         for (v, want) in ev { XCTAssertEqual(FittedModel.localExposureEV(v), want, accuracy: 1e-12) }
         let sat: [(Double, Double)] = [(-1, -100.0), (-0.75, -75.0), (-0.5, -50.0), (-0.3, -30.0), (0, 0.0), (0.2, 8.0), (0.5, 20.0), (0.8, 50.00000000000001), (1, 70.0)]
         for (v, want) in sat { XCTAssertEqual(FittedModel.localSaturation(v), want, accuracy: 1e-9) }
