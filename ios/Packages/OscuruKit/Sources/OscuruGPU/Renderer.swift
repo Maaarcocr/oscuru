@@ -47,6 +47,10 @@ public final class Renderer: @unchecked Sendable {
     let noData: Buffer
     /// The textures renders have finished with, for later renders (`TexturePool`).
     let pool: TexturePool
+    /// The platform's mattes as recent renders framed them, for the renders after.
+    public let framedMattes = FramedMattes()
+    /// The mattes recent renders uploaded, by the framed mattes they hold.
+    let uploadedMattes = UploadedMattes()
 
     public init(gpu: GPU) throws {
         self.gpu = gpu
@@ -56,9 +60,11 @@ public final class Renderer: @unchecked Sendable {
         noData = try gpu.buffer(bytes: 16, label: "nothing")
     }
 
-    /// Lets go of the textures kept for later renders: for when memory runs short.
+    /// Lets go of what is kept for later renders (textures, framed mattes): for when memory runs short.
     public func letGo() {
         pool.empty()
+        framedMattes.letGo()
+        uploadedMattes.letGo()
     }
 
     /// What the textures kept for later renders hold, in bytes.

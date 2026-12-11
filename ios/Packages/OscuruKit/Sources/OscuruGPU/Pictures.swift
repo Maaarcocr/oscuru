@@ -70,13 +70,16 @@ public struct PhotoMattes: @unchecked Sendable {
     }
 
     /// The mattes as the renderer reads them, over the output frame of `plan`: the found ones and
-    /// the depth brought through its geometry (`Matte.framed`), each once.
-    public func framed(for plan: RenderPlan, sourceWidth: Int, sourceHeight: Int) -> MaskMattes {
+    /// the depth brought through its geometry (`Matte.framed`), each once, or taken from `kept`
+    /// where an earlier render framed the same matte the same way.
+    public func framed(for plan: RenderPlan, sourceWidth: Int, sourceHeight: Int, kept: FramedMattes? = nil) -> MaskMattes {
         let geometry = plan.geometryStage
         let frame = plan.frameSize(sourceWidth: sourceWidth, sourceHeight: sourceHeight)
         func framed(_ matte: Matte) -> Matte {
             let size = Matte.framedSize(of: matte, frame: frame, sourceWidth: sourceWidth, sourceHeight: sourceHeight)
-            return matte.framed(through: geometry, sourceWidth: sourceWidth, sourceHeight: sourceHeight, width: size.width, height: size.height)
+            let make = { matte.framed(through: geometry, sourceWidth: sourceWidth, sourceHeight: sourceHeight, width: size.width, height: size.height) }
+            return kept?.framed(matte, geometry: geometry, sourceWidth: sourceWidth, sourceHeight: sourceHeight, width: size.width, height: size.height, make)
+                ?? make()
         }
         let cache = MatteCache()
         let found = self.found
@@ -89,6 +92,90 @@ public struct PhotoMattes: @unchecked Sendable {
                 }
                 return cache.value(area.type) { found(area.type).map(framed) }
             }, depth: depth)
+    }
+}
+
+/// Mattes brought over plans' frames (`Matte.framed`), kept for the renders after: a matte framed
+/// through the same geometry over a photo of the same size comes out the same every time, and
+/// framing one takes the processor milliseconds a render. The last few are kept, each with the
+/// matte it was framed from, so neither can be mistaken for another while kept.
+public final class FramedMattes: @unchecked Sendable {
+    private struct Entry {
+        let matte: Matte
+        let geometry: RenderPlan.Geometry?
+        let size: [Int]
+        let framed: Matte
+    }
+
+    static let kept = 8
+    private let lock = NSLock()
+    private var entries: [Entry] = []
+
+    public init() {}
+
+    /// `matte` framed as `make` frames it, made once.
+    func framed(
+        _ matte: Matte, geometry: RenderPlan.Geometry?, sourceWidth: Int, sourceHeight: Int, width: Int, height: Int, _ make: () -> Matte
+    ) -> Matte {
+        let size = [sourceWidth, sourceHeight, width, height]
+        let found = lock.withLock { () -> Matte? in
+            guard let index = entries.firstIndex(where: { $0.matte === matte && $0.size == size && $0.geometry == geometry }) else { return nil }
+            // The latest used last.
+            let entry = entries.remove(at: index)
+            entries.append(entry)
+            return entry.framed
+        }
+        if let found { return found }
+        let framed = make()
+        lock.withLock {
+            entries.append(Entry(matte: matte, geometry: geometry, size: size, framed: framed))
+            if entries.count > FramedMattes.kept { entries.removeFirst(entries.count - FramedMattes.kept) }
+        }
+        return framed
+    }
+
+    /// Lets go of every matte kept.
+    public func letGo() {
+        lock.withLock { entries = [] }
+    }
+
+    var count: Int { lock.withLock { entries.count } }
+}
+
+/// The mattes recent renders uploaded (`RenderPass`), each set in one buffer, kept by the mattes
+/// it holds: a photo's renders read the same framed mattes (`FramedMattes`) again and again, and
+/// the buffer, written once and only read after, serves them all. The last few are kept.
+final class UploadedMattes: @unchecked Sendable {
+    static let kept = 4
+    private let lock = NSLock()
+    private var entries: [(mattes: [Matte], buffer: Buffer)] = []
+
+    /// The buffer holding `mattes`' values one after another, uploaded once.
+    func buffer(for mattes: [Matte], gpu: GPU) throws -> Buffer {
+        let found = lock.withLock { () -> Buffer? in
+            guard let index = entries.firstIndex(where: { $0.mattes.count == mattes.count && zip($0.mattes, mattes).allSatisfy { $0 === $1 } }) else {
+                return nil
+            }
+            let entry = entries.remove(at: index)
+            entries.append(entry)
+            return entry.buffer
+        }
+        if let found { return found }
+        let buffer = try gpu.buffer(bytes: mattes.reduce(0) { $0 + $1.values.count } * 4, label: "mattes")
+        var offset = 0
+        for matte in mattes {
+            try matte.values.withUnsafeBytes { try gpu.write($0, to: buffer, offset: offset) }
+            offset += matte.values.count * 4
+        }
+        lock.withLock {
+            entries.append((mattes, buffer))
+            if entries.count > UploadedMattes.kept { entries.removeFirst(entries.count - UploadedMattes.kept) }
+        }
+        return buffer
+    }
+
+    func letGo() {
+        lock.withLock { entries = [] }
     }
 }
 
@@ -218,7 +305,7 @@ extension Renderer {
         let size = plan.renderSize(sourceWidth: source.width, sourceHeight: source.height, maxEdge: maxEdge, region: region)
         let frame = try FrameRender(
             renderer: self, plan: plan, source: source, width: size.width, height: size.height,
-            mattes: mattes.framed(for: plan, sourceWidth: source.width, sourceHeight: source.height), output: .encoded(.rgba8Unorm))
+            mattes: mattes.framed(for: plan, sourceWidth: source.width, sourceHeight: source.height, kept: framedMattes), output: .encoded(.rgba8Unorm))
         let wanted = region?.pixels(width: size.width, height: size.height) ?? frame.bounds
         // A frame that renders whole is cut to the region after.
         let drawn = frame.rendersRegions ? wanted : frame.bounds
@@ -250,7 +337,7 @@ extension Renderer {
         let size = size ?? plan.renderSize(sourceWidth: source.width, sourceHeight: source.height, maxEdge: 0)
         let frame = try FrameRender(
             renderer: self, plan: plan, source: source, width: size.width, height: size.height,
-            mattes: mattes.framed(for: plan, sourceWidth: source.width, sourceHeight: source.height), output: .encoded(.rgba8Unorm))
+            mattes: mattes.framed(for: plan, sourceWidth: source.width, sourceHeight: source.height, kept: framedMattes), output: .encoded(.rgba8Unorm))
         let edge = frame.rendersRegions ? Swift.max(16, tile) : Swift.max(size.width, size.height)
         for top in stride(from: 0, to: size.height, by: edge) {
             for left in stride(from: 0, to: size.width, by: edge) {

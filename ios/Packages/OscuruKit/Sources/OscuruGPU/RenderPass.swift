@@ -145,12 +145,12 @@ final class RenderPass {
             for area in plan.areas { program.uint(area.mask) }
         }
         matteTable = program.offset
-        var matteValues: [Float] = []
+        var matteStart = 0
         for matte in matteList {
-            program.uint(matteValues.count)
+            program.uint(matteStart)
             program.uint(matte.width)
             program.uint(matte.height)
-            matteValues += matte.values
+            matteStart += matte.values.count
         }
 
         let ending: RenderRun.Ending
@@ -169,13 +169,7 @@ final class RenderPass {
         let data = try gpu.buffer(bytes: program.words.count * 4, label: "plan")
         try program.words.withUnsafeBytes { try gpu.write($0, to: data) }
         self.data = data
-        if matteValues.isEmpty {
-            mattes = renderer.noData
-        } else {
-            let mattes = try gpu.buffer(bytes: matteValues.count * 4, label: "mattes")
-            try matteValues.withUnsafeBytes { try gpu.write($0, to: mattes) }
-            self.mattes = mattes
-        }
+        mattes = matteList.isEmpty ? renderer.noData : try renderer.uploadedMattes.buffer(for: matteList, gpu: gpu)
     }
 
     // MARK: Regions
