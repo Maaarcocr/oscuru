@@ -92,14 +92,20 @@ public final class Texture: @unchecked Sendable {
     public let height: Int
     /// 1 for a picture; the table's size for a 3D table.
     public let depth: Int
+    /// How many pictures an array holds (1 otherwise).
+    public let layers: Int
+    /// Whether it is read and written as an array of pictures.
+    public let isArray: Bool
     public let format: PixelFormat
 
-    init(texture: WGPUTexture, view: WGPUTextureView, width: Int, height: Int, depth: Int, format: PixelFormat) {
+    init(texture: WGPUTexture, view: WGPUTextureView, width: Int, height: Int, depth: Int, layers: Int = 1, isArray: Bool = false, format: PixelFormat) {
         self.texture = texture
         self.view = view
         self.width = width
         self.height = height
         self.depth = depth
+        self.layers = layers
+        self.isArray = isArray
         self.format = format
     }
 
@@ -110,7 +116,7 @@ public final class Texture: @unchecked Sendable {
 
     public var bounds: PixelRect { PixelRect(x: 0, y: 0, width: width, height: height) }
     /// What it takes on the graphics processor.
-    public var bytes: Int { width * height * depth * format.bytesPerPixel }
+    public var bytes: Int { width * height * depth * layers * format.bytesPerPixel }
 }
 
 /// Memory on the graphics processor for kernels' data.

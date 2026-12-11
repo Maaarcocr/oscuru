@@ -15,6 +15,17 @@ enum KernelLibrary {
         return text
     }
 
+    /// `source` with every `{{NAME}}` replaced by `constants[NAME]`; a name left without a value is
+    /// a mistake in the caller.
+    static func substitute(_ source: String, _ constants: [String: String]) throws -> String {
+        var text = source
+        for (name, value) in constants { text = text.replacingOccurrences(of: "{{\(name)}}", with: value) }
+        if let open = text.range(of: "{{"), let close = text[open.upperBound...].range(of: "}}") {
+            throw GPUError.invalid("the kernel needs a value for \(text[open.upperBound..<close.lowerBound])")
+        }
+        return text
+    }
+
     /// `source` with every `//! include "name"` line replaced by that file, each file once.
     static func resolveIncludes(_ source: String) throws -> String {
         var included: Set<String> = []

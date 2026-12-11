@@ -1,0 +1,413 @@
+// A run of a plan's per-pixel stages over a rectangle, fused: each pixel is fetched (loaded from the
+// previous segment's picture, or resampled from the developed image through the geometry), goes
+// through the segment's operations in order, and is stored once. A spatial stage's operation comes
+// first in its segment and reads the fields worked out from the segment's input (`coarse*`, `fine*`).
+
+//! include "common"
+//! include "color"
+//! include "program"
+
+struct Params {
+    // Texels of `output` to work out.
+    rect: vec4i,
+    // Frame position of texel (0, 0) of `output`, `input` (when loaded), `masks` and the fine fields.
+    origin: vec2i,
+    // The frame's size.
+    frame: vec2i,
+    // Block-image position of `input`'s texel (0, 0), when resampling.
+    block_origin: vec2i,
+    // The segment's operations: [code, offset] pairs from word `op_start`.
+    op_start: u32,
+    op_count: u32,
+    // 0 loads `input`; 1 resamples it as the block-averaged developed image (geometry at `geometry`).
+    fetch: u32,
+    geometry: u32,
+}
+
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> data: array<u32>;
+@group(0) @binding(2) var input: texture_2d<f32>;
+@group(0) @binding(3) var masks: texture_2d_array<f32>;
+@group(0) @binding(4) var coarse0: texture_2d<f32>;
+@group(0) @binding(5) var coarse1: texture_2d<f32>;
+@group(0) @binding(6) var coarse2: texture_2d<f32>;
+@group(0) @binding(7) var fine0: texture_2d<f32>;
+@group(0) @binding(8) var fine1: texture_2d<f32>;
+@group(0) @binding(9) var output: texture_storage_2d<{{FORMAT}}, write>;
+
+const OP_EXPOSURE = 1u;
+const OP_PROFILE = 2u;
+const OP_ADAPTIVE_TONE = 3u;
+const OP_TONE_CURVE = 4u;
+const OP_CUBE = 5u;
+const OP_LOCAL_CUBES = 6u;
+const OP_DETAIL = 7u;
+const OP_VIGNETTE = 8u;
+const OP_HALATION = 9u;
+const OP_GRAIN = 10u;
+const OP_OUTPUT = 11u;
+const OP_MEASURE = 12u;
+
+// MARK: Geometry
+
+// ReferenceRenderer.placeAndGain: (x, y) in fractions of the developed image, and the lens
+// vignetting's gain. The block at `g`: homography (9), has distortion, k0…k3, centre (2), has lens,
+// lens radial (4), tangential (2), lens centre in pixels (2), its corner distance, source width and
+// height, the corner's distance, block size k, block image width and height, vignette terms count,
+// exponent, terms…
+fn place_and_gain(g: u32, u: f32, v: f32) -> vec3f {
+    let w = real(g + 6u) * u + real(g + 7u) * v + real(g + 8u);
+    var x = (real(g) * u + real(g + 1u) * v + real(g + 2u)) / w;
+    var y = (real(g + 3u) * u + real(g + 4u) * v + real(g + 5u)) / w;
+    let width = real(g + 26u);
+    let height = real(g + 27u);
+    let corner = real(g + 28u);
+    let cx = real(g + 14u);
+    let cy = real(g + 15u);
+    let dx = (x - cx) * width;
+    let dy = (y - cy) * height;
+    let r2 = (dx * dx + dy * dy) / (corner * corner);
+    var gain = 1.0;
+    let terms = data[g + 32u];
+    if (terms > 0u) {
+        var sum = 1.0;
+        var power = r2;
+        for (var j = 0u; j < terms; j++) {
+            sum += real(g + 34u + j) * power;
+            power *= r2;
+        }
+        gain = pow(max(sum, 1e-6), real(g + 33u));
+    }
+    if (data[g + 9u] != 0u) {
+        let factor = real(g + 10u) + real(g + 11u) * r2 + real(g + 12u) * r2 * r2 + real(g + 13u) * r2 * r2 * r2;
+        x = cx + (x - cx) * factor;
+        y = cy + (y - cy) * factor;
+    }
+    if (data[g + 16u] != 0u) {
+        let lx = real(g + 23u);
+        let ly = real(g + 24u);
+        let m = real(g + 25u);
+        let xn = (x * width - lx) / m;
+        let yn = (y * height - ly) / m;
+        let rr = xn * xn + yn * yn;
+        let radial = real(g + 17u) + real(g + 18u) * rr + real(g + 19u) * rr * rr + real(g + 20u) * rr * rr * rr;
+        let t0 = real(g + 21u);
+        let t1 = real(g + 22u);
+        let xs = xn * radial + 2.0 * t0 * xn * yn + t1 * (rr + 2.0 * xn * xn);
+        let ys = yn * radial + 2.0 * t1 * xn * yn + t0 * (rr + 2.0 * yn * yn);
+        x = (lx + xs * m) / width;
+        y = (ly + ys * m) / height;
+    }
+    return vec3f(x, y, gain);
+}
+
+fn catmull_rom_weights(t: f32) -> vec4f {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    return vec4f((-t3 + 2.0 * t2 - t) * 0.5, (3.0 * t3 - 5.0 * t2 + 2.0) * 0.5, (-3.0 * t3 + 4.0 * t2 + t) * 0.5, (t3 - t2) * 0.5);
+}
+
+// ReferenceRenderer.resample for one output pixel: Catmull-Rom on the block-averaged developed
+// image (edges clamped), times the lens vignetting's gain.
+fn resample(position: vec2i) -> vec3f {
+    let g = params.geometry;
+    let u = (f32(position.x) + 0.5) / f32(params.frame.x);
+    let v = (f32(position.y) + 0.5) / f32(params.frame.y);
+    let placed = place_and_gain(g, u, v);
+    let k = f32(data[g + 29u]);
+    let size = vec2i(i32(data[g + 30u]), i32(data[g + 31u]));
+    // Far outside, every tap is the edge's: clamping first keeps the conversions in range.
+    let sx = clamp(placed.x * real(g + 26u) / k - 0.5, -4.0, f32(size.x + 3));
+    let sy = clamp(placed.y * real(g + 27u) / k - 0.5, -4.0, f32(size.y + 3));
+    let x0 = floor(sx);
+    let y0 = floor(sy);
+    let wx = catmull_rom_weights(sx - x0);
+    let wy = catmull_rom_weights(sy - y0);
+    let ix = i32(x0);
+    let iy = i32(y0);
+    var sum = vec3f(0.0);
+    for (var j = 0; j < 4; j++) {
+        let row = clamp(iy - 1 + j, 0, size.y - 1) - params.block_origin.y;
+        var across = vec3f(0.0);
+        for (var i = 0; i < 4; i++) {
+            let column = clamp(ix - 1 + i, 0, size.x - 1) - params.block_origin.x;
+            across += wx[i] * textureLoad(input, vec2i(column, row), 0).rgb;
+        }
+        sum += wy[j] * across;
+    }
+    return sum * placed.z;
+}
+
+// MARK: Masks
+
+fn mask_weight(mask: u32, texel: vec2i) -> f32 {
+    let value = textureLoad(masks, texel, i32(mask / 4u), 0);
+    return value[mask % 4u];
+}
+
+// MARK: Operations
+
+// [gain, count, (mask, r, g, b)…]
+fn exposure(p: vec3f, o: u32, texel: vec2i) -> vec3f {
+    var gains = vec3f(real(o));
+    let count = data[o + 1u];
+    for (var l = 0u; l < count; l++) {
+        let at = o + 2u + 4u * l;
+        let w = mask_weight(data[at], texel);
+        if (w > 0.0) {
+            gains *= pow(vec3f(real(at + 1u), real(at + 2u), real(at + 3u)), vec3f(w));
+        }
+    }
+    return p * gains;
+}
+
+// [map count, shadow tint, map offsets…]
+fn profile(p: vec3f, o: u32) -> vec3f {
+    var c = p;
+    let count = data[o];
+    for (var m = 0u; m < count; m++) { c = hue_sat_map(c, data[o + 2u + m]); }
+    let tint = real(o + 1u);
+    if (tint != 0.0) {
+        let w = 1.0 - smooth01(0.0, 0.18, luminance(c));
+        c.g *= 1.0 - 0.15 * tint * w;
+    }
+    return c;
+}
+
+const MIDDLE = -2.4739311883324122; // log₂ 0.18
+
+// [highlights, shadows, clarity, texture, dehaze, fields, count, (mask, five amounts)…]; fields: 1
+// clarity's blur (coarse1), 2 texture's blur (fine0), 4 dehaze's veil and white (coarse2). The base
+// is coarse0's A and B.
+fn adaptive_tone(p: vec3f, o: u32, texel: vec2i, position: vec2i) -> vec3f {
+    var local = array<f32, 5>(0.0, 0.0, 0.0, 0.0, 0.0);
+    let count = data[o + 6u];
+    for (var l = 0u; l < count; l++) {
+        let at = o + 7u + 6u * l;
+        let w = mask_weight(data[at], texel);
+        for (var k = 0u; k < 5u; k++) { local[k] += w * real(at + 1u + k); }
+    }
+    let highlights = local[0] + real(o);
+    let shadows = local[1] + real(o + 1u);
+    let clarity = local[2] + real(o + 2u);
+    let texture = local[3] + real(o + 3u);
+    let dehaze = local[4] + real(o + 4u);
+    let fields = data[o + 5u];
+    let l = log_luminance(p);
+    let ab = field_at(coarse0, position, params.frame);
+    let base = ab.x * l + ab.y;
+    var delta = 1.5 * highlights * smooth01(MIDDLE - 1.0, MIDDLE + 2.5, base);
+    delta += 1.5 * shadows * (1.0 - smooth01(MIDDLE - 4.0, MIDDLE + 0.5, base));
+    if ((fields & 1u) != 0u) {
+        let blurred = field_at(coarse1, position, params.frame).x;
+        delta += 0.6 * clarity * (l - blurred) * (1.0 - smooth01(1.5, 4.0, abs(base - MIDDLE)));
+    }
+    if ((fields & 2u) != 0u) {
+        delta += 0.5 * texture * (l - textureLoad(fine0, texel, 0).x);
+    }
+    var c = p * exp2(delta);
+    if ((fields & 4u) != 0u && dehaze != 0.0) {
+        let veil = field_at(coarse2, position, params.frame);
+        let v = veil.x;
+        let w = max(veil.y, v + 0.001);
+        if (dehaze > 0.0) {
+            let k = 0.8 * min(1.0, dehaze);
+            c = max(vec3f(0.0), (c - k * v) / (1.0 - k * v / w));
+        } else {
+            c = c + (w - c) * 0.5 * min(1.0, -dehaze);
+        }
+    }
+    return c;
+}
+
+// [curve table, count, (mask, table)…]
+fn tone_curve(p: vec3f, o: u32, texel: vec2i) -> vec3f {
+    var c = rgb_tone(p, data[o]);
+    let count = data[o + 1u];
+    for (var l = 0u; l < count; l++) {
+        let at = o + 2u + 2u * l;
+        let w = mask_weight(data[at], texel);
+        if (w > 0.0) {
+            let adjusted = rgb_tone(c, data[at + 1u]);
+            c += (adjusted - c) * w;
+        }
+    }
+    return c;
+}
+
+// [count, (mask, cube)…]
+fn local_cubes(p: vec3f, o: u32, texel: vec2i) -> vec3f {
+    var c = p;
+    let count = data[o];
+    for (var l = 0u; l < count; l++) {
+        let at = o + 1u + 2u * l;
+        let w = mask_weight(data[at], texel);
+        if (w > 0.0) {
+            let adjusted = cube_lookup(data[at + 1u], c);
+            c += (adjusted - c) * w;
+        }
+    }
+    return c;
+}
+
+// [sharpen, smoothing (0 or 1), sharpen count, (mask, amount)…, smooth count, (mask, amount)…];
+// fine0 is Y blurred, fine1 the guided filter's A and B of Y.
+fn detail(p: vec3f, o: u32, texel: vec2i) -> vec3f {
+    var sharpen = 0.0;
+    let sharpens = data[o + 2u];
+    for (var l = 0u; l < sharpens; l++) {
+        let at = o + 3u + 2u * l;
+        sharpen += mask_weight(data[at], texel) * real(at + 1u);
+    }
+    sharpen += real(o);
+    let smooths_at = o + 3u + 2u * sharpens;
+    var smoothing = 0.0;
+    let smooths = data[smooths_at];
+    for (var l = 0u; l < smooths; l++) {
+        let at = smooths_at + 1u + 2u * l;
+        smoothing += mask_weight(data[at], texel) * real(at + 1u);
+    }
+    let y = luminance(p);
+    let blurred = textureLoad(fine0, texel, 0).x;
+    var value = y + select(sharpen, 1.5 * sharpen, sharpen > 0.0) * (y - blurred);
+    if (data[o + 1u] != 0u) {
+        let ab = textureLoad(fine1, texel, 0);
+        let smoothed = ab.x * y + ab.y;
+        value += (smoothed - value) * min(1.0, smoothing);
+    }
+    return p + vec3f(value - y);
+}
+
+// [amount, sx, sy, corner, inner, outer]
+fn vignette(p: vec3f, o: u32, position: vec2i) -> vec3f {
+    let u = (f32(position.x) + 0.5) / f32(params.frame.x) - 0.5;
+    let v = (f32(position.y) + 0.5) / f32(params.frame.y) - 0.5;
+    let amount = real(o);
+    let r = length(vec2f(u * real(o + 1u), v * real(o + 2u))) / real(o + 3u);
+    let w = smooth01(real(o + 4u), real(o + 5u), r) * abs(amount);
+    if (amount < 0.0) { return p * (1.0 - w); }
+    return p + (1.0 - p) * w;
+}
+
+// [strength, red, green, blue]; coarse0 is the glow.
+fn halation(p: vec3f, o: u32, position: vec2i) -> vec3f {
+    let glow = field_at(coarse0, position, params.frame).x;
+    let g = min(vec3f(1.0), glow * vec3f(real(o + 1u), real(o + 2u), real(o + 3u)) * real(o));
+    return 1.0 - (1.0 - p) * (1.0 - g);
+}
+
+// ReferenceRenderer.hash.
+fn grain_hash(seed: u32, x: u32, y: u32) -> u32 {
+    var h = seed ^ (x * 0x8DA6B343u) ^ (y * 0xD8163841u);
+    h ^= h >> 16u;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15u;
+    h *= 0x846CA68Bu;
+    h ^= h >> 16u;
+    return h;
+}
+
+fn grain_node(i: i32, j: i32, seed: u32) -> f32 {
+    let ui = bitcast<u32>(i);
+    let uj = bitcast<u32>(j);
+    var sum = 0.0;
+    for (var k = 0u; k < 4u; k++) { sum += f32(grain_hash(seed + k * 0x9E3779B9u, ui, uj)) / 4294967295.0; }
+    return (sum - 2.0) * 1.7320508075688772;
+}
+
+fn grain_layer(x: f32, y: f32, cell: f32, seed: u32) -> f32 {
+    let gx = x / cell;
+    let gy = y / cell;
+    let fx = floor(gx);
+    let fy = floor(gy);
+    let ix = i32(fx);
+    let iy = i32(fy);
+    let tx = gx - fx;
+    let ty = gy - fy;
+    let sx = tx * tx * (3.0 - 2.0 * tx);
+    let sy = ty * ty * (3.0 - 2.0 * ty);
+    let top = grain_node(ix, iy, seed) * (1.0 - sx) + grain_node(ix + 1, iy, seed) * sx;
+    let bottom = grain_node(ix, iy + 1, seed) * (1.0 - sx) + grain_node(ix + 1, iy + 1, seed) * sx;
+    return top * (1.0 - sy) + bottom * sy;
+}
+
+// ReferenceRenderer.grainNoise.
+fn grain_noise(x: f32, y: f32, cell: f32, roughness: f32, seed: u32) -> f32 {
+    let r = clamp(roughness, 0.0, 1.0);
+    let coarse = grain_layer(x, y, cell, seed);
+    if (!(r > 0.0)) { return coarse; }
+    let fine = grain_layer(x, y, max(0.5, cell / 2.0), seed ^ 0xA5A5A5A5u);
+    return ((1.0 - r) * coarse + r * fine) / sqrt((1.0 - r) * (1.0 - r) + r * r);
+}
+
+// [strength, cell, roughness, seed]
+fn grain(p: vec3f, o: u32, position: vec2i) -> vec3f {
+    let e = srgb_encode(clamp(luminance(p), 0.0, 1.0));
+    let noise = grain_noise(f32(position.x) + 0.5, f32(position.y) + 0.5, real(o + 1u), real(o + 2u), data[o + 3u]);
+    let shift = real(o) * 4.0 * e * (1.0 - e) * noise;
+    return vec3f(
+        srgb_decode(max(0.0, srgb_encode(max(0.0, p.r)) + shift)),
+        srgb_decode(max(0.0, srgb_encode(max(0.0, p.g)) + shift)),
+        srgb_decode(max(0.0, srgb_encode(max(0.0, p.b)) + shift)));
+}
+
+fn matrix_at(o: u32) -> mat3x3f {
+    // Row-major in the data, so its columns are every third value.
+    return mat3x3f(
+        vec3f(real(o), real(o + 3u), real(o + 6u)),
+        vec3f(real(o + 1u), real(o + 4u), real(o + 7u)),
+        vec3f(real(o + 2u), real(o + 5u), real(o + 8u)));
+}
+
+// [matrix (9, row-major), luma weights (3)]: ReferenceRenderer.output.
+fn output_space(p: vec3f, o: u32) -> vec3f {
+    let c = matrix_at(o) * p;
+    let luma = clamp(dot(vec3f(real(o + 9u), real(o + 10u), real(o + 11u)), c), 0.0, 1.0);
+    var t = 1.0;
+    for (var k = 0u; k < 3u; k++) {
+        let value = c[k];
+        if (value > 1.0 && value != luma) { t = min(t, (1.0 - luma) / (value - luma)); }
+        if (value < 0.0 && value != luma) { t = min(t, luma / (luma - value)); }
+    }
+    let fitted = clamp(luma + (c - luma) * t, vec3f(0.0), vec3f(1.0));
+    return vec3f(srgb_encode(fitted.r), srgb_encode(fitted.g), srgb_encode(fitted.b));
+}
+
+// [matrix (9, row-major)]: ReferenceRenderer.toDisplayP3.
+fn measure(p: vec3f, o: u32) -> vec3f {
+    let c = clamp(matrix_at(o) * p, vec3f(0.0), vec3f(1.0));
+    return vec3f(srgb_encode(c.r), srgb_encode(c.g), srgb_encode(c.b));
+}
+
+@compute @workgroup_size(16, 16)
+fn run(@builtin(global_invocation_id) id: vec3u) {
+    if (!in_rect(id.xy, params.rect)) { return; }
+    let texel = rect_pixel(id.xy, params.rect);
+    let position = params.origin + texel;
+    var p: vec3f;
+    if (params.fetch == 1u) {
+        p = resample(position);
+    } else {
+        p = textureLoad(input, texel, 0).rgb;
+    }
+    for (var i = 0u; i < params.op_count; i++) {
+        let at = params.op_start + 2u * i;
+        let o = data[at + 1u];
+        switch data[at] {
+            case OP_EXPOSURE: { p = exposure(p, o, texel); }
+            case OP_PROFILE: { p = profile(p, o); }
+            case OP_ADAPTIVE_TONE: { p = adaptive_tone(p, o, texel, position); }
+            case OP_TONE_CURVE: { p = tone_curve(p, o, texel); }
+            case OP_CUBE: { p = cube_lookup(data[o], p); }
+            case OP_LOCAL_CUBES: { p = local_cubes(p, o, texel); }
+            case OP_DETAIL: { p = detail(p, o, texel); }
+            case OP_VIGNETTE: { p = vignette(p, o, position); }
+            case OP_HALATION: { p = halation(p, o, position); }
+            case OP_GRAIN: { p = grain(p, o, position); }
+            case OP_OUTPUT: { p = output_space(p, o); }
+            case OP_MEASURE: { p = measure(p, o); }
+            default: {}
+        }
+    }
+    textureStore(output, texel, vec4f(p, 1.0));
+}

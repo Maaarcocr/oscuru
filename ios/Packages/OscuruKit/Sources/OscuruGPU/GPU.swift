@@ -45,6 +45,7 @@ public final class GPU: @unchecked Sendable {
     public struct Limits: Sendable {
         public var maxTextureDimension2D: Int
         public var maxTextureDimension3D: Int
+        public var maxTextureArrayLayers: Int
         public var maxBufferSize: Int
         public var maxStorageBufferBindingSize: Int
         public var maxComputeWorkgroupStorageSize: Int
@@ -75,6 +76,7 @@ public final class GPU: @unchecked Sendable {
         wgpuDeviceGetLimits(device, &supported)
         limits = Limits(
             maxTextureDimension2D: Int(supported.maxTextureDimension2D), maxTextureDimension3D: Int(supported.maxTextureDimension3D),
+            maxTextureArrayLayers: Int(supported.maxTextureArrayLayers),
             maxBufferSize: Int(supported.maxBufferSize), maxStorageBufferBindingSize: Int(supported.maxStorageBufferBindingSize),
             maxComputeWorkgroupStorageSize: Int(supported.maxComputeWorkgroupStorageSize),
             maxComputeInvocationsPerWorkgroup: Int(supported.maxComputeInvocationsPerWorkgroup),
@@ -286,9 +288,12 @@ public final class GPU: @unchecked Sendable {
         return kernel
     }
 
-    /// A kernel from OscuruGPU's own library: `Kernels/<file>.wgsl`.
-    public func kernel(file: String, entry: String = "main") throws -> Kernel {
-        try kernel(try KernelLibrary.source(file), entry: entry, label: "\(file).\(entry)")
+    /// A kernel from OscuruGPU's own library: `Kernels/<file>.wgsl`, with each `{{NAME}}` in it
+    /// replaced by `constants[NAME]` (a storage format, say), so one file serves several variants.
+    public func kernel(file: String, entry: String = "main", constants: [String: String] = [:]) throws -> Kernel {
+        let source = try KernelLibrary.substitute(try KernelLibrary.source(file), constants)
+        let variant = constants.keys.sorted().map { "\($0)=\(constants[$0]!)" }.joined(separator: ",")
+        return try kernel(source, entry: entry, label: variant.isEmpty ? "\(file).\(entry)" : "\(file).\(entry)[\(variant)]")
     }
 
     // MARK: Resources
@@ -303,10 +308,21 @@ public final class GPU: @unchecked Sendable {
         try makeTexture(width: size, height: size, depth: size, dimension: WGPUTextureDimension_3D, format: format, label: label)
     }
 
-    private func makeTexture(width: Int, height: Int, depth: Int, dimension: WGPUTextureDimension, format: PixelFormat, label: String) throws -> Texture {
+    /// `layers` pictures of one size and format, read as `texture_2d_array` and written as
+    /// `texture_storage_2d_array`.
+    public func textureArray(width: Int, height: Int, layers: Int, format: PixelFormat, label: String = "") throws -> Texture {
+        guard layers <= limits.maxTextureArrayLayers else {
+            throw GPUError.invalid("\(layers) layers are more than the graphics processor's \(limits.maxTextureArrayLayers)")
+        }
+        return try makeTexture(width: width, height: height, depth: layers, dimension: WGPUTextureDimension_2D, array: true, format: format, label: label)
+    }
+
+    private func makeTexture(
+        width: Int, height: Int, depth: Int, dimension: WGPUTextureDimension, array: Bool = false, format: PixelFormat, label: String
+    ) throws -> Texture {
         guard width > 0, height > 0, depth > 0 else { throw GPUError.invalid("a texture of \(width) × \(height) × \(depth)") }
         let largest = dimension == WGPUTextureDimension_3D ? limits.maxTextureDimension3D : limits.maxTextureDimension2D
-        guard max(width, height, depth) <= largest else {
+        guard max(width, height, dimension == WGPUTextureDimension_3D ? depth : 1) <= largest else {
             throw GPUError.invalid("a texture of \(width) × \(height) is larger than the graphics processor's \(largest)")
         }
         return try lock.withLock {
@@ -322,12 +338,15 @@ public final class GPU: @unchecked Sendable {
                 }
                 guard let texture else { throw GPUError.outOfMemory("no room for a texture of \(width) × \(height)") }
                 var view = CWebGPUTextureViewDescriptor()
-                view.dimension = dimension == WGPUTextureDimension_3D ? WGPUTextureViewDimension_3D : WGPUTextureViewDimension_2D
+                view.dimension = dimension == WGPUTextureDimension_3D
+                    ? WGPUTextureViewDimension_3D : array ? WGPUTextureViewDimension_2DArray : WGPUTextureViewDimension_2D
                 guard let textureView = wgpuTextureCreateView(texture, &view) else {
                     wgpuTextureRelease(texture)
                     throw GPUError.outOfMemory("no view of a texture of \(width) × \(height)")
                 }
-                return Texture(texture: texture, view: textureView, width: width, height: height, depth: depth, format: format)
+                return Texture(
+                    texture: texture, view: textureView, width: width, height: height, depth: dimension == WGPUTextureDimension_3D ? depth : 1,
+                    layers: dimension == WGPUTextureDimension_3D ? 1 : depth, isArray: array, format: format)
             }
         }
     }
