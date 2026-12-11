@@ -133,6 +133,13 @@ def raw_sweeps():
     return jobs
 
 
+def look_base(full):
+    """Settings a look needs beside it. A monochrome look only renders grey with the photo's
+    ConvertToGrayscale on, which Lightroom sets itself when you pick a B&W profile."""
+    params = (full or {}).get("Parameters") or {} if isinstance(full, dict) else {}
+    return {"ConvertToGrayscale": True} if params.get("ConvertToGrayscale") is True else {}
+
+
 def profile_jobs(looks):
     """Adobe's raw profiles. Adobe Color and its siblings are looks over Adobe Standard; Adobe
     Standard itself is the camera profile with no look. Each also under exposure, for its curve."""
@@ -149,7 +156,7 @@ def profile_jobs(looks):
                 extra = {"look": dict(full, Name=profile, UUID=by_name[profile]["uuid"], Amount=1.0)}
             else:
                 extra = {"look": {"Name": profile, "UUID": by_name[profile]["uuid"], "Amount": 1.0}}
-            settings = {}
+            settings = look_base(full)
         else:
             continue
         jobs.append((label, settings, extra))
@@ -340,9 +347,9 @@ def main():
             if look_names.count(look["name"]) > 1:
                 label += "-" + key(look["uuid"])[:8]
             for p in photos[:PRESET_PHOTOS]:
-                add(p, label, {}, look=look_settings(look))
+                add(p, label, look_base(look.get("look")), look=look_settings(look))
             if os.path.exists(chart):
-                add(chart, label, {}, look=look_settings(look))
+                add(chart, label, look_base(look.get("look")), look=look_settings(look))
 
     ids = [j["id"] for j in jobs]
     if len(ids) != len(set(ids)):
