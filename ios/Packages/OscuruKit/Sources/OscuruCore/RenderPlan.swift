@@ -351,17 +351,11 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// Local adjustments' Whites, Blacks and Contrast: fixed curves (measured: the same on
         /// every picture), each blended by its mask after the curve and before `levels`.
         public var localTones: [Local<LocalTone>] = []
-        /// No longer made by the plan (empty); kept until the GPU renderer moves to `localTones`.
-        public var localLevels: [Local<Levels>] = []
-        /// No longer made by the plan (empty); kept until the GPU renderer moves to `localTones`.
-        public var local: [Local<Table>] = []
 
-        public init(curve: Table, levels: Levels? = nil, localTones: [Local<LocalTone>] = [], localLevels: [Local<Levels>] = [], local: [Local<Table>] = []) {
+        public init(curve: Table, levels: Levels? = nil, localTones: [Local<LocalTone>] = []) {
             self.curve = curve
             self.levels = levels
             self.localTones = localTones
-            self.localLevels = localLevels
-            self.local = local
         }
     }
 
