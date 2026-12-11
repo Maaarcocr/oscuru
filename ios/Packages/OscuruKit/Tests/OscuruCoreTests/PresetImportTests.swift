@@ -282,6 +282,11 @@ final class PresetImportTests: XCTestCase {
         XCTAssertEqual(profile.effectiveSettings, profile.settings, "its own win")
     }
 
+    func testALooksTablesAtTheTopLevelAreTablesNotSettings() throws {
+        let text = xmp.replacingOccurrences(of: #"crs:HasSettings="True">"#, with: #"crs:HasSettings="True" crs:Table_0123ABCD="not a table">"#)
+        XCTAssertFalse(try PresetImport.read(Data(text.utf8), fileName: "t.xmp").unsupported.contains("Table_0123ABCD"))
+    }
+
     func testARangeOverAGradientOutsideTheFrameCoversTheWholePhoto() throws {
         func gradient(_ zero: (Double, Double), _ full: (Double, Double)) -> JSONValue {
             .object(["What": .string("Mask/Gradient"), "ZeroX": .number(zero.0), "ZeroY": .number(zero.1), "FullX": .number(full.0), "FullY": .number(full.1)])
