@@ -409,6 +409,20 @@ public final class PhotoSession {
     return mask
   }
 
+  /// The sky, from the depth estimate (`SkyMatte`), as a grey mask covering `extent`. Nil when the
+  /// photo has none or the model cannot run.
+  func skyMask(estimator: DepthEstimator, extent: CGRect, context: CIContext) -> CIImage? {
+    if !searched.contains("sky"), let map = depth(estimator: estimator, context: context), let picture = analysisImage(context: context) {
+      searched.insert("sky")
+      found["sky"] = Effects.skyImage(map, picture: picture, extent: CGRect(x: 0, y: 0, width: picture.width, height: picture.height))
+    }
+    guard let mask = found["sky"] else { return nil }
+    let size = mask.extent.size
+    let transform = CGAffineTransform(scaleX: extent.width / size.width, y: extent.height / size.height)
+      .concatenating(CGAffineTransform(translationX: extent.minX, y: extent.minY))
+    return mask.transformed(by: transform).cropped(to: extent)
+  }
+
   /// How far each part of the photo is, over the whole picture as opened (before any crop, so a
   /// crop does not change the scale). Nil when the model cannot run.
   func depth(estimator: DepthEstimator, context: CIContext) -> DepthMap? {

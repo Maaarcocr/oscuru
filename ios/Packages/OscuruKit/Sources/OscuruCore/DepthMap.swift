@@ -5,6 +5,8 @@ import Foundation
 /// is relative: it orders things by distance, it does not measure metres.
 public struct DepthMap: Equatable, Sendable {
     public let values: [Float]
+    /// The model's own output, larger the nearer: what `SkyMatte` reads.
+    public let inverseDepth: [Float]
     public let width: Int
     public let height: Int
 
@@ -15,6 +17,7 @@ public struct DepthMap: Equatable, Sendable {
         precondition(inverseDepth.count == width * height)
         self.width = width
         self.height = height
+        self.inverseDepth = inverseDepth
         let finite = inverseDepth.filter(\.isFinite).sorted()
         let low = finite.isEmpty ? 0 : finite[Int(Double(finite.count - 1) * 0.01)]
         let high = finite.isEmpty ? 0 : finite[Int(Double(finite.count - 1) * 0.99)]

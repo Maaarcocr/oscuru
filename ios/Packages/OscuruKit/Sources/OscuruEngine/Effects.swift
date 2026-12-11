@@ -291,6 +291,11 @@ enum Effects {
   }
 
   private static func area(_ area: MaskArea, frame: CGRect, found: (MaskArea) -> CIImage?) -> CIImage {
+    let shape = self.shape(area, frame: frame, found: found)
+    return area.invert ? invert(opaque(shape)).cropped(to: frame) : shape
+  }
+
+  private static func shape(_ area: MaskArea, frame: CGRect, found: (MaskArea) -> CIImage?) -> CIImage {
     let white = CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: frame)
     let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: frame)
     let width = frame.width
@@ -319,7 +324,7 @@ enum Effects {
       gradient.color0 = CIColor(red: 1, green: 1, blue: 1)
       gradient.color1 = CIColor(red: 0, green: 0, blue: 0)
       return gradient.outputImage?.cropped(to: frame) ?? black
-    case "subject", "people", "object":
+    case "subject", "people", "object", "sky":
       return found(area)?.cropped(to: frame) ?? black
     case "outline", "brush":
       return drawn(area, frame: frame)

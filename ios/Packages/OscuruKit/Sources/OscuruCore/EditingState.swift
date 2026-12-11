@@ -22,7 +22,7 @@ public struct ParamSpec: Sendable, Equatable {
 
 /// What is not a develop setting: masks, the crop, and the names scripts use for colour ranges.
 public enum Specs {
-    public static let maskAreas = ["object", "subject", "people", "radial", "linear", "frame", "outline", "brush"]
+    public static let maskAreas = ["object", "subject", "people", "sky", "radial", "linear", "frame", "outline", "brush"]
 
     public static let cropAngle = ParamSpec(
         "angle", -45, 45, unit: "°",

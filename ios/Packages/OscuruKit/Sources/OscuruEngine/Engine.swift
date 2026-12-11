@@ -512,7 +512,13 @@ public final class Engine: @unchecked Sendable {
         }
         let kind = area.type
         if let mask = framed[kind] { return mask }
-        guard let mask = session.foundMask(kind, extent: extent, context: self.context) else { return nil }
+        let mask: CIImage?
+        if kind == "sky" {
+          mask = self.depthEstimator.flatMap { session.skyMask(estimator: $0, extent: extent, context: self.context) }
+        } else {
+          mask = session.foundMask(kind, extent: extent, context: self.context)
+        }
+        guard let mask else { return nil }
         let placed = self.geometry(mask, recipe: recipe, fullFrame: options.fullFrame)
         framed[kind] = placed
         return placed
