@@ -348,11 +348,16 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         public var curve: Table
         /// The photo's Whites, Blacks and Contrast, which follow the picture's own levels; nil when all are 0.
         public var levels: Levels?
+        /// Local adjustments' Whites, Blacks and Contrast: each the same as the photo's own at the
+        /// sum of both (measured: a local value over the whole frame is that global value), from
+        /// the same levels, blended by its mask in place of the photo's own.
+        public var localLevels: [Local<Levels>] = []
         public var local: [Local<Table>] = []
 
-        public init(curve: Table, levels: Levels? = nil, local: [Local<Table>] = []) {
+        public init(curve: Table, levels: Levels? = nil, localLevels: [Local<Levels>] = [], local: [Local<Table>] = []) {
             self.curve = curve
             self.levels = levels
+            self.localLevels = localLevels
             self.local = local
         }
     }
@@ -593,19 +598,18 @@ extension RenderPlan {
         let global = amounts(d, prefix: "")
         if !global.isZero || !localTone.isEmpty { stages.append(.adaptiveTone(AdaptiveTone(amounts: global, local: localTone))) }
 
-        let localCurves = state.local.enumerated().compactMap { index, adjustment -> Local<Table>? in
+        func sum(_ global: String, _ local: Double) -> Double { Swift.min(100, Swift.max(-100, d[global] + local)) }
+        let localLevels = state.local.enumerated().compactMap { index, adjustment -> Local<Levels>? in
             let a = adjustment.develop
             guard a["LocalContrast2012"] != 0 || a["LocalWhites2012"] != 0 || a["LocalBlacks2012"] != 0 else { return nil }
-            var tone = Develop.photo
-            try? tone.set(["Contrast2012": .number(a["LocalContrast2012"]), "Whites2012": .number(a["LocalWhites2012"]), "Blacks2012": .number(a["LocalBlacks2012"])], path: "local")
-            let basic = ColorPipeline.basicTone(tone)
-            return Local(mask: index, value: RenderPlan.table(.sRGB) { ColorPipeline.decode(basic(ColorPipeline.encode($0))) })
+            return Local(mask: index, value: Levels(
+                whites: sum("Whites2012", a["LocalWhites2012"]), blacks: sum("Blacks2012", a["LocalBlacks2012"]), contrast: sum("Contrast2012", a["LocalContrast2012"])))
         }
         let baseCurve = RenderPlan.baseToneCurve(d, raw: camera != nil)
         let levels = ["Whites2012", "Blacks2012", "Contrast2012"].contains { d[$0] != 0 }
             ? Levels(whites: d["Whites2012"], blacks: d["Blacks2012"], contrast: d["Contrast2012"]) : nil
-        if baseCurve != nil || levels != nil || !localCurves.isEmpty {
-            stages.append(.toneCurve(ToneCurve(curve: baseCurve ?? RenderPlan.table(.sRGB) { $0 }, levels: levels, local: localCurves)))
+        if baseCurve != nil || levels != nil || !localLevels.isEmpty {
+            stages.append(.toneCurve(ToneCurve(curve: baseCurve ?? RenderPlan.table(.sRGB) { $0 }, levels: levels, localLevels: localLevels)))
         }
 
         if let profile = state.profile, let cube = ColorPipeline.profileCube(profile, size: 33) {

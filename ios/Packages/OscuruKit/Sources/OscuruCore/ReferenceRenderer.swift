@@ -188,19 +188,27 @@ public enum ReferenceRenderer {
         var original: [Int: ReferenceImage] = [:]
         var currentMeasured: ReferenceImage?
         var originalMeasured: ReferenceImage?
+        /// The framed picture on the coarse tier, which the tone levels are measured from.
+        var framed: ReferenceImage?
     }
 
     /// Masks (measured on `framed` alone), the framed areas laid over it by theirs, then every
     /// stage; with the coarse-tier inputs it used.
     static func pass(_ plan: RenderPlan, framed: ReferenceImage, areas: [ReferenceImage] = [], inputs: MaskInputs, coarse: Coarse?) -> (ReferenceImage, Coarse) {
         var used = Coarse()
+        var levels: FittedModel.ImageLevels?
+        if plan.stages.contains(where: { if case .toneCurve(let tone) = $0 { return tone.levels != nil || !tone.localLevels.isEmpty } else { return false } }) {
+            let picture = coarse?.framed ?? proxy(framed, edge: plan.proxyEdge)
+            used.framed = picture
+            levels = pictureLevels(plan, picture)
+        }
         var weights: [[Float]] = []
         if !plan.masks.isEmpty {
             func measures(_ mask: Mask) -> Bool { mask.luminance != nil || mask.color != nil || mask.refine > 0 }
             var current: ReferenceImage?
             var original: ReferenceImage?
             if plan.masks.contains(where: { measures($0.mask) && $0.mask.measure != "original" }) {
-                current = toDisplayP3(run(measurementStages(plan, original: false), on: framed, weights: [], proxyEdge: plan.proxyEdge, coarse: coarse?.current, used: &used.current))
+                current = toDisplayP3(run(measurementStages(plan, original: false), on: framed, weights: [], proxyEdge: plan.proxyEdge, coarse: coarse?.current, used: &used.current, levels: levels))
                 used.currentMeasured = coarse?.currentMeasured ?? current.map { proxy($0, edge: plan.proxyEdge) }
             }
             if plan.masks.contains(where: { measures($0.mask) && $0.mask.measure == "original" }) {
@@ -216,8 +224,24 @@ public enum ReferenceRenderer {
         }
         var composed = framed
         for (area, picture) in zip(plan.areas, areas) { mix(&composed, picture, by: weights[area.mask]) }
-        let image = run(plan.stages, on: composed, weights: weights, proxyEdge: plan.proxyEdge, coarse: coarse?.main, used: &used.main)
+        let image = run(plan.stages, on: composed, weights: weights, proxyEdge: plan.proxyEdge, coarse: coarse?.main, used: &used.main, levels: levels)
         return (image, used)
+    }
+
+    /// The levels Whites, Blacks and Contrast follow (measured: Camera Raw's are of the picture
+    /// before any slider): of the framed picture on the coarse tier through exposure's global gain
+    /// and the base curve (the "original" measurement's stages).
+    static func pictureLevels(_ plan: RenderPlan, _ picture: ReferenceImage) -> FittedModel.ImageLevels {
+        var image = picture
+        var curve = RenderPlan.table(.sRGB) { $0 }
+        for stage in measurementStages(plan, original: true) {
+            switch stage {
+            case .exposure(let exposure): self.exposure(&image, exposure) { _ in nil }
+            case .toneCurve(let tone): curve = tone.curve
+            default: break
+            }
+        }
+        return imageLevels(image, curve: curve)
     }
 
     /// What tone and colour ranges are measured through: "current", every stage up to and
@@ -244,13 +268,15 @@ public enum ReferenceRenderer {
     /// Every stage but geometry, in order, with masks given as weights over the frame (one per
     /// `plan.masks` entry; none runs the plan without its local adjustments). A spatial stage's
     /// coarse input is `coarse[index]` when given, else its input area-averaged; `used` gets the one it took.
-    static func run(_ stages: [RenderPlan.Stage], on framed: ReferenceImage, weights: [[Float]], proxyEdge: Int) -> ReferenceImage {
+    static func run(_ stages: [RenderPlan.Stage], on framed: ReferenceImage, weights: [[Float]], proxyEdge: Int, levels: FittedModel.ImageLevels? = nil) -> ReferenceImage {
         var used: [Int: ReferenceImage] = [:]
-        return run(stages, on: framed, weights: weights, proxyEdge: proxyEdge, coarse: nil, used: &used)
+        return run(stages, on: framed, weights: weights, proxyEdge: proxyEdge, coarse: nil, used: &used, levels: levels)
     }
 
+    /// `levels` are the picture's (`pictureLevels`), for a tone curve stage that has any.
     static func run(
-        _ stages: [RenderPlan.Stage], on framed: ReferenceImage, weights: [[Float]], proxyEdge: Int, coarse: [Int: ReferenceImage]?, used: inout [Int: ReferenceImage]
+        _ stages: [RenderPlan.Stage], on framed: ReferenceImage, weights: [[Float]], proxyEdge: Int, coarse: [Int: ReferenceImage]?, used: inout [Int: ReferenceImage],
+        levels: FittedModel.ImageLevels? = nil
     ) -> ReferenceImage {
         var image = framed
         func weight(_ mask: Int) -> [Float]? { mask < weights.count ? weights[mask] : nil }
@@ -267,10 +293,7 @@ public enum ReferenceRenderer {
             case .adaptiveTone(let tone):
                 let input = coarseInput(index)
                 adaptiveTone(&image, tone, weight: weight, coarse: input)
-            case .toneCurve(let curve):
-                // The levels Whites, Blacks and Contrast follow: of the coarse input through the curve.
-                let levels = curve.levels.map { _ in imageLevels(coarseInput(index), curve: curve.curve) }
-                toneCurve(&image, curve, levels: levels, weight: weight)
+            case .toneCurve(let curve): toneCurve(&image, curve, levels: levels, weight: weight)
             case .creativeProfile(let cube): apply(cube, to: &image)
             case .pointColor(let colour):
                 if let cube = colour.cube { apply(cube, to: &image) }
@@ -835,12 +858,12 @@ public enum ReferenceRenderer {
 
     /// The curve as `rgbTone`, then each local curve the same way, blended in by its mask.
     /// `FittedModel.imageLevels` of `coarse` through `curve` (hue-preserving), from the sRGB
-    /// encoding of its ProPhoto luminance.
+    /// encoding of its ProPhoto luminance, clipped to 0…1.
     static func imageLevels(_ coarse: ReferenceImage, curve: RenderPlan.Table) -> FittedModel.ImageLevels {
         var encoded = [Double](repeating: 0, count: coarse.width * coarse.height)
         for index in encoded.indices {
             let p = rgbTone(coarse[index % coarse.width, index / coarse.width], curve.evaluate)
-            encoded[index] = FittedModel.srgbEncode(Swift.max(0, prophotoLuminance(p)))
+            encoded[index] = Swift.min(1, FittedModel.srgbEncode(Swift.max(0, prophotoLuminance(p))))
         }
         return FittedModel.imageLevels(encodedLuminance: encoded, width: coarse.width, height: coarse.height)
     }
@@ -864,8 +887,16 @@ public enum ReferenceRenderer {
         for index in 0..<(image.width * image.height) {
             let x = index % image.width
             let y = index / image.width
-            var p = rgbTone(image[x, y], tone.curve.evaluate)
-            if let settings = tone.levels, let levels { p = toneLevels(p, settings, levels) }
+            let curved = rgbTone(image[x, y], tone.curve.evaluate)
+            var p = curved
+            if let settings = tone.levels, let levels { p = toneLevels(curved, settings, levels) }
+            if let levels {
+                for local in tone.localLevels {
+                    guard let w = weight(local.mask)?[index], w > 0 else { continue }
+                    let adjusted = toneLevels(curved, local.value, levels)
+                    for c in 0..<3 { p[c] += (adjusted[c] - p[c]) * Double(w) }
+                }
+            }
             for local in tone.local {
                 guard let w = weight(local.mask)?[index], w > 0 else { continue }
                 let adjusted = rgbTone(p, local.value.evaluate)
