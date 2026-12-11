@@ -75,10 +75,11 @@ struct MaskTests {
     /// Every mask's weights from both renderers: the largest and the mean difference, per mask.
     func compareMasks(
         _ masks: [Mask], stages: [RenderPlan.Stage] = [], width: Int = 160, height: Int = 120, proxyEdge: Int = 1024, orientation: Int = 1,
-        sourceLocation: SourceLocation = #_sourceLocation
+        mattes given: Mattes? = nil, sourceLocation: SourceLocation = #_sourceLocation
     ) throws {
         var plan = plan(stages, masks: masks, proxyEdge: proxyEdge)
         plan.orientation = orientation
+        let mattes = given ?? self.mattes
         let expected = referenceMasks(plan, width: width, height: height, inputs: mattes.reference)
         let texture = try renderer.masks(plan, source: ImageSource(scene), width: width, height: height, mattes: mattes.gpu)
         var layers: [[Float]] = []
@@ -124,6 +125,26 @@ struct MaskTests {
             Mask(area: area("people") { $0.invert = true }),
             Mask(area: area("everything-else")),
         ])
+    }
+
+    /// A subject, people, object or sky area whose model found nothing (no matte, or none of it
+    /// reaching `ReferenceRenderer.foundMatte`) is empty, inverted or not: with no subject there is
+    /// no background either. A found one inverts, and a whole mask still inverts.
+    @Test func areasThatFoundNothing() throws {
+        var mattes = self.mattes
+        mattes.areas["people"] = ReferenceMatte(width: 8, height: 6, values: (0..<48).map { Float($0 % 7) / 14 })
+        mattes.areas["sky"] = ReferenceMatte(width: 1, height: 1, values: [0.5])
+        var everythingBut = Mask(area: area("frame"))
+        everythingBut.subtract = [area("object") { $0.invert = true }]
+        var none = Mask(area: area("people") { $0.invert = true })
+        none.invert = true
+        try compareMasks(
+            [
+                Mask(area: area("subject") { $0.invert = true }), Mask(area: area("people") { $0.invert = true }),
+                Mask(area: area("object") { $0.invert = true }), Mask(area: area("sky") { $0.invert = true }), everythingBut, none,
+            ], mattes: mattes)
+        let empty = Mattes(depth: mattes.depth)
+        try compareMasks([Mask(area: area("subject") { $0.invert = true }), Mask(area: area("sky") { $0.invert = true })], mattes: empty)
     }
 
     @Test func joinedCutAndInverted() throws {

@@ -149,7 +149,8 @@ final class RenderPass {
                 layer = coarseLayers
                 coarseLayers += 1
             }
-            let at = program.mask(mask, coarseLayer: layer, depth: depth, sensor: sensor) { index(of: given.matte($0)) }
+            // A subject, people, object or sky matte that found nothing is as none (its area is empty).
+            let at = program.mask(mask, coarseLayer: layer, depth: depth, sensor: sensor) { area in index(of: given.matte(area).flatMap { $0.found ? $0 : nil }) }
             entries.append(MaskEntry(offset: at, mask: mask, coarseLayer: layer))
         }
         masks = entries

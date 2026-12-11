@@ -8,17 +8,25 @@ public final class Matte: @unchecked Sendable {
     public let width: Int
     public let height: Int
     public let values: [Float]
+    /// Whether the model found anything: some of the matte reaches `ReferenceRenderer.foundMatte`.
+    /// Decided on the matte as the model gave it, over the whole photo, and kept by the mattes
+    /// framed from it (`framed(through:)`), so a subject cropped out of the frame is still found and
+    /// its background is the whole frame.
+    public let found: Bool
 
-    public init(width: Int, height: Int, values: [Float]) {
+    /// `found`, unless given, is worked out from `values`.
+    public init(width: Int, height: Int, values: [Float], found: Bool? = nil) {
         precondition(width > 0 && height > 0 && values.count == width * height, "a matte needs width × height values")
         self.width = width
         self.height = height
         self.values = values
+        self.found = found ?? values.contains { $0 >= ReferenceRenderer.foundMatte }
     }
 }
 
 /// What a photo gives its masks (`ReferenceRenderer.MaskInputs`): the platform's matte for an area,
-/// or nil when it found nothing (the area is then empty), and the depth estimate.
+/// or nil when it found nothing, and the depth estimate. A subject, people, object or sky area
+/// whose matte is nil or not `found` is empty, inverted or not.
 public struct MaskMattes {
     public var matte: (MaskArea) -> Matte?
     public var depth: Matte?
