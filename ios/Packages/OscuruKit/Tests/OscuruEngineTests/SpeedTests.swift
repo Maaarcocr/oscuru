@@ -19,8 +19,8 @@ final class SpeedTests: XCTestCase {
     benchmark.minimumRuns = 1
     benchmark.warmUps = 0
     let results = benchmark.run()
-    // Two round trips, four developments of each raw file, the scenes, and making the plan.
-    XCTAssertEqual(results.count, 2 + 4 * RawSpeed.files().count + Benchmark.scenes().count + 1)
+    // Two round trips, five developments of each raw file, the scenes, and making the plan.
+    XCTAssertEqual(results.count, 2 + 5 * RawSpeed.files().count + Benchmark.scenes().count + 1)
     for result in results {
       XCTAssertNil(result.failure, "\(result.name): \(result.failure ?? "")")
       XCTAssertEqual(result.seconds.count, 1, result.name)

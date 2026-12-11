@@ -46,7 +46,8 @@ public enum RawSpeed {
 
   /// Adds the cases for `files` to `benchmark`: each file opened and developed for the full
   /// screen; developed again for it after a white balance change (as dragging it does), without
-  /// and with noise reduction; and developed at full size in tiles, as an export is.
+  /// and with noise reduction; and developed at full size in tiles, as an export is, without and
+  /// with noise reduction.
   static func add(to benchmark: Benchmark, files: [File], apple: CoreImageRaw) {
     let gpu = benchmark.gpu
     let made = MadeFiles()
@@ -112,30 +113,39 @@ public enum RawSpeed {
       let tiles = stride(from: 0, to: file.height, by: tile).flatMap { y in
         stride(from: 0, to: file.width, by: tile).map { x in PixelRect(x: x, y: y, width: min(tile, file.width - x), height: min(tile, file.height - y)) }
       }
-      benchmark.add(
-        Benchmark.Case(
-          group: group, name: "\(file.name): at full size, in \(tile)-pixel tiles (an export)",
-          ours: {
-            let source = try RawSource(data: Data(contentsOf: made.url(file), options: .mappedIfSafe))
-            try source.prepare(gpu: gpu)
-            let texture = try gpu.texture(width: tile, height: tile, format: .rgba16Float, label: "speed test tile")
-            return {
-              for region in tiles {
-                try gpu.run("speed test tile") { commands in
-                  try source.develop(region, scale: 1, settings: RenderPlan.RawDevelopment(whiteBalance: .asShot), gpu: gpu, into: texture, at: (0, 0), commands: &commands)
+      // An export as it is, and with noise reduction (a white balance of its own each run, so that
+      // nothing either side keeps from the last run's reduction serves).
+      for (label, settings) in [("", nil), (", noise reduction 25", reduced)] as [(String, RenderPlan.RawDevelopment?)] {
+        func development(_ run: Int) -> RenderPlan.RawDevelopment { settings.map { RawSpeed.balanced($0, run) } ?? RenderPlan.RawDevelopment(whiteBalance: .asShot) }
+        benchmark.add(
+          Benchmark.Case(
+            group: group, name: "\(file.name): at full size, in \(tile)-pixel tiles\(label) (an export)",
+            ours: {
+              let source = try RawSource(data: Data(contentsOf: made.url(file), options: .mappedIfSafe))
+              try source.prepare(gpu: gpu)
+              let texture = try gpu.texture(width: tile, height: tile, format: .rgba16Float, label: "speed test tile")
+              var run = 0
+              return {
+                run += 1
+                for region in tiles {
+                  try gpu.run("speed test tile") { commands in
+                    try source.develop(region, scale: 1, settings: development(run), gpu: gpu, into: texture, at: (0, 0), commands: &commands)
+                  }
                 }
               }
-            }
-          },
-          apple: {
-            let filter = try apple.filter(made.url(file))
-            let texture = try apple.texture(width: tile, height: tile)
-            return {
-              for region in tiles {
-                try apple.render(filter, scale: 1, settings: RenderPlan.RawDevelopment(whiteBalance: .asShot), region: region, into: texture)
+            },
+            apple: {
+              let filter = try apple.filter(made.url(file))
+              let texture = try apple.texture(width: tile, height: tile)
+              var run = 0
+              return {
+                run += 1
+                for region in tiles {
+                  try apple.render(filter, scale: 1, settings: development(run), region: region, into: texture)
+                }
               }
-            }
-          }))
+            }))
+      }
     }
   }
 
