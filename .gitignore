@@ -30,3 +30,6 @@ node_modules/
 
 # Python bytecode
 __pycache__/
+
+# wgpu-native, fetched by scripts/fetch-webgpu.sh
+ios/Packages/OscuruKit/Vendor/

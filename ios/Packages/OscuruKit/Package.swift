@@ -3,16 +3,40 @@ import PackageDescription
 
 // OscuruCore is pure Swift (Foundation only) and also builds and tests on Linux: the editing
 // state, the colour pipeline's tables, statistics, saved filters, and the agent loop.
+// OscuruGPU is the renderer on the graphics processor, through WebGPU (`CWebGPU`, wgpu-native:
+// Metal on Apple's devices, Vulkan elsewhere); it builds and tests on Linux too, where Mesa's
+// software Vulkan runs it. scripts/fetch-webgpu.sh fetches the library into Vendor/ first.
 // OscuruEngine (Core Image) and OscuruScripting (JavaScriptCore) exist only on Apple platforms.
+let vendor = Context.packageDirectory + "/Vendor"
+
 var products: [Product] = [
     .library(name: "OscuruCore", targets: ["OscuruCore"]),
+    .library(name: "OscuruGPU", targets: ["OscuruGPU"]),
 ]
 var targets: [Target] = [
     .target(name: "OscuruCore"),
     .testTarget(name: "OscuruCoreTests", dependencies: ["OscuruCore"]),
+    .target(name: "OscuruGPU", dependencies: ["OscuruCore", "CWebGPU"], resources: [.copy("Kernels")]),
+    .testTarget(name: "OscuruGPUTests", dependencies: ["OscuruGPU"]),
 ]
 
-#if !os(Linux)
+#if os(Linux)
+targets.append(
+    .target(
+        name: "CWebGPU",
+        linkerSettings: [
+            .linkedLibrary("wgpu_native"),
+            .unsafeFlags(["-L\(vendor)/linux", "-Xlinker", "-rpath", "-Xlinker", "\(vendor)/linux"]),
+        ]))
+#else
+targets.append(.binaryTarget(name: "WGPUNative", path: "Vendor/WGPUNative.xcframework"))
+targets.append(
+    .target(
+        name: "CWebGPU", dependencies: ["WGPUNative"],
+        linkerSettings: [
+            .linkedFramework("Metal"), .linkedFramework("QuartzCore"), .linkedFramework("CoreGraphics"), .linkedFramework("Foundation"),
+            .linkedLibrary("objc"),
+        ]))
 products.append(.library(name: "OscuruEngine", targets: ["OscuruEngine"]))
 products.append(.library(name: "OscuruScripting", targets: ["OscuruScripting"]))
 targets.append(.target(name: "OscuruEngine", dependencies: ["OscuruCore"], swiftSettings: [.swiftLanguageMode(.v5)]))
