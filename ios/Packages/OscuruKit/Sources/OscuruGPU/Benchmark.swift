@@ -133,10 +133,12 @@ public final class Benchmark: @unchecked Sendable {
             do {
                 let (_, profile) = try gpu.profiled { try work() }
                 result.gpuSeconds = profile.gpuSeconds
-                result.recordingSeconds = profile.recordingSeconds
-                result.submissions = profile.submissions
                 result.kernels = profile.kernels
                 result.kernelsByProcessorClock = profile.byProcessorClock
+                // Kernels submitted one by one say nothing of how the work is recorded and submitted.
+                let plain = profile.byProcessorClock ? try gpu.profiled(kernels: false) { try work() }.profile : profile
+                result.recordingSeconds = plain.recordingSeconds
+                result.submissions = plain.submissions
             } catch {
                 failures.append("profiling: \(error)")
             }
@@ -186,7 +188,8 @@ public final class Benchmark: @unchecked Sendable {
         if !profiled.isEmpty {
             text += "\nWhere the graphics processor's time goes (one run, each kernel in a pass of its own"
             text += profiled.contains { $0.kernelsByProcessorClock }
-                ? "; this device takes no timestamps, so each kernel ran alone, timed by the processor's clock)\n" : ")\n"
+                ? "; this device takes no timestamps, so each kernel ran alone, timed by the processor's clock without what submitting it costs)\n"
+                : ")\n"
             for result in profiled {
                 let total = result.kernels.reduce(0) { $0 + $1.seconds }
                 text += "  \(result.name): \(milliseconds(total)) in \(result.kernels.reduce(0) { $0 + $1.runs }) kernels\n"
@@ -214,7 +217,7 @@ public final class Benchmark: @unchecked Sendable {
             text += "\n" + failed.map { "- \($0.name) failed: \($0.failure ?? "")" }.joined(separator: "\n") + "\n"
         }
         if results.contains(where: { $0.kernelsByProcessorClock }) {
-            text += "\nThis device takes no timestamps: GPU time is each kernel run alone, timed by the processor's clock.\n"
+            text += "\nThis device takes no timestamps: GPU time is each kernel run alone, timed by the processor's clock without what submitting it costs.\n"
         }
         return text
     }
@@ -229,7 +232,7 @@ public final class Benchmark: @unchecked Sendable {
         if let theirs = result.appleMedian {
             parts.append("\(apple) \(milliseconds(theirs))" + (result.ratio.map { String(format: ", %.2f× its time", $0) } ?? ""))
         }
-        if let gpu = result.gpuSeconds { parts.append("GPU \(milliseconds(gpu))") }
+        if let gpu = result.gpuSeconds { parts.append((result.kernelsByProcessorClock ? "kernels one at a time " : "GPU ") + milliseconds(gpu)) }
         if let recording = result.recordingSeconds { parts.append("recording \(milliseconds(recording)) in \(result.submissions ?? 0) submissions") }
         if let memory = result.mostMemory { parts.append(String(format: "%.0f MB of graphics memory", Double(memory) / 1e6)) }
         return parts.joined(separator: "; ")

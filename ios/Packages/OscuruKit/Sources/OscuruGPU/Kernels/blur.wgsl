@@ -1,5 +1,11 @@
 // ReferenceRenderer.blur, one direction per pass: a normalized Gaussian kernel of 2 · reach + 1
 // taps (from `weights`), edges clamped.
+//
+// blur_rows and blur_columns read every tap from the picture. The tiled kernels, for a reach of
+// at most `most_reach`, have a workgroup write `span` pixels of a row (or column) and read the
+// pixels those taps reach once, into workgroup memory, where each invocation then reads its
+// taps: the same sums, in the same order, with a pixel read about three times instead of
+// 2 · reach + 1.
 
 //! include "common"
 
@@ -33,4 +39,52 @@ fn blur_columns(@builtin(global_invocation_id) id: vec3u) {
     if (!in_rect(id.xy, params.rect)) { return; }
     let texel = rect_pixel(id.xy, params.rect);
     textureStore(output, texel, blurred(texel, vec2i(0, 1)));
+}
+
+// The pixels a workgroup writes, and the widest reach its tile holds (RenderPass.mostTiledReach).
+const span = 128;
+const most_reach = 128;
+var<workgroup> tile: array<vec4f, 384>;
+
+// Reads the pixels from `first` (along `direction`, clamped to the picture's `extent` that way)
+// into the tile; `line` is the row or column.
+fn fill(first: i32, line: i32, local: i32, rows: bool, extent: i32) {
+    for (var i = local; i < span + 2 * params.reach; i += span) {
+        let along = clamp(first + i, 0, extent - 1);
+        tile[i] = textureLoad(source, select(vec2i(line, along), vec2i(along, line), rows), 0);
+    }
+}
+
+fn tiled(local: i32) -> vec4f {
+    var sum = vec4f(0.0);
+    for (var k = 0; k <= 2 * params.reach; k++) {
+        sum += weights[k] * tile[local + k];
+    }
+    return sum;
+}
+
+// x counts spans of a row, y rows.
+@compute @workgroup_size(128, 1)
+fn blur_rows_tiled(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) index: u32) {
+    let size = vec2i(textureDimensions(source));
+    let local = i32(index);
+    let start = i32(group.x) * span;
+    fill(start - params.reach, i32(group.y), local, true, size.x);
+    workgroupBarrier();
+    let x = start + local;
+    if (x >= size.x) { return; }
+    textureStore(output, vec2i(x, i32(group.y)), tiled(local));
+}
+
+// x counts columns, y spans of a column.
+@compute @workgroup_size(1, 128)
+fn blur_columns_tiled(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) index: u32) {
+    let size = vec2i(textureDimensions(source));
+    let local = i32(index);
+    let start = i32(group.y) * span;
+    fill(start - params.reach, i32(group.x), local, false, size.y);
+    workgroupBarrier();
+    let y = start + local;
+    if (y >= size.y) { return; }
+    textureStore(output, vec2i(i32(group.x), y), tiled(local));
 }

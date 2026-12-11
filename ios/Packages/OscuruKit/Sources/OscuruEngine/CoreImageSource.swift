@@ -37,10 +37,7 @@ final class CoreImageSource: SceneSource, @unchecked Sendable {
     _ region: PixelRect, scale: Double, settings: RenderPlan.RawDevelopment, gpu: GPU, into texture: Texture, at origin: (x: Int, y: Int),
     commands: inout Commands
   ) throws {
-    let k = Int((1 / scale).rounded())
-    guard k >= 1, abs(Double(k) * scale - 1) < 1e-9 else { throw GPUError.invalid("a photo develops at scales of 1 / k only, not \(scale)") }
-    let size = PixelRect(x: 0, y: 0, width: (width + k - 1) / k, height: (height + k - 1) / k)
-    guard !region.isEmpty, region.intersection(size) == region else { throw GPUError.invalid("developing \(region) of a picture of \(size)") }
+    let (k, size) = try developedSize(of: region, at: scale)
     try upload(try picture(settings, k: k, size: size), region, imageHeight: size.height, to: texture, at: origin, gpu: gpu)
   }
 

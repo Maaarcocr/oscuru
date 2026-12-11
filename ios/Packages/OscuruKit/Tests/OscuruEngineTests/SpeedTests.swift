@@ -30,6 +30,24 @@ final class SpeedTests: XCTestCase {
     XCTAssertTrue(report.contains("Core Image"), report)
   }
 
+  /// The app's way in: the engine runs it as full-size work, says how far it is, and keeps it in
+  /// its activity.
+  func testTheEngineRunsItAndSaysSo() throws {
+    let engine = Engine()
+    var steps: [Int] = []
+    let scene = Benchmark.Scene(name: "a small card", width: 480, height: 360, edited: true, maxEdge: 200)
+    let report = try engine.speedTest(scenes: [scene]) { step, count, _ in
+      steps.append(step)
+      XCTAssertEqual(count, 2, "the scene and making its plan")
+    }
+    XCTAssertEqual(steps, [1, 2])
+    XCTAssertTrue(report.contains("a small card") && report.contains("Core Image"), report)
+    let activity = try XCTUnwrap(engine.recentActivity.first)
+    XCTAssertEqual(activity.what, "speed test")
+    XCTAssertTrue(activity.large)
+    XCTAssertFalse(activity.failed)
+  }
+
   /// Core Image's side draws the frame Oscuru's draws: the same size, the photo the same way up.
   func testCoreImageDrawsTheSameFrame() throws {
     let scene = Benchmark.Scene(name: "card", width: 600, height: 400, edited: true, maxEdge: 300)

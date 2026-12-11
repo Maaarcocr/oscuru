@@ -58,8 +58,21 @@ public final class GPU: @unchecked Sendable {
     private let state: DeviceState
     /// What this device's textures and buffers take.
     let memory = MemoryUse()
-    /// Where the time goes while `profiled` work runs; held with `lock`.
-    var profiling: GPUProfile?
+    /// The profile that the work `profiled` runs records into, and the device it profiles: bound
+    /// for that work alone (its thread), so what other threads give the device meanwhile, such as
+    /// other photos drawing while the speed test runs, is neither counted nor timed kernel by kernel.
+    @TaskLocal private static var profiles: Profiling?
+
+    private struct Profiling: Sendable {
+        let device: ObjectIdentifier
+        let profile: GPUProfile
+    }
+
+    /// The profile the calling work records into on this device, while `profiled` runs it.
+    var profiling: GPUProfile? {
+        guard let bound = GPU.profiles, bound.device == ObjectIdentifier(self) else { return nil }
+        return bound.profile
+    }
     private let kernelLock = NSLock()
     private var kernels: [String: Kernel] = [:]
 
@@ -196,15 +209,21 @@ public final class GPU: @unchecked Sendable {
     /// Starts counting `mostMemory` from what is taken now.
     public func resetMostMemory() { memory.resetMost() }
 
-    /// Runs `work`, profiling every run of work on this device meanwhile (`GPUProfile`): each
-    /// kernel in a pass of its own, timed by the graphics processor where it can take timestamps,
-    /// otherwise (or when asked, `byProcessorClock`) submitted alone and timed by the processor's clock.
-    public func profiled<T>(byProcessorClock: Bool = false, _ work: () throws -> T) rethrows -> (result: T, profile: GPUProfile) {
+    /// Runs `work`, profiling each run of work it gives this device (`GPUProfile`): each kernel in
+    /// a pass of its own, timed by the graphics processor where it can take timestamps, otherwise
+    /// (or when asked, `byProcessorClock`) submitted alone and timed by the processor's clock.
+    /// Without `kernels`, only how long work takes to record and submit, and in how many
+    /// submissions, as it runs unprofiled. Work other threads give the device meanwhile runs as it
+    /// would and is left out.
+    public func profiled<T>(kernels: Bool = true, byProcessorClock: Bool = false, _ work: () throws -> T) rethrows -> (result: T, profile: GPUProfile) {
         let profile = GPUProfile()
-        if byProcessorClock || !hasTimestamps { profile.clockedByProcessor() }
-        lock.withLock { profiling = profile }
-        defer { lock.withLock { profiling = nil } }
-        return (try work(), profile)
+        if !kernels {
+            profile.timingNoKernels()
+        } else if byProcessorClock || !hasTimestamps {
+            profile.clockedByProcessor()
+        }
+        let result = try GPU.$profiles.withValue(Profiling(device: ObjectIdentifier(self), profile: profile)) { try work() }
+        return (result, profile)
     }
 
     static func backendName(_ type: WGPUBackendType) -> String {
@@ -469,33 +488,45 @@ public final class GPU: @unchecked Sendable {
     /// Runs recorded work and waits until it is done.
     public func run(_ commands: Commands, label: String = "") throws {
         guard !commands.operations.isEmpty else { return }
+        let profile = profiling
         try lock.withLock {
-            if let profile = profiling, profile.byProcessorClock {
+            if let profile, profile.byProcessorClock {
                 try runClocked(commands, label: label, profile: profile)
                 return
             }
             let submitted: Submitted = try checked(label.isEmpty ? "running work" : label) {
-                try encodeAndSubmit(commands, label: label)
+                try encodeAndSubmit(commands, label: label, profile: profile)
             }
             try finish(submitted.readbacks)
-            if let profile = profiling { try record(submitted, in: profile) }
+            if let profile { try record(submitted, in: profile) }
         }
     }
 
+    /// How many times a kernel profiled by the processor's clock runs in its second submission.
+    static let clockedRuns = 4
+
     /// Profiles work by the processor's clock (on a device that takes no timestamps): each piece of
-    /// it is submitted alone and waited for, and each kernel timed from its submission to its end.
-    /// Holding `lock`.
+    /// it is submitted alone and waited for, then each kernel again `clockedRuns` times in one
+    /// submission. Its time is what the extra runs added, over their number: submitting and
+    /// waiting cost the same in both, so they drop out. (Every kernel only reads what it does not
+    /// write, so running it again changes nothing.) Holding `lock`.
     private func runClocked(_ commands: Commands, label: String, profile: GPUProfile) throws {
         var readbacks: [(Readback, Buffer, Int)] = []
         for operation in commands.operations {
             var alone = Commands()
             alone.operations = [operation]
             let submitted: Submitted = try checked(label.isEmpty ? "running work" : label) {
-                try encodeAndSubmit(alone, label: label)
+                try encodeAndSubmit(alone, label: label, profile: nil)
             }
             readbacks += submitted.readbacks
             profile.add(recording: submitted.recording, waiting: submitted.waiting)
-            if case .dispatch(let kernel, _, _) = operation { profile.add(kernel: kernel.label, seconds: submitted.waiting) }
+            guard case .dispatch(let kernel, _, _) = operation else { continue }
+            var again = Commands()
+            again.operations = Array(repeating: operation, count: GPU.clockedRuns)
+            let repeated: Submitted = try checked(label.isEmpty ? "running work" : label) {
+                try encodeAndSubmit(again, label: label, profile: nil)
+            }
+            profile.add(kernel: kernel.label, seconds: Swift.max(0, (repeated.waiting - submitted.waiting) / Double(GPU.clockedRuns - 1)))
         }
         try finish(readbacks)
     }

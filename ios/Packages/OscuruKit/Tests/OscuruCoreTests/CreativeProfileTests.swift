@@ -180,6 +180,21 @@ final class CreativeProfileTests: XCTestCase {
 
     // MARK: From a preset to a render
 
+    func testTablesOutliveTheAppInTheirFolder() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("profiles-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let writer = ProfileLibrary()
+        writer.folder = folder
+        let id = writer.add(rgbTable: "abc", lookTable: nil)
+        XCTAssertEqual(id, writer.add(rgbTable: "abc", lookTable: nil), "the same tables, the same id")
+        let reader = ProfileLibrary()
+        reader.folder = folder
+        XCTAssertEqual(reader.tables(id)?.rgbTable, "abc")
+        XCTAssertNil(reader.tables("../../etc"))
+    }
+}
+
+extension CreativeProfileTests {
     func testAPresetsCreativeProfileTravelsWithItsLook() throws {
         let table = Self.rgbTable(divisions: 9) { ($0 * 0.9, $1, min(1, $2 * 1.1)) }
         let xmp = """
@@ -209,9 +224,12 @@ final class CreativeProfileTests: XCTestCase {
         XCTAssertEqual(state.profile, profile)
         XCTAssertLessThan(try XCTUnwrap(state.json["profile"]).text().count, 120, "the state names the tables, it does not hold them")
         XCTAssertEqual(try EditingState(json: state.json), state)
-        let recipe = RenderRecipe(state: state, defaults: PhotoDefaults())
-        XCTAssertEqual(recipe.profileCubeSize, ColorPipeline.cubeSize)
-        XCTAssertEqual(recipe.profileCube.count, ColorPipeline.cubeSize * ColorPipeline.cubeSize * ColorPipeline.cubeSize * 4 * 4)
+        let cube = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, camera: "").stages.lazy.compactMap { stage -> RenderPlan.Cube? in
+            if case .creativeProfile(let cube) = stage { return cube }
+            return nil
+        }.first
+        XCTAssertEqual(cube?.size, 33)
+        XCTAssertEqual(cube?.values.count, 33 * 33 * 33 * 3)
 
         var reset = state
         try reset.reset(section: "profile", defaults: PhotoDefaults())
@@ -220,16 +238,4 @@ final class CreativeProfileTests: XCTestCase {
         XCTAssertEqual(Look(state: state, defaults: PhotoDefaults()).profile, profile)
     }
 
-    func testTablesOutliveTheAppInTheirFolder() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("profiles-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let writer = ProfileLibrary()
-        writer.folder = folder
-        let id = writer.add(rgbTable: "abc", lookTable: nil)
-        XCTAssertEqual(id, writer.add(rgbTable: "abc", lookTable: nil), "the same tables, the same id")
-        let reader = ProfileLibrary()
-        reader.folder = folder
-        XCTAssertEqual(reader.tables(id)?.rgbTable, "abc")
-        XCTAssertNil(reader.tables("../../etc"))
-    }
 }

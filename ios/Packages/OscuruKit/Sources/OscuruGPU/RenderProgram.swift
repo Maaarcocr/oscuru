@@ -140,10 +140,13 @@ struct RenderProgram {
             floats([area.x, area.y, area.width, area.height])
             let radians = area.angle * .pi / 180
             floats([cos(radians), sin(radians)])
+            profile(Self.radialProfile(feather: area.feather * 100))
         case "linear":
             head(1)
             floats(area.from, count: 2)
             floats(area.to, count: 2)
+            let masks = FittedModel.Parameters.fitted.masks
+            profile((masks.t, masks.linear))
         case "frame":
             head(2)
         case "subject", "people", "object", "sky":
@@ -167,6 +170,27 @@ struct RenderProgram {
             head(6)
         }
         return at
+    }
+
+    /// A piecewise-linear profile, as `mask.wgsl`'s `profile` reads it: [count, knots…, values…].
+    mutating func profile(_ profile: (knots: [Double], values: [Double])) {
+        precondition(profile.knots.count >= 2 && profile.knots.count == profile.values.count, "a profile of knots and their values")
+        uint(profile.knots.count)
+        floats(profile.knots)
+        floats(profile.values)
+    }
+
+    /// `FittedModel.radialMask` at Camera Raw's `feather` (0 to 100) as one profile over the
+    /// normalised radius: its measured profiles are mixed linearly in feather, and interpolating is
+    /// linear in the values, so the mix of the two profiles' values is the profile of the mix.
+    static func radialProfile(feather: Double) -> (knots: [Double], values: [Double]) {
+        let masks = FittedModel.Parameters.fitted.masks
+        let feathers = masks.feathers
+        let f = Swift.min(feathers.last!, Swift.max(feathers.first!, feather))
+        var i = 0
+        while i < feathers.count - 2 && f >= feathers[i + 1] { i += 1 }
+        let w = (f - feathers[i]) / (feathers[i + 1] - feathers[i])
+        return (masks.d, zip(masks.radial[i], masks.radial[i + 1]).map { (1 - w) * $0 + w * $1 })
     }
 
     /// A mask, in the layout `mask.wgsl` reads.

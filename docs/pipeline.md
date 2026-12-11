@@ -21,7 +21,7 @@ From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM p
    - Linearize: black level, white level, linearization table.
    - DNG opcode lists 1 and 2, among them lens shading gain maps.
    - Demosaic, or the merge of a shot's kept frames (`frames.way`). Each of the plan's `areas` is another way, developed by its own call the same way and at the same size.
-   - Lens corrections: the file's own opcode vignetting always applies (measured: Lightroom applies an iPhone DNG's FixVignetteRadial with the lens profile on or off); the rest when `lensProfileEnable` is on: vignetting and gain maps (FixVignetteRadial, scaled by `lensProfileVignettingScale`) and lateral chromatic aberration (red and blue moved onto green) are applied here. The shared distortion (WarpRectilinear) is only reported, for the geometry stage, so that every photo is resampled once.
+   - Lens corrections: the file's own opcode vignetting always applies (measured: Lightroom applies an iPhone DNG's FixVignetteRadial with the lens profile on or off); in full, unscaled (neither `lensProfileEnable` nor `lensProfileVignettingScale` touches it, measured); the rest when `lensProfileEnable` is on: gain maps and lateral chromatic aberration (red and blue moved onto green) are applied here. The shared distortion (WarpRectilinear) is only reported, for the geometry stage, so that every photo is resampled once.
    - White balance: `asShot` uses the file's own neutral exactly; otherwise kelvin and tint give a camera neutral. ColorMatrix and ForwardMatrix are interpolated between the file's two illuminants for that white.
    - Calibration (`redHue`…`blueSaturation`): a 3×3 on white-balanced camera RGB that moves the camera's own primaries in hue and saturation, then puts white back. Its constants are fitted.
    - Highlight reconstruction where channels clip.
@@ -59,7 +59,7 @@ From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM p
 
 Masks are computed once, after geometry, over the output frame, in the order `Mask` gives: areas joined (strongest wins), intersected (weakest wins), subtracted, inverted, times tone and colour ranges and the depth band, then grown or shrunk (a disc) and snapped to edges.
 
-- Radial, linear, outline and brush areas are data in the plan, evaluated per pixel. Outline and brush edges are soft by ½ erfc of the signed distance over σ, which is a Gaussian blur of a straight edge, so no raster is drawn.
+- Radial, linear, outline and brush areas are data in the plan, evaluated per pixel. Radial and linear alphas follow Camera Raw's measured profiles (`FittedModel.radialMask` over the normalised elliptical radius, `FittedModel.linearMask` along the gradient). Outline and brush edges are soft by ½ erfc of the signed distance over σ, which is a Gaussian blur of a straight edge, so no raster is drawn.
 - Subject, people, tapped objects and depth are mattes over the output frame from the platform's models. The renderer never runs a model.
 - Tone and colour ranges and edge snapping are measured on encoded Display P3 of the picture without local adjustments: "current" through every stage up to point colour, "original" through exposure's gain and the base tone curve only.
 - A mask that grows or snaps is worked out on the coarse tier and brought back; snapping comes back as guided-filter coefficients applied to the full-size luma, so its edge is sharp.

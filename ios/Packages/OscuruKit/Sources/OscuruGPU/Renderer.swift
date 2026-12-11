@@ -104,6 +104,8 @@ public final class FrameRender: @unchecked Sendable {
     private let lock = NSLock()
     /// The first pass's work, until the first region takes it into its commands.
     private var pending: Commands?
+    /// What the frame's passes need only for a while (`Transients`), shared by its regions.
+    let transients: Transients
 
     public init(
         renderer: Renderer, plan: RenderPlan, source: SceneSource, width: Int, height: Int, mattes: MaskMattes = MaskMattes(),
@@ -114,13 +116,19 @@ public final class FrameRender: @unchecked Sendable {
         self.renderer = renderer
         self.width = width
         self.height = height
-        pass = try RenderPass(renderer: renderer, plan: plan, source: source, width: width, height: height, mattes: mattes, output: output)
+        transients = Transients(gpu: renderer.gpu)
+        pass = try RenderPass(
+            renderer: renderer, plan: plan, source: source, width: width, height: height, mattes: mattes, output: output, transients: transients)
         if Swift.max(width, height) > 2 * plan.proxyEdge {
             // Exactly twice the coarse tier, so its coarse pictures are 2 × 2 averages on the same grid.
             let (pw, ph) = ReferenceRenderer.proxySize(width: width, height: height, edge: plan.proxyEdge)
-            let first = try RenderPass(renderer: renderer, plan: plan, source: source, width: 2 * pw, height: 2 * ph, mattes: mattes, output: .linear)
+            let first = try RenderPass(
+                renderer: renderer, plan: plan, source: source, width: 2 * pw, height: 2 * ph, mattes: mattes, output: .linear, transients: transients,
+                keepsFields: true)
             var commands = Commands()
             let result = try first.execute(region: first.bounds, coarse: nil, commands: &commands)
+            // Only its fields and masks are wanted, not its picture.
+            transients.release(result.picture)
             coarse = result.record
             firstMasks = (result.masks.texture, result.masks.region, first.bounds)
             pending = commands
@@ -140,7 +148,15 @@ public final class FrameRender: @unchecked Sendable {
     public func record(_ region: PixelRect, commands: inout Commands) throws -> Texture {
         try check(region)
         takePending(into: &commands)
-        return try pass.execute(region: region, coarse: coarse, commands: &commands).picture
+        let result = try pass.execute(region: region, coarse: coarse, commands: &commands)
+        transients.release(result.masks.texture)
+        return result.picture
+    }
+
+    /// Gives back a picture `record` made once the last work that reads it is recorded (a
+    /// readback), for the next region to draw into.
+    public func release(_ picture: Texture) {
+        transients.release(picture)
     }
 
     /// Records the render of `region` with mask `index` of the plan painted red over it (an 8-bit
@@ -170,6 +186,7 @@ public final class FrameRender: @unchecked Sendable {
             over = (masks.texture, bounds.offset(by: masks.region))
         }
         let coverage = try MaskCoverage(over.texture, over.rect, index: index, renderer: renderer, commands: &commands)
+        transients.release(result.picture, masks.texture)
         return (shown, coverage)
     }
 

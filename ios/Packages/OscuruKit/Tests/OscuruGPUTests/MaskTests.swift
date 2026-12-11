@@ -186,9 +186,12 @@ struct MaskTests {
         let curve = RenderPlan.Table(encoding: .sRGB, values: (0..<32).map { Float(pow(Double($0) / 31, 0.8)) })
         let stages: [RenderPlan.Stage] = [
             .exposure(RenderPlan.Exposure(gain: 1.2, local: [RenderPlan.Local(mask: 0, value: [0.6, 0.65, 0.8]), RenderPlan.Local(mask: 1, value: [1.5, 1.5, 1.5])])),
+            // Dehaze 0.45, not 0.5: at 0.5 one pixel of this chart lands exactly where dehaze clips
+            // it to black, and the half floats masks are kept in (a weight to about 5e-4) tip it
+            // over, which the tone curve's steep toe then shows.
             .adaptiveTone(RenderPlan.AdaptiveTone(
                 amounts: .init(shadows: 0.2),
-                local: [RenderPlan.Local(mask: 1, value: .init(clarity: 0.6, texture: 0.4)), RenderPlan.Local(mask: 0, value: .init(dehaze: 0.5))])),
+                local: [RenderPlan.Local(mask: 1, value: .init(clarity: 0.6, texture: 0.4)), RenderPlan.Local(mask: 0, value: .init(dehaze: 0.45))])),
             .toneCurve(RenderPlan.ToneCurve(curve: RenderPlan.Table(encoding: .log2(minEV: -10, maxEV: 3), values: (0..<128).map { Float(Double($0) / 127) }), local: [RenderPlan.Local(mask: 2, value: curve)])),
             .pointColor(RenderPlan.PointColor(cube: nil, local: [RenderPlan.Local(mask: 1, value: cube)])),
             .detail(RenderPlan.Detail(sharpen: 0.2, localSharpen: [RenderPlan.Local(mask: 1, value: 0.5)], localSmooth: [RenderPlan.Local(mask: 0, value: 0.7)])),

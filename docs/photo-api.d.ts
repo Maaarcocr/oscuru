@@ -344,6 +344,14 @@ interface DevelopSettings {
   LuminanceSmoothing: number;
   /** Colour noise reduction (RAW files only). Range 0 to 100. Starts at the RAW decoder's own value. */
   ColorNoiseReduction: number;
+  /** How much fine detail luminance noise reduction keeps. Higher keeps more, and more noise. Range 0 to 100. Starts at the RAW decoder's own value. */
+  LuminanceNoiseReductionDetail: number;
+  /** How much local contrast luminance noise reduction keeps. Higher keeps more, with a blotchier result. Range 0 to 100. Starts at the RAW decoder's own value. */
+  LuminanceNoiseReductionContrast: number;
+  /** How much colour detail colour noise reduction keeps at small edges. Higher keeps more, and more colour specks. Range 0 to 100. Starts at the RAW decoder's own value. */
+  ColorNoiseReductionDetail: number;
+  /** How evenly colour noise reduction smooths large blotches of colour noise. Range 0 to 100. Starts at the RAW decoder's own value. */
+  ColorNoiseReductionSmoothness: number;
   /** 1 applies the lens corrections the file carries (distortion, vignetting, colour fringes at the edges); 0 shows the lens as it drew. Range 0 to 1. Default 1. */
   LensProfileEnable: number;
   /** Distortion: positive straightens barrel distortion (lines bowing out), negative pincushion. Range -100 to 100. Default 0. */
@@ -530,10 +538,11 @@ interface SkyArea { type: "sky"; }
 /**
  * An ellipse. x, y: its centre (-0.5 to 1.5). width, height: its full size as fractions of the
  * frame's width and height (0.02 to 3). angle: degrees clockwise (-180 to 180, default 0).
- * feather: how soft the edge is, from 0 (hard) to 1 (fading from the centre); default 0.5.
+ * feather: how soft the edge is, from 0 (hard) to 1 (fading from the centre, and a little past
+ * the ellipse, as Lightroom's radial masks do); default 0.5.
  */
 interface RadialArea { type: "radial"; x: number; y: number; width: number; height: number; angle?: number; feather?: number; }
-/** A straight gradient: full strength at `from`, fading to nothing at `to`; [x, y] points (-0.5 to 1.5). A sky: from [0.5, 0] to [0.5, 0.45]. */
+/** A straight gradient: full strength at `from`, fading smoothly (as Lightroom's) to nothing at `to`; [x, y] points (-0.5 to 1.5). A sky: from [0.5, 0] to [0.5, 0.45]. */
 interface LinearArea { type: "linear"; from: [number, number]; to: [number, number]; }
 /** The whole frame: use it with `luminance`, `color` or `depth` to pick tones, colours or distances anywhere. */
 interface FrameArea { type: "frame"; }

@@ -92,6 +92,10 @@ public enum DevelopSpecs {
         spec("Sharpness", 0, 150, "Sharpening amount."),
         spec("LuminanceSmoothing", 0, 100, "Luminance noise reduction."),
         spec("ColorNoiseReduction", 0, 100, "Colour noise reduction (RAW files only)."),
+        spec("LuminanceNoiseReductionDetail", 0, 100, start: 50, "How much fine detail luminance noise reduction keeps. Higher keeps more, and more noise."),
+        spec("LuminanceNoiseReductionContrast", 0, 100, "How much local contrast luminance noise reduction keeps. Higher keeps more, with a blotchier result."),
+        spec("ColorNoiseReductionDetail", 0, 100, start: 50, "How much colour detail colour noise reduction keeps at small edges. Higher keeps more, and more colour specks."),
+        spec("ColorNoiseReductionSmoothness", 0, 100, start: 50, "How evenly colour noise reduction smooths large blotches of colour noise."),
     ]
 
     /// Lens corrections and perspective, on the whole frame before the crop.

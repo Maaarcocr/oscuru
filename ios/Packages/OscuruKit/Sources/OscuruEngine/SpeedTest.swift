@@ -19,6 +19,15 @@ public enum SpeedTest {
     return benchmark
   }
 
+  /// Runs every case and returns the report (`Benchmark.report`): each case's time with both
+  /// renderers, and where the graphics processor's time went in ours. Takes minutes; `progress`
+  /// hears of each case as it starts (its number from 1, how many there are, its name).
+  public static func run(scenes: [Benchmark.Scene] = Benchmark.scenes(), progress: (Int, Int, String) -> Void = { _, _, _ in }) throws -> String {
+    let made = try SpeedTest.benchmark(scenes: scenes)
+    let results = made.run { index, name in progress(index + 1, made.cases.count, name) }
+    return Benchmark.report(results, title: title(gpu: made.gpu))
+  }
+
   /// What a report is titled: the graphics processor it ran on, and its interface.
   public static func title(gpu: GPU) -> String {
     "Oscuru's renderer and Core Image on \(gpu.name) (\(gpu.backend))"

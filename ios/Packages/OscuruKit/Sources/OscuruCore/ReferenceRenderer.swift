@@ -517,17 +517,15 @@ public enum ReferenceRenderer {
         case "radial":
             let radians = area.angle * .pi / 180
             let (c, s) = (cos(radians), sin(radians))
-            let inner = Swift.max(0, 1 - area.feather)
+            let feather = area.feather * 100
             each { px, py in
                 // Into the ellipse's own frame: undo the move, the clockwise turn and the stretch.
                 let dx = px - area.x * Double(width)
                 let dy = py - area.y * Double(height)
                 let ex = (c * dx + s * dy) / (area.width * Double(width) / 2)
                 let ey = (-s * dx + c * dy) / (area.height * Double(height) / 2)
-                let r = (ex * ex + ey * ey).squareRoot()
-                if r <= inner { return 1 }
-                if r >= 1 { return 0 }
-                return (1 - r) / (1 - inner)
+                // Camera Raw's measured falloff around the ellipse (FittedModel.radialMask).
+                return FittedModel.radialMask(distance: (ex * ex + ey * ey).squareRoot(), feather: feather)
             }
         case "linear":
             let fx = area.from[0] * Double(width)
@@ -535,7 +533,8 @@ public enum ReferenceRenderer {
             let dx = area.to[0] * Double(width) - fx
             let dy = area.to[1] * Double(height) - fy
             let length2 = dx * dx + dy * dy
-            each { px, py in Swift.min(1, Swift.max(0, 1 - ((px - fx) * dx + (py - fy) * dy) / length2)) }
+            // Camera Raw's measured profile along the gradient (FittedModel.linearMask): t is 1 at `from`.
+            each { px, py in FittedModel.linearMask(1 - ((px - fx) * dx + (py - fy) * dy) / length2) }
         case "frame":
             values = [Float](repeating: 1, count: width * height)
         case "subject", "people", "object", "sky":

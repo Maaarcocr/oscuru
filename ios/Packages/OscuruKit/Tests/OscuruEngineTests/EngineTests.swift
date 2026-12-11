@@ -793,7 +793,10 @@ final class EngineTests: XCTestCase {
     }
     let gradient = try weights(["area": ["type": "linear", "from": [0.55, 0.5], "to": [0.45, 0.5]]])
     let refined = try weights(["area": ["type": "linear", "from": [0.55, 0.5], "to": [0.45, 0.5]], "refine": 0.6])
-    XCTAssertLessThan(gradient(212) - gradient(207), 0.15)
+    // Unrefined, it rises there only as Camera Raw's gradient does (FittedModel.linearMask) between
+    // those pixels' middles: 1 at `from` (x 220), 0 at `to` (x 180).
+    let along = { (x: Double) in FittedModel.linearMask(1 - (220 - (x + 0.5)) / 40) }
+    XCTAssertEqual(gradient(212) - gradient(207), along(212) - along(207), accuracy: 0.04)
     XCTAssertGreaterThan(refined(212) - refined(207), 0.25, "the step moves onto the photo's edge")
     XCTAssertEqual(refined(20), 0, accuracy: 0.05)
     XCTAssertEqual(refined(380), 1, accuracy: 0.05)

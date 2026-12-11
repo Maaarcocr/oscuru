@@ -207,16 +207,17 @@ extension GPU {
     static let maxTimedKernels = 2048
 
     /// Encodes `commands`, submits them and waits for them. Called inside `checked`, holding `lock`.
-    /// While profiling (`profiling`), each kernel gets a pass of its own with timestamps around it.
-    func encodeAndSubmit(_ commands: Commands, label: String) throws -> Submitted {
+    /// For a `profile` that times kernels by timestamps, each kernel gets a pass of its own with
+    /// timestamps around it.
+    func encodeAndSubmit(_ commands: Commands, label: String, profile: GPUProfile?) throws -> Submitted {
         let started = DispatchTime.now().uptimeNanoseconds
         var submitted = Submitted()
         var queries: QuerySet?
-        if let profile = profiling, !profile.byProcessorClock {
+        if let profile, !profile.byProcessorClock {
             let dispatches = commands.dispatchCount
-            submitted.untimed = !hasTimestamps || dispatches > GPU.maxTimedKernels
+            submitted.untimed = !profile.timesKernels || !hasTimestamps || dispatches > GPU.maxTimedKernels
             let count = 2 * min(dispatches, GPU.maxTimedKernels)
-            if hasTimestamps, count > 0 {
+            if profile.timesKernels, hasTimestamps, count > 0 {
                 var descriptor = WGPUQuerySetDescriptor()
                 descriptor.type = WGPUQueryType_Timestamp
                 descriptor.count = UInt32(count)

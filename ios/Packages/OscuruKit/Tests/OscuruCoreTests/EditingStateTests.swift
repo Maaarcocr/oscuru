@@ -93,7 +93,7 @@ final class EditingStateTests: XCTestCase {
         assertStateError(try state.set(["Contrast2012": 101]), "set.Contrast2012 must be between -100 and 100, got 101")
         assertStateError(try state.set(["Exposure2012": .number(.infinity)]), contains: "set.Exposure2012 must be a finite number")
         assertStateError(try state.set(["Contrast2012": "high"]), contains: "set.Contrast2012 must be a finite number")
-        assertStateError(try state.set(["contrast": 10]), "set has no setting \"contrast\". Did you mean Contrast2012?")
+        assertStateError(try state.set(["contrast": 10]), "set has no setting \"contrast\". Did you mean Contrast2012, LuminanceNoiseReductionContrast?")
         assertStateError(try state.set(["SharpenRadius": 1]), contains: "set has no setting \"SharpenRadius\"")
         assertStateError(try state.set(["ConvertToGrayscale": 1]), "set.ConvertToGrayscale must be true or false, got 1")
         assertStateError(try state.set([1, 2]), contains: "set must be an object")

@@ -31,6 +31,24 @@ import Testing
         }
     }
 
+    /// Another source with nothing to read in place, so every render develops into its own textures.
+    final class Copying: SceneSource, @unchecked Sendable {
+        let inner: SceneSource
+        init(_ inner: SceneSource) { self.inner = inner }
+        var width: Int { inner.width }
+        var height: Int { inner.height }
+        var lens: RenderPlan.WarpRectilinear? { inner.lens }
+
+        func prepare(gpu: GPU) throws { try inner.prepare(gpu: gpu) }
+
+        func develop(
+            _ region: PixelRect, scale: Double, settings: RenderPlan.RawDevelopment, gpu: GPU, into texture: Texture, at origin: (x: Int, y: Int),
+            commands: inout Commands
+        ) throws {
+            try inner.develop(region, scale: scale, settings: settings, gpu: gpu, into: texture, at: origin, commands: &commands)
+        }
+    }
+
     private func developed(_ source: SceneSource, _ region: PixelRect, k: Int, _ settings: RenderPlan.RawDevelopment) throws -> [Float] {
         let texture = try gpu.texture(width: region.width, height: region.height, format: .rgba16Float)
         var commands = Commands()
@@ -75,6 +93,70 @@ import Testing
         // A smaller scale fits.
         _ = try developed(kept, PixelRect(x: 0, y: 0, width: 10, height: 10), k: 2, asShot)
         #expect(counting.asked.last == PixelRect(x: 0, y: 0, width: 150, height: 100))
+    }
+
+    @Test func aRenderReadsAKeptDevelopmentInPlaceAndDrawsTheSame() throws {
+        let renderer = try Renderer(gpu: gpu)
+        var state = EditingState()
+        try state.set(["Exposure2012": 0.4, "Clarity2012": 25, "Dehaze": 10, "Sharpness": 30, "HalationAmount": 30, "PostCropVignetteAmount": -15])
+        state.crop.angle = 2
+        state.crop.width = 0.9
+        let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 3.0 / 2.0)
+        // Large enough for a first pass and regions.
+        let plain = PatternSource(width: 2600, height: 1734)
+        let kept = KeptDevelopments(PatternSource(width: 2600, height: 1734))
+        let zoom = FrameRegion(x: 0.2, y: 0.3, width: 0.25, height: 0.25)
+        for (maxEdge, region) in [(600.0, nil), (0, zoom)] as [(Double, FrameRegion?)] {
+            let expected = try renderer.picture(plan, source: plain, maxEdge: maxEdge, region: region)
+            for _ in 0..<2 {
+                let drawn = try renderer.picture(plan, source: kept, maxEdge: maxEdge, region: region)
+                #expect(drawn.pixels == expected.pixels, "\(maxEdge) \(String(describing: region))")
+            }
+        }
+        #expect(kept.keptBytes > 0)
+        var tiles = Data()
+        var keptTiles = Data()
+        try renderer.renderTiles(plan, source: plain, tile: 700) { _, pixels in tiles += pixels }
+        try renderer.renderTiles(plan, source: kept, tile: 700) { _, pixels in keptTiles += pixels }
+        #expect(keptTiles == tiles)
+    }
+
+    /// A picture in memory is read where it was uploaded at full size, and draws the same.
+    @Test func aPictureIsReadInPlaceAtFullSize() throws {
+        let renderer = try Renderer(gpu: gpu)
+        var state = EditingState()
+        try state.set(["Exposure2012": 0.3, "Clarity2012": 30, "Sharpness": 40, "PostCropVignetteAmount": -20])
+        state.crop.angle = -3
+        let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 4.0 / 3.0)
+        let image = ImageSource(chart(width: 320, height: 240, seed: 3))
+        try image.prepare(gpu: gpu)
+        var commands = Commands()
+        #expect(try image.whole(scale: 1, settings: plan.raw, gpu: gpu, commands: &commands) != nil)
+        #expect(try image.whole(scale: 0.5, settings: plan.raw, gpu: gpu, commands: &commands) == nil)
+        for maxEdge in [0.0, 150] {
+            let inPlace = try renderer.picture(plan, source: image, maxEdge: maxEdge)
+            let copied = try renderer.picture(plan, source: Copying(image), maxEdge: maxEdge)
+            #expect(inPlace.pixels == copied.pixels, "at \(maxEdge)")
+        }
+    }
+
+    /// Only scales of 1 / k develop, at ⌈width / k⌉ × ⌈height / k⌉; anything else is refused, not a crash.
+    @Test func onlyScalesOfOneOverKDevelop() throws {
+        let source = PatternSource(width: 301, height: 200)
+        #expect(try source.developedSize(at: 1).size == PixelRect(x: 0, y: 0, width: 301, height: 200))
+        let quarter = try source.developedSize(at: 0.25)
+        #expect(quarter.k == 4 && quarter.size == PixelRect(x: 0, y: 0, width: 76, height: 50))
+        for scale in [0, -1, .nan, .infinity, 1e-300, 3, 0.3, 1.5] as [Double] {
+            #expect(throws: GPUError.self, "\(scale)") { _ = try source.developedSize(at: scale) }
+        }
+        #expect(throws: GPUError.self) { _ = try source.developedSize(of: PixelRect(x: 70, y: 0, width: 7, height: 1), at: 0.25) }
+        #expect(throws: GPUError.self) { _ = try source.developedSize(of: PixelRect(x: 0, y: 0, width: 0, height: 1), at: 1) }
+        let texture = try gpu.texture(width: 8, height: 8, format: .rgba16Float)
+        var commands = Commands()
+        let kept = KeptDevelopments(source)
+        #expect(throws: GPUError.self) {
+            try kept.develop(PixelRect(x: 0, y: 0, width: 8, height: 8), scale: 0.3, settings: RenderPlan.RawDevelopment(whiteBalance: .asShot), gpu: gpu, into: texture, at: (0, 0), commands: &commands)
+        }
     }
 
     @Test func theRoomTheyTakeTogetherIsKept() throws {
