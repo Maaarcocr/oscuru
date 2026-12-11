@@ -597,7 +597,8 @@ public enum FittedModel {
     /// box-averaged to about 64 pixels on its long edge (whole blocks only), then the 1st, 50th
     /// and 99.9th percentiles (linear between ranks) and the mean.
     public static func imageLevels(encodedLuminance E: [Double], width: Int, height: Int) -> ImageLevels {
-        let f = max(1, Int((Double(max(width, height)) / 64).rounded()))
+        // Never coarser than the short side, so a thin picture keeps at least one row.
+        let f = max(1, min(Int((Double(max(width, height)) / 64).rounded()), min(width, height)))
         let w = width / f, h = height / f
         var s = [Double](repeating: 0, count: w * h)
         for y in 0..<(h * f) {

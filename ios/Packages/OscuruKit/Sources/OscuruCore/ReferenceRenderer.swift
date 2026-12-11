@@ -548,14 +548,20 @@ public enum ReferenceRenderer {
     /// - Subject, people, object and sky: the platform's matte, or nothing.
     /// - An inverted area is one minus all that.
     /// The share of `picture` (a measured one) whose luma lies below each of 257 evenly spaced
-    /// levels from 0 to 1: its 256-bin histogram, summed. Luma above 1 counts in the top bin.
+    /// levels from 0 to 1: its 256-bin histogram, summed. Each pixel is shared linearly between
+    /// the two bins whose centres it lies between (all in the end bin beyond the end centres), so
+    /// ranks move continuously with luma and float precision can't jump a bin.
     static func luminanceRanks(_ picture: ReferenceImage) -> [Double] {
         var counts = [Double](repeating: 0, count: 256)
         let count = picture.width * picture.height
         for index in 0..<count {
             let p = index * 3
             let luma = ColorPipeline.luma(Double(picture.pixels[p]), Double(picture.pixels[p + 1]), Double(picture.pixels[p + 2]))
-            counts[Swift.min(255, Swift.max(0, Int(luma * 256)))] += 1
+            let s = Swift.min(255.5, Swift.max(0.5, luma * 256)) - 0.5
+            let j = Int(s)
+            let f = s - Double(j)
+            counts[j] += 1 - f
+            if f > 0 { counts[j + 1] += f }
         }
         var ranks = [0.0]
         for value in counts { ranks.append(ranks.last! + value / Double(Swift.max(1, count))) }
