@@ -72,7 +72,8 @@ final class PresetImportTests: XCTestCase {
         XCTAssertEqual(preset.name, "Soft Teal")
         XCTAssertEqual(preset.profile, "Adobe Monochrome")
         XCTAssertEqual(preset.localAdjustments, 2)
-        XCTAssertEqual(preset.unsupported, ["LensProfileEnable", "SharpenRadius"])
+        XCTAssertEqual(preset.unsupported, ["SharpenRadius"])
+        XCTAssertEqual(preset.look.settings["LensProfileEnable"], 1)
         let settings = preset.look.settings
         XCTAssertEqual(settings["Temperature"], 5200)
         XCTAssertEqual(settings["Tint"], 8)
@@ -141,7 +142,8 @@ final class PresetImportTests: XCTestCase {
         XCTAssertEqual(preset.name, "Warm Film")
         XCTAssertNil(preset.profile)
         XCTAssertEqual(preset.localAdjustments, 1)
-        XCTAssertEqual(preset.unsupported, ["VignetteAmount"])
+        XCTAssertEqual(preset.unsupported, [])
+        XCTAssertEqual(preset.look.settings["VignetteAmount"], -10)
         XCTAssertEqual(preset.look.settings["Contrast2012"], 15)
         XCTAssertEqual(preset.look.settings["Vibrance"], -8)
         XCTAssertEqual(preset.look.settings["Dehaze"], 5)
@@ -165,11 +167,11 @@ final class PresetImportTests: XCTestCase {
 final class PresetIntentTests: XCTestCase {
     func testTheAssistantIsToldWhatDidNotCarryOver() {
         let preset = ImportedPreset(
-            name: "Dusk", look: Look(settings: ["Contrast2012": 10]), profile: "Adobe Vivid", unsupported: ["LensProfileEnable"], localAdjustments: 2)
+            name: "Dusk", look: Look(settings: ["Contrast2012": 10]), profile: "Adobe Vivid", unsupported: ["PerspectiveUpright"], localAdjustments: 2)
         let intent = Agent.presetIntent(preset)
         XCTAssertTrue(intent.hasPrefix("[New style] [Lightroom preset]"))
         XCTAssertTrue(intent.contains("\"Dusk\""))
-        XCTAssertTrue(intent.contains("LensProfileEnable"))
+        XCTAssertTrue(intent.contains("PerspectiveUpright"))
         XCTAssertTrue(intent.contains("Adobe Vivid"))
         XCTAssertTrue(intent.contains("\"localAdjustments\":2"))
     }

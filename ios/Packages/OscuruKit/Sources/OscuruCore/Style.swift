@@ -22,7 +22,11 @@ public struct Look: Codable, Equatable, Sendable {
     public var profile: CreativeProfile?
 
     /// The photo's own: what a look saved from a photo leaves as it is.
-    public static let ownSettings: Set<String> = ["Exposure2012", "Temperature", "Tint", "Sharpness", "LuminanceSmoothing", "ColorNoiseReduction"]
+    public static let ownSettings: Set<String> = [
+        "Exposure2012", "Temperature", "Tint", "Sharpness", "LuminanceSmoothing", "ColorNoiseReduction",
+        // Perspective is how one photo was framed, like its crop.
+        "PerspectiveVertical", "PerspectiveHorizontal", "PerspectiveRotate", "PerspectiveScale", "PerspectiveAspect", "PerspectiveX", "PerspectiveY",
+    ]
 
     /// Mask areas found or placed afresh on each photo, so a local adjustment made of them suits any photo.
     public static let portableAreas: Set<String> = ["subject", "people", "radial", "linear", "frame"]
