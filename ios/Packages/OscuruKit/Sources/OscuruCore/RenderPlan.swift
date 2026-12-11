@@ -112,10 +112,9 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         public var colorNoiseReduction = 0.0
         public var colorNoiseReductionDetail = 50.0
         public var colorNoiseReductionSmoothness = 50.0
-        /// Whether the file's lens corrections (DNG opcode lists, ProRAW's own) apply, and how much
-        /// of their vignetting correction (0…200, 100 as the file says).
+        /// Whether the file's own lens geometry applies: lateral chromatic aberration and the
+        /// shared distortion. The file's own vignetting (gain maps, FixVignetteRadial) always applies.
         public var lensProfileEnable = true
-        public var lensProfileVignettingScale = 100.0
         /// How a shot's kept frames are merged; nil for the file's own single picture.
         public var frames: FrameMerge?
 
