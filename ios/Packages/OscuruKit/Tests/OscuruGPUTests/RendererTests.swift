@@ -20,7 +20,9 @@ struct RendererTests {
         let kernels: [(String, String, PixelFormat?)] = [
             ("render", "run", .rgba16Float), ("render", "run", .rgba32Float), ("render", "run", .rgba8Unorm), ("block", "block_average", .rgba16Float),
             ("area", "area_rows", nil), ("area", "area_columns", nil), ("blur", "blur_rows", .r32Float), ("blur", "blur_columns", .r32Float),
-            ("blur", "blur_rows", .rgba32Float), ("blur", "blur_columns", .rgba32Float), ("box", "box_rows", nil), ("box", "box_columns", nil),
+            ("blur", "blur_rows", .rgba32Float), ("blur", "blur_columns", .rgba32Float), ("blur", "blur_rows_tiled", .r32Float),
+            ("blur", "blur_columns_tiled", .r32Float), ("blur", "blur_rows_tiled", .rgba32Float), ("blur", "blur_columns_tiled", .rgba32Float),
+            ("box", "box_rows", nil), ("box", "box_columns", nil),
             ("guided", "guided_terms", nil), ("coefficients", "guided_coefficients", nil), ("extract", "extract", .r32Float),
             ("extract", "extract", .rgba32Float), ("morph_init", "morph_init", nil), ("morph_level", "morph_level", nil),
             ("morph_query", "morph_query", nil), ("mask_evaluate", "mask_evaluate", nil), ("mask_compose", "mask_compose", nil),

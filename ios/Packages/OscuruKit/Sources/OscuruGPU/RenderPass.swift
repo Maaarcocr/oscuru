@@ -414,7 +414,7 @@ final class RenderPass {
                     let y = try extract(input.texture, .luminance, format: .r32Float, commands: &commands)
                     fine0 = try blur(y, sigma: detail.radius * longEdge, format: .r32Float, commands: &commands)
                     if smoothing {
-                        fine1 = try guided(y, guide: y, radius: guidedRadius(detail), epsilon: 0.0025, commands: &commands)
+                        fine1 = try guided(y, guide: y, radius: guidedRadius(detail), epsilon: 0.0025, sliding: false, commands: &commands)
                     }
                     spent += [y, fine0, fine1]
                 case .halation(let stage, let halation):
@@ -606,33 +606,60 @@ final class RenderPass {
         params.rect(source.bounds)
         params.int(reach)
         let rows = try transients.texture(width: source.width, height: source.height, format: format, label: "blur rows")
-        commands.dispatch(try renderer.kernel("blur", "blur_rows", format: format), over: rows.bounds, [.params(params), .texture(source), .buffer(buffer), .storage(rows)])
         let out = try transients.texture(width: source.width, height: source.height, format: format, label: "blur")
-        commands.dispatch(try renderer.kernel("blur", "blur_columns", format: format), over: out.bounds, [.params(params), .texture(rows), .buffer(buffer), .storage(out)])
+        if reach <= Self.mostTiledReach {
+            let spans = (x: (source.width + Self.tiledSpan - 1) / Self.tiledSpan, y: (source.height + Self.tiledSpan - 1) / Self.tiledSpan)
+            commands.dispatch(
+                try renderer.kernel("blur", "blur_rows_tiled", format: format), width: spans.x * Self.tiledSpan, height: source.height,
+                [.params(params), .texture(source), .buffer(buffer), .storage(rows)])
+            commands.dispatch(
+                try renderer.kernel("blur", "blur_columns_tiled", format: format), width: source.width, height: spans.y * Self.tiledSpan,
+                [.params(params), .texture(rows), .buffer(buffer), .storage(out)])
+        } else {
+            commands.dispatch(
+                try renderer.kernel("blur", "blur_rows", format: format), over: rows.bounds, [.params(params), .texture(source), .buffer(buffer), .storage(rows)])
+            commands.dispatch(
+                try renderer.kernel("blur", "blur_columns", format: format), over: out.bounds, [.params(params), .texture(rows), .buffer(buffer), .storage(out)])
+        }
         transients.release(rows)
         return out
     }
 
-    /// `EdgeSnap.boxMean` of every channel, in full floats.
-    func boxMean(_ source: Texture, radius: Int, commands: inout Commands) throws -> Texture {
+    /// The pixels a workgroup of `blur.wgsl`'s tiled kernels writes, and the widest reach they take
+    /// (its tile holds `tiledSpan + 2 · mostTiledReach` pixels).
+    static let tiledSpan = 128
+    static let mostTiledReach = 128
+
+    /// How many pixels of a row or column one invocation of `box.wgsl` slides its window along.
+    static let boxRun = 16
+
+    /// `EdgeSnap.boxMean` of every channel, in full floats. `sliding` slides each window along a
+    /// run of pixels, two loads a pixel whatever the radius, but its sums are rounded in an order
+    /// that depends on where the picture starts: only for a picture every region of the frame
+    /// shares (the coarse tier). Otherwise each window is summed whole, so a region's pixels are
+    /// the whole frame's, bit for bit.
+    func boxMean(_ source: Texture, radius: Int, sliding: Bool = true, commands: inout Commands) throws -> Texture {
         var params = Params()
         params.rect(source.bounds)
         params.int(radius)
+        params.int(sliding ? Self.boxRun : 1)
+        let run = sliding ? Self.boxRun : 1
+        let runs = (x: (source.width + run - 1) / run, y: (source.height + run - 1) / run)
         let rows = try transients.texture(width: source.width, height: source.height, format: .rgba32Float, label: "box rows")
-        commands.dispatch(try renderer.kernel("box", "box_rows"), over: rows.bounds, [.params(params), .texture(source), .storage(rows)])
+        commands.dispatch(try renderer.kernel("box", "box_rows"), width: runs.x, height: source.height, [.params(params), .texture(source), .storage(rows)])
         let out = try transients.texture(width: source.width, height: source.height, format: .rgba32Float, label: "box")
-        commands.dispatch(try renderer.kernel("box", "box_columns"), over: out.bounds, [.params(params), .texture(rows), .storage(out)])
+        commands.dispatch(try renderer.kernel("box", "box_columns"), width: source.width, height: runs.y, [.params(params), .texture(rows), .storage(out)])
         transients.release(rows)
         return out
     }
 
     /// `ReferenceRenderer.guidedCoefficients`: the box means of a and b, as x and y.
-    func guided(_ values: Texture, guide: Texture, radius: Int, epsilon: Double, commands: inout Commands) throws -> Texture {
+    func guided(_ values: Texture, guide: Texture, radius: Int, epsilon: Double, sliding: Bool = true, commands: inout Commands) throws -> Texture {
         var params = Params()
         params.rect(values.bounds)
         let terms = try transients.texture(width: values.width, height: values.height, format: .rgba32Float, label: "guided terms")
         commands.dispatch(try renderer.kernel("guided", "guided_terms"), over: terms.bounds, [.params(params), .texture(guide), .texture(values), .storage(terms)])
-        let means = try boxMean(terms, radius: radius, commands: &commands)
+        let means = try boxMean(terms, radius: radius, sliding: sliding, commands: &commands)
         transients.release(terms)
         var coefficients = Params()
         coefficients.rect(values.bounds)
@@ -640,7 +667,7 @@ final class RenderPass {
         let ab = try transients.texture(width: values.width, height: values.height, format: .rgba32Float, label: "guided coefficients")
         commands.dispatch(try renderer.kernel("coefficients", "guided_coefficients"), over: ab.bounds, [.params(coefficients), .texture(means), .storage(ab)])
         transients.release(means)
-        let smoothed = try boxMean(ab, radius: radius, commands: &commands)
+        let smoothed = try boxMean(ab, radius: radius, sliding: sliding, commands: &commands)
         transients.release(ab)
         return smoothed
     }

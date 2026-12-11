@@ -1,0 +1,91 @@
+import Foundation
+import Testing
+
+@testable import OscuruCore
+@testable import OscuruGPU
+
+/// The renderer's separable filters against the reference's own sums, on noise, at every kind of
+/// size: narrower than a workgroup's span, a line wide, not a whole number of spans, and windows
+/// reaching past the picture.
+@Suite(.serialized)
+struct FilterTests {
+    let gpu: GPU
+    let renderer: Renderer
+    let pass: RenderPass
+
+    init() throws {
+        gpu = try GPU.shared()
+        renderer = try Renderer(gpu: gpu)
+        pass = try RenderPass(
+            renderer: renderer, plan: plan([]), source: ImageSource(chart(width: 8, height: 8)), width: 8, height: 8, mattes: MaskMattes(), output: .linear,
+            transients: Transients(gpu: gpu))
+    }
+
+    let sizes = [(37, 23), (300, 7), (1, 300), (300, 1), (257, 129)]
+
+    /// Noise of four channels, roughly the spread of log luminance and its square.
+    func noise(_ width: Int, _ height: Int, seed: UInt32) -> [Float] {
+        (0..<width * height * 4).map { Float(12 * wobble($0, seed)) + ($0 % 4 == 3 ? 40 : 0) }
+    }
+
+    func upload(_ values: [Float], _ width: Int, _ height: Int, format: PixelFormat) throws -> Texture {
+        let texture = try gpu.texture(width: width, height: height, format: format)
+        let channels = format == .r32Float ? 1 : 4
+        let packed = channels == 4 ? values : stride(from: 0, to: values.count, by: 4).map { values[$0] }
+        try packed.withUnsafeBytes { try gpu.write($0, rowBytes: width * channels * 4, to: texture) }
+        return texture
+    }
+
+    func read(_ texture: Texture) throws -> [Float] {
+        var readback: Readback?
+        try gpu.run("read") { readback = $0.read(texture) }
+        return try #require(readback).floats
+    }
+
+    func channel(_ values: [Float], _ c: Int, of channels: Int = 4) -> [Float] {
+        stride(from: c, to: values.count, by: channels).map { values[$0] }
+    }
+
+    @Test func boxMeansAreTheReferencesWhateverTheirRadius() throws {
+        for (width, height) in sizes {
+            let values = noise(width, height, seed: UInt32(width * 31 + height))
+            let texture = try upload(values, width, height, format: .rgba32Float)
+            for radius in [1, 4, 16, 31, 250] {
+                for sliding in [true, false] {
+                var commands = Commands()
+                let mean = try pass.boxMean(texture, radius: radius, sliding: sliding, commands: &commands)
+                try gpu.run(commands)
+                let got = try read(mean)
+                var worst: Float = 0
+                for c in 0..<4 {
+                    let expected = EdgeSnap.boxMean(channel(values, c), width: width, height: height, radius: radius)
+                    for (index, value) in channel(got, c).enumerated() { worst = max(worst, abs(value - expected[index])) }
+                }
+                #expect(worst < 1e-4, "\(width) × \(height), radius \(radius), sliding \(sliding): off by \(worst)")
+                }
+            }
+        }
+    }
+
+    @Test(arguments: [PixelFormat.r32Float, .rgba32Float])
+    func blursAreTheReferencesBothTiledAndNot(format: PixelFormat) throws {
+        let channels = format == .r32Float ? 1 : 4
+        for (width, height) in sizes {
+            let values = noise(width, height, seed: UInt32(width + 7 * height))
+            let texture = try upload(values, width, height, format: format)
+            // Reaches of 1, 23, 62, the most a tile holds (128), and one past it.
+            for sigma in [0.3, 7.5, 20.5, 42.6, 43] {
+                var commands = Commands()
+                let blurred = try pass.blur(texture, sigma: sigma, format: format, commands: &commands)
+                try gpu.run(commands)
+                let got = try read(blurred)
+                var worst: Float = 0
+                for c in 0..<channels {
+                    let expected = ReferenceRenderer.blur(channel(values, c), width: width, height: height, sigma: sigma)
+                    for (index, value) in channel(got, c, of: channels).enumerated() { worst = max(worst, abs(value - expected[index])) }
+                }
+                #expect(worst < 1e-4, "\(format) \(width) × \(height), σ \(sigma) (reach \(RenderPass.blurReach(sigma))): off by \(worst)")
+            }
+        }
+    }
+}
