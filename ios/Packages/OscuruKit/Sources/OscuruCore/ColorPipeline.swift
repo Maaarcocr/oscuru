@@ -305,7 +305,8 @@ public enum ColorPipeline {
     /// A creative profile as a 3D table over ProPhoto RGB encoded with gamma 1.8 (ROMM RGB), laid out
     /// like `colorCube`, or nil when its tables are not at hand. Cached, as photos re-render often.
     public static func profileCube(_ profile: CreativeProfile, size: Int = cubeSize) -> [Float]? {
-        let key = "\(profile.tables) \(profile.amount) \(size)"
+        guard let tables = profile.tables else { return nil }
+        let key = "\(tables) \(profile.amount) \(size)"
         if let hit = profileCubes.withLock({ $0[key] }) { return hit }
         guard let transform = profile.transform else { return nil }
         var cube = [Float](repeating: 1, count: size * size * size * 4)

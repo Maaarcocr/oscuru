@@ -12,27 +12,43 @@ import Foundation
 /// The tables are large, so the state and the look keep only the profile's name, amount and the
 /// id of its tables, which `ProfileLibrary` keeps (as the preset stored them: Adobe's text encoding
 /// of compressed binary, whose format is published in the DNG SDK) and decodes when the photo is
-/// rendered. Oscuru ships no tables: a profile it has none for is only named, for the assistant.
+/// rendered. Oscuru ships no tables: a profile it has none for is only named, for the assistant,
+/// except Lightroom's black and white profiles, which Oscuru renders by name from its own fitted
+/// model (`FittedModel.monochrome`), with no tables.
 public struct CreativeProfile: Codable, Equatable, Sendable {
     public var name: String
     /// 0 to the table's own maximum (usually 2); 1 is the profile as made.
     public var amount: Double
-    /// The tables' id in `ProfileLibrary`.
-    public var tables: String
+    /// The tables' id in `ProfileLibrary`; nil for a profile rendered by name (`isFittedMonochrome`).
+    public var tables: String?
 
-    public init(name: String, amount: Double = 1, tables: String) {
+    public init(name: String, amount: Double = 1, tables: String?) {
         self.name = name
         self.amount = amount
         self.tables = tables
     }
 
-    public var json: JSONValue { ["name": .string(name), "amount": .number(amount), "tables": .string(tables)] }
+    public var json: JSONValue {
+        var members: [String: JSONValue] = ["name": .string(name), "amount": .number(amount)]
+        if let tables { members["tables"] = .string(tables) }
+        return .object(members)
+    }
+
+    /// One of Lightroom's black and white profiles that Oscuru's fitted model renders by name.
+    public var isFittedMonochrome: Bool { CreativeProfile.isFittedMonochrome(name) }
+
+    public static func isFittedMonochrome(_ name: String) -> Bool {
+        name == "Adobe Monochrome" || FittedModelParameters.fitted.monochrome.looks[name] != nil
+            || ["B&W Orange Filter v2", "B&W Red Filter v2", "B&W Yellow Filter v2"].contains(name)
+    }
 
     /// Reads one from a state or look, checking it.
     public static func parse(_ path: String, _ value: JSONValue) throws -> CreativeProfile {
         let members = try checkKeys(path, value, ["name", "amount", "tables"])
         guard let name = members["name"]?.stringValue, !name.isEmpty else { throw StateError("\(path).name must be a non-empty string") }
-        guard let tables = members["tables"]?.stringValue, !tables.isEmpty else { throw StateError("\(path).tables must be a non-empty string") }
+        let tables = members["tables"]?.stringValue
+        if let tables, tables.isEmpty { throw StateError("\(path).tables must be a non-empty string") }
+        if tables == nil, !isFittedMonochrome(name) { throw StateError("\(path).tables is needed for \(name)") }
         let amount = try members["amount"].map { try checkNumber("\(path).amount", $0, (0, 2)) } ?? 1
         return CreativeProfile(name: name, amount: amount, tables: tables)
     }
@@ -43,7 +59,7 @@ public struct CreativeProfile: Codable, Equatable, Sendable {
     /// What it does to a colour in linear ProPhoto RGB (D50), or nil when its tables are missing or
     /// do not decode.
     public var transform: (@Sendable (inout Double, inout Double, inout Double) -> Void)? {
-        guard let stored = ProfileLibrary.shared.tables(tables) else { return nil }
+        guard let tables, let stored = ProfileLibrary.shared.tables(tables) else { return nil }
         let look = stored.lookTable.flatMap(ProfileTables.lookTable)
         let rgb = stored.rgbTable.flatMap(ProfileTables.rgbTable)
         if look == nil && rgb == nil { return nil }

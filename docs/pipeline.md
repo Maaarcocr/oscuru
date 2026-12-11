@@ -41,7 +41,7 @@ From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM p
 6. **Tone curve to display**: the fitted base tone curve with its highlight shoulder, together with `Contrast2012`, `Whites2012` and `Blacks2012`, applied hue-preserving as Camera Raw does; local contrast, whites and blacks as curves blended by mask.
    - Contrast and Whites+ adapt to the image's own statistics (measured on a small preview), so they are point curves whose parameters depend on the image.
    - From here values are display-referred, 0 to 1.
-7. **Creative profile**: a preset's own `RGBTable` and `LookTable` (`CreativeProfile.swift`), at its amount, as a cube. This is where Camera Raw applies them: after the base tone curve.
+7. **Creative profile**: a preset's own `RGBTable` and `LookTable` (`CreativeProfile.swift`), at its amount, as a cube. This is where Camera Raw applies them: after the base tone curve. Lightroom's black and white profiles are the exception: Oscuru renders them by name from its own fit (`FittedModel.monochrome`, its look and amount) inside point colour's grey step, with no tables.
 8. **Point colour**, in Lightroom's measured order, as one cube:
    1. `Saturation`
    2. HSL (`HueAdjustment*`, `SaturationAdjustment*`, `LuminanceAdjustment*`), on HSV of linear ProPhoto, with the fitted range centres

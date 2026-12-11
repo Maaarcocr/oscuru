@@ -381,6 +381,22 @@ final class ReferenceRendererTests: XCTestCase {
             for c in 0..<3 { worst = max(worst, abs(ColorPipeline.encode(looked[c]) - ColorPipeline.encode(max(0, direct[c])))) }
         }
         XCTAssertLessThan(worst, 0.01)
+
+        // A fitted black and white profile is rendered by name inside the same cube.
+        state.profile = CreativeProfile(name: "B&W 11", amount: 1.2, tables: nil)
+        let looked = try XCTUnwrap(RenderPlan.pointColorCube(state, raw: true))
+        let colour = [0.4, 0.2, 0.1]
+        let direct = FittedModel.point(settings, FittedModel.RGB(colour[0], colour[1], colour[2]), raw: true, look: "B&W 11", lookAmount: 1.2)
+        let out = ReferenceRenderer.lookup(looked, colour)
+        for c in 0..<3 { XCTAssertEqual(ColorPipeline.encode(out[c]), ColorPipeline.encode(max(0, direct[c])), accuracy: 0.01) }
+        XCTAssertNotEqual(ReferenceRenderer.lookup(cube, colour), out)
+        XCTAssertNoThrow(try CreativeProfile.parse("profile", state.profile!.json))
+        XCTAssertThrowsError(try CreativeProfile.parse("profile", ["name": "Vintage 07", "amount": 1]))
+    }
+
+    func testAnUnchangedWhiteBalanceIsAsShotEvenWhenItStartsRounded() {
+        let defaults = PhotoDefaults(temperature: 5234.7, tint: 3.4)
+        XCTAssertEqual(RenderPlan(state: EditingState(defaults: defaults), defaults: defaults, aspect: 1, camera: "").raw.whiteBalance, .asShot)
     }
 
     func testAPictureThatIsNotARawKeepsItsOwnColoursAndTones() {

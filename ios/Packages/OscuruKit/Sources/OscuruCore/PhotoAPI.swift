@@ -375,7 +375,7 @@ public enum PhotoAPI {
            * A creative profile that came with a Lightroom preset, applied after the base rendering at
            * `amount` (1 as made). Only a style from a preset puts one on; `reset("profile")` takes it off.
            */
-          profile?: { name: string; amount: number; tables: string };
+          profile?: { name: string; amount: number; tables?: string };
         }
 
         /**
@@ -390,7 +390,7 @@ public enum PhotoAPI {
             temperatureShift: number;
             tintShift: number;
             local?: LocalAdjustment[];
-            profile?: { name: string; amount: number; tables: string };
+            profile?: { name: string; amount: number; tables?: string };
           };
         }
 

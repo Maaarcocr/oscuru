@@ -235,6 +235,7 @@ final class PresetImportTests: XCTestCase {
         let preset = try PresetImport.read(Data(named.utf8), fileName: "bw.xmp")
         XCTAssertEqual(preset.profile, "B&W 11")
         XCTAssertEqual(preset.look.settings["ConvertToGrayscale"], .bool(true))
+        XCTAssertEqual(preset.look.profile, CreativeProfile(name: "B&W 11", amount: 1.2, tables: nil))
         XCTAssertTrue(PresetImport.isMonochromeLook("Adobe Monochrome"))
         XCTAssertFalse(PresetImport.isMonochromeLook("Vintage 07"))
     }

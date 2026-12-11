@@ -513,7 +513,7 @@ extension RenderPlan {
     ) {
         let d = state.develop
         let base = EditingState(defaults: defaults).develop
-        let asShot = d["Temperature"] == defaults.temperature && d["Tint"] == defaults.tint
+        let asShot = d["Temperature"] == base["Temperature"] && d["Tint"] == base["Tint"]
         var raw = RawDevelopment(whiteBalance: asShot ? .asShot : .temperature(kelvin: d["Temperature"], tint: d["Tint"]))
         raw.redHue = d["RedHue"]
         raw.redSaturation = d["RedSaturation"]
@@ -584,6 +584,8 @@ extension RenderPlan {
         }
 
         let colour = RenderPlan.pointColorCube(state, raw: camera != nil)
+        // A fitted black and white profile is rendered inside point colour (`FittedModel.monochrome`),
+        // not as a cube of tables.
         let localColour = state.local.enumerated().compactMap { index, adjustment -> Local<Cube>? in
             RenderPlan.localColorCube(adjustment).map { Local(mask: index, value: $0) }
         }
@@ -747,13 +749,14 @@ extension RenderPlan {
     /// Saturation, HSL or the gray mixer, Vibrance, point curves and colour grading
     /// (`FittedModel.point`), or nil when they change nothing.
     static func pointColorCube(_ state: EditingState, raw: Bool = false) -> Cube? {
+        let look = state.profile.flatMap { $0.isFittedMonochrome && $0.tables == nil ? $0 : nil }
         let d = state.develop
         let curves = !(DevelopSpecs.curves.allSatisfy(d.isIdentityCurve) && ColorPipeline.parametricIsIdentity(d))
         var colourState = state
         colourState.develop.restore(["ShadowTint", "Dehaze"], from: Develop.photo)
-        guard curves || !ColorPipeline.colorIsIdentity(colourState) else { return nil }
+        guard curves || !ColorPipeline.colorIsIdentity(colourState) || (raw && look != nil && d.convertToGrayscale) else { return nil }
         let settings = fittedSettings(d)
-        return displayCube { FittedModel.point(settings, $0, raw: raw) }
+        return displayCube { FittedModel.point(settings, $0, raw: raw, look: look?.name, lookAmount: look?.amount ?? 1) }
     }
 
     /// A local adjustment's curves, HSL, grading and saturation (`FittedModel.point`, as the
