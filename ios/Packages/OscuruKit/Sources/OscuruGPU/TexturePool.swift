@@ -12,8 +12,10 @@ import Foundation
 final class TexturePool: @unchecked Sendable {
     let budget: Int
     let keptFor: Double
-    /// Where the look for textures unused too long runs.
-    private let queue: DispatchQueue
+    /// The clock textures go unused by, in seconds, and how a look for those unused too long is
+    /// arranged for later: after a delay in seconds.
+    private let clock: @Sendable () -> Double
+    private let later: @Sendable (Double, @escaping @Sendable () -> Void) -> Void
 
     private let lock = NSLock()
     private var idle: [Transients.Key: [(texture: Texture, since: Double)]] = [:]
@@ -21,12 +23,17 @@ final class TexturePool: @unchecked Sendable {
     /// Whether a later look for textures unused too long is already on its way.
     private var trimming = false
 
-    /// `queue` runs the look for textures unused too long: housekeeping, so by default at utility
-    /// priority, which work of higher priority can hold back.
-    init(budget: Int = TexturePool.defaultBudget, keptFor: Double = 30, looksOn queue: DispatchQueue = .global(qos: .utility)) {
+    /// By default on `GPU.clock`, each look at utility priority (housekeeping).
+    init(
+        budget: Int = TexturePool.defaultBudget, keptFor: Double = 30, clock: @escaping @Sendable () -> Double = GPU.clock,
+        later: @escaping @Sendable (Double, @escaping @Sendable () -> Void) -> Void = { delay, look in
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay, execute: look)
+        }
+    ) {
         self.budget = budget
         self.keptFor = keptFor
-        self.queue = queue
+        self.clock = clock
+        self.later = later
     }
 
     /// A sixteenth of the device's memory, between 256 MB and 1 GB: room for the textures of the
@@ -49,7 +56,7 @@ final class TexturePool: @unchecked Sendable {
     /// Keeps `textures`, which nothing reads or writes any more, for later renders.
     func give(_ textures: [Texture]) {
         guard !textures.isEmpty else { return }
-        let now = GPU.clock()
+        let now = clock()
         var dropped: [Texture] = []
         let expiry = lock.withLock { () -> Double? in
             for texture in textures where texture.bytes <= budget {
@@ -119,16 +126,16 @@ final class TexturePool: @unchecked Sendable {
         return found.map { ($0.key, $0.index) }
     }
 
-    /// Looks again at `time` (on `GPU.clock`), when the longest unused texture expires, and then at
+    /// Looks again at `time` (on `clock`), when the longest unused texture expires, and then at
     /// each next expiry while any are kept: memory comes back `keptFor` seconds after the app stops
     /// drawing, not up to twice that. The millisecond after covers rounding between the clocks.
     private func scheduleTrim(at time: Double) {
-        let delay = Swift.max(0, time - GPU.clock()) + 0.001
-        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+        let delay = Swift.max(0, time - clock()) + 0.001
+        later(delay) { [weak self] in
             guard let self else { return }
             var dropped: [Texture] = []
             let next = self.lock.withLock { () -> Double? in
-                dropped = self.trim(now: GPU.clock())
+                dropped = self.trim(now: self.clock())
                 let next = self.nextExpiry()
                 self.trimming = next != nil
                 return next

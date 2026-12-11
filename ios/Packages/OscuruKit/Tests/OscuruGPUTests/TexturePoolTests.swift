@@ -166,6 +166,38 @@ import Testing
         }
     }
 
+    /// A clock that moves only when told, running the looks arranged on it as their time comes.
+    final class ManualClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var time = 0.0
+        private var looks: [(at: Double, look: @Sendable () -> Void)] = []
+
+        var now: Double { lock.withLock { time } }
+        /// Whether any look is still arranged.
+        var looking: Bool { lock.withLock { !looks.isEmpty } }
+
+        func later(_ delay: Double, _ look: @escaping @Sendable () -> Void) {
+            lock.withLock { looks.append((time + delay, look)) }
+        }
+
+        /// Moves on by `seconds`, running each look that comes due on the way, the earliest first,
+        /// at its own time (unless `looking` is false: they wait for a later move).
+        func move(by seconds: Double, looking: Bool = true) {
+            let end = lock.withLock { time + seconds }
+            while looking {
+                let due = lock.withLock { () -> (@Sendable () -> Void)? in
+                    guard let index = looks.indices.min(by: { looks[$0].at < looks[$1].at }), looks[index].at <= end else { return nil }
+                    let (at, look) = looks.remove(at: index)
+                    time = Swift.max(time, at)
+                    return look
+                }
+                guard let due else { break }
+                due()
+            }
+            lock.withLock { time = end }
+        }
+    }
+
     final class Drawn: @unchecked Sendable {
         private let lock = NSLock()
         private var pictures: [Data?]
@@ -177,9 +209,9 @@ import Testing
     @Test func itKeepsWithinItsBudgetAndLetsGoOfWhatGoesUnused() throws {
         let made = try (0..<4).map { _ in try gpu.texture(width: 16, height: 16, format: .rgba32Float, label: "kept") }
         let bytes = made[0].bytes
-        // Looking at a priority the other tests running at once cannot hold back for long (at
-        // utility priority, a CI Mac busy with them once held it back for over a minute).
-        let pool = TexturePool(budget: 3 * bytes, keptFor: 0.2, looksOn: .global(qos: .userInitiated))
+        // On a clock the test moves, so nothing waits on a busy machine.
+        let clock = ManualClock()
+        let pool = TexturePool(budget: 3 * bytes, keptFor: 0.2, clock: { clock.now }, later: clock.later)
         pool.give([made[0]])
         pool.give([made[1]])
         pool.give([made[2], made[3]])
@@ -190,16 +222,18 @@ import Testing
         #expect(Set(taken.compactMap { $0.map(ObjectIdentifier.init) }) == Set(made[1...].map(ObjectIdentifier.init)))
         #expect(pool.take(Transients.Key(width: 16, height: 16, layers: 1, isArray: false, format: .r32Float)) == nil, "only its own size and format")
 
-        // Unused for too long: gone when more comes, and on its own when nothing does (in about
-        // 0.2 s when nothing else runs; a busy machine gets plenty of time).
+        // Unused for too long: gone when more comes (the look for it held back), and on its own
+        // when nothing does.
         pool.give([made[1]])
-        Thread.sleep(forTimeInterval: 0.3)
+        clock.move(by: 0.3, looking: false)
         pool.give([made[2]])
         #expect(pool.take(key).map(ObjectIdentifier.init) != ObjectIdentifier(made[1]), "the one unused too long went")
         pool.give([made[2]])
-        let waitedFrom = GPU.clock()
-        while pool.count > 0 && GPU.clock() - waitedFrom < 60 { Thread.sleep(forTimeInterval: 0.05) }
+        clock.move(by: 0.15)
+        #expect(pool.count == 1, "not yet unused for long enough")
+        clock.move(by: 0.1)
         #expect(pool.count == 0 && pool.idleBytes == 0)
+        #expect(!clock.looking, "no look left once none is kept")
 
         pool.give([made[3]])
         pool.empty()
