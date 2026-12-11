@@ -1,3 +1,8 @@
+// Decoding and applying Camera Raw's profile tables follows the DNG SDK 1.7.1
+// (dng_big_table.cpp, dng_reference.cpp):
+// Copyright 2006-2023 Adobe Systems Incorporated. All Rights Reserved.
+// This product includes DNG technology under license by Adobe Systems Incorporated.
+
 import Foundation
 
 /// A creative profile that came with a Lightroom preset: the tables its author made, read from the

@@ -18,6 +18,23 @@
       },
       "extractionState": "manual"
     },
+    "acknowledgements.dng": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Oscuru reads and applies the creative profiles that come with Lightroom presets the way Adobe’s DNG SDK describes."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Oscuru legge e applica i profili creativi dei preset di Lightroom come descritto nel DNG SDK di Adobe."
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "acknowledgements.title": {
       "localizations": {
         "en": {
