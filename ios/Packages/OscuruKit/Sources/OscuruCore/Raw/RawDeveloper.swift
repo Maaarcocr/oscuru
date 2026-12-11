@@ -33,7 +33,8 @@ public struct RawFacts: Equatable, Sendable {
 ///
 /// The steps, in order: the stored samples (opcode list 1 applied), linearized (linearization
 /// table, black, white) with every photosite that reached the sensor's clip marked; opcode list 2;
-/// white balance; highlight reconstruction (`Highlights`); demosaic; opcode list 3 (the lens's
+/// white balance; highlight reconstruction (`Highlights`); demosaic; noise reduction
+/// (`NoiseReduction`); opcode list 3 (the lens's
 /// vignetting and colour shading); camera colours to ProPhoto with calibration; baseline exposure;
 /// the crop; the orientation.
 public final class RawDeveloper: Sendable {
@@ -44,6 +45,8 @@ public final class RawDeveloper: Sendable {
     /// For each Bayer position, (y % 2) · 2 + x % 2, or each plane: the linear value from which a
     /// photosite counts as clipped (`Highlights.clipLevels`).
     let clipLevels: [Float]
+    /// The sensor's noise per colour, in linear raw units (`NoiseReduction.estimate`).
+    let noise: NoiseReduction.Model
     /// The file's crop, in pixels of the active area.
     let crop: RawRect
 
@@ -61,7 +64,9 @@ public final class RawDeveloper: Sendable {
         color = try RawColor(n)
         guard color.planes == 3 else { throw RawNegative.Failure.unsupported("its camera has \(color.planes) colours") }
         stored = try file.stored(codecs: codecs)
-        clipLevels = Highlights.clipLevels(RawDeveloper.linearized(n, stored), cfa: n.cfa, isFloat: stored.isFloat)
+        let sensor = RawDeveloper.linearized(n, stored)
+        clipLevels = Highlights.clipLevels(sensor, cfa: n.cfa, isFloat: stored.isFloat)
+        noise = NoiseReduction.estimate(sensor, cfa: n.cfa, profile: n.noiseProfile)
         crop = RawDeveloper.crop(n)
         let quarter = [5, 6, 7, 8].contains(n.orientation)
         facts = RawFacts(
@@ -83,6 +88,7 @@ public final class RawDeveloper: Sendable {
         apply(n.opcodes2, to: &sensor, bounds: bounds, stage: 2, settings)
         // White balance: a neutral of the setting's white becomes equal in every channel.
         let balance = transform.cameraWhite.map { Float(1 / $0) }
+        let balanced = noise.balanced(SIMD3(balance[0], balance[1], balance[2]))
         var rgb: RawImage
         if let cfa = n.cfa {
             var mosaic = sensor
@@ -95,13 +101,15 @@ public final class RawDeveloper: Sendable {
             }
             let levels = (0..<3).map { c in (0..<4).filter { cfa.color($0 & 1, $0 >> 1) == c }.map { clipLevels[$0] }.min() ?? .infinity }
             Highlights.reconstruct(&mosaic, clipped: clipped, cfa: cfa, balance: balance, levels: levels)
-            let planes = Demosaic.bayer(mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa)
+            let planes = Demosaic.bayer(mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa, knee: Demosaic.knee(for: balanced))
             rgb = RawImage(width: sensor.width, height: sensor.height, planes: 3, samples: planes)
         } else {
             rgb = sensor
             for i in 0..<(rgb.width * rgb.height) { for c in 0..<3 { rgb.samples[i * 3 + c] *= balance[c] } }
             Highlights.reconstruct(&rgb, clipped: clipped, cfa: nil, balance: balance, levels: clipLevels)
         }
+        // Noise reduction, on the white-balanced camera colours.
+        NoiseReduction.apply(&rgb.samples, width: rgb.width, height: rgb.height, cfa: n.cfa, model: balanced, settings: settings)
         // Opcode list 3, on the demosaiced picture (per-plane gains commute with the balance).
         apply(n.opcodes3, to: &rgb, bounds: bounds, stage: 3, settings)
         // Camera colours (balanced) to ProPhoto, with the baseline exposure.

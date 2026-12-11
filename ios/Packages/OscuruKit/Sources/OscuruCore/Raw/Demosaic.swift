@@ -11,31 +11,58 @@ import Foundation
 /// estimates of the colour difference along rows and columns, weighted by how little that difference
 /// changes on each side; red and blue follow as colour differences, from the diagonal neighbours,
 /// then at green sites with the same four weights. All of it works on the square root of the light,
-/// which interpolates colour differences about 1 dB better than linear light does; below `knee` the
-/// curve turns straight, which keeps noisy near-black from being pulled darker.
+/// which interpolates colour differences about 1 dB better than linear light does: on √(x + knee),
+/// straight below zero, where the knee is where the curve turns nearly straight (`knee(for:)`).
 ///
 /// Input: white-balanced linear light (a neutral is equal in every channel), 1 at the sensor's clip
 /// for green. Output: three planes.
 enum Demosaic {
-    /// Where the square root turns straight, in white-balanced linear light.
+    /// The knee of a clean picture, in white-balanced linear light.
     static let knee: Float = 1.0 / 256
 
-    @inline(__always) static func forward(_ x: Float) -> Float {
-        x >= 0 ? (x + knee).squareRoot() - knee.squareRoot() : x / (2 * knee.squareRoot())
+    /// The knee for a picture with this noise (white balanced). An average of square roots of noisy
+    /// values comes out low: interpolated values land about 0.12 σ² / (x + knee) under the truth
+    /// (Jensen's inequality; the 0.12 measured on flat noise through this demosaic), which with a fixed
+    /// knee left blue near-black 8% dark at ISO 3200 under tungsten light. So the knee rises with the
+    /// noise until flat light at any level x keeps its level and colour within 1% of the larger of x and
+    /// 0.002. Measured on the real sensor crops, that costs 0.06 to 0.1 dB at ISO 200 to 3200, and
+    /// nothing on clean pictures.
+    static func knee(for noise: NoiseReduction.Model) -> Float {
+        let jensen: Float = 0.12, bias: Float = 0.01, floor: Float = 0.002
+        var k = knee
+        for c in 0..<3 { k = max(k, jensen * (noise.scale[c] + noise.offset[c] / floor) / bias) }
+        return k
     }
 
-    @inline(__always) static func inverse(_ y: Float) -> Float {
-        if y >= 0 {
-            let s = y + knee.squareRoot()
-            return s * s - knee
+    /// The curve the interpolation works on.
+    struct Curve {
+        let knee: Float
+        let root: Float
+
+        init(knee: Float) {
+            self.knee = knee
+            root = knee.squareRoot()
         }
-        return y * 2 * knee.squareRoot()
+
+        @inline(__always) func forward(_ x: Float) -> Float {
+            x >= 0 ? (x + knee).squareRoot() - root : x / (2 * root)
+        }
+
+        @inline(__always) func inverse(_ y: Float) -> Float {
+            if y >= 0 {
+                let s = y + root
+                return s * s - knee
+            }
+            return y * 2 * root
+        }
     }
 
     /// Demosaics `mosaic` (one sample per photosite, row after row) whose photosite (x, y) is behind
-    /// `cfa.color(x, y)`: 0 red, 1 green, 2 blue. Returns red, green and blue interleaved.
-    static func bayer(_ mosaic: [Float], width: Int, height: Int, cfa: ColorFilterArray) -> [Float] {
+    /// `cfa.color(x, y)`: 0 red, 1 green, 2 blue, on the curve of `knee`. Returns red, green and blue
+    /// interleaved.
+    static func bayer(_ mosaic: [Float], width: Int, height: Int, cfa: ColorFilterArray, knee: Float = Demosaic.knee) -> [Float] {
         precondition(cfa.isBayer && width >= 4 && height >= 4)
+        let curve = Curve(knee: knee)
         let w = width, h = height, n = w * h
         // Colour of each place of the 2 × 2 pattern.
         let pattern = [cfa.color(0, 0), cfa.color(1, 0), cfa.color(0, 1), cfa.color(1, 1)]
@@ -47,7 +74,7 @@ enum Demosaic {
         var f = [Float](repeating: 0, count: n)
         mosaic.withUnsafeBufferPointer { m in
             f.withUnsafeMutableBufferPointer { f in
-                for i in 0..<n { f[i] = forward(m[i]) }
+                for i in 0..<n { f[i] = curve.forward(m[i]) }
             }
         }
         // Colour differences (green minus the other colour of the row or column) estimated along rows
@@ -200,9 +227,9 @@ enum Demosaic {
                                             r = gv - dr
                                             b = gv - db
                                         }
-                                        op[i * 3] = inverse(r)
-                                        op[i * 3 + 1] = inverse(gv)
-                                        op[i * 3 + 2] = inverse(b)
+                                        op[i * 3] = curve.inverse(r)
+                                        op[i * 3 + 1] = curve.inverse(gv)
+                                        op[i * 3 + 2] = curve.inverse(b)
                                     }
                                 }
                             }

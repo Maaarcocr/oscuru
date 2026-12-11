@@ -25,6 +25,24 @@ final class RawDeveloperTests: XCTestCase {
         }
     }
 
+    /// Flat noisy near-black keeps its level and colour through the demosaic: an iPhone at ISO 3200
+    /// under tungsten light, where the blue photosites carry the most noise after white balance.
+    func testNoisyNearBlackKeepsItsLevelAndColour() {
+        let side = 512
+        let noise = NoiseReductionTests.iso3200
+        let knee = Demosaic.knee(for: noise)
+        XCTAssertGreaterThan(knee, 0.05)
+        XCTAssertEqual(Demosaic.knee(for: NoiseReduction.Model(scale: SIMD3(repeating: 1e-5), offset: SIMD3(repeating: 1e-9))), Demosaic.knee)
+        for level: Float in [0.002, 0.01, 0.05] {
+            let picture = NoiseCalibration.flat(
+                bayer: true, side: side, mean: SIMD3(repeating: level), deviation: noise.variance(SIMD3(repeating: level)).squareRoot(), seed: 13, knee: knee)
+            var rgb = [Float](repeating: 0, count: side * side * 3)
+            picture.write(&rgb)
+            let means = NoiseReductionTests.means(rgb, side: side, margin: 8)
+            for c in 0..<3 { XCTAssertEqual(means[c], level, accuracy: 0.02 * max(level, 0.002), "channel \(c) at \(level)") }
+        }
+    }
+
     func testBaselineExposureScalesTheDevelopedLight() throws {
         let width = 32, height = 32
         var raw = TestRaw(width: width, height: height, samples: TestRaw.mosaic(width: width, height: height) { _, _ in SIMD3(repeating: 0.2) })
