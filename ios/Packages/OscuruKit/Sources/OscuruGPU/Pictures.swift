@@ -232,6 +232,8 @@ extension Renderer {
         }
         let readback = commands.read(picture, wanted.offset(by: drawn))
         try gpu.run(commands, label: "picture")
+        frame.release(picture)
+        frame.finish()
         try Renderer.checkDrawn(readback.data, width: wanted.width, height: wanted.height)
         return RenderedPicture(width: wanted.width, height: wanted.height, pixels: readback.data, coverage: coverage?.value)
     }
@@ -262,6 +264,7 @@ extension Renderer {
                 try deliver(rect, readback.data)
             }
         }
+        frame.finish()
         return size
     }
 

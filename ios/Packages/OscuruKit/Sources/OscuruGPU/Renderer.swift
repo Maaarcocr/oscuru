@@ -45,13 +45,24 @@ public final class Renderer: @unchecked Sendable {
     let nothing: Texture
     let noMasks: Texture
     let noData: Buffer
+    /// The textures renders have finished with, for later renders (`TexturePool`).
+    let pool: TexturePool
 
     public init(gpu: GPU) throws {
         self.gpu = gpu
+        pool = TexturePool()
         nothing = try gpu.texture(width: 1, height: 1, format: .rgba16Float, label: "nothing")
         noMasks = try gpu.textureArray(width: 1, height: 1, layers: 1, format: .rgba16Float, label: "no masks")
         noData = try gpu.buffer(bytes: 16, label: "nothing")
     }
+
+    /// Lets go of the textures kept for later renders: for when memory runs short.
+    public func letGo() {
+        pool.empty()
+    }
+
+    /// What the textures kept for later renders hold, in bytes.
+    public var keptBytes: Int { pool.idleBytes }
 
     /// What a render leaves.
     public enum Output: Equatable, Sendable {
@@ -67,14 +78,18 @@ public final class Renderer: @unchecked Sendable {
         _ plan: RenderPlan, source: SceneSource, width: Int, height: Int, mattes: MaskMattes = MaskMattes(), output: Output = .encoded(.rgba8Unorm)
     ) throws -> Texture {
         let frame = try FrameRender(renderer: self, plan: plan, source: source, width: width, height: height, mattes: mattes, output: output)
-        return try frame.render(frame.bounds)
+        let picture = try frame.render(frame.bounds)
+        frame.finish()
+        return picture
     }
 
     /// Every mask of `plan` over a whole `width` × `height` frame, four to a layer of an
     /// rgba16float array (mask m in layer m / 4, channel m % 4): what a mask's preview shows.
     public func masks(_ plan: RenderPlan, source: SceneSource, width: Int, height: Int, mattes: MaskMattes = MaskMattes()) throws -> Texture {
         let frame = try FrameRender(renderer: self, plan: plan, source: source, width: width, height: height, mattes: mattes, output: .linear)
-        return try frame.masks(frame.bounds)
+        let masks = try frame.masks(frame.bounds)
+        frame.finish()
+        return masks
     }
 
     /// A kernel of OscuruGPU's library, compiled once.
@@ -104,6 +119,8 @@ public final class FrameRender: @unchecked Sendable {
     private let lock = NSLock()
     /// The first pass's work, until the first region takes it into its commands.
     private var pending: Commands?
+    /// Whether the frame is done (`finish`).
+    private var finished = false
     /// What the frame's passes need only for a while (`Transients`), shared by its regions.
     let transients: Transients
 
@@ -116,7 +133,7 @@ public final class FrameRender: @unchecked Sendable {
         self.renderer = renderer
         self.width = width
         self.height = height
-        transients = Transients(gpu: renderer.gpu)
+        transients = Transients(gpu: renderer.gpu, pool: renderer.pool)
         pass = try RenderPass(
             renderer: renderer, plan: plan, source: source, width: width, height: height, mattes: mattes, output: output, transients: transients)
         if Swift.max(width, height) > 2 * plan.proxyEdge {
@@ -127,8 +144,9 @@ public final class FrameRender: @unchecked Sendable {
                 keepsFields: true)
             var commands = Commands()
             let result = try first.execute(region: first.bounds, coarse: nil, commands: &commands)
-            // Only its fields and masks are wanted, not its picture.
-            transients.release(result.picture)
+            // Only its fields and masks are wanted, not its picture, nor the masks it worked out on
+            // the coarse tier for its own (the measured pictures they came from go on in its record).
+            transients.release(result.picture, first.keptTextures[0])
             coarse = result.record
             firstMasks = (result.masks.texture, result.masks.region, first.bounds)
             pending = commands
@@ -159,6 +177,20 @@ public final class FrameRender: @unchecked Sendable {
         transients.release(picture)
     }
 
+    /// Ends the frame, once all the work recorded for it has run: what it kept for its regions and
+    /// every texture given back go to the renderer's pool, for later renders to draw in instead of
+    /// making new ones. Pictures not given back stay the caller's. The frame records nothing after.
+    public func finish() {
+        lock.withLock {
+            finished = true
+            pending = nil
+        }
+        transients.release(coarse?.textures ?? [])
+        transients.release(firstMasks?.texture)
+        transients.release(pass.keptTextures)
+        transients.finish()
+    }
+
     /// Records the render of `region` with mask `index` of the plan painted red over it (an 8-bit
     /// picture: the plan's output must be 8-bit), and the sums `MaskCoverage` reads how much of
     /// the whole frame the mask covers from: the frame's own masks when the region is all of it,
@@ -170,7 +202,7 @@ public final class FrameRender: @unchecked Sendable {
         takePending(into: &commands)
         let result = try pass.execute(region: region, coarse: coarse, commands: &commands)
         let masks = result.masks
-        let shown = try renderer.gpu.texture(width: region.width, height: region.height, format: .rgba8Unorm, label: "mask shown")
+        let shown = try transients.texture(width: region.width, height: region.height, format: .rgba8Unorm, label: "mask shown")
         var params = Params()
         params.rect(shown.bounds)
         params.ivec2(region.x - masks.region.x, region.y - masks.region.y)
@@ -210,6 +242,7 @@ public final class FrameRender: @unchecked Sendable {
     }
 
     private func check(_ region: PixelRect) throws {
+        guard !lock.withLock({ finished }) else { throw GPUError.invalid("the frame is finished") }
         guard !region.isEmpty, region.intersection(bounds) == region else { throw GPUError.invalid("the region \(region) of a frame of \(width) × \(height)") }
         guard coarse != nil || region == bounds else {
             throw GPUError.invalid("a frame of \(width) × \(height) takes its coarse tier from all of it, so it renders whole")

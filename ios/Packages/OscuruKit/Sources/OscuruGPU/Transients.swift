@@ -7,9 +7,12 @@ import Foundation
 /// over is only written once everything recorded before that read it has run.
 ///
 /// Only textures made here are taken back; anything else given back (a kept development, the
-/// renderer's placeholders) is left alone. One per frame render, gone with it.
+/// renderer's placeholders) is left alone. One per frame render: once the frame is done
+/// (`finish`), what was given back goes to the renderer's `pool` for later renders, which this one
+/// also takes from before making a texture.
 final class Transients: @unchecked Sendable {
     let gpu: GPU
+    let pool: TexturePool?
     private let lock = NSLock()
     private var free: [Key: [Texture]] = [:]
 
@@ -21,29 +24,44 @@ final class Transients: @unchecked Sendable {
         let format: PixelFormat
     }
 
-    init(gpu: GPU) {
+    init(gpu: GPU, pool: TexturePool? = nil) {
         self.gpu = gpu
+        self.pool = pool
     }
 
-    /// A 2D picture, its contents undefined until written: one given back, or a new one.
+    /// A 2D picture, its contents undefined until written: one given back, one from the pool, or a new one.
     func texture(width: Int, height: Int, format: PixelFormat, label: String) throws -> Texture {
         let key = Key(width: width, height: height, layers: 1, isArray: false, format: format)
-        if let taken = take(key) { return taken }
+        if let taken = take(key) ?? pool?.take(key) { return remember(taken) }
         return remember(try gpu.texture(width: width, height: height, format: format, label: label))
     }
 
-    /// A new 2D picture, never one given back, which can be given back once read: for what is
+    /// A 2D picture never given back in this frame, which can be given back once read: for what is
     /// written outside the recorded work. A source's upload lands ahead of everything its submission
-    /// records, so it must never land in a texture recorded work still reads.
+    /// records, so it must never land in a texture recorded work still reads; the pool's textures
+    /// have all their work run.
     func fresh(width: Int, height: Int, format: PixelFormat, label: String) throws -> Texture {
-        remember(try gpu.texture(width: width, height: height, format: format, label: label))
+        let key = Key(width: width, height: height, layers: 1, isArray: false, format: format)
+        if let taken = pool?.take(key) { return remember(taken) }
+        return remember(try gpu.texture(width: width, height: height, format: format, label: label))
     }
 
-    /// `layers` pictures read and written as an array: one given back, or a new one.
+    /// `layers` pictures read and written as an array: one given back, one from the pool, or a new one.
     func textureArray(width: Int, height: Int, layers: Int, format: PixelFormat, label: String) throws -> Texture {
         let key = Key(width: width, height: height, layers: layers, isArray: true, format: format)
-        if let taken = take(key) { return taken }
+        if let taken = take(key) ?? pool?.take(key) { return remember(taken) }
         return remember(try gpu.textureArray(width: width, height: height, layers: layers, format: format, label: label))
+    }
+
+    /// The frame is done and all the work recorded for it has run: everything given back goes to
+    /// the pool.
+    func finish() {
+        let given = lock.withLock { () -> [Texture] in
+            let all = free.values.flatMap { $0 }
+            free = [:]
+            return all
+        }
+        pool?.give(given)
     }
 
     /// Gives textures back: nothing recorded after this reads them. Nil, anything not made here, and
@@ -55,7 +73,7 @@ final class Transients: @unchecked Sendable {
     func release(_ textures: [Texture?]) {
         lock.withLock {
             for case let texture? in textures where texture.transients === self {
-                let key = Key(width: texture.width, height: texture.height, layers: texture.layers, isArray: texture.isArray, format: texture.format)
+                let key = Key(texture)
                 guard !(free[key]?.contains { $0 === texture } ?? false) else { continue }
                 free[key, default: []].append(texture)
             }
@@ -72,5 +90,11 @@ final class Transients: @unchecked Sendable {
     private func remember(_ texture: Texture) -> Texture {
         texture.transients = self
         return texture
+    }
+}
+
+extension Transients.Key {
+    init(_ texture: Texture) {
+        self.init(width: texture.width, height: texture.height, layers: texture.layers, isArray: texture.isArray, format: texture.format)
     }
 }
