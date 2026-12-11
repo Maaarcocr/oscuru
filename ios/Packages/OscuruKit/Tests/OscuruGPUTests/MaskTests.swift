@@ -20,12 +20,16 @@ struct MaskTests {
 
     /// A subject blob and a depth estimate falling away up the frame, at their own sizes.
     let mattes: Mattes = {
-        let subject = ReferenceMatte(width: 40, height: 30, values: (0..<1200).map { index in
-            let (x, y) = (Double(index % 40) / 40, Double(index / 40) / 30)
-            return Float(Swift.max(0, Swift.min(1, 1.6 - hypot(x - 0.45, y - 0.55) * 6)))
+        let subject = ReferenceMatte(width: 40, height: 30, values: (0..<1200).map { (index: Int) -> Float in
+            let x = Double(index % 40) / 40
+            let y = Double(index / 40) / 30
+            let value: Double = 1.6 - hypot(x - 0.45, y - 0.55) * 6
+            return Float(Swift.max(0, Swift.min(1, value)))
         })
-        let depth = ReferenceMatte(width: 32, height: 24, values: (0..<768).map { index in
-            Float(1 - Double(index / 32) / 23 * 0.9 - 0.05 * Double(index % 32) / 31)
+        let depth = ReferenceMatte(width: 32, height: 24, values: (0..<768).map { (index: Int) -> Float in
+            let down: Double = Double(index / 32) / 23 * 0.9
+            let across: Double = 0.05 * Double(index % 32) / 31
+            return Float(1 - down - across)
         })
         return Mattes(areas: ["subject": subject, "people": subject], depth: depth)
     }()

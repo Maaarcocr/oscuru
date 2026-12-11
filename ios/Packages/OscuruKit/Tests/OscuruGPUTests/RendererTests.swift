@@ -24,6 +24,7 @@ struct RendererTests {
             ("guided", "guided_terms", nil), ("coefficients", "guided_coefficients", nil), ("extract", "extract", .r32Float),
             ("extract", "extract", .rgba32Float), ("morph_init", "morph_init", nil), ("morph_level", "morph_level", nil),
             ("morph_query", "morph_query", nil), ("mask_evaluate", "mask_evaluate", nil), ("mask_compose", "mask_compose", nil),
+            ("overlay", "paint", nil), ("cover", "cover", nil),
         ]
         for (file, entry, format) in kernels {
             do { _ = try renderer.kernel(file, entry, format: format) } catch { Issue.record("\(file).\(entry): \(error)") }
@@ -66,9 +67,10 @@ struct RendererTests {
         let encodings: [RenderPlan.TableEncoding] = [.log2(minEV: -12, maxEV: 4), .linear(min: 0, max: 2), .gamma18, .sRGB]
         for encoding in encodings {
             var table = RenderPlan.Table(encoding: encoding, values: [Float](repeating: 0, count: 257))
-            table.values = (0..<257).map { index in
-                let x = table.input(index)
-                return Float(1.08 * x / (x + 0.16) + 0.002 * wobble(index))
+            table.values = (0..<257).map { (index: Int) -> Float in
+                let x: Double = table.input(index)
+                let y: Double = 1.08 * x / (x + 0.16) + 0.002 * wobble(index)
+                return Float(y)
             }
             try perPixel([.toneCurve(RenderPlan.ToneCurve(curve: table))])
         }
@@ -235,9 +237,11 @@ struct RendererTests {
             if case .geometry(let geometry) = stage { return geometry }
             return nil
         }.first)
-        let subject = ReferenceMatte(width: 30, height: 40, values: (0..<1200).map { index in
-            let (x, y) = (Double(index % 30) / 30, Double(index / 30) / 40)
-            return Float(Swift.max(0, Swift.min(1, 1.5 - hypot(x - 0.5, y - 0.6) * 5)))
+        let subject = ReferenceMatte(width: 30, height: 40, values: (0..<1200).map { (index: Int) -> Float in
+            let x = Double(index % 30) / 30
+            let y = Double(index / 30) / 40
+            let value: Double = 1.5 - hypot(x - 0.5, y - 0.6) * 5
+            return Float(Swift.max(0, Swift.min(1, value)))
         })
         let source = chart(width: 240, height: 160, seed: 21)
         let height = 150

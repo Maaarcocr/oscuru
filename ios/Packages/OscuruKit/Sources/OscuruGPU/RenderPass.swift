@@ -71,10 +71,7 @@ final class RenderPass {
         self.source = source
         self.output = output
         frame = (width, height)
-        geometryStage = plan.stages.lazy.compactMap { stage -> RenderPlan.Geometry? in
-            if case .geometry(let geometry) = stage { return geometry }
-            return nil
-        }.first ?? RenderPlan.Geometry(outputAspect: Double(width) / Double(height), homography: [1, 0, 0, 0, 1, 0, 0, 0, 1])
+        geometryStage = plan.geometryStage ?? RenderPlan.Geometry(outputAspect: Double(width) / Double(height), homography: [1, 0, 0, 0, 1, 0, 0, 0, 1])
         k = ReferenceRenderer.blockSize(geometryStage, sourceWidth: source.width, sourceHeight: source.height, width: width, height: height)
         blocks = PixelRect(x: 0, y: 0, width: (source.width + k - 1) / k, height: (source.height + k - 1) / k)
         var program = RenderProgram()
@@ -246,10 +243,17 @@ final class RenderPass {
 
     // MARK: Running
 
+    /// What a region's render leaves: the picture, the coarse-tier fields it used, and every mask
+    /// over `masks.region` of the frame (four to a layer; a placeholder when the plan has none).
+    struct Result {
+        let picture: Texture
+        let record: CoarseRecord
+        let masks: (texture: Texture, region: PixelRect)
+    }
+
     /// Records the render of `region` of the frame. Without `coarse` (from a first pass), the region
-    /// must be the whole frame, whose own pictures give the coarse tier. Returns the picture and the
-    /// coarse-tier fields it used.
-    func execute(region: PixelRect, coarse: CoarseRecord?, commands: inout Commands) throws -> (Texture, CoarseRecord) {
+    /// must be the whole frame, whose own pictures give the coarse tier.
+    func execute(region: PixelRect, coarse: CoarseRecord?, commands: inout Commands) throws -> Result {
         guard coarse != nil || region == bounds else { throw GPUError.invalid("a part of a frame needs its coarse tier from a first pass") }
         let layout = self.layout(region)
         var record = CoarseRecord()
@@ -263,7 +267,7 @@ final class RenderPass {
         let image = try run(
             main, regions: layout.main, developed: developed, masks: (maskTexture, layout.masks), coarse: coarse?.main, record: &record.main, final: final,
             commands: &commands)
-        return (image, record)
+        return Result(picture: image, record: record, masks: (maskTexture, layout.masks))
     }
 
     /// The masks over `region` alone.

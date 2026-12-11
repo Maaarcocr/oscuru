@@ -45,8 +45,10 @@ struct TileTests {
     }
 
     let mattes: Mattes = {
-        let subject = ReferenceMatte(width: 24, height: 18, values: (0..<432).map { index in
-            Float(hypot(Double(index % 24) / 24 - 0.6, Double(index / 24) / 18 - 0.5) < 0.25 ? 1 : 0)
+        let subject = ReferenceMatte(width: 24, height: 18, values: (0..<432).map { (index: Int) -> Float in
+            let x = Double(index % 24) / 24 - 0.6
+            let y = Double(index / 24) / 18 - 0.5
+            return hypot(x, y) < 0.25 ? 1 : 0
         })
         return Mattes(areas: ["subject": subject])
     }()

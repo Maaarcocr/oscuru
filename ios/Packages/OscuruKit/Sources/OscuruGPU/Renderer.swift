@@ -98,6 +98,8 @@ public final class FrameRender: @unchecked Sendable {
     let renderer: Renderer
     let pass: RenderPass
     let coarse: RenderPass.CoarseRecord?
+    /// The first pass's masks, over the whole of its frame: what a mask covers of the frame.
+    let firstMasks: (texture: Texture, region: PixelRect, frame: PixelRect)?
 
     private let lock = NSLock()
     /// The first pass's work, until the first region takes it into its commands.
@@ -118,10 +120,13 @@ public final class FrameRender: @unchecked Sendable {
             let (pw, ph) = ReferenceRenderer.proxySize(width: width, height: height, edge: plan.proxyEdge)
             let first = try RenderPass(renderer: renderer, plan: plan, source: source, width: 2 * pw, height: 2 * ph, mattes: mattes, output: .linear)
             var commands = Commands()
-            coarse = try first.execute(region: first.bounds, coarse: nil, commands: &commands).1
+            let result = try first.execute(region: first.bounds, coarse: nil, commands: &commands)
+            coarse = result.record
+            firstMasks = (result.masks.texture, result.masks.region, first.bounds)
             pending = commands
         } else {
             coarse = nil
+            firstMasks = nil
         }
     }
 
@@ -135,7 +140,37 @@ public final class FrameRender: @unchecked Sendable {
     public func record(_ region: PixelRect, commands: inout Commands) throws -> Texture {
         try check(region)
         takePending(into: &commands)
-        return try pass.execute(region: region, coarse: coarse, commands: &commands).0
+        return try pass.execute(region: region, coarse: coarse, commands: &commands).picture
+    }
+
+    /// Records the render of `region` with mask `index` of the plan painted red over it (an 8-bit
+    /// picture: the plan's output must be 8-bit), and the sums `MaskCoverage` reads how much of
+    /// the whole frame the mask covers from: the frame's own masks when the region is all of it,
+    /// otherwise the first pass's, which cover all of its frame.
+    public func record(_ region: PixelRect, showing index: Int, commands: inout Commands) throws -> (picture: Texture, coverage: MaskCoverage) {
+        try check(region)
+        guard index >= 0, index < pass.masks.count else { throw GPUError.invalid("the plan has no mask \(index)") }
+        guard case .encoded(.rgba8Unorm) = pass.output else { throw GPUError.invalid("masks are shown over 8-bit pictures") }
+        takePending(into: &commands)
+        let result = try pass.execute(region: region, coarse: coarse, commands: &commands)
+        let masks = result.masks
+        let shown = try renderer.gpu.texture(width: region.width, height: region.height, format: .rgba8Unorm, label: "mask shown")
+        var params = Params()
+        params.rect(shown.bounds)
+        params.ivec2(region.x - masks.region.x, region.y - masks.region.y)
+        params.int(index / 4)
+        params.int(index % 4)
+        commands.dispatch(
+            try renderer.kernel("overlay", "paint"), over: shown.bounds,
+            [.params(params), .texture(result.picture), .texture(masks.texture), .storage(shown)])
+        let over: (texture: Texture, rect: PixelRect)
+        if let firstMasks, region != bounds {
+            over = (firstMasks.texture, firstMasks.frame.offset(by: firstMasks.region))
+        } else {
+            over = (masks.texture, bounds.offset(by: masks.region))
+        }
+        let coverage = try MaskCoverage(over.texture, over.rect, index: index, renderer: renderer, commands: &commands)
+        return (shown, coverage)
     }
 
     /// Renders `region` of the frame.
@@ -172,6 +207,37 @@ public final class FrameRender: @unchecked Sendable {
             }
         }
     }
+}
+
+/// How much of a frame a mask covers, summed on the graphics processor a workgroup at a time
+/// (`cover.wgsl`) and read back with the run that records it.
+public struct MaskCoverage: Sendable {
+    let sums: Readback
+    let count: Int
+
+    init(_ masks: Texture, _ rect: PixelRect, index: Int, renderer: Renderer, commands: inout Commands) throws {
+        let kernel = try renderer.kernel("cover", "cover")
+        let groups = ((rect.width + 15) / 16, (rect.height + 15) / 16)
+        let partial = try renderer.gpu.texture(width: groups.0, height: groups.1, format: .r32Float, label: "mask sums")
+        var params = Params()
+        params.rect(rect)
+        params.int(index / 4)
+        params.int(index % 4)
+        commands.dispatch(kernel, over: rect, [.params(params), .texture(masks), .storage(partial)])
+        sums = commands.read(partial)
+        count = rect.width * rect.height
+    }
+
+    /// The mask's mean weight over the frame, 0 to 1, once the run is done.
+    public var value: Double {
+        let total = sums.floats.reduce(0.0) { $0 + Double($1) }
+        return Swift.min(1, Swift.max(0, total / Double(Swift.max(1, count))))
+    }
+}
+
+extension PixelRect {
+    /// The same rectangle in coordinates whose origin is `other`'s corner.
+    func offset(by other: PixelRect) -> PixelRect { PixelRect(x: x - other.x, y: y - other.y, width: width, height: height) }
 }
 
 extension PixelFormat {
