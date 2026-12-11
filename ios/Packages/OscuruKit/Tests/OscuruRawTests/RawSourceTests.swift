@@ -1,0 +1,224 @@
+import Foundation
+import RawTestFiles
+import Testing
+
+@testable import OscuruCore
+@testable import OscuruGPU
+@testable import OscuruRaw
+
+/// The graphics processor's development against the CPU reference's (RawDeveloper), on small DNG
+/// files: the same steps, so the same pixels, within what the output's half floats round away (0.1 %),
+/// and with noise reduction, what its half-float local levels do (0.2 % in dark channels of saturated
+/// colours).
+@Suite(.serialized) struct RawSourceTests {
+    let gpu: GPU
+
+    init() throws {
+        gpu = try GPU.shared()
+    }
+
+    // MARK: Scenes
+
+    /// A deterministic number in 0…1 for a place.
+    static func hash(_ x: Int, _ y: Int, _ salt: Int = 0) -> Double {
+        var h = UInt64(truncatingIfNeeded: x &* 73_856_093 ^ y &* 19_349_663 ^ salt &* 83_492_791)
+        h ^= h >> 33
+        h = h &* 0xff51_afd7_ed55_8ccd
+        h ^= h >> 33
+        h = h &* 0xc4ce_b9fe_1a85_ec53
+        h ^= h >> 33
+        return Double(h % 1_000_000) / 1_000_000
+    }
+
+    /// Gradients, edges, a saturated patch and a bright patch that clips, with noise (`noise` its
+    /// deviation at level 1).
+    static func scene(width: Int, height: Int, noise: Double = 0) -> (Int, Int) -> SIMD3<Double> {
+        { x, y in
+            let u = Double(x) / Double(width), v = Double(y) / Double(height)
+            var c = SIMD3(0.15 + 0.5 * u, 0.2 + 0.4 * v, 0.1 + 0.3 * (1 - u))
+            if (x / 12 + y / 12) % 2 == 0 { c *= 0.6 }
+            let dx = u - 0.7, dy = v - 0.3
+            let r2 = dx * dx + dy * dy
+            if r2 < 0.02 { c += SIMD3(1.6, 1.2, 0.8) * (1 - r2 / 0.02) }
+            if x > width / 5, x < width / 3, y > height / 2 { c = SIMD3(0.7, 0.12, 0.05) }
+            if noise > 0 {
+                let n = SIMD3(hash(x, y, 1) - 0.5, hash(x, y, 2) - 0.5, hash(x, y, 3) - 0.5) * (noise * 3.46)
+                c += n * SIMD3(c.x.squareRoot(), c.y.squareRoot(), c.z.squareRoot())
+            }
+            return c
+        }
+    }
+
+    static func bayer(width: Int, height: Int, noise: Double = 0) -> TestRaw {
+        TestRaw(width: width, height: height, samples: TestRaw.mosaic(width: width, height: height, black: 64, light: scene(width: width, height: height, noise: noise)), black: 64)
+    }
+
+    // MARK: Developing
+
+    /// `region` of the development at 1 / k by the graphics processor: RGB, three floats a pixel.
+    func developOnGPU(_ source: RawSource, _ region: PixelRect, k: Int, _ settings: RenderPlan.RawDevelopment) throws -> [Float] {
+        try source.prepare(gpu: gpu)
+        let texture = try gpu.texture(width: region.width, height: region.height, format: .rgba16Float)
+        var readback: Readback?
+        try gpu.run { commands in
+            try source.develop(region, scale: 1 / Double(k), settings: settings, gpu: gpu, into: texture, at: (0, 0), commands: &commands)
+            readback = commands.read(texture)
+        }
+        let rgba = readback!.floats
+        return (0..<(region.width * region.height * 3)).map { rgba[($0 / 3) * 4 + $0 % 3] }
+    }
+
+    /// The same by the CPU reference.
+    func developOnCPU(_ data: Data, _ region: PixelRect, k: Int, _ settings: RenderPlan.RawDevelopment) throws -> [Float] {
+        var image = try RawDeveloper(data: data).develop(settings)
+        if k > 1 {
+            let reference = ReferenceRenderer.blockAverage(ReferenceImage(width: image.width, height: image.height, pixels: image.pixels), k)
+            image = ReferenceImage(width: reference.width, height: reference.height, pixels: reference.pixels)
+        }
+        var out = [Float](repeating: 0, count: region.width * region.height * 3)
+        for y in 0..<region.height {
+            for x in 0..<region.width {
+                for c in 0..<3 { out[(y * region.width + x) * 3 + c] = image.pixels[((y + region.y) * image.width + x + region.x) * 3 + c] }
+            }
+        }
+        return out
+    }
+
+    /// The largest difference, relative to the value (or to `floor` for darker ones), and where.
+    func worst(_ a: [Float], _ b: [Float], floor: Float = 0.01, width: Int) -> (difference: Float, x: Int, y: Int) {
+        var most: (Float, Int, Int) = (0, 0, 0)
+        for i in a.indices {
+            let d = abs(a[i] - b[i]) / max(abs(b[i]), floor)
+            if d > most.0 { most = (d, (i / 3) % width, (i / 3) / width) }
+        }
+        return most
+    }
+
+    func compare(
+        _ raw: TestRaw, region: PixelRect? = nil, k: Int = 1, settings: RenderPlan.RawDevelopment = RenderPlan.RawDevelopment(whiteBalance: .asShot),
+        mostWorkPixels: Int? = nil, tolerance: Float, _ comment: Comment
+    ) throws {
+        let data = raw.data()
+        let source = try RawSource(data: data)
+        if let mostWorkPixels { source.mostWorkPixels = mostWorkPixels }
+        let size = try source.developedSize(at: 1 / Double(k)).size
+        let region = region ?? size
+        let gpuPixels = try developOnGPU(source, region, k: k, settings)
+        let cpuPixels = try developOnCPU(data, region, k: k, settings)
+        let w = worst(gpuPixels, cpuPixels, width: region.width)
+        if ProcessInfo.processInfo.environment["OSCURU_RAW_REPORT"] != nil { print("\(comment): worst \(w.difference) at (\(w.x), \(w.y))") }
+        #expect(w.difference < tolerance, "\(comment): \(w.difference) at (\(w.x), \(w.y))")
+    }
+
+    // MARK: Tests
+
+    @Test func aBayerFileDevelopsAsTheReferenceDoes() throws {
+        try compare(Self.bayer(width: 96, height: 64), tolerance: 2e-3, "whole, scale 1")
+    }
+
+    @Test func aRegionAtAScaleIsTheReferencesBlocksAveraged() throws {
+        let raw = Self.bayer(width: 120, height: 84)
+        try compare(raw, k: 2, tolerance: 2e-3, "whole, scale 1/2")
+        try compare(raw, region: PixelRect(x: 7, y: 5, width: 21, height: 17), k: 3, tolerance: 2e-3, "a part, scale 1/3")
+    }
+
+    @Test func turnedAndCroppedFilesDevelopAsTheReferenceDoes() throws {
+        for orientation in [3, 6, 8, 5] {
+            var raw = Self.bayer(width: 100, height: 70)
+            raw.orientation = orientation
+            raw.defaultCrop = (6, 4, 81, 59)
+            try compare(raw, tolerance: 2e-3, "orientation \(orientation), cropped")
+            try compare(raw, region: PixelRect(x: 3, y: 4, width: 17, height: 23), k: 2, tolerance: 2e-3, "orientation \(orientation), a part at 1/2")
+        }
+    }
+
+    @Test func workAreasJoinWithoutSeams() throws {
+        // Cores of 256 pixels at least: a picture several times that, cut small.
+        let raw = Self.bayer(width: 600, height: 420)
+        try compare(raw, mostWorkPixels: 1, tolerance: 2e-3, "in work areas")
+    }
+
+    @Test func aThreePlaneFileDevelopsAsTheReferenceDoes() throws {
+        let w = 90, h = 60
+        let raw = TestRaw(width: w, height: h, samples: TestRaw.planes(width: w, height: h, light: Self.scene(width: w, height: h)), planes: 3, white: 65535)
+        try compare(raw, tolerance: 2e-3, "three planes")
+    }
+
+    @Test func noiseReductionDevelopsAsTheReferenceDoes() throws {
+        let raw = Self.bayer(width: 128, height: 96, noise: 0.03)
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        settings.luminanceSmoothing = 50
+        try compare(raw, settings: settings, tolerance: 4e-3, "luminance")
+        settings.luminanceSmoothing = 0
+        settings.colorNoiseReduction = 50
+        try compare(raw, settings: settings, tolerance: 4e-3, "colour")
+        settings.luminanceSmoothing = 70
+        settings.luminanceNoiseReductionDetail = 20
+        settings.luminanceNoiseReductionContrast = 40
+        settings.colorNoiseReduction = 80
+        settings.colorNoiseReductionDetail = 70
+        settings.colorNoiseReductionSmoothness = 10
+        try compare(raw, settings: settings, tolerance: 4e-3, "both")
+        let w = 80, h = 64
+        let planes = TestRaw(width: w, height: h, samples: TestRaw.planes(width: w, height: h, light: Self.scene(width: w, height: h, noise: 0.03)), planes: 3, white: 65535)
+        try compare(planes, settings: settings, tolerance: 4e-3, "three planes, both")
+    }
+
+    @Test func noiseReductionInWorkAreasJoinsWithoutSeams() throws {
+        let raw = Self.bayer(width: 900, height: 640, noise: 0.03)
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        settings.luminanceSmoothing = 60
+        settings.colorNoiseReduction = 60
+        try compare(raw, settings: settings, mostWorkPixels: 1, tolerance: 4e-3, "in work areas")
+    }
+
+    @Test func noiseReductionsWorkAreasReachFarEnough() throws {
+        // The graphics processor's own development in small work areas against it in one.
+        // The strongest settings, on strong noise.
+        let raw = Self.bayer(width: 900, height: 640, noise: 0.06)
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        settings.luminanceSmoothing = 100
+        settings.luminanceNoiseReductionDetail = 0
+        settings.colorNoiseReduction = 100
+        settings.colorNoiseReductionDetail = 0
+        settings.colorNoiseReductionSmoothness = 100
+        let source = try RawSource(data: raw.data())
+        let region = try source.developedSize(at: 1).size
+        let whole = try developOnGPU(source, region, k: 1, settings)
+        source.mostWorkPixels = 1
+        let parts = try developOnGPU(source, region, k: 1, settings)
+        let w = worst(parts, whole, width: region.width)
+        if ProcessInfo.processInfo.environment["OSCURU_RAW_REPORT"] != nil { print("work areas against one: worst \(w.difference) at (\(w.x), \(w.y))") }
+        #expect(w.difference < 1e-3, "\(w.difference) at (\(w.x), \(w.y))")
+    }
+
+    @Test func listThreesGainsAndTheLensDevelopAsTheReferenceDoes() throws {
+        let w = 120, h = 90
+        var raw = Self.bayer(width: w, height: h)
+        raw.opcodeList3 = TestOpcodes.list([
+            TestOpcodes.fixVignetteRadial([0.3, -0.1], centre: (0.45, 0.55)),
+            TestOpcodes.warpRectilinear(
+                [([1, 0.02, -0.01, 0], [0.001, -0.002]), ([1, 0.015, -0.008, 0], [0.001, -0.002]), ([1.002, 0.01, -0.006, 0], [0.001, -0.002])], centre: (0.5, 0.48)),
+            TestOpcodes.fixVignetteRadial([0.1], centre: (0.5, 0.5)),
+        ])
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        settings.lensProfileEnable = false
+        try compare(raw, settings: settings, tolerance: 2e-3, "lens corrections off")
+        settings.lensProfileEnable = true
+        try compare(raw, settings: settings, tolerance: 3e-3, "lens corrections on")
+        raw.orientation = 6
+        raw.defaultCrop = (4, 2, 110, 84)
+        try compare(raw, settings: settings, tolerance: 3e-3, "turned and cropped")
+        try compare(raw, settings: settings, mostWorkPixels: 1, tolerance: 3e-3, "in work areas")
+    }
+
+    @Test func listThreesOtherOpcodesAreDevelopedByTheReference() throws {
+        var raw = Self.bayer(width: 64, height: 48)
+        // MapPolynomial (8) on every pixel of plane 0: x ↦ 0.01 + 0.95 x.
+        let area = TestOpcodes.u32(0) + TestOpcodes.u32(0) + TestOpcodes.u32(48) + TestOpcodes.u32(64) + TestOpcodes.u32(0) + TestOpcodes.u32(1)
+            + TestOpcodes.u32(1) + TestOpcodes.u32(1)
+        let polynomial = TestOpcodes.Opcode(id: 8, parameters: area + TestOpcodes.u32(1) + TestOpcodes.f64(0.01) + TestOpcodes.f64(0.95))
+        raw.opcodeList3 = TestOpcodes.list([polynomial])
+        try compare(raw, tolerance: 2e-3, "on the processor")
+    }
+}

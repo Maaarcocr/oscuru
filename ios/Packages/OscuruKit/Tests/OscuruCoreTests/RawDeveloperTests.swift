@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 
 @testable import OscuruCore
+import RawTestFiles
 
 final class RawDeveloperTests: XCTestCase {
     func develop(_ raw: TestRaw, _ settings: RenderPlan.RawDevelopment = RenderPlan.RawDevelopment(whiteBalance: .asShot)) throws -> ReferenceImage {

@@ -168,26 +168,7 @@ public final class RawDeveloper: Sendable {
         let n = negative
         let area = n.activeArea
         let bounds = (width: area.width, height: area.height)
-        let (sensor, clipped) = self.sensor(list2: v.list2)
-        let balance = v.balance
-        var rgb: RawImage
-        if let cfa = n.cfa {
-            var mosaic = sensor
-            mosaic.samples.withUnsafeMutableBufferPointer { m in
-                let mp = m.baseAddress!
-                let width = sensor.width
-                Demosaic.rows(sensor.height) { y in
-                    for x in 0..<width { mp[y * width + x] *= balance[cfa.color(x, y)] }
-                }
-            }
-            Highlights.reconstruct(&mosaic, clipped: clipped, cfa: cfa, balance: balance, levels: v.levels)
-            let planes = Demosaic.bayer(mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa, knee: v.knee)
-            rgb = RawImage(width: sensor.width, height: sensor.height, planes: 3, samples: planes)
-        } else {
-            rgb = sensor
-            for i in 0..<(rgb.width * rgb.height) { for c in 0..<3 { rgb.samples[i * 3 + c] *= balance[c] } }
-            Highlights.reconstruct(&rgb, clipped: clipped, cfa: nil, balance: balance, levels: v.levels)
-        }
+        var rgb = demosaiced(v)
         // Noise reduction, on the white-balanced camera colours.
         NoiseReduction.apply(&rgb.samples, width: rgb.width, height: rgb.height, cfa: n.cfa, model: v.noise, parameters: v.reduction)
         // Opcode list 3, on the demosaiced picture (per-plane gains commute with the balance). With
@@ -228,6 +209,31 @@ public final class RawDeveloper: Sendable {
             }
         }
         return RawDeveloper.oriented(ReferenceImage(width: crop.width, height: crop.height, pixels: out), n.orientation)
+    }
+
+    /// The picture as it reaches the noise reduction: white balanced, its clipped photosites
+    /// reconstructed, demosaiced. White-balanced camera colours, three planes over the active area.
+    package func demosaiced(_ v: Values) -> RawImage {
+        let n = negative
+        let (sensor, clipped) = self.sensor(list2: v.list2)
+        let balance = v.balance
+        guard let cfa = n.cfa else {
+            var rgb = sensor
+            for i in 0..<(rgb.width * rgb.height) { for c in 0..<3 { rgb.samples[i * 3 + c] *= balance[c] } }
+            Highlights.reconstruct(&rgb, clipped: clipped, cfa: nil, balance: balance, levels: v.levels)
+            return rgb
+        }
+        var mosaic = sensor
+        mosaic.samples.withUnsafeMutableBufferPointer { m in
+            let mp = m.baseAddress!
+            let width = sensor.width
+            Demosaic.rows(sensor.height) { y in
+                for x in 0..<width { mp[y * width + x] *= balance[cfa.color(x, y)] }
+            }
+        }
+        Highlights.reconstruct(&mosaic, clipped: clipped, cfa: cfa, balance: balance, levels: v.levels)
+        let planes = Demosaic.bayer(mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa, knee: v.knee)
+        return RawImage(width: sensor.width, height: sensor.height, planes: 3, samples: planes)
     }
 
     // MARK: Linearization

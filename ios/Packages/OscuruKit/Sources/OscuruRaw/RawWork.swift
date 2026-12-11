@@ -1,0 +1,635 @@
+import Foundation
+import OscuruCore
+import OscuruGPU
+
+/// One development of a raw file on the graphics processor, recorded work area by work area: each
+/// work area is the part of the active area that a part of the development (a core) needs, with a
+/// margin wide enough that every step inside it sees what it would see in the whole picture, so
+/// the cores join without seams. The steps, as `RawDeveloper.develop` does them: white balance and
+/// highlight reconstruction, demosaic, noise reduction, list 3's gains (and with lens corrections
+/// on, each colour's own warp), camera colours to ProPhoto, the crop, upright, k × k blocks averaged.
+///
+/// The textures a work area needs are made once, at the largest work area's size, and kept by the
+/// upload for later developments; the work areas of one development, and developments recorded one
+/// after another, take turns with them (the graphics processor runs recorded work in order).
+final class RawWork {
+    /// What list 3 asks of a development, in the form the last step takes it; nil when the file's
+    /// list asks for something only the CPU reference does.
+    struct Plan {
+        /// Four `vec4i` per gain: (kind 1 gain map or 2 radial vignette, first plane, planes, where its
+        /// numbers start), its area, (row pitch, column pitch, points across, points down), (the map's
+        /// planes, 0, 0, 0).
+        var ops: [Int32] = []
+        /// Per colour 20 numbers of the file's warp (kr0…kr14, kt0, kt1, the valid radius), then each
+        /// gain's numbers.
+        var numbers: [Float] = Array(repeating: 0, count: 60)
+        var count = 0
+        /// How many of the gains come before the warp.
+        var before = 0
+        /// The file's warp, when it is split here (lens corrections on, and some colour's own warp or
+        /// a gain after the warp to apply).
+        var lens: LensCorrection?
+        var warpKind = 0
+        var reciprocal = false
+        var terms = 4
+        /// How far the colours' own warps read beyond the pixels they write, in pixels.
+        var reach = 0
+
+        init?(developer: RawDeveloper, values: RawDeveloper.Values) {
+            let n = developer.negative
+            let list = n.opcodes3, strengths = values.list3
+            let bounds = (width: n.activeArea.width, height: n.activeArea.height)
+            let pixelAspect = n.defaultScale.h / n.defaultScale.v
+            /// Whether the kernels apply list 3's opcode `i` (nil: they can't).
+            func gain(_ i: Int) -> Bool? {
+                switch list[i].operation {
+                case .gainMap, .fixVignetteRadial: return true
+                case .warpRectilinear, .warpFisheye, .trimBounds, .unknown: return false
+                default: return nil
+                }
+            }
+            var chosen: [Int] = []
+            if let correction = developer.lens, let w = values.warpIndex {
+                for i in 0..<w {
+                    guard let g = gain(i) else { return nil }
+                    if g { chosen.append(i) }
+                }
+                before = chosen.count
+                for i in (w + 1)..<list.count {
+                    guard let g = gain(i) else { return nil }
+                    if g { chosen.append(i) }
+                }
+                if correction.residual.contains(true) || chosen.count > before { lens = correction }
+            } else {
+                for i in list.indices {
+                    guard let g = gain(i) else { return nil }
+                    if g { chosen.append(i) }
+                }
+                before = chosen.count
+            }
+            count = chosen.count
+            for i in chosen {
+                let base = Int32(numbers.count)
+                let strength = Float(strengths[i])
+                switch list[i].operation {
+                case .gainMap(let area, let map):
+                    ops += [1, Int32(area.plane), Int32(area.planes), base]
+                    ops += [Int32(area.rect.x), Int32(area.rect.y), Int32(area.rect.width), Int32(area.rect.height)]
+                    ops += [Int32(area.rowPitch), Int32(area.columnPitch), Int32(map.pointsH), Int32(map.pointsV)]
+                    ops += [Int32(map.planes), 0, 0, 0]
+                    numbers += [strength, Float(map.spacingH), Float(map.spacingV), Float(map.originH), Float(map.originV), Float(bounds.width), Float(bounds.height), 0]
+                    numbers += map.gains
+                case .fixVignetteRadial(let k, let centre):
+                    let frame = RawOpcode.vignetteFrame(centre: centre, bounds: bounds, pixelAspect: pixelAspect)
+                    ops += [2, 0, 3, base, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0]
+                    numbers += [strength, Float(frame.cx), Float(frame.cy), Float(frame.radius), Float(frame.scaleV), Float(k.count)]
+                    numbers += k.map(Float.init)
+                default:
+                    break
+                }
+            }
+            guard let lens else { return }
+            let warp = lens.warp
+            switch warp.kind {
+            case .rectilinear: warpKind = 0
+            case .rectilinear2(let r):
+                warpKind = 1
+                reciprocal = r
+            case .fisheye: warpKind = 2
+            }
+            terms = max(1, warp.planes.map(\.radial.count).max() ?? 4)
+            for c in 0..<3 {
+                let p = warp.plane(c)
+                for (i, k) in p.radial.prefix(15).enumerated() { numbers[c * 20 + i] = Float(k) }
+                numbers[c * 20 + 15] = Float(p.tangential.count > 0 ? p.tangential[0] : 0)
+                numbers[c * 20 + 16] = Float(p.tangential.count > 1 ? p.tangential[1] : 0)
+                numbers[c * 20 + 17] = Float(p.validRadius.0)
+                numbers[c * 20 + 18] = Float(p.validRadius.1)
+            }
+            reach = Int((lens.reach(crop: developer.crop) * 1.1).rounded(.up)) + 4
+        }
+    }
+
+    /// A part of a development and the work area it is made from.
+    struct Core {
+        /// The texels written, in the development at scale 1 / k.
+        var region: PixelRect
+        /// The active-area pixels the developed pixels of `region` come from.
+        var active: RawRect
+        /// `active` with the margin the steps need, inside the active area.
+        var work: RawRect
+    }
+
+    /// How far each step's result reaches into the steps after it, in pixels: the demosaic's (its
+    /// widest chain of taps reaches 9 photosites), and the noise reduction's (its à trous levels reach
+    /// far, but their weights fall off: measured with the strongest settings on strong noise, work
+    /// areas with 192 pixels of margin give exactly the whole picture's half floats, 160 differ in the
+    /// last bit here and there).
+    static let demosaicReach = 10
+    static let noiseReach = 192
+    /// The noise reduction's states (what its result is made of) and its local levels (what the
+    /// noise and the colour levels' guide are read from). States in half floats leave colour
+    /// differences 1 % off in the dark channels of saturated colours; levels in half floats, 0.2 %.
+    static let noiseStates = PixelFormat.rgba32Float
+    static let noiseLevels = PixelFormat.rgba16Float
+
+    let gpu: GPU
+    let upload: RawUpload
+    let developer: RawDeveloper
+    let values: RawDeveloper.Values
+    let plan: Plan
+    let bayer: Bool
+    let reducesLuma: Bool
+    let reducesChroma: Bool
+    let halo: Int
+    let area: (width: Int, height: Int)
+    let cells: (width: Int, height: Int)
+    let pattern: [Int]
+    let sites: [Int]
+    let field: RawField
+    private let ops: Buffer
+    private let numbers: Buffer
+    private let fineWeights: Buffer
+    private let fineReach: Int
+    private var textures: RawTextures?
+
+    init(gpu: GPU, upload: RawUpload, developer: RawDeveloper, values: RawDeveloper.Values, plan: Plan) throws {
+        self.gpu = gpu
+        self.upload = upload
+        self.developer = developer
+        self.values = values
+        self.plan = plan
+        let n = developer.negative
+        bayer = n.cfa != nil
+        reducesLuma = values.reduction.lumaAmount > 0
+        reducesChroma = values.reduction.chromaAmount > 0
+        area = (n.activeArea.width, n.activeArea.height)
+        cells = bayer ? (area.width / 2, area.height / 2) : area
+        if let cfa = n.cfa {
+            pattern = (0..<4).map { cfa.color($0 & 1, $0 >> 1) }
+            sites = NoiseReduction.siteKinds(cfa).map(Int.init)
+        } else {
+            pattern = [0, 1, 1, 2]
+            sites = [0, 0, 0, 0]
+        }
+        field = RawField(developer: developer, values: values)
+        halo = (bayer ? RawWork.demosaicReach : 0) + (reducesLuma || reducesChroma ? RawWork.noiseReach : 0) + (plan.lens != nil ? plan.reach : 0)
+        let opWords = plan.ops.isEmpty ? [Int32](repeating: 0, count: 16) : plan.ops
+        let opBuffer = try gpu.buffer(bytes: opWords.count * 4, label: "raw list 3")
+        try opWords.withUnsafeBytes { try gpu.write($0, to: opBuffer) }
+        ops = opBuffer
+        let numberBuffer = try gpu.buffer(bytes: plan.numbers.count * 4, label: "raw list 3 numbers")
+        try plan.numbers.withUnsafeBytes { try gpu.write($0, to: numberBuffer) }
+        numbers = numberBuffer
+        let weights = RawWork.gaussian(Highlights.fineSigma)
+        fineReach = (weights.count - 1) / 2
+        let weightBuffer = try gpu.buffer(bytes: weights.count * 4, label: "raw field weights")
+        try weights.withUnsafeBytes { try gpu.write($0, to: weightBuffer) }
+        fineWeights = weightBuffer
+    }
+
+    /// ReferenceRenderer.blur's taps for `sigma`: max(1, ⌈3σ⌉) each side, normalized.
+    static func gaussian(_ sigma: Double) -> [Float] {
+        let reach = max(1, Int((3 * sigma).rounded(.up)))
+        let kernel = (-reach...reach).map { exp(-Double($0 * $0) / (2 * sigma * sigma)) }
+        let total = kernel.reduce(0, +)
+        return kernel.map { Float($0 / total) }
+    }
+
+    // MARK: Cores
+
+    /// Where upright pixel (x, y) of the developed image is in the stored picture's crop
+    /// (RawDeveloper.oriented).
+    static func stored(_ x: Int, _ y: Int, orientation: Int, width w: Int, height h: Int) -> (x: Int, y: Int) {
+        switch orientation {
+        case 2: return (w - 1 - x, y)
+        case 3: return (w - 1 - x, h - 1 - y)
+        case 4: return (x, h - 1 - y)
+        case 5: return (y, x)
+        case 6: return (y, h - 1 - x)
+        case 7: return (w - 1 - y, h - 1 - x)
+        case 8: return (w - 1 - y, x)
+        default: return (x, y)
+        }
+    }
+
+    /// The active-area pixels upright pixels [x0, x1) × [y0, y1) come from.
+    func active(x0: Int, y0: Int, x1: Int, y1: Int) -> RawRect {
+        let crop = developer.crop
+        let o = developer.facts.orientation
+        let a = RawWork.stored(x0, y0, orientation: o, width: crop.width, height: crop.height)
+        let b = RawWork.stored(x1 - 1, y1 - 1, orientation: o, width: crop.width, height: crop.height)
+        let left = min(a.x, b.x), top = min(a.y, b.y)
+        return RawRect(x: left + crop.x, y: top + crop.y, width: max(a.x, b.x) - left + 1, height: max(a.y, b.y) - top + 1)
+    }
+
+    /// `region` (in the development at 1 / k) cut into cores whose work areas hold at most about
+    /// `mostPixels` pixels each.
+    func cores(_ region: PixelRect, k: Int, mostPixels: Int) -> [Core] {
+        let facts = developer.facts
+        let side = max(Int(Double(mostPixels).squareRoot()) - 2 * halo, 256)
+        let texels = max(1, side / k)
+        let across = (region.width + texels - 1) / texels, down = (region.height + texels - 1) / texels
+        let tw = (region.width + across - 1) / across, th = (region.height + down - 1) / down
+        var out: [Core] = []
+        for j in 0..<down {
+            for i in 0..<across {
+                let x = region.x + i * tw, y = region.y + j * th
+                let part = PixelRect(x: x, y: y, width: min(tw, region.maxX - x), height: min(th, region.maxY - y))
+                guard part.width > 0, part.height > 0 else { continue }
+                let active = active(x0: part.x * k, y0: part.y * k, x1: min(part.maxX * k, facts.width), y1: min(part.maxY * k, facts.height))
+                let left = max(0, active.x - halo), top = max(0, active.y - halo)
+                let work = RawRect(x: left, y: top, width: min(area.width, active.maxX + halo) - left, height: min(area.height, active.maxY + halo) - top)
+                out.append(Core(region: part, active: active, work: work))
+            }
+        }
+        return out
+    }
+
+    /// The field's cells a work area's highlights read, and the cells their fine sums need.
+    func fieldRects(_ work: RawRect) -> (cells: RawRect, votes: RawRect) {
+        let cellRect: RawRect
+        if bayer {
+            let x0 = max(0, work.x / 2 - 1), y0 = max(0, work.y / 2 - 1)
+            let x1 = min(cells.width, (work.maxX + 1) / 2 + 1), y1 = min(cells.height, (work.maxY + 1) / 2 + 1)
+            cellRect = RawRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+        } else {
+            cellRect = work
+        }
+        let r = fineReach
+        let vx0 = max(0, cellRect.x - r), vy0 = max(0, cellRect.y - r)
+        let votes = RawRect(x: vx0, y: vy0, width: min(cells.width, cellRect.maxX + r) - vx0, height: min(cells.height, cellRect.maxY + r) - vy0)
+        return (cellRect, votes)
+    }
+
+    // MARK: Textures
+
+    /// Makes (or takes from the upload) the textures the largest of `works` needs.
+    func makeTextures(for works: [RawRect]) throws {
+        var need = RawTextures.Need()
+        need.width = works.map(\.width).max() ?? 1
+        need.height = works.map(\.height).max() ?? 1
+        if upload.anyClipped {
+            let rects = works.map { fieldRects($0) }
+            need.cells = (rects.map(\.cells.width).max() ?? 1, rects.map(\.cells.height).max() ?? 1)
+            need.votes = (rects.map(\.votes.width).max() ?? 1, rects.map(\.votes.height).max() ?? 1)
+        }
+        need.bayer = bayer
+        need.reduces = reducesLuma || reducesChroma
+        textures = try upload.textures(gpu: gpu, need)
+    }
+
+    // MARK: Recording
+
+    func record(_ core: Core, region: PixelRect, k: Int, into target: Texture, at origin: (x: Int, y: Int), commands: inout Commands) throws {
+        guard let t = textures else { throw GPUError.invalid("a raw development recorded before its textures were made") }
+        let work = core.work
+        let w = work.width, h = work.height
+        let balance = values.balance
+
+        // The highlight field's fine sums over the cells this work area reads.
+        var fine = t.dummy
+        var fineOrigin = (x: 0, y: 0)
+        if upload.anyClipped, let votes = t.votes, let rows = t.rows, let fineTexture = t.fine {
+            let rects = fieldRects(work)
+            var p = field.params(origin: (rects.votes.x, rects.votes.y), extent: (rects.votes.width, rects.votes.height))
+            commands.dispatch(try RawKernels.kernel(gpu, "field", entry: "votes"), width: rects.votes.width, height: rects.votes.height, [
+                .params(p), .texture(upload.sensor), .buffer(upload.clips), .storage(votes),
+            ])
+            p = Params()
+            p.ivec2(cells.width, cells.height)
+            p.ivec2(rects.votes.x, rects.votes.y)
+            p.ivec2(rects.cells.x, rects.votes.y)
+            p.ivec2(rects.cells.width, rects.votes.height)
+            p.int(fineReach)
+            commands.dispatch(try RawKernels.kernel(gpu, "field_blur", entry: "rows"), width: rects.cells.width, height: rects.votes.height, [
+                .params(p), .texture(votes), .buffer(fineWeights), .storage(rows),
+            ])
+            p = Params()
+            p.ivec2(cells.width, cells.height)
+            p.ivec2(rects.cells.x, rects.votes.y)
+            p.ivec2(rects.cells.x, rects.cells.y)
+            p.ivec2(rects.cells.width, rects.cells.height)
+            p.int(fineReach)
+            commands.dispatch(try RawKernels.kernel(gpu, "field_blur", entry: "columns"), width: rects.cells.width, height: rects.cells.height, [
+                .params(p), .texture(rows), .buffer(fineWeights), .storage(fineTexture),
+            ])
+            fine = fineTexture
+            fineOrigin = (rects.cells.x, rects.cells.y)
+        }
+
+        // White balance and highlights.
+        var p = Params()
+        p.rect(PixelRect(x: work.x, y: work.y, width: w, height: h))
+        p.ivec2(area.width, area.height)
+        p.ivec2(cells.width, cells.height)
+        let coarse = upload.coarse
+        p.ivec2(coarse?.width ?? 1, coarse?.height ?? 1)
+        p.ivec2(fineOrigin.x, fineOrigin.y)
+        p.int(bayer ? 1 : 3)
+        p.int(upload.anyClipped ? 1 : 0)
+        p.ivec4(pattern[0], pattern[1], pattern[2], pattern[3])
+        p.vec4(balance[0], balance[1], balance[2], 0)
+        p.vec4(log(1 / balance[0]), log(1 / balance[2]), Highlights.neutralWeight, Float(Highlights.coarseBlock))
+        p.float(Highlights.tintCost)
+        let highlighted = bayer ? t.mosaic! : t.picture
+        commands.dispatch(
+            try RawKernels.kernel(gpu, "highlights", entry: bayer ? "mosaic" : "pixels", format: bayer ? .r32Float : .rgba32Float), width: w, height: h,
+            [.params(p), .texture(upload.sensor), .buffer(upload.clips), .texture(fine), .texture(coarse ?? t.dummy), .storage(highlighted)])
+
+        // Demosaic.
+        if bayer {
+            var d = Params()
+            d.ivec2(w, h)
+            d.ivec2(work.x, work.y)
+            d.ivec4(pattern[0], pattern[1], pattern[2], pattern[3])
+            d.vec2(values.knee, values.knee.squareRoot())
+            let mosaic = t.mosaic!, differences = t.differences!, sums = t.sums!, green = t.green!, colours = t.colours!
+            commands.dispatch(try RawKernels.kernel(gpu, "demosaic_differences"), width: w, height: h, [.params(d), .texture(mosaic), .storage(differences)])
+            commands.dispatch(try RawKernels.kernel(gpu, "demosaic_sums"), width: w, height: h, [.params(d), .texture(differences), .storage(sums)])
+            commands.dispatch(
+                try RawKernels.kernel(gpu, "demosaic_green"), width: w, height: h, [.params(d), .texture(mosaic), .texture(differences), .texture(sums), .storage(green)])
+            commands.dispatch(try RawKernels.kernel(gpu, "demosaic_colour"), width: w, height: h, [.params(d), .texture(mosaic), .texture(green), .storage(colours)])
+            commands.dispatch(
+                try RawKernels.kernel(gpu, "demosaic_rgb"), width: w, height: h,
+                [.params(d), .texture(mosaic), .texture(green), .texture(colours), .texture(sums), .storage(t.picture)])
+        }
+
+        // Noise reduction.
+        if reducesLuma || reducesChroma { try recordNoise(work, t, commands: &commands) }
+
+        // List 3, colours, crop, upright, blocks.
+        var f = Params()
+        f.rect(core.region)
+        f.ivec2(origin.x + core.region.x - region.x, origin.y + core.region.y - region.y)
+        f.ivec2(developer.facts.width, developer.facts.height)
+        let crop = developer.crop
+        f.ivec4(crop.x, crop.y, crop.width, crop.height)
+        f.ivec4(work.x, work.y, w, h)
+        f.int(k)
+        f.int(developer.facts.orientation)
+        f.int(plan.count)
+        f.int(plan.before)
+        f.int(plan.lens != nil ? 1 : 0)
+        f.int(plan.warpKind)
+        f.int(plan.reciprocal ? 1 : 0)
+        f.int(plan.terms)
+        let residual = plan.lens?.residual ?? [false, false, false]
+        f.ivec4(residual[0] ? 1 : 0, residual[1] ? 1 : 0, residual[2] ? 1 : 0, 0)
+        f.mat3(values.output.map(Double.init))
+        if let lens = plan.lens {
+            let shared = lens.shared
+            f.vec4([shared.centre.x, shared.centre.y, shared.radius, 0])
+            f.vec4(shared.radial)
+            f.vec4(shared.tangential)
+            let frame = lens.warp.frame(width: area.width, height: area.height, pixelAspect: lens.pixelAspect)
+            f.vec4([frame.cx, frame.cy, frame.m, frame.scaleV])
+        } else {
+            f.vec4([0, 0, 1, 0])
+            f.vec4([1, 0, 0, 0])
+            f.vec4([0, 0, 0, 0])
+            f.vec4([0, 0, 1, 1])
+        }
+        commands.dispatch(
+            try RawKernels.kernel(gpu, "finish"), width: core.region.width, height: core.region.height,
+            [.params(f), .texture(t.picture), .buffer(ops), .buffer(numbers), .storage(target)])
+    }
+
+    // MARK: Noise reduction
+
+    /// The noise reduction's numbers for one step (noise_params.wgsl).
+    private struct NoiseStep {
+        var spacing = 1
+        var flags = 0
+        var range: Float = 0
+        var colourRange: Float = 0
+        var bar: Float = 0
+        var amount: Float = 0
+        var rangeFactor: Float = 1
+        var detailFactor: Float = 1
+        var a = SIMD4<Float>.zero
+        var b = SIMD4<Float>.zero
+        var c = SIMD4<Float>.zero
+        var d = SIMD4<Float>.zero
+        var e = SIMD4<Float>.zero
+        var f = SIMD4<Float>.zero
+    }
+
+    private func noiseParams(_ work: RawRect, _ s: NoiseStep) -> Params {
+        var p = Params()
+        p.ivec2(work.width, work.height)
+        p.ivec2(work.x, work.y)
+        p.ivec4(sites[0], sites[1], sites[2], sites[3])
+        p.int(s.spacing)
+        p.int(s.flags)
+        p.float(s.range)
+        p.float(s.colourRange)
+        p.float(s.bar)
+        p.float(s.amount)
+        p.float(s.rangeFactor)
+        p.float(s.detailFactor)
+        let model = values.noise
+        p.vec4(model.scale.x, model.scale.y, model.scale.z, 0)
+        p.vec4(model.offset.x, model.offset.y, model.offset.z, 0)
+        for v in [s.a, s.b, s.c, s.d, s.e, s.f] { p.vec4(v.x, v.y, v.z, v.w) }
+        return p
+    }
+
+    private static func vector(_ v: SIMD3<Float>) -> SIMD4<Float> { SIMD4(v.x, v.y, v.z, 0) }
+
+    /// NoiseReduction.apply on the work area's picture (in `t.picture`, written back there).
+    private func recordNoise(_ work: RawRect, _ t: RawTextures, commands: inout Commands) throws {
+        let w = work.width, h = work.height
+        let r = values.reduction
+        let tables = NoiseReduction.Tables.for(bayer: bayer)
+        let factors = tables.factors(lumaDetail: r.lumaDetail, chromaDetail: r.chromaDetail)
+        let states = RawWork.noiseStates, levels = RawWork.noiseLevels
+        let start = t.start!, meansA = t.meansA!, meansB = t.meansB!
+        let lumaA = t.lumaA!, lumaB = t.lumaB!, lumaLevel = t.lumaLevel!
+        let chromaA = t.chromaA!, chromaB = t.chromaB!, chromaLevel = t.chromaLevel!
+        func dispatch(_ name: String, format: PixelFormat? = nil, second: PixelFormat? = nil, _ step: NoiseStep, _ bindings: [Binding]) throws {
+            commands.dispatch(try RawKernels.kernel(gpu, name, format: format, second: second), width: w, height: h, [.params(noiseParams(work, step))] + bindings)
+        }
+        try dispatch("noise_start", format: states, NoiseStep(), [.texture(t.picture), .storage(start)])
+
+        // Luminance. The local levels K₁, K₂, … are the start smoothed again and again (spacings 1,
+        // 2, 4, …), K_i in meansA for odd i and meansB for even.
+        var luma = start
+        if reducesLuma {
+            var made = 0
+            func means(_ i: Int) throws -> Texture {
+                while made < i {
+                    let source = made == 0 ? start : (made % 2 == 1 ? meansA : meansB)
+                    let output = made % 2 == 0 ? meansA : meansB
+                    try dispatch("noise_smooth", format: levels, NoiseStep(spacing: 1 << made), [.texture(source), .storage(output)])
+                    made += 1
+                }
+                return i % 2 == 1 ? meansA : meansB
+            }
+            var state = start
+            let range = -1 / (2 * r.lumaRange * r.lumaRange)
+            for j in 0..<NoiseReduction.lumaLevels {
+                let spacing = 1 << j
+                if j == 0, bayer {
+                    let k2 = try means(2)
+                    var guide = NoiseStep()
+                    guide.a = RawWork.vector(tables.site[0])
+                    guide.b = RawWork.vector(tables.site[1])
+                    guide.c = RawWork.vector(tables.site[2])
+                    guide.d = RawWork.vector(tables.site[3])
+                    guide.e = SIMD4(NoiseReduction.guideCorrelation, 0, 0, 0)
+                    try dispatch("noise_luma_guide", guide, [.texture(state), .texture(k2), .storage(t.picture)])
+                    var finest = NoiseStep()
+                    finest.range = range
+                    finest.a = SIMD4(factors.lumaSite[0], factors.lumaSite[1], factors.lumaSite[2], factors.lumaSite[3])
+                    try dispatch("noise_luma_finest", format: .rg32Float, finest, [.texture(state), .texture(t.picture), .storage(lumaLevel)])
+                } else {
+                    var edge = NoiseStep(spacing: spacing)
+                    edge.range = range
+                    edge.rangeFactor = factors.lumaRange[j]
+                    edge.detailFactor = factors.lumaDetail[j]
+                    edge.a = RawWork.vector(tables.difference[j][0])
+                    edge.b = RawWork.vector(tables.detail[j][0])
+                    try dispatch("noise_luma_edge", format: .rg32Float, edge, [.texture(state), .texture(try means(j + 1)), .storage(lumaLevel)])
+                }
+                let bar = r.lumaBar(j)
+                var keep = NoiseStep(spacing: spacing, flags: j == 0 ? 1 : 0)
+                keep.bar = bar * bar
+                keep.amount = r.lumaAmount
+                let next = j % 2 == 0 ? lumaA : lumaB
+                try dispatch("noise_luma_keep", format: .rg32Float, keep, [.texture(state), .texture(lumaLevel), .storage(next)])
+                state = next
+            }
+            luma = state
+        }
+        // The colour levels' start (the denoised luminance with the colour differences) and their
+        // state (the differences, no details kept yet).
+        try dispatch(
+            "noise_luma_end", format: levels, second: states, NoiseStep(flags: reducesLuma ? 1 : 0), [.texture(start), .texture(luma), .storage(meansA), .storage(chromaA)])
+        var colours = chromaA
+        if reducesChroma {
+            // The chain K′₀ (in meansA), K′₁, …: K′_j guides level j, K′_{j+1} is its local level.
+            var state = chromaA
+            for j in 0..<NoiseReduction.chromaLevels {
+                let spacing = 1 << j
+                let guide = j % 2 == 0 ? meansA : meansB
+                let local = j % 2 == 0 ? meansB : meansA
+                try dispatch("noise_smooth", format: levels, NoiseStep(spacing: spacing), [.texture(guide), .storage(local)])
+                var edge = NoiseStep(spacing: spacing)
+                edge.range = -1 / (2 * r.chromaRangeLuma * r.chromaRangeLuma)
+                edge.colourRange = -1 / (4 * r.chromaRangeColour * r.chromaRangeColour)
+                edge.rangeFactor = factors.chromaRange[j]
+                edge.detailFactor = factors.chromaDetail[j]
+                edge.a = RawWork.vector(tables.difference[j][0])
+                edge.b = RawWork.vector(tables.difference[j][1])
+                edge.c = RawWork.vector(tables.difference[j][2])
+                edge.d = RawWork.vector(tables.detail[j][1])
+                edge.e = RawWork.vector(tables.detail[j][2])
+                try dispatch("noise_chroma_edge", format: states, edge, [.texture(state), .texture(guide), .texture(local), .storage(chromaLevel)])
+                let bar = r.chromaBar(j)
+                var keep = NoiseStep(spacing: spacing)
+                keep.bar = bar * bar
+                keep.amount = r.chromaAmount
+                let next = state === chromaA ? chromaB : chromaA
+                try dispatch("noise_chroma_keep", format: states, keep, [.texture(state), .texture(chromaLevel), .storage(next)])
+                state = next
+            }
+            colours = state
+        }
+        try dispatch("noise_end", NoiseStep(flags: reducesLuma ? 1 : 0), [.texture(luma), .texture(colours), .storage(t.picture)])
+    }
+}
+
+/// The textures a development's work areas take turns with, kept by the upload between
+/// developments and made again only when a development needs larger ones.
+final class RawTextures: @unchecked Sendable {
+    struct Need: Equatable {
+        var width = 1
+        var height = 1
+        var cells = (width: 1, height: 1)
+        var votes = (width: 1, height: 1)
+        var bayer = true
+        var reduces = false
+
+        static func == (a: Need, b: Need) -> Bool {
+            a.width == b.width && a.height == b.height && a.cells == b.cells && a.votes == b.votes && a.bayer == b.bayer && a.reduces == b.reduces
+        }
+
+        /// Whether textures made for `self` serve `other`.
+        func covers(_ other: Need) -> Bool {
+            width >= other.width && height >= other.height && cells.width >= other.cells.width && cells.height >= other.cells.height
+                && votes.width >= other.votes.width && votes.height >= other.votes.height && bayer == other.bayer && (reduces || !other.reduces)
+        }
+
+        /// The larger of both.
+        func union(_ other: Need) -> Need {
+            Need(
+                width: max(width, other.width), height: max(height, other.height), cells: (max(cells.width, other.cells.width), max(cells.height, other.cells.height)),
+                votes: (max(votes.width, other.votes.width), max(votes.height, other.votes.height)), bayer: bayer, reduces: reduces || other.reduces)
+        }
+    }
+
+    let need: Need
+    /// A texel for bindings nothing reads.
+    let dummy: Texture
+    /// The developed picture (camera colours, balanced) of a work area; the finest luminance
+    /// level's guide while the noise reduction runs.
+    let picture: Texture
+    let mosaic: Texture?
+    let differences: Texture?
+    let sums: Texture?
+    let green: Texture?
+    let colours: Texture?
+    let votes: Texture?
+    let rows: Texture?
+    let fine: Texture?
+    let start: Texture?
+    let meansA: Texture?
+    let meansB: Texture?
+    let lumaA: Texture?
+    let lumaB: Texture?
+    let lumaLevel: Texture?
+    let chromaA: Texture?
+    let chromaB: Texture?
+    let chromaLevel: Texture?
+
+    init(gpu: GPU, _ need: Need, clipped: Bool) throws {
+        self.need = need
+        let w = need.width, h = need.height
+        func make(_ format: PixelFormat, _ label: String, _ width: Int = 0, _ height: Int = 0) throws -> Texture {
+            try gpu.texture(width: width > 0 ? width : w, height: height > 0 ? height : h, format: format, label: "raw \(label)")
+        }
+        dummy = try make(.rgba32Float, "nothing", 1, 1)
+        picture = try make(.rgba32Float, "picture")
+        if need.bayer {
+            mosaic = try make(.r32Float, "mosaic")
+            differences = try make(.rg32Float, "demosaic differences")
+            sums = try make(.rg32Float, "demosaic sums")
+            green = try make(.r32Float, "demosaic green")
+            colours = try make(.rg32Float, "demosaic colours")
+        } else {
+            (mosaic, differences, sums, green, colours) = (nil, nil, nil, nil, nil)
+        }
+        if clipped {
+            votes = try make(.rgba32Float, "field votes", need.votes.width, need.votes.height)
+            rows = try make(.rgba32Float, "field rows", need.cells.width, need.votes.height)
+            fine = try make(.rgba32Float, "field", need.cells.width, need.cells.height)
+        } else {
+            (votes, rows, fine) = (nil, nil, nil)
+        }
+        if need.reduces {
+            start = try make(RawWork.noiseStates, "noise start")
+            meansA = try make(RawWork.noiseLevels, "noise levels")
+            meansB = try make(RawWork.noiseLevels, "noise levels")
+            // A Bayer picture's luminance steps take the demosaic's textures, free by then.
+            lumaA = try differences ?? make(.rg32Float, "noise luminance")
+            lumaB = try sums ?? make(.rg32Float, "noise luminance")
+            lumaLevel = try colours ?? make(.rg32Float, "noise luminance level")
+            chromaA = try make(RawWork.noiseStates, "noise colour")
+            chromaB = try make(RawWork.noiseStates, "noise colour")
+            chromaLevel = try make(RawWork.noiseStates, "noise colour level")
+        } else {
+            (start, meansA, meansB, lumaA, lumaB, lumaLevel, chromaA, chromaB, chromaLevel) = (nil, nil, nil, nil, nil, nil, nil, nil, nil)
+        }
+    }
+}

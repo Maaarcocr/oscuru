@@ -6,6 +6,9 @@ import PackageDescription
 // OscuruGPU is the renderer on the graphics processor, through WebGPU (`CWebGPU`, wgpu-native:
 // Metal on Apple's devices, Vulkan elsewhere); it builds and tests on Linux too, where Mesa's
 // software Vulkan runs it. scripts/fetch-webgpu.sh fetches the library into Vendor/ first.
+// OscuruRaw is pipeline stage 1 on the graphics processor: a raw file developed as OscuruCore's
+// RawDeveloper (the CPU reference) defines it, for the renderer. RawTestFiles builds the small DNG
+// files both are tested on.
 // OscuruEngine (the renderer over Apple's decoders and models: Core Image, Vision, Core ML) and
 // OscuruScripting (JavaScriptCore) exist only on Apple platforms.
 let vendor = Context.packageDirectory + "/Vendor"
@@ -13,12 +16,16 @@ let vendor = Context.packageDirectory + "/Vendor"
 var products: [Product] = [
     .library(name: "OscuruCore", targets: ["OscuruCore"]),
     .library(name: "OscuruGPU", targets: ["OscuruGPU"]),
+    .library(name: "OscuruRaw", targets: ["OscuruRaw"]),
 ]
 var targets: [Target] = [
     .target(name: "OscuruCore"),
-    .testTarget(name: "OscuruCoreTests", dependencies: ["OscuruCore"]),
+    .target(name: "RawTestFiles", dependencies: ["OscuruCore"], path: "Tests/RawTestFiles"),
+    .testTarget(name: "OscuruCoreTests", dependencies: ["OscuruCore", "RawTestFiles"]),
     .target(name: "OscuruGPU", dependencies: ["OscuruCore", "CWebGPU"], resources: [.copy("Kernels")]),
     .testTarget(name: "OscuruGPUTests", dependencies: ["OscuruGPU"]),
+    .target(name: "OscuruRaw", dependencies: ["OscuruCore", "OscuruGPU"], resources: [.copy("Kernels")]),
+    .testTarget(name: "OscuruRawTests", dependencies: ["OscuruRaw", "RawTestFiles"]),
 ]
 
 #if os(Linux)

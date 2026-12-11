@@ -110,6 +110,18 @@ package enum NoiseReduction {
         package func chromaBar(_ j: Int) -> Float { j < 2 ? chromaThreshold * chromaFine : chromaThreshold * chromaCoarse }
     }
 
+    /// The site of each place of the 2 × 2 pattern, (y % 2) · 2 + x % 2.
+    package static func siteKinds(_ cfa: ColorFilterArray) -> [UInt8] {
+        (0..<4).map { p in
+            let x = p & 1, y = p >> 1
+            switch cfa.color(x, y) {
+            case 0: return 0
+            case 2: return 3
+            default: return cfa.color(x + 1, y) == 0 ? 1 : 2
+            }
+        }
+    }
+
     // MARK: Reduction
 
     /// Reduces the noise of `rgb` (white balanced, red, green and blue interleaved) in place. `cfa` is
@@ -237,21 +249,9 @@ extension NoiseReductionPicture {
     /// Each pixel's Bayer site: 0 red, 1 green on a red row, 2 green on a blue row, 3 blue.
     static func sites(_ cfa: ColorFilterArray, width: Int, height: Int) -> [UInt8] {
         var out = [UInt8](repeating: 0, count: width * height)
-        let kinds = siteKinds(cfa)
+        let kinds = NoiseReduction.siteKinds(cfa)
         for y in 0..<height { for x in 0..<width { out[y * width + x] = kinds[(y & 1) << 1 | (x & 1)] } }
         return out
-    }
-
-    /// The site of each place of the 2 × 2 pattern, (y % 2) · 2 + x % 2.
-    package static func siteKinds(_ cfa: ColorFilterArray) -> [UInt8] {
-        (0..<4).map { p in
-            let x = p & 1, y = p >> 1
-            switch cfa.color(x, y) {
-            case 0: return 0
-            case 2: return 3
-            default: return cfa.color(x + 1, y) == 0 ? 1 : 2
-            }
-        }
     }
 
     // MARK: Index tables

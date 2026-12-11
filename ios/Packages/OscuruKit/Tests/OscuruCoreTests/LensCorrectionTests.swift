@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 
 @testable import OscuruCore
+import RawTestFiles
 
 /// The file's own lens warp, split between stage 1 and the geometry stage, must give what applying
 /// the file's warp directly gives (as the DNG SDK does: each colour from where its own warp says).

@@ -1,30 +1,50 @@
 import Foundation
 
-@testable import OscuruCore
+import OscuruCore
 
-/// Builds small DNG files for the raw developer's tests: one directory holding the raw picture in
+/// Builds small DNG files for the raw developer's tests (the CPU reference's and the GPU developer's): one directory holding the raw picture in
 /// strips, with what stage 1 reads (pattern, levels, a colour matrix, the as-shot neutral).
-struct TestRaw {
-    var width: Int
-    var height: Int
+package struct TestRaw {
+    package var width: Int
+    package var height: Int
     /// Stored samples, `planes` to a pixel, rows top to bottom.
-    var samples: [UInt16]
-    var planes = 1
+    package var samples: [UInt16]
+    package var planes = 1
     /// The 2×2 pattern, row by row (0 red, 1 green, 2 blue).
-    var cfa: [UInt8] = [0, 1, 1, 2]
-    var black = 0
-    var white = 4095
+    package var cfa: [UInt8] = [0, 1, 1, 2]
+    package var black = 0
+    package var white = 4095
     /// XYZ to camera, for D65 (CalibrationIlluminant1 21).
-    var colorMatrix = TestRaw.camera
-    var asShotNeutral: [Double] = [0.5, 1, 0.6]
-    var orientation = 1
-    var baselineExposure = 0.0
-    var defaultCrop: (x: Int, y: Int, width: Int, height: Int)?
-    var opcodeList3: [UInt8]?
+    package var colorMatrix = TestRaw.camera
+    package var asShotNeutral: [Double] = [0.5, 1, 0.6]
+    package var orientation = 1
+    package var baselineExposure = 0.0
+    package var defaultCrop: (x: Int, y: Int, width: Int, height: Int)?
+    package var opcodeList3: [UInt8]?
+
+    package init(
+        width: Int, height: Int, samples: [UInt16], planes: Int = 1, cfa: [UInt8] = [0, 1, 1, 2], black: Int = 0, white: Int = 4095,
+        colorMatrix: [Double] = TestRaw.camera, asShotNeutral: [Double] = [0.5, 1, 0.6], orientation: Int = 1, baselineExposure: Double = 0,
+        defaultCrop: (x: Int, y: Int, width: Int, height: Int)? = nil, opcodeList3: [UInt8]? = nil
+    ) {
+        self.width = width
+        self.height = height
+        self.samples = samples
+        self.planes = planes
+        self.cfa = cfa
+        self.black = black
+        self.white = white
+        self.colorMatrix = colorMatrix
+        self.asShotNeutral = asShotNeutral
+        self.orientation = orientation
+        self.baselineExposure = baselineExposure
+        self.defaultCrop = defaultCrop
+        self.opcodeList3 = opcodeList3
+    }
 
     /// XYZ (D65) to a camera whose channels are linear sRGB's, scaled by the as-shot neutral so
     /// that D65 white reads (0.5, 1, 0.6).
-    static let camera: [Double] = {
+    package static let camera: [Double] = {
         let xyzToSRGB: [Double] = [3.2404542, -1.5371385, -0.4985314, -0.9692660, 1.8760108, 0.0415560, 0.0556434, -0.2040259, 1.0572252]
         let scale = [0.5, 1, 0.6]
         return (0..<9).map { xyzToSRGB[$0] * scale[$0 / 3] }
@@ -32,7 +52,7 @@ struct TestRaw {
 
     /// A mosaic whose photosites see `light(x, y)` (white-balanced camera light, 1 = the clip of a
     /// channel whose neutral is 1), clipped at white like a sensor.
-    static func mosaic(width: Int, height: Int, neutral: [Double] = [0.5, 1, 0.6], cfa: [UInt8] = [0, 1, 1, 2], black: Int = 0, white: Int = 4095,
+    package static func mosaic(width: Int, height: Int, neutral: [Double] = [0.5, 1, 0.6], cfa: [UInt8] = [0, 1, 1, 2], black: Int = 0, white: Int = 4095,
                        light: (Int, Int) -> SIMD3<Double>) -> [UInt16] {
         var out = [UInt16](repeating: 0, count: width * height)
         for y in 0..<height {
@@ -45,7 +65,7 @@ struct TestRaw {
         return out
     }
 
-    func data() -> Data {
+    package func data() -> Data {
         var entries: [(tag: Int, type: Int, count: Int, bytes: [UInt8])] = []
         func le16(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF)] }
         func le32(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v >> 16 & 0xFF), UInt8(v >> 24 & 0xFF)] }
@@ -119,7 +139,7 @@ struct TestRaw {
 extension TestRaw {
     /// Samples of a three-plane (linear) raw whose pixels see `light(x, y)` (white-balanced camera
     /// light, 1 = the clip of a channel whose neutral is 1).
-    static func planes(width: Int, height: Int, neutral: [Double] = [0.5, 1, 0.6], white: Int = 65535, light: (Int, Int) -> SIMD3<Double>) -> [UInt16] {
+    package static func planes(width: Int, height: Int, neutral: [Double] = [0.5, 1, 0.6], white: Int = 65535, light: (Int, Int) -> SIMD3<Double>) -> [UInt16] {
         var out = [UInt16](repeating: 0, count: width * height * 3)
         for y in 0..<height {
             for x in 0..<width {
@@ -132,24 +152,30 @@ extension TestRaw {
 }
 
 /// DNG opcode lists, as files store them (big-endian).
-enum TestOpcodes {
-    struct Opcode {
-        var id: Int
-        var optional = false
-        var parameters: [UInt8]
+package enum TestOpcodes {
+    package struct Opcode {
+        package var id: Int
+        package var optional = false
+        package var parameters: [UInt8]
+
+        package init(id: Int, optional: Bool = false, parameters: [UInt8]) {
+            self.id = id
+            self.optional = optional
+            self.parameters = parameters
+        }
     }
 
-    static func u32(_ v: Int) -> [UInt8] { [UInt8(v >> 24 & 0xFF), UInt8(v >> 16 & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v & 0xFF)] }
-    static func f64(_ v: Double) -> [UInt8] { (0..<8).map { UInt8(v.bitPattern >> (56 - 8 * UInt64($0)) & 0xFF) } }
+    package static func u32(_ v: Int) -> [UInt8] { [UInt8(v >> 24 & 0xFF), UInt8(v >> 16 & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v & 0xFF)] }
+    package static func f64(_ v: Double) -> [UInt8] { (0..<8).map { UInt8(v.bitPattern >> (56 - 8 * UInt64($0)) & 0xFF) } }
 
-    static func list(_ opcodes: [Opcode]) -> [UInt8] {
+    package static func list(_ opcodes: [Opcode]) -> [UInt8] {
         var out = u32(opcodes.count)
         for o in opcodes { out += u32(o.id) + u32(0x0103_0000) + u32(o.optional ? 1 : 0) + u32(o.parameters.count) + o.parameters }
         return out
     }
 
     /// WarpRectilinear: one (kr0…kr3, kt0, kt1) per plane.
-    static func warpRectilinear(_ planes: [(radial: [Double], tangential: [Double])], centre: (Double, Double)) -> Opcode {
+    package static func warpRectilinear(_ planes: [(radial: [Double], tangential: [Double])], centre: (Double, Double)) -> Opcode {
         var p = u32(planes.count)
         for plane in planes { p += (plane.radial + plane.tangential).flatMap(f64) }
         p += f64(centre.0) + f64(centre.1)
@@ -157,7 +183,7 @@ enum TestOpcodes {
     }
 
     /// WarpRectilinear2: one (kr0…kr14, kt0, kt1, valid radius) per plane.
-    static func warpRectilinear2(_ planes: [(radial: [Double], tangential: [Double], valid: (Double, Double))], centre: (Double, Double), reciprocal: Bool) -> Opcode {
+    package static func warpRectilinear2(_ planes: [(radial: [Double], tangential: [Double], valid: (Double, Double))], centre: (Double, Double), reciprocal: Bool) -> Opcode {
         var p = u32(planes.count)
         for plane in planes {
             let radial = plane.radial + [Double](repeating: 0, count: 15 - plane.radial.count)
@@ -168,14 +194,14 @@ enum TestOpcodes {
     }
 
     /// WarpFisheye: one (kr0…kr3) per plane.
-    static func warpFisheye(_ planes: [[Double]], centre: (Double, Double)) -> Opcode {
+    package static func warpFisheye(_ planes: [[Double]], centre: (Double, Double)) -> Opcode {
         var p = u32(planes.count)
         for plane in planes { p += plane.flatMap(f64) }
         p += f64(centre.0) + f64(centre.1)
         return Opcode(id: 2, parameters: p)
     }
 
-    static func fixVignetteRadial(_ k: [Double], centre: (Double, Double)) -> Opcode {
+    package static func fixVignetteRadial(_ k: [Double], centre: (Double, Double)) -> Opcode {
         Opcode(id: 3, parameters: (k + [centre.0, centre.1]).flatMap(f64))
     }
 }
