@@ -143,13 +143,15 @@ public struct FittedModelParameters: Sendable {
     }
 
     /// Mask geometry: the linear gradient's alpha on `t`, the radial gradient's alpha on the
-    /// normalised radius `d` for each of `feathers`.
+    /// normalised radius `d` for each of `feathers`; and where a luminance range's inner values lie
+    /// in luminance rank (`rankShift` added to each value strictly between 0 and 1).
     public struct Masks: Sendable {
         public var t: [Double]
         public var linear: [Double]
         public var d: [Double]
         public var feathers: [Double]
         public var radial: [[Double]]
+        public var rankShift: Double
     }
 
     /// Exposure offsets per camera make (EXIF Make, matched by prefix, case ignored), in EV.
@@ -196,7 +198,7 @@ extension FittedModelParameters {
         lens: Lens(vignetteAmounts: Self.a271, vignetteMidpoints: Self.a272, vignetteCoefficients: [[Self.a262, Self.a263, Self.a264], [Self.a265, Self.a266, Self.a267], [Self.a268, Self.a269, Self.a270]], distortionPositive: 0.00399703474093581, distortionNegative: 0.005006874953599965, keystoneValues: Self.a273, keystone: Self.a274, aspectValues: Self.a275, aspectLog: Self.a276, offsetX: -0.013495066392357237, offsetY: 0.009002145425721312),
         monochrome: Monochrome(base: Self.a315, curveKnots: Self.a316, curve: Self.a317, looks: ["B&W 01": .init(base: Self.a277, curve: Self.a278), "B&W 02": .init(base: Self.a279, curve: Self.a280), "B&W 03": .init(base: Self.a281, curve: Self.a282), "B&W 04": .init(base: Self.a283, curve: Self.a284), "B&W 05": .init(base: Self.a285, curve: Self.a286), "B&W 06": .init(base: Self.a287, curve: Self.a288), "B&W 07": .init(base: Self.a289, curve: Self.a290), "B&W 08": .init(base: Self.a291, curve: Self.a292), "B&W 09": .init(base: Self.a293, curve: Self.a294), "B&W 10": .init(base: Self.a295, curve: Self.a296), "B&W 11": .init(base: Self.a297, curve: Self.a298), "B&W 12": .init(base: Self.a299, curve: Self.a300), "B&W Blue Filter": .init(base: Self.a301, curve: Self.a302), "B&W Blue Filter v2": .init(base: Self.a303, curve: Self.a304), "B&W Green Filter": .init(base: Self.a305, curve: Self.a306), "B&W Green Filter v2": .init(base: Self.a307, curve: Self.a308), "B&W Orange Filter": .init(base: Self.a309, curve: Self.a310), "B&W Red Filter": .init(base: Self.a311, curve: Self.a312), "B&W Yellow Filter": .init(base: Self.a313, curve: Self.a314)]),
         defaultExposure: DefaultExposure(byMake: ["Apple": -0.2694307973227867, "SONY": 0.14587946865965784], other: -0.26705785374531815),
-        masks: Masks(t: Self.a318, linear: Self.a319, d: Self.a320, feathers: Self.a321, radial: [Self.a322, Self.a323, Self.a324, Self.a325]))
+        masks: Masks(t: Self.a318, linear: Self.a319, d: Self.a320, feathers: Self.a321, radial: [Self.a322, Self.a323, Self.a324, Self.a325], rankShift: -0.05))
 
     private static let a1: [Double] = [0.2667968557571054, -1.545234527092002, 2.4950230308271206, 0.12260687957096622, -0.5023988909941125, 0.2183096203531855, -0.01661607714906904, -0.3414668714593509, 0.6440373918473978, -1.4746339566936404, 0.3258851345374609, -2.231882527221286, 3.419355921673962, 0.2985354044429748, -0.6374332793752233, 0.2656995218061585, -0.11632609151232402, -0.4268494736183023, 0.9011160303744863, -2.037749365773269]
     private static let a2: [Double] = [0.4886002823974525, 5.074056553558596, -5.090288097787888, -2.957428311362693, -0.15612442977170368, -0.0454677576618978, -0.7942381568642621, 0.26805125841373806, 0.6769274596859913, 2.7963717819940728, 0.463181212111893, 5.144196159438252, -5.007018329567407, -2.954316927516373, -0.08124082678537985, -0.10703219725732067, -0.9378116981644146, 0.36674086653412347, 0.7016530194853189, 2.745286629230963]

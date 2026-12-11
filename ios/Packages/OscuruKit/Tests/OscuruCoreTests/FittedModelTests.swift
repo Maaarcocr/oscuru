@@ -81,6 +81,12 @@ final class FittedModelTests: XCTestCase {
         }
     }
 
+    func testLuminanceRangeRankMatchesTheReference() {
+        for (v, expected) in [(0, 0), (0.25, 0.2), (0.4, 0.35000000000000003), (0.6, 0.5499999999999999), (0.75, 0.7), (1, 1), (0.02, 0.0)] {
+            XCTAssertEqual(FittedModel.luminanceRangeRank(v), expected, accuracy: tolerance, "luminance range \(v)")
+        }
+    }
+
     func testNoChangeAtDefaults() {
         for c in [SIMD3(0.2, 0.4, 0.6), SIMD3(0.9, 0.1, 0.05), SIMD3(0.5, 0.5, 0.5)] {
             assertClose(FittedModel.point(FittedSettings(), c), c, "defaults")

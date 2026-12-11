@@ -575,6 +575,13 @@ public enum FittedModel {
         return (s / 2 + m / 2 * cos(phi), m / 2 * sin(phi), s / 2 - m / 2 * cos(phi))
     }
 
+    /// Where a luminance range's value lies in luminance rank (the pixel's quantile in the image's
+    /// luminance): values strictly between 0 and 1 move by the fitted shift (about −0.05), 0 and 1
+    /// stay. Fitted on luminance-range renders of darks, mids and lights and on 14 photos.
+    public static func luminanceRangeRank(_ value: Double, _ P: Parameters = .fitted) -> Double {
+        value <= 0 || value >= 1 ? value : clip(value + P.masks.rankShift, 0, 1)
+    }
+
     /// A CircularGradient's alpha at normalised radius `distance` (√(p·C⁻¹·p), 1 on the ellipse):
     /// measured profiles at Feather 0, 25, 50 and 100 (0 a step at 1), linear in Feather between
     /// them. Midpoint, Roundness and Flipped change nothing in Version 2 masks.
