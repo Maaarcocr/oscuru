@@ -21,18 +21,26 @@ public struct CreativeProfile: Codable, Equatable, Sendable {
     public var amount: Double
     /// The tables' id in `ProfileLibrary`; nil for a profile rendered by name (`isFittedMonochrome`).
     public var tables: String?
+    /// The profile's own develop settings (Camera Raw keeps them in the look, beside its tables), at
+    /// amount 1: added to the photo's, times `amount`, when it is rendered (`RenderPlan`).
+    public var settings: [String: Double]
 
-    public init(name: String, amount: Double = 1, tables: String?) {
+    public init(name: String, amount: Double = 1, tables: String?, settings: [String: Double] = [:]) {
         self.name = name
         self.amount = amount
         self.tables = tables
+        self.settings = settings
     }
 
     public var json: JSONValue {
         var members: [String: JSONValue] = ["name": .string(name), "amount": .number(amount)]
         if let tables { members["tables"] = .string(tables) }
+        if !settings.isEmpty { members["settings"] = .object(settings.mapValues { .number($0) }) }
         return .object(members)
     }
+
+    /// The names a profile's own settings may have: the photo's numeric settings.
+    static func allowsSetting(_ name: String) -> Bool { DevelopSpecs.global.contains { $0.name == name } }
 
     /// One of Lightroom's black and white profiles that Oscuru's fitted model renders by name.
     public var isFittedMonochrome: Bool { CreativeProfile.isFittedMonochrome(name) }
@@ -44,13 +52,22 @@ public struct CreativeProfile: Codable, Equatable, Sendable {
 
     /// Reads one from a state or look, checking it.
     public static func parse(_ path: String, _ value: JSONValue) throws -> CreativeProfile {
-        let members = try checkKeys(path, value, ["name", "amount", "tables"])
+        let members = try checkKeys(path, value, ["name", "amount", "tables", "settings"])
         guard let name = members["name"]?.stringValue, !name.isEmpty else { throw StateError("\(path).name must be a non-empty string") }
         let tables = members["tables"]?.stringValue
         if let tables, tables.isEmpty { throw StateError("\(path).tables must be a non-empty string") }
         if tables == nil, !isFittedMonochrome(name) { throw StateError("\(path).tables is needed for \(name)") }
         let amount = try members["amount"].map { try checkNumber("\(path).amount", $0, (0, 2)) } ?? 1
-        return CreativeProfile(name: name, amount: amount, tables: tables)
+        var settings: [String: Double] = [:]
+        if let value = members["settings"], value != .null {
+            guard let object = value.objectValue else { throw StateError("\(path).settings must be an object of numbers") }
+            for (key, number) in object {
+                guard allowsSetting(key), let spec = DevelopSpecs.spec(named: key) else { throw StateError("\(path).settings has no setting \(key)") }
+                let range = spec.max - spec.min
+                settings[key] = try checkNumber("\(path).settings.\(key)", number, (-range, range))
+            }
+        }
+        return CreativeProfile(name: name, amount: amount, tables: tables, settings: settings)
     }
 
     /// True when its tables are at hand and decode.

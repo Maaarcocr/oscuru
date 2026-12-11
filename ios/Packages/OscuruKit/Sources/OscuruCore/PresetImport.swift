@@ -62,6 +62,8 @@ public enum PresetImport {
         var lookName: String?
         var lookAmount = 1.0
         var lookGrayscale = false
+        /// The look's own develop settings (numbers in its Parameters).
+        var lookSettings: [String: Double] = [:]
         /// The look's table references (`RGBTable`, `LookTable`) and the tables by name (`Table_…`).
         var lookTables: [String: String] = [:]
         var tables: [String: String] = [:]
@@ -127,13 +129,13 @@ public enum PresetImport {
         look.local = local
         if let lookName = raw.lookName, CreativeProfile.isFittedMonochrome(lookName), settings[DevelopSpecs.grayscale] == .bool(true) {
             // Rendered from Oscuru's own fit of the profile, by name.
-            look.profile = CreativeProfile(name: lookName, amount: min(2, max(0, raw.lookAmount)), tables: nil)
+            look.profile = CreativeProfile(name: lookName, amount: min(2, max(0, raw.lookAmount)), tables: nil, settings: raw.lookSettings)
         } else if let lookName = raw.lookName {
             func table(_ key: String) -> String? { raw.lookTables[key].flatMap { raw.tables["Table_\($0)"] } }
             let (rgb, lookTable) = (table("RGBTable"), table("LookTable"))
             if rgb.flatMap(ProfileTables.rgbTable) != nil || lookTable.flatMap(ProfileTables.lookTable) != nil {
                 let id = ProfileLibrary.shared.add(rgbTable: rgb, lookTable: lookTable)
-                look.profile = CreativeProfile(name: lookName, amount: min(2, max(0, raw.lookAmount)), tables: id)
+                look.profile = CreativeProfile(name: lookName, amount: min(2, max(0, raw.lookAmount)), tables: id, settings: raw.lookSettings)
             }
         }
         return ImportedPreset(
@@ -509,6 +511,8 @@ public enum PresetImport {
                         preset.lookGrayscale = value.lowercased() == "true"
                     } else if inLook, path.last == "Parameters", local == "RGBTable" || local == "LookTable" {
                         preset.lookTables[local] = value
+                    } else if inLook, path.last == "Parameters", CreativeProfile.allowsSetting(local), let number = Double(value) {
+                        preset.lookSettings[local] = number
                     }
                 }
             }
