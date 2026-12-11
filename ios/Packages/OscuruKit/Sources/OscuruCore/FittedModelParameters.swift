@@ -128,6 +128,20 @@ public struct FittedModelParameters: Sendable {
         public var offsetY: Double
     }
 
+    /// ConvertToGrayscale on a raw photo: the default grey mix (as BlackAndWhite.base) and the
+    /// monochrome look's tone curve on the encoded grey.
+    public struct Monochrome: Sendable {
+        public var base: [Double]
+        public var curveKnots: [Double]
+        public var curve: [Double]
+    }
+
+    /// Exposure offsets per camera make (EXIF Make, matched by prefix, case ignored), in EV.
+    public struct DefaultExposure: Sendable {
+        public var byMake: [String: Double]
+        public var other: Double
+    }
+
     public var hsl: HSL
     public var presence: Presence
     public var parametric: Parametric
@@ -136,6 +150,8 @@ public struct FittedModelParameters: Sendable {
     public var exposure: Exposure
     public var profile: Profile
     public var lens: Lens
+    public var monochrome: Monochrome
+    public var defaultExposure: DefaultExposure
 }
 
 extension FittedModelParameters {
@@ -160,7 +176,9 @@ extension FittedModelParameters {
         blackAndWhite: BlackAndWhite(base: Self.a249, windows: HueWindows(centres: Self.a250, power: 1.5362910967067587, shiftFraction: 0.9012569233070683, shiftMinimum: 30.020327317736403, roundChroma: 0.6593261864238907), mixer: [MixerPair(negative: Self.a233, positive: Self.a234), MixerPair(negative: Self.a235, positive: Self.a236), MixerPair(negative: Self.a237, positive: Self.a238), MixerPair(negative: Self.a239, positive: Self.a240), MixerPair(negative: Self.a241, positive: Self.a242), MixerPair(negative: Self.a243, positive: Self.a244), MixerPair(negative: Self.a245, positive: Self.a246), MixerPair(negative: Self.a247, positive: Self.a248)]),
         exposure: Exposure(knots: Self.a251, displayToScene: Self.a252),
         profile: Profile(curveKnots: Self.a253, standard: ProfileMap(hueNodes: 18, satNodes: 4, map: [Self.a254, Self.a255, Self.a256], curve: Self.a257), colorLook: ProfileMap(hueNodes: 12, satNodes: 4, map: [Self.a258, Self.a259, Self.a260], curve: Self.a261)),
-        lens: Lens(vignetteAmounts: Self.a271, vignetteMidpoints: Self.a272, vignetteCoefficients: [[Self.a262, Self.a263, Self.a264], [Self.a265, Self.a266, Self.a267], [Self.a268, Self.a269, Self.a270]], distortionPositive: 0.00399703474093581, distortionNegative: 0.005006874953599965, keystoneValues: Self.a273, keystone: Self.a274, aspectValues: Self.a275, aspectLog: Self.a276, offsetX: -0.013495066392357237, offsetY: 0.009002145425721312))
+        lens: Lens(vignetteAmounts: Self.a271, vignetteMidpoints: Self.a272, vignetteCoefficients: [[Self.a262, Self.a263, Self.a264], [Self.a265, Self.a266, Self.a267], [Self.a268, Self.a269, Self.a270]], distortionPositive: 0.00399703474093581, distortionNegative: 0.005006874953599965, keystoneValues: Self.a273, keystone: Self.a274, aspectValues: Self.a275, aspectLog: Self.a276, offsetX: -0.013495066392357237, offsetY: 0.009002145425721312),
+        monochrome: Monochrome(base: Self.a277, curveKnots: Self.a278, curve: Self.a279),
+        defaultExposure: DefaultExposure(byMake: ["Apple": -0.2694307973227867, "SONY": 0.14587946865965784], other: -0.26705785374531815))
 
     private static let a1: [Double] = [0.2667968557571054, -1.545234527092002, 2.4950230308271206, 0.12260687957096622, -0.5023988909941125, 0.2183096203531855, -0.01661607714906904, -0.3414668714593509, 0.6440373918473978, -1.4746339566936404, 0.3258851345374609, -2.231882527221286, 3.419355921673962, 0.2985354044429748, -0.6374332793752233, 0.2656995218061585, -0.11632609151232402, -0.4268494736183023, 0.9011160303744863, -2.037749365773269]
     private static let a2: [Double] = [0.4886002823974525, 5.074056553558596, -5.090288097787888, -2.957428311362693, -0.15612442977170368, -0.0454677576618978, -0.7942381568642621, 0.26805125841373806, 0.6769274596859913, 2.7963717819940728, 0.463181212111893, 5.144196159438252, -5.007018329567407, -2.954316927516373, -0.08124082678537985, -0.10703219725732067, -0.9378116981644146, 0.36674086653412347, 0.7016530194853189, 2.745286629230963]
@@ -438,4 +456,7 @@ extension FittedModelParameters {
     private static let a274: [Double] = [0.0, 0.27041457027983473, 0.35676533515268316]
     private static let a275: [Double] = [0.0, 50.0, 100.0]
     private static let a276: [Double] = [0.0, 0.047660977550429764, 0.09117534123361262]
+    private static let a277: [Double] = [0.8047915035217407, 0.18385214008482836, -0.3761544700019796, 0.05860044294984961, 0.26332233751432216, 0.19072522125984678, -0.049453977203832385, -1.2223460345980373, -0.3143238651107488, 0.8973872472786815, -0.2047305103642689, -0.3713919888338276, -0.3528305223956824, 0.10886056125145237, 0.08356030178033368, 0.3883848383169249, -0.13783232170998208, -0.08114776489278398, 0.35609077764508784, 0.3355109176817868, -0.02774064637614681, 1.8180166659501398, 0.36977119305910583, -1.166343593994298, 0.4578773650606463, -0.0711727107387825, 0.3838769041769345, -0.22403415102321192, -1.060106546575236, -0.19218702444511118, 0.5316573763447879, -0.1492118697504037, -0.1820174853166751, -0.26362618889923795, 0.1308356339774787]
+    private static let a278: [Double] = [0.0, 0.0625, 0.125, 0.1875, 0.25, 0.3125, 0.375, 0.4375, 0.5, 0.5625, 0.625, 0.6875, 0.75, 0.8125, 0.875, 0.9375, 1.0]
+    private static let a279: [Double] = [0.0, 0.07073508816651301, 0.10410575647280086, 0.1601168940505775, 0.21435713496937728, 0.27121534613976894, 0.33347566239945403, 0.40746492939644474, 0.47119115989872307, 0.5444884346037614, 0.6100692823705166, 0.6786805678399341, 0.7437394707216313, 0.804921333280169, 0.8702884755693514, 0.9250055074509945, 1.0]
 }
