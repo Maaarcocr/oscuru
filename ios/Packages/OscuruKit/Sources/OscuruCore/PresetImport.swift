@@ -308,9 +308,22 @@ public enum PresetImport {
             var area = MaskArea(type: "radial")
             area.x = position((left + right) / 2)
             area.y = position((top + bottom) / 2)
-            area.width = min(3, max(0.02, abs(right - left)))
-            area.height = min(3, max(0.02, abs(bottom - top)))
-            area.angle = min(180, max(-180, value("Angle") ?? 0))
+            var width = abs(right - left), height = abs(bottom - top), angle = value("Angle") ?? 0
+            if angle != 0 {
+                // Camera Raw does not turn the box: it keeps its ellipse's trace and turns the
+                // anisotropy by twice the angle (FittedModel.radialEllipse, in pixels), so the shape
+                // depends on the photo's aspect. Taken here at an iPhone's 4:3 as a rotated ellipse.
+                let aspect = 4.0 / 3.0
+                let c = FittedModel.radialEllipse(halfWidth: width / 2 * aspect, halfHeight: height / 2, angle: angle)
+                let mean = (c.xx + c.yy) / 2, spread = (((c.xx - c.yy) / 2) * ((c.xx - c.yy) / 2) + c.xy * c.xy).squareRoot()
+                let major = (mean + spread).squareRoot(), minor = Swift.max(0, mean - spread).squareRoot()
+                angle = 0.5 * atan2(2 * c.xy, c.xx - c.yy) * 180 / .pi
+                width = 2 * major / aspect
+                height = 2 * minor
+            }
+            area.width = min(3, max(0.02, width))
+            area.height = min(3, max(0.02, height))
+            area.angle = min(180, max(-180, angle))
             area.feather = min(1, max(0, (value("Feather") ?? 50) / 100))
             area.invert = item["Flipped"].flatMap(bool) ?? false
             return area
