@@ -1,6 +1,5 @@
 import Accelerate
 import CoreGraphics
-import CoreImage
 import CoreML
 import CoreVideo
 import Foundation
@@ -81,53 +80,5 @@ enum Models {
       throw EngineError.renderFailed("the model \(name) is not in this build")
     }
     return try MLModel(contentsOf: try MLModel.compileModel(at: package), configuration: configuration)
-  }
-}
-
-extension Effects {
-  /// A depth map as a grey image over `extent`: the band's weight at each point, or without a band
-  /// the distance itself (black nearest, white farthest). Stretched back to the picture's shape and
-  /// smoothed between the map's points.
-  static func depthImage(_ map: DepthMap, band: ValueRange?, extent: CGRect) -> CIImage {
-    greyImage(map.greys(in: band), width: map.width, height: map.height, extent: extent)
-  }
-
-  /// The sky (`SkyMatte`) from the depth map and the picture it was estimated from, stretched over
-  /// `extent`; nil when there is none.
-  static func skyImage(_ map: DepthMap, picture: CGImage, extent: CGRect) -> CIImage? {
-    // The picture's brightness on the map's grid, rows from the top.
-    var luma = [UInt8](repeating: 0, count: map.width * map.height)
-    let drawn = luma.withUnsafeMutableBytes { buffer -> Bool in
-      guard
-        let context = CGContext(
-          data: buffer.baseAddress, width: map.width, height: map.height, bitsPerComponent: 8, bytesPerRow: map.width,
-          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
-      else { return false }
-      context.interpolationQuality = .medium
-      context.draw(picture, in: CGRect(x: 0, y: 0, width: map.width, height: map.height))
-      return true
-    }
-    guard drawn,
-      let sky = SkyMatte.estimate(inverseDepth: map.inverseDepth, luma: luma.map { Float($0) / 255 }, width: map.width, height: map.height)
-    else { return nil }
-    let bytes = sky.map { UInt8(max(0, min(255, ($0 * 255).rounded()))) }
-    return greyImage(bytes, width: map.width, height: map.height, extent: extent)
-  }
-
-  /// 8-bit greys (rows from the top) stretched smoothly over `extent`.
-  static func greyImage(_ bytes: [UInt8], width: Int, height: Int, extent: CGRect) -> CIImage {
-    let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: extent)
-    guard let provider = CGDataProvider(data: Data(bytes) as CFData),
-      let picture = CGImage(
-        width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
-        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider, decode: nil, shouldInterpolate: true,
-        intent: .defaultIntent)
-    else { return black }
-    let scaled = CIImage(cgImage: picture, options: [.colorSpace: NSNull()])
-      .clampedToExtent()
-      .samplingLinear()
-      .transformed(by: CGAffineTransform(scaleX: extent.width / CGFloat(width), y: extent.height / CGFloat(height)))
-      .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
-    return opaque(scaled).cropped(to: extent)
   }
 }

@@ -1,6 +1,4 @@
 import CoreGraphics
-import CoreImage
-import CoreImage.CIFilterBuiltins
 import Foundation
 import Vision
 import os
@@ -67,17 +65,5 @@ public enum ObjectSelection {
     }
     done.wait()
     return result.withLock { $0 }
-  }
-}
-
-extension Effects {
-  /// A selection's grey mask stretched over `frame`.
-  static func objectMask(_ mask: CGImage, frame: CGRect) -> CIImage {
-    let scaled = CIImage(cgImage: mask, options: [.colorSpace: NSNull()])
-      .clampedToExtent()
-      .samplingLinear()
-      .transformed(by: CGAffineTransform(scaleX: frame.width / CGFloat(mask.width), y: frame.height / CGFloat(mask.height)))
-      .transformed(by: CGAffineTransform(translationX: frame.minX, y: frame.minY))
-    return opaque(scaled).cropped(to: frame)
   }
 }

@@ -6,7 +6,8 @@ import PackageDescription
 // OscuruGPU is the renderer on the graphics processor, through WebGPU (`CWebGPU`, wgpu-native:
 // Metal on Apple's devices, Vulkan elsewhere); it builds and tests on Linux too, where Mesa's
 // software Vulkan runs it. scripts/fetch-webgpu.sh fetches the library into Vendor/ first.
-// OscuruEngine (Core Image) and OscuruScripting (JavaScriptCore) exist only on Apple platforms.
+// OscuruEngine (the renderer over Apple's decoders and models: Core Image, Vision, Core ML) and
+// OscuruScripting (JavaScriptCore) exist only on Apple platforms.
 let vendor = Context.packageDirectory + "/Vendor"
 
 var products: [Product] = [
@@ -39,7 +40,7 @@ targets.append(
         ]))
 products.append(.library(name: "OscuruEngine", targets: ["OscuruEngine"]))
 products.append(.library(name: "OscuruScripting", targets: ["OscuruScripting"]))
-targets.append(.target(name: "OscuruEngine", dependencies: ["OscuruCore"], swiftSettings: [.swiftLanguageMode(.v5)]))
+targets.append(.target(name: "OscuruEngine", dependencies: ["OscuruCore", "OscuruGPU"], swiftSettings: [.swiftLanguageMode(.v5)]))
 targets.append(.target(name: "OscuruScripting", dependencies: ["OscuruCore"], swiftSettings: [.swiftLanguageMode(.v5)]))
 targets.append(.testTarget(name: "OscuruEngineTests", dependencies: ["OscuruEngine"], swiftSettings: [.swiftLanguageMode(.v5)]))
 targets.append(.testTarget(name: "OscuruScriptingTests", dependencies: ["OscuruScripting"], swiftSettings: [.swiftLanguageMode(.v5)]))
