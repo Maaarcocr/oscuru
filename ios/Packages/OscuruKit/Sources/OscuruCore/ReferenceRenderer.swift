@@ -1052,19 +1052,17 @@ public enum ReferenceRenderer {
     /// feather · (1.42 − midpoint), at least inner + 0.01. Below 0 the picture darkens toward black
     /// by the weight; above, it lightens toward white.
     static func vignette(_ image: inout ReferenceImage, _ vignette: RenderPlan.Vignette) {
-        let aspect = Double(image.width) / Double(image.height)
-        let rho = (vignette.roundness + 1) / 2
-        let sx = pow(aspect, rho / 2)
-        let sy = pow(aspect, -rho / 2)
-        let corner = hypot(0.5 * sx, 0.5 * sy)
-        let inner = vignette.midpoint * (1 - vignette.feather)
-        let outer = Swift.max(inner + 0.01, vignette.midpoint + vignette.feather * (1.42 - vignette.midpoint))
         for y in 0..<image.height {
             for x in 0..<image.width {
                 let u = (Double(x) + 0.5) / Double(image.width) - 0.5
                 let v = (Double(y) + 0.5) / Double(image.height) - 0.5
-                let w = ColorPipeline.smoothstep(inner, outer, hypot(u * sx, v * sy) / corner) * abs(vignette.amount)
-                image[x, y] = image[x, y].map { vignette.amount < 0 ? $0 * (1 - w) : $0 + (1 - $0) * w }
+                let value = vignette.byRadius.evaluate(hypot(2 * u, 2 * v) / 2.0.squareRoot())
+                if vignette.lighten {
+                    image[x, y] = image[x, y].map { $0 + (1 - $0) * value }
+                } else if value != 0 {
+                    let scene = rgbTone(image[x, y], vignette.toScene.evaluate).map { Swift.max(0, $0 * pow(2, value)) }
+                    image[x, y] = rgbTone(scene, vignette.toDisplay.evaluate)
+                }
             }
         }
     }
