@@ -155,6 +155,37 @@ import Testing
         #expect(asked == 0, "no mask needs depth, so it is not estimated")
     }
 
+    /// A matte framed the same way again is the one framed before (`FramedMattes`), and its values
+    /// are uploaded once (`UploadedMattes`); another framing is worked out anew, and both draw what
+    /// a renderer with nothing kept draws.
+    @Test func mattesFramedOnceAreKeptForTheRendersAfter() throws {
+        let matte = Matte(width: 40, height: 30, values: (0..<1200).map { Float(($0 % 40) * ($0 / 40)) / 1200 })
+        let mattes = PhotoMattes(found: { $0 == "subject" ? matte : nil })
+        let kept = try Renderer(gpu: gpu)
+        func lit(_ state: EditingState) throws -> RenderPlan {
+            var lit = state
+            try lit.setLocal(name: "subject", settings: ["mask": ["area": ["type": "subject"]], "settings": ["LocalExposure2012": 0.8]])
+            return self.plan(lit, width: 400, height: 300)
+        }
+        let plan = try lit(state { $0.crop.angle = 3 })
+        let source = ImageSource(chart(width: 400, height: 300))
+        let (first, made) = try gpu.profiled(kernels: false) { try kept.picture(plan, source: source, maxEdge: 0, mattes: mattes) }
+        #expect(first.pixels == (try Renderer(gpu: gpu).picture(plan, source: source, maxEdge: 0, mattes: mattes)).pixels)
+        #expect(kept.framedMattes.count == 1)
+        let (again, reused) = try gpu.profiled(kernels: false) { try kept.picture(plan, source: source, maxEdge: 0, mattes: mattes) }
+        #expect(again.pixels == first.pixels)
+        #expect(kept.framedMattes.count == 1, "framed once")
+        #expect(reused.phases.buffers == made.phases.buffers - 1 && reused.phases.uploaded < made.phases.uploaded, "the matte's values not uploaded again")
+
+        let flipped = try lit(state { $0.crop.flipHorizontal = true })
+        let turned = try kept.picture(flipped, source: source, maxEdge: 0, mattes: mattes)
+        #expect(kept.framedMattes.count == 2)
+        #expect(turned.pixels == (try Renderer(gpu: gpu).picture(flipped, source: source, maxEdge: 0, mattes: mattes)).pixels)
+        #expect(turned.pixels != first.pixels)
+        kept.letGo()
+        #expect(kept.framedMattes.count == 0)
+    }
+
     @Test func depthIsShownAsGreys() throws {
         let depth = Matte(width: 2, height: 1, values: [0, 1])
         let picture = Renderer.depthPicture(depth, width: 4, height: 2)

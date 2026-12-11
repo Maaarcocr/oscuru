@@ -75,7 +75,7 @@ import Testing
         for result in results.dropLast() {
             #expect(result.apple?.count == result.seconds.count, "\(result.name): the other side takes turns with it")
             #expect((result.mostMemory ?? 0) > 0, "\(result.name)")
-            #expect(result.submissions ?? 0 >= 1, "\(result.name)")
+            #expect((result.phases?.submissions ?? 0) >= 1, "\(result.name)")
             if gpu.hasTimestamps {
                 #expect(!result.kernels.isEmpty, "\(result.name)")
                 #expect((result.gpuSeconds ?? 0) > 0, "\(result.name)")
@@ -117,7 +117,8 @@ import Testing
         let (picture, profile) = try gpu.profiled(kernels: false) { try renderer.picture(plan, source: source, maxEdge: 0) }
         #expect(picture.pixels == plain.pixels)
         #expect(profile.submissions == 1 && profile.kernels.isEmpty && profile.gpuSeconds == nil && !profile.byProcessorClock)
-        #expect(profile.recordingSeconds > 0)
+        #expect(profile.phases.recording > 0 && profile.phases.waiting > 0 && profile.phases.readingBack > 0)
+        #expect(profile.phases.buffers > 0, "the plan's")
     }
 
     /// Only the work `profiled` runs is profiled: what another thread gives the device meanwhile

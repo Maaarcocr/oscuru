@@ -104,7 +104,8 @@ public final class Engine: @unchecked Sendable {
   }
 
   /// Set while the app is in the background, where iOS does not let it use the graphics processor
-  /// (drawing there fails): work asked for meanwhile waits until the app is back.
+  /// (drawing there fails): work asked for meanwhile waits until the app is back. The textures the
+  /// renderer keeps for later renders are let go of meanwhile.
   public var isInBackground: Bool {
     get { screen.withLock { background } }
     set {
@@ -112,6 +113,7 @@ public final class Engine: @unchecked Sendable {
         background = newValue
         if !newValue { screen.broadcast() }
       }
+      if newValue { rendererLock.withLock { shared }?.letGo() }
     }
   }
 
@@ -223,14 +225,16 @@ public final class Engine: @unchecked Sendable {
   }
 
   /// Lets go of what is kept only to draw faster, all of which is made again when needed: every
-  /// photo's developed pictures and merged pictures (a photo drawing now keeps its own), and Core
-  /// Image's caches. For when memory runs short: iOS warning, or work that needs the room.
+  /// photo's developed pictures and merged pictures (a photo drawing now keeps its own), the
+  /// textures the renderer keeps for later renders, and Core Image's caches. For when memory runs
+  /// short: iOS warning, or work that needs the room.
   public func letGo() {
     let open = lock.withLock { Array(sessions.values) }
     for session in open where session.lock.try() {
       session.letGo()
       session.lock.unlock()
     }
+    rendererLock.withLock { shared }?.letGo()
     context.clearCaches()
   }
 

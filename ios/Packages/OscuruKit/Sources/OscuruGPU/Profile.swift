@@ -17,11 +17,37 @@ public final class GPUProfile: @unchecked Sendable {
         public var seconds: Double
     }
 
+    /// Where the work's time went on the processor, call by call to the device: making textures
+    /// and buffers, writing into them, recording work, submitting it, waiting for the graphics
+    /// processor to finish it, and copying out what it read back. In seconds. The caller's own
+    /// time between those calls (working out what to draw, say) is the rest of the work's time.
+    public struct Phases: Sendable, Codable, Equatable {
+        /// Textures and buffers made, and the time that took.
+        public var textures = 0
+        public var buffers = 0
+        public var making = 0.0
+        /// Bytes written into textures and buffers from the processor, and the time that took.
+        public var uploaded = 0
+        public var uploading = 0.0
+        public var submissions = 0
+        /// Encoding the work, up to handing it to the device.
+        public var recording = 0.0
+        /// Handing it over: the device's own preparation of the work (such as first clearing new textures).
+        public var submitting = 0.0
+        /// From then until the graphics processor has finished it.
+        public var waiting = 0.0
+        /// Copying out what the work read back.
+        public var readingBack = 0.0
+
+        public init() {}
+
+        /// All of it together.
+        public var seconds: Double { making + uploading + recording + submitting + waiting + readingBack }
+    }
+
     private let lock = NSLock()
     private var times: [String: (runs: Int, seconds: Double)] = [:]
-    private var recorded = 0.0
-    private var waited = 0.0
-    private var submitted = 0
+    private var spent = Phases()
     private var timed = true
     private var clocked = false
     private var kernelsWanted = true
@@ -52,12 +78,31 @@ public final class GPUProfile: @unchecked Sendable {
         }
     }
 
-    func add(recording: Double, waiting: Double) {
+    func add(recording: Double, submitting: Double, waiting: Double) {
         lock.withLock {
-            recorded += recording
-            waited += waiting
-            submitted += 1
+            spent.recording += recording
+            spent.submitting += submitting
+            spent.waiting += waiting
+            spent.submissions += 1
         }
+    }
+
+    func add(making seconds: Double, texture: Bool) {
+        lock.withLock {
+            if texture { spent.textures += 1 } else { spent.buffers += 1 }
+            spent.making += seconds
+        }
+    }
+
+    func add(uploading bytes: Int, seconds: Double) {
+        lock.withLock {
+            spent.uploaded += bytes
+            spent.uploading += seconds
+        }
+    }
+
+    func add(readingBack seconds: Double) {
+        lock.withLock { spent.readingBack += seconds }
     }
 
     /// Notes that some work ran without timestamps (the device has none, or it ran too many kernels).
@@ -73,12 +118,11 @@ public final class GPUProfile: @unchecked Sendable {
 
     /// The kernels' time on the graphics processor together, or nil when some work ran untimed.
     public var gpuSeconds: Double? {
-        lock.withLock { timed && !times.isEmpty ? times.values.reduce(0) { $0 + $1.seconds } : (timed && submitted > 0 ? 0 : nil) }
+        lock.withLock { timed && !times.isEmpty ? times.values.reduce(0) { $0 + $1.seconds } : (timed && spent.submissions > 0 ? 0 : nil) }
     }
 
-    /// Time on the processor recording and submitting work, and waiting for it to finish.
-    public var recordingSeconds: Double { lock.withLock { recorded } }
-    public var waitingSeconds: Double { lock.withLock { waited } }
+    /// Where the time went on the processor (`Phases`).
+    public var phases: Phases { lock.withLock { spent } }
     /// How many submissions the work took.
-    public var submissions: Int { lock.withLock { submitted } }
+    public var submissions: Int { lock.withLock { spent.submissions } }
 }
