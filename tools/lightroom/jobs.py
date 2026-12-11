@@ -279,6 +279,16 @@ def main():
             return dict(full, Name=look["name"], UUID=look["uuid"], Amount=1.0)
         return {"Name": look["name"], "UUID": look["uuid"], "Amount": 1.0}
 
+    # On a raw file, ConvertToGrayscale alone renders in colour under the default Adobe Color
+    # look, whose own ConvertToGrayscale is false. Lightroom's B&W button also swaps in Adobe
+    # Monochrome, so the grayscale job does the same. Rendered files (the HALD) have no look.
+    mono = next((l for l in looks if l["name"] == "Adobe Monochrome"), None)
+
+    def raw_extra(label):
+        if label == "grayscale" and mono:
+            return {"look": look_settings(mono)}
+        return {}
+
     # For the smoke run, a look a preset already uses, if any: the shape Lightroom itself gives.
     preset_look = next((p for p in presets if isinstance((p.get("settings") or {}).get("Look"), dict)), None)
 
@@ -316,7 +326,7 @@ def main():
         sweep = photos[:SWEEP_PHOTOS]
         for p in sweep:
             for label, settings in raw_sweeps() + point_sweeps() + vignette_sweeps():
-                add(p, label, settings)
+                add(p, label, settings, **raw_extra(label))
             for label, settings, extra in profile_jobs(looks):
                 add(p, label, settings, **extra)
         for p in photos[:DETAIL_PHOTOS]:
@@ -324,7 +334,7 @@ def main():
                 add(p, label, settings, size={"crop100": {"cx": 0.5, "cy": 0.5, "px": 1024}})
         if os.path.exists(chart):
             for label, settings in raw_sweeps() + point_sweeps():
-                add(chart, label, settings)
+                add(chart, label, settings, **raw_extra(label))
             for label, settings, extra in profile_jobs(looks):
                 add(chart, label, settings, **extra)
         if os.path.exists(hald):
