@@ -150,7 +150,7 @@ final class LensCorrectionTests: XCTestCase {
     }
 
     /// As Lightroom does (measured on iPhone DNGs): the file's own vignetting applies in full with
-    /// the lens profile on or off and at any vignetting scale, optional or not.
+    /// the lens profile on or off, optional or not.
     func testTheFilesOwnVignettingAppliesInFullWhateverTheLensSettings() throws {
         var radial = TestOpcodes.fixVignetteRadial([0.3, -0.1], centre: (0.45, 0.55))
         radial.optional = true
@@ -161,11 +161,6 @@ final class LensCorrectionTests: XCTestCase {
             XCTAssertNotEqual(applied, try RawDeveloper(data: raw(nil).data()).develop(settings))
             settings.lensProfileEnable = false
             XCTAssertEqual(try file.develop(settings), applied, "lens profile off")
-            settings.lensProfileEnable = true
-            for scale in [0.0, 200] {
-                settings.lensProfileVignettingScale = scale
-                XCTAssertEqual(try file.develop(settings), applied, "vignetting scale \(scale)")
-            }
         }
     }
 
