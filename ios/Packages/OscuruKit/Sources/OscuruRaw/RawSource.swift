@@ -6,12 +6,12 @@ import OscuruGPU
 /// scene-linear ProPhoto (ROMM, D50), unclipped, upright and cropped, exactly as `RawDeveloper` (the
 /// CPU reference) defines it, at scale 1 / k as its k × k blocks averaged.
 ///
-/// Opening reads only the file's layout (its size, colours, crop and lens warp: `facts`);
-/// `prepare` decodes the picture on the processor, linearizes it and uploads it once. Each
-/// development then runs on the graphics processor in work areas small enough to bound the memory
-/// it takes (`RawWork`), each with a margin around the part it writes so that every step sees what
-/// the whole picture would show it. A file whose opcode lists ask for what the kernels don't do is
-/// developed by the CPU reference instead, and uploaded.
+/// Opening reads only the file's layout (its size, colours, crop and lens warp: `facts`) and checks
+/// that its picture can be decoded; `prepare` decodes the picture on the processor, linearizes it
+/// and uploads it once. Each development then runs on the graphics processor in work areas small
+/// enough to bound the memory it takes (`RawWork`), each with a margin around the part it writes so
+/// that every step sees what the whole picture would show it. A file whose opcode lists ask for what
+/// the kernels don't do is developed by the CPU reference instead, and uploaded.
 public final class RawSource: SceneSource, @unchecked Sendable {
     /// What stage 1 tells the stages after it about the file.
     public let facts: RawFacts
@@ -38,11 +38,13 @@ public final class RawSource: SceneSource, @unchecked Sendable {
         try self.init(file: RawFile(data: data), exposure: exposure, codecs: codecs)
     }
 
+    /// Throws for a file it can't develop (found from its layout, before decoding its picture).
     public init(file: RawFile, exposure: Double = 0, codecs: RawCodecs = RawCodecs()) throws {
         self.file = file
         self.codecs = codecs
         self.exposure = exposure
         layout = try RawDeveloper.layout(file.negative)
+        try file.checkStored(codecs: codecs)
         facts = layout.facts
     }
 
@@ -53,6 +55,15 @@ public final class RawSource: SceneSource, @unchecked Sendable {
             let made = try RawDeveloper(file: file, layout: layout, codecs: codecs)
             decoded = made
             return made
+        }
+    }
+
+    /// Lets go of the decoded picture and of what every graphics processor holds of it, for when
+    /// memory runs short; the next development decodes and uploads it again.
+    public func letGo() {
+        lock.withLock {
+            decoded = nil
+            uploads = [:]
         }
     }
 

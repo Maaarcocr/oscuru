@@ -116,6 +116,15 @@ import Testing
         try compare(Self.bayer(width: 96, height: 64), tolerance: 2e-3, "whole, scale 1")
     }
 
+    @Test func aSourceThatLetGoDevelopsTheSameAgain() throws {
+        let source = try RawSource(data: Self.bayer(width: 64, height: 48).data())
+        let size = try source.developedSize(at: 1).size
+        let settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        let before = try developOnGPU(source, size, k: 1, settings)
+        source.letGo()
+        #expect(try developOnGPU(source, size, k: 1, settings) == before)
+    }
+
     @Test func aRegionAtAScaleIsTheReferencesBlocksAveraged() throws {
         let raw = Self.bayer(width: 120, height: 84)
         try compare(raw, k: 2, tolerance: 2e-3, "whole, scale 1/2")

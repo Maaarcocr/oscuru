@@ -21,6 +21,12 @@ package struct TestRaw {
     package var baselineExposure = 0.0
     package var defaultCrop: (x: Int, y: Int, width: Int, height: Int)?
     package var opcodeList3: [UInt8]?
+    /// Bits a sample: 16 as little-endian words, any other number packed most significant bit
+    /// first, each row starting on a whole byte.
+    package var bits = 16
+    /// The Compression tag. The strip holds the samples as `bits` says whatever it is: for a
+    /// compression the platform decodes, the tests' own decoder reads them back.
+    package var compression = 1
 
     package init(
         width: Int, height: Int, samples: [UInt16], planes: Int = 1, cfa: [UInt8] = [0, 1, 1, 2], black: Int = 0, white: Int = 4095,
@@ -79,12 +85,28 @@ package struct TestRaw {
             }
             entries.append((tag, signed ? 10 : 5, values.count, b))
         }
-        let pixels = samples.flatMap { le16(Int($0)) }
+        var pixels: [UInt8] = []
+        if bits == 16 {
+            pixels = samples.flatMap { le16(Int($0)) }
+        } else {
+            for row in 0..<height {
+                var buffer: UInt64 = 0, held = 0
+                for v in samples[(row * width * planes)..<((row + 1) * width * planes)] {
+                    buffer = buffer << UInt64(bits) | UInt64(v)
+                    held += bits
+                    while held >= 8 {
+                        pixels.append(UInt8(buffer >> UInt64(held - 8) & 0xFF))
+                        held -= 8
+                    }
+                }
+                if held > 0 { pixels.append(UInt8(buffer << UInt64(8 - held) & 0xFF)) }
+            }
+        }
         short(TIFFTag.newSubfileType, [0])
         long(TIFFTag.imageWidth, [width])
         long(TIFFTag.imageLength, [height])
-        short(TIFFTag.bitsPerSample, [Int](repeating: 16, count: planes))
-        short(TIFFTag.compression, [1])
+        short(TIFFTag.bitsPerSample, [Int](repeating: bits, count: planes))
+        short(TIFFTag.compression, [compression])
         short(TIFFTag.photometric, [planes == 1 ? 32803 : 34892])
         short(TIFFTag.orientation, [orientation])
         short(TIFFTag.samplesPerPixel, [planes])

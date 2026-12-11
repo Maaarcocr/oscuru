@@ -22,6 +22,12 @@ public final class RawFile: Sendable {
         if !negative.opcodes1.isEmpty { picture.apply(negative.opcodes1, negative: negative) }
         return picture
     }
+
+    /// Whether `stored(codecs:)` can read the picture's samples (their compression, the platform
+    /// decoders it needs, their size), found without decoding them: throws what it would.
+    public func checkStored(codecs: RawCodecs = RawCodecs()) throws {
+        try RawDecoder(file: self, codecs: codecs).check()
+    }
 }
 
 /// Decoders the platform provides for compressions this core doesn't read itself.
@@ -92,18 +98,32 @@ struct RawDecoder {
 
     enum Failure: Error { case damaged(String), unsupported(String) }
 
-    func decode() throws -> StoredPicture {
-        let n = negative
+    /// Throws what `decode` would for a picture it can't read, without decoding it.
+    func check() throws {
         let s = storage
         let bits = s.bitsPerSample[0]
         let floating = s.sampleFormat == 3
-        let wide = floating || bits > 16 || s.compression == 52546
         guard [1, 7, 8, 34892, 52546].contains(s.compression) else { throw RawNegative.Failure.unsupported("its compression (\(s.compression)) is not read") }
         if s.compression == 52546, codecs.jpegXL == nil { throw RawNegative.Failure.unsupported("its JPEG XL compression needs the platform's decoder") }
         if s.compression == 34892, codecs.lossyJPEG == nil { throw RawNegative.Failure.unsupported("its lossy JPEG needs the platform's decoder") }
         if s.subTileBlockRows > 1 || s.subTileBlockColumns > 1, s.compression != 1 {
             throw RawNegative.Failure.unsupported("its tiles are made of blocks")
         }
+        // What `unpack` reads (uncompressed and deflated pieces).
+        if [1, 8].contains(s.compression), !(floating ? [16, 24, 32].contains(bits) : (1...32).contains(bits)) {
+            throw RawNegative.Failure.unsupported("its samples are \(bits)-bit\(floating ? " floats" : "")")
+        }
+    }
+
+    func decode() throws -> StoredPicture {
+        try check()
+        let n = negative
+        let s = storage
+        let bits = s.bitsPerSample[0]
+        let floating = s.sampleFormat == 3
+        // Whole numbers of up to 16 bits are kept as such, whichever way they are compressed
+        // (a platform decoder's tiles too); floats and wider numbers as floats.
+        let wide = floating || bits > 16
 
         let width = n.width, height = n.height, planes = n.planes
         let separate = s.planarConfiguration == 2 && planes > 1
@@ -257,7 +277,8 @@ struct RawDecoder {
         case (1...31, false):
             let rowBytes = (perRow * bits + 7) / 8
             try need(rowBytes * rows)
-            var out = [UInt16](repeating: 0, count: count)
+            var out = [UInt16](repeating: 0, count: bits > 16 ? 0 : count)
+            var wider = [Float](repeating: 0, count: bits > 16 ? count : 0)
             let mask = UInt64((1 << bits) - 1)
             for row in 0..<rows {
                 var buffer: UInt64 = 0, held = 0, at = row * rowBytes
@@ -269,10 +290,11 @@ struct RawDecoder {
                     }
                     let value = (buffer >> UInt64(held - bits)) & mask
                     held -= bits
-                    out[row * perRow + column] = UInt16(truncatingIfNeeded: bits > 16 ? value >> UInt64(bits - 16) : value)
+                    if bits > 16 { wider[row * perRow + column] = Float(value) } else { out[row * perRow + column] = UInt16(truncatingIfNeeded: value) }
                 }
             }
-            return .integers(out)
+            // Wider than 16 bits: as floats, as `decode` keeps them.
+            return bits > 16 ? .floats(wider) : .integers(out)
         default:
             throw RawNegative.Failure.unsupported("its samples are \(bits)-bit\(floating ? " floats" : "")")
         }
