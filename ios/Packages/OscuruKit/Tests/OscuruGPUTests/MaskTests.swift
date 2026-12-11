@@ -41,9 +41,11 @@ struct MaskTests {
     }
 
     /// The masks as `ReferenceRenderer.pass` works them out for the frame, its first pass
-    /// included.
+    /// included: through the plan's geometry, areas on the sensor placed by its orientation.
     func referenceMasks(_ plan: RenderPlan, width: Int, height: Int, inputs: ReferenceRenderer.MaskInputs) -> [[Float]] {
-        let geometry = RenderPlan.Geometry(outputAspect: Double(width) / Double(height), homography: [1, 0, 0, 0, 1, 0, 0, 0, 1])
+        let geometry = plan.geometryStage ?? RenderPlan.Geometry(outputAspect: Double(width) / Double(height), homography: [1, 0, 0, 0, 1, 0, 0, 0, 1])
+        var inputs = inputs
+        inputs.sensor = ReferenceRenderer.SensorFrame(geometry: geometry, developedWidth: scene.width, developedHeight: scene.height, orientation: plan.orientation)
         var coarse: ReferenceRenderer.Coarse?
         if Swift.max(width, height) > 2 * plan.proxyEdge {
             let (pw, ph) = ReferenceRenderer.proxySize(width: width, height: height, edge: plan.proxyEdge)
@@ -68,8 +70,12 @@ struct MaskTests {
     }
 
     /// Every mask's weights from both renderers: the largest and the mean difference, per mask.
-    func compareMasks(_ masks: [Mask], stages: [RenderPlan.Stage] = [], width: Int = 160, height: Int = 120, proxyEdge: Int = 1024, sourceLocation: SourceLocation = #_sourceLocation) throws {
-        let plan = plan(stages, masks: masks, proxyEdge: proxyEdge)
+    func compareMasks(
+        _ masks: [Mask], stages: [RenderPlan.Stage] = [], width: Int = 160, height: Int = 120, proxyEdge: Int = 1024, orientation: Int = 1,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) throws {
+        var plan = plan(stages, masks: masks, proxyEdge: proxyEdge)
+        plan.orientation = orientation
         let expected = referenceMasks(plan, width: width, height: height, inputs: mattes.reference)
         let texture = try renderer.masks(plan, source: ImageSource(scene), width: width, height: height, mattes: mattes.gpu)
         var layers: [[Float]] = []
@@ -94,7 +100,7 @@ struct MaskTests {
             let mean = total / Double(width * height)
             let coverage = weights.reduce(0) { $0 + Double($1) } / Double(width * height)
             if ProcessInfo.processInfo.environment["RENDERER_REPORT"] != nil {
-                print("REPORT mask \(index) proxy \(proxyEdge): mean \(mean), max \(worst) at (\(at % width), \(at / width)), covering \(coverage)")
+                print("REPORT mask \(index) proxy \(proxyEdge) orientation \(orientation): mean \(mean), max \(worst) at (\(at % width), \(at / width)), covering \(coverage)")
             }
             // Half floats hold 11 bits: a weight is kept to within about 5e-4.
             #expect(
@@ -166,6 +172,64 @@ struct MaskTests {
         let stages: [RenderPlan.Stage] = [.exposure(RenderPlan.Exposure(gain: 1.5)), .adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.5)))]
         for edge in [1024, 100, 64] {
             try compareMasks([grown, shrunk, snapped, gently, original], stages: stages, proxyEdge: edge)
+        }
+    }
+
+    /// Radial and linear areas placed on the sensor, as Camera Raw stores them, under a turned and
+    /// shrunk geometry with distortion, for each orientation stage 1 may have turned the photo by:
+    /// over the frame, and on the coarse tier (grown) from the frame, an area average and a first pass.
+    @Test func areasOnTheSensor() throws {
+        func onSensor(_ type: String, _ configure: (inout MaskArea) -> Void) -> MaskArea {
+            area(type) {
+                $0.space = "sensor"
+                configure(&$0)
+            }
+        }
+        let soft = Mask(area: onSensor("radial") { $0.x = 0.35; $0.y = 0.6; $0.width = 0.5; $0.height = 0.3; $0.angle = 30; $0.feather = 0.5 })
+        let sharp = Mask(area: onSensor("radial") { $0.x = 0.6; $0.y = 0.4; $0.width = 0.3; $0.height = 0.55; $0.angle = -65; $0.feather = 0 })
+        let gradient = Mask(area: onSensor("linear") { $0.from = [0.2, 0.1]; $0.to = [0.6, 0.7] })
+        let inverted = Mask(area: onSensor("linear") { $0.from = [0.9, 0.5]; $0.to = [0.6, 0.45]; $0.invert = true })
+        var grown = Mask(area: onSensor("radial") { $0.x = 0.5; $0.y = 0.45; $0.width = 0.4; $0.height = 0.6; $0.angle = 15; $0.feather = 0.3 })
+        grown.grow = 0.04
+        // On the frame and on the sensor together.
+        var joined = Mask(area: area("radial") { $0.x = 0.3; $0.feather = 0.3 })
+        joined.add = [onSensor("linear") { $0.from = [0.5, 0]; $0.to = [0.5, 0.4] }]
+        let turn = 4 * Double.pi / 180
+        let (c, s) = (cos(turn) * 0.9, sin(turn) * 0.9)
+        let geometry = RenderPlan.Geometry(
+            outputAspect: 4.0 / 3, homography: [c, -s * 0.75, 0.5 - 0.5 * c + 0.5 * s * 0.75, s * 4 / 3, c, 0.5 - 0.5 * s * 4 / 3 - 0.5 * c, 0, 0, 1],
+            distortion: [1, -0.04, 0, 0])
+        for orientation in 1...8 {
+            for edge in [1024, 100, 64] {
+                try compareMasks([soft, sharp, gradient, inverted, grown, joined], stages: [.geometry(geometry)], proxyEdge: edge, orientation: orientation)
+            }
+        }
+    }
+
+    /// Tone bands of the luma's rank, as Camera Raw's luminance ranges are, with the ranks from the
+    /// coarse tier's measured picture (the frame itself, an area average, a first pass), for both
+    /// measurements (one through Whites, Blacks and Contrast), alone, with a colour range, grown
+    /// and snapped.
+    @Test func rankedTones() throws {
+        var brightest = Mask(area: area("frame"))
+        brightest.luminance = ValueRange(from: 0.8, to: 1, feather: 0.05, rank: true)
+        var middle = Mask(area: area("radial") { $0.width = 0.9; $0.height = 0.8; $0.feather = 0.4 })
+        middle.luminance = ValueRange(from: 0.3, to: 0.6, feather: 0.1, rank: true)
+        middle.color = HueRange(hue: 30, range: 120)
+        var darkest = Mask(area: area("frame"))
+        darkest.luminance = ValueRange(from: 0, to: 0.25, feather: 0.1, rank: true)
+        darkest.measure = "original"
+        var grown = brightest
+        grown.grow = 0.03
+        var snapped = middle
+        snapped.refine = 0.7
+        let stages: [RenderPlan.Stage] = [
+            .exposure(RenderPlan.Exposure(gain: 1.6)),
+            .adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.4, shadows: 0.3))),
+            .toneCurve(RenderPlan.ToneCurve(curve: RenderPlan.table(.sRGB) { $0 }, levels: RenderPlan.Levels(whites: 30, blacks: -20, contrast: 40))),
+        ]
+        for edge in [1024, 100, 64] {
+            try compareMasks([brightest, middle, darkest, grown, snapped], stages: stages, proxyEdge: edge)
         }
     }
 

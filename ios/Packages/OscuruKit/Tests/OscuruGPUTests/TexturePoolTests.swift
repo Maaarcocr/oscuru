@@ -188,12 +188,16 @@ import Testing
         #expect(Set(taken.compactMap { $0.map(ObjectIdentifier.init) }) == Set(made[1...].map(ObjectIdentifier.init)))
         #expect(pool.take(Transients.Key(width: 16, height: 16, layers: 1, isArray: false, format: .r32Float)) == nil, "only its own size and format")
 
-        // Unused for too long: gone when more comes, and on its own when nothing does.
+        // Unused for too long: gone when more comes, and on its own when nothing does. The look on
+        // its own runs at utility priority, which a machine busy with the other tests can hold back
+        // for seconds, so it gets plenty of time (it takes about 0.2 s when nothing else runs).
         pool.give([made[1]])
         Thread.sleep(forTimeInterval: 0.3)
         pool.give([made[2]])
-        #expect(pool.count == 1)
-        for _ in 0..<100 where pool.count > 0 { Thread.sleep(forTimeInterval: 0.05) }
+        #expect(pool.take(key).map(ObjectIdentifier.init) != ObjectIdentifier(made[1]), "the one unused too long went")
+        pool.give([made[2]])
+        let waitedFrom = GPU.clock()
+        while pool.count > 0 && GPU.clock() - waitedFrom < 60 { Thread.sleep(forTimeInterval: 0.05) }
         #expect(pool.count == 0 && pool.idleBytes == 0)
 
         pool.give([made[3]])

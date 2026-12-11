@@ -21,6 +21,8 @@ struct Params {
 @group(0) @binding(3) var measured_current: texture_2d<f32>;
 @group(0) @binding(4) var measured_original: texture_2d<f32>;
 @group(0) @binding(5) var output: texture_storage_2d<r32float, write>;
+// The luminance ranks of the measured pictures on the coarse tier (see "mask").
+@group(0) @binding(6) var ranks: texture_2d<f32>;
 
 @compute @workgroup_size(16, 16)
 fn mask_evaluate(@builtin(global_invocation_id) id: vec3u) {

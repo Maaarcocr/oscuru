@@ -20,6 +20,9 @@ public final class PhotoSession {
   public private(set) var info = PhotoInfo(fileName: "", typeIdentifier: "", isRaw: false, width: 0, height: 0)
   /// Image properties (EXIF and friends) to carry into exports.
   public let properties: [String: Any]
+  /// The EXIF orientation (1 to 8) the file asks for, which development applies: mask areas
+  /// imported from presets sit on the sensor, before it (`RenderPlan.orientation`).
+  public let orientation: Int
 
   /// The file's own white balance (the RAW decoder's as-shot neutral), where development starts.
   private let rawDefaults: (temperature: Float, tint: Float, sharpness: Float, luminanceNoise: Float, colorNoise: Float)
@@ -94,6 +97,7 @@ public final class PhotoSession {
       // White balance starts as shot. Noise reduction and sharpening start at zero: Oscuru adds
       // nothing the person or the assistant did not ask for.
       rawDefaults = (filter.neutralTemperature, filter.neutralTint, 0, 0, 0)
+      orientation = PhotoSession.exifOrientation(Int(filter.orientation.rawValue))
       size = output.extent.size
       fullImage = nil
       previewImage = nil
@@ -101,6 +105,7 @@ public final class PhotoSession {
     } else {
       isRaw = false
       rawDefaults = (6500, 0, 0, 0, 0)
+      orientation = PhotoSession.exifOrientation((fileProperties[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue ?? 1)
       guard let image = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else {
         throw EngineError.cannotOpen("the format is not supported")
       }
@@ -122,6 +127,9 @@ public final class PhotoSession {
       info.defaults.frames = FrameMerge(way: set.merge)
     }
   }
+
+  /// An EXIF orientation, 1 (as stored) for one outside 1 to 8, as decoders read it.
+  private static func exifOrientation(_ value: Int) -> Int { (1...8).contains(value) ? value : 1 }
 
   /// A smaller copy of a large image file for previews, at most `previewLongEdge` on its long edge;
   /// nil when the file is no larger than that.
@@ -294,7 +302,8 @@ public final class PhotoSession {
       plans.append(kept)
       plan = kept.plan
     } else {
-      plan = RenderPlan(state: state, defaults: defaults, aspect: key.aspect, camera: isRaw ? (info.make ?? "") : nil, lens: nil)
+      plan = RenderPlan(
+        state: state, defaults: defaults, aspect: key.aspect, camera: isRaw ? (info.make ?? "") : nil, lens: nil, orientation: orientation)
       plans.append((key, plan))
       if plans.count > PhotoSession.plansKept { plans.removeFirst() }
     }

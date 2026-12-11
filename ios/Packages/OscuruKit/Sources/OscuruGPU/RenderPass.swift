@@ -39,14 +39,29 @@ final class RenderPass {
     let keepsFields: Bool
 
     private let cacheLock = NSLock()
-    /// The masks worked out on the coarse tier, with the measured coarse pictures they came from:
-    /// the same for every region.
-    private var coarseCache: (masks: Texture?, current: Texture?, original: Texture?)?
+    /// What the masks take from the coarse tier, the same for every region: the masks worked out
+    /// there and the luminance ranks, with the measured coarse pictures they came from.
+    private var coarseCache: CoarseMeasures?
 
-    /// What it keeps for every region (`coarseCache`), to give back once the frame is done: the
-    /// masks worked out on the coarse tier, then the measured pictures they came from.
+    struct CoarseMeasures {
+        /// The masks that grow, shrink or snap to edges, one layer each.
+        var masks: Texture?
+        /// The measured pictures' luminance ranks (`ranks.wgsl`), "current" in row 0, "original" in row 1.
+        var ranks: Texture?
+        var current: Texture?
+        var original: Texture?
+    }
+
+    /// What it keeps for every region (`coarseCache`), to give back once the frame is done: what
+    /// it worked out (`workedOut`), then the measured pictures that came from.
     var keptTextures: [Texture?] {
-        cacheLock.withLock { [coarseCache?.masks, coarseCache?.current, coarseCache?.original] }
+        cacheLock.withLock { [coarseCache?.masks, coarseCache?.ranks, coarseCache?.current, coarseCache?.original] }
+    }
+
+    /// What it worked out on the coarse tier from the measured pictures, which a first pass hands
+    /// on in its record instead.
+    var workedOut: [Texture?] {
+        cacheLock.withLock { [coarseCache?.masks, coarseCache?.ranks] }
     }
 
     struct MaskEntry {
@@ -59,11 +74,14 @@ final class RenderPass {
     /// A spatial stage's fields from the coarse tier, by the stage's index in its run.
     enum StageFields {
         case adaptiveTone(base: Texture, clarity: Texture?, veil: Texture?)
+        /// The picture's levels and the sliders' terms for them (`levels_finish.wgsl`).
+        case levels(Texture)
         case halation(glow: Texture)
 
         var textures: [Texture] {
             switch self {
             case .adaptiveTone(let base, let clarity, let veil): return [base] + [clarity, veil].compactMap { $0 }
+            case .levels(let levels): return [levels]
             case .halation(let glow): return [glow]
             }
         }
@@ -116,6 +134,7 @@ final class RenderPass {
             return UInt32(matteList.count - 1)
         }
         let depth = index(of: given.depth)
+        let sensor = RenderProgram.Sensor(geometry: geometry, orientation: plan.orientation, developedWidth: source.width, developedHeight: source.height)
         var entries: [MaskEntry] = []
         var coarseLayers = 0
         for maskPlan in plan.masks {
@@ -125,7 +144,7 @@ final class RenderPass {
                 layer = coarseLayers
                 coarseLayers += 1
             }
-            let at = program.mask(mask, coarseLayer: layer, depth: depth) { index(of: given.matte($0)) }
+            let at = program.mask(mask, coarseLayer: layer, depth: depth, sensor: sensor) { index(of: given.matte($0)) }
             entries.append(MaskEntry(offset: at, mask: mask, coarseLayer: layer))
         }
         masks = entries
@@ -223,7 +242,7 @@ final class RenderPass {
         case .detail(let detail, let smoothing):
             // The guided filter's two box means each reach its radius.
             return Swift.max(Self.blurReach(detail.radius * longEdge), smoothing ? 2 * guidedRadius(detail) : 0)
-        case .halation:
+        case .levels, .halation:
             return 0
         }
     }
@@ -332,8 +351,8 @@ final class RenderPass {
                 $0, regions: layout.original, developed: developed, masks: none, coarse: coarse?.original, record: &record.original, final: .rgba32Float,
                 commands: &commands)
         }
-        let coarseMasks = try self.coarseMasks(current: currentMeasured, original: originalMeasured, coarse: coarse, record: &record, commands: &commands)
-        let composed = try compose(layout.masks, current: currentMeasured, original: originalMeasured, coarseMasks: coarseMasks, commands: &commands)
+        let measures = try coarseMeasures(current: currentMeasured, original: originalMeasured, coarse: coarse, record: &record, commands: &commands)
+        let composed = try compose(layout.masks, current: currentMeasured, original: originalMeasured, coarse: measures, commands: &commands)
         transients.release(currentMeasured, originalMeasured)
         return composed
     }
@@ -422,6 +441,18 @@ final class RenderPass {
                         fine1 = try guided(y, guide: y, radius: guidedRadius(detail), epsilon: 0.0025, sliding: false, commands: &commands)
                     }
                     spent += [y, fine0, fine1]
+                case .levels(let stage, let curve, let block):
+                    let fields: StageFields
+                    if let given = coarse?[stage] {
+                        fields = given
+                    } else {
+                        let proxy = try proxy(try wholeInput(), commands: &commands)
+                        fields = try levels(proxy, curve: curve, block: block, commands: &commands)
+                        transients.release(proxy)
+                        if keepsFields { record[stage] = fields } else { spent += fields.textures }
+                    }
+                    guard case .levels(let levels) = fields else { throw GPUError.invalid("the picture's levels are missing") }
+                    coarse0 = levels
                 case .halation(let stage, let halation):
                     let glow: Texture
                     if case .halation(let given)? = coarse?[stage] {
@@ -493,23 +524,65 @@ final class RenderPass {
 
     // MARK: Masks
 
-    /// The masks that grow, shrink or snap to edges, worked out on the coarse tier: one layer each,
-    /// holding the guided filter's A and B (A = 0 when the mask only grows or shrinks). The same
-    /// for every region of the frame, so worked out once.
-    func coarseMasks(current: Texture?, original: Texture?, coarse: CoarseRecord?, record: inout CoarseRecord, commands: inout Commands) throws -> Texture? {
+    /// What the masks take from the coarse tier, the same for every region of the frame, so worked
+    /// out once: the masks that grow, shrink or snap to edges, one layer each, holding the guided
+    /// filter's A and B (A = 0 when the mask only grows or shrinks); and the luminance ranks of the
+    /// measured pictures, for ranked tone bands. Nil when no mask needs either.
+    func coarseMeasures(current: Texture?, original: Texture?, coarse: CoarseRecord?, record: inout CoarseRecord, commands: inout Commands) throws -> CoarseMeasures? {
         let entries = masks.filter { $0.coarseLayer != nil }
-        guard !entries.isEmpty else { return nil }
+        let ranked = masks.filter { $0.mask.luminance?.rank == true }
+        guard !entries.isEmpty || !ranked.isEmpty else { return nil }
         if let cached = cacheLock.withLock({ coarseCache }) {
             record.currentMeasured = cached.current
             record.originalMeasured = cached.original
-            return cached.masks
+            return cached
         }
         let (pw, ph) = ReferenceRenderer.proxySize(width: frame.width, height: frame.height, edge: plan.proxyEdge)
         let currentProxy = try coarse?.currentMeasured ?? current.map { try areaResample($0, width: pw, height: ph, commands: &commands) }
         let originalProxy = try coarse?.originalMeasured ?? original.map { try areaResample($0, width: pw, height: ph, commands: &commands) }
         record.currentMeasured = currentProxy
         record.originalMeasured = originalProxy
-        let measured = (currentProxy != nil ? 1 : 0) | (originalProxy != nil ? 2 : 0)
+        var measures = CoarseMeasures(current: currentProxy, original: originalProxy)
+        if !ranked.isEmpty {
+            let ranks = try transients.texture(width: 257, height: 2, format: .r32Float, label: "luminance ranks")
+            for (row, proxy) in [currentProxy, originalProxy].enumerated() {
+                guard let proxy, ranked.contains(where: { ($0.mask.measure == "original") == (row == 1) }) else { continue }
+                try luminanceRanks(proxy, into: ranks, row: row, commands: &commands)
+            }
+            measures.ranks = ranks
+        }
+        if !entries.isEmpty {
+            measures.masks = try coarseMasks(entries, current: currentProxy, original: originalProxy, ranks: measures.ranks, commands: &commands)
+        }
+        cacheLock.withLock { coarseCache = measures }
+        return measures
+    }
+
+    /// `ReferenceRenderer.luminanceRanks` of a measured picture on the coarse tier, into `row` of
+    /// `ranks`: each band of rows counted by a workgroup, then the counts added up in order. A band
+    /// holds at most 65535 pixels, so its counts in 1/65536ths of a pixel fit 32 bits.
+    func luminanceRanks(_ picture: Texture, into ranks: Texture, row: Int, commands: inout Commands) throws {
+        let rows = Swift.max(1, Swift.min(16, 65535 / picture.width))
+        let bands = (picture.height + rows - 1) / rows
+        let counts = try transients.texture(width: 256, height: bands, format: .r32Float, label: "luma counts")
+        var histogram = Params()
+        histogram.ivec2(picture.width, picture.height)
+        histogram.int(rows)
+        histogram.int(0)
+        commands.dispatch(try renderer.kernel("ranks", "rank_histogram"), width: 256 * bands, [.params(histogram), .texture(picture), .storage(counts)])
+        var table = Params()
+        table.ivec2(picture.width, picture.height)
+        table.int(bands)
+        table.int(row)
+        commands.dispatch(try renderer.kernel("ranks", "rank_table"), width: 256, [.params(table), .texture(counts), .storage(ranks)])
+        transients.release(counts)
+    }
+
+    /// The masks that grow, shrink or snap to edges, worked out on the coarse tier from its measured
+    /// pictures, into one layer each.
+    func coarseMasks(_ entries: [MaskEntry], current: Texture?, original: Texture?, ranks: Texture?, commands: inout Commands) throws -> Texture {
+        let (pw, ph) = ReferenceRenderer.proxySize(width: frame.width, height: frame.height, edge: plan.proxyEdge)
+        let measured = (current != nil ? 1 : 0) | (original != nil ? 2 : 0)
         let array = try transients.textureArray(width: pw, height: ph, layers: entries.count, format: .rgba32Float, label: "coarse masks")
         for entry in entries {
             let mask = entry.mask
@@ -523,8 +596,8 @@ final class RenderPass {
             commands.dispatch(
                 try renderer.kernel("mask_evaluate", "mask_evaluate"), over: weights.bounds,
                 [
-                    .params(params), .buffer(data), .buffer(mattes), .texture(currentProxy ?? renderer.nothing), .texture(originalProxy ?? renderer.nothing),
-                    .storage(weights),
+                    .params(params), .buffer(data), .buffer(mattes), .texture(current ?? renderer.nothing), .texture(original ?? renderer.nothing),
+                    .storage(weights), .texture(ranks ?? renderer.nothing),
                 ])
             var values = weights
             if mask.grow != 0 {
@@ -532,7 +605,7 @@ final class RenderPass {
                 if values !== weights { transients.release(weights) }
             }
             let coefficients: Texture
-            if mask.refine > 0, let measuredProxy = mask.measure == "original" ? originalProxy : currentProxy {
+            if mask.refine > 0, let measuredProxy = mask.measure == "original" ? original : current {
                 // EdgeSnap's guided filter on the coarse tier, guided by the measured luma.
                 let strength = Swift.min(1, mask.refine)
                 let radius = Swift.max(1, Int(((0.006 + 0.03 * strength) * Double(Swift.max(pw, ph))).rounded()))
@@ -545,12 +618,11 @@ final class RenderPass {
             commands.copy(coefficients, to: array, layer: entry.coarseLayer!)
             transients.release(coefficients, values)
         }
-        cacheLock.withLock { coarseCache = (array, currentProxy, originalProxy) }
         return array
     }
 
     /// Every mask over `region`, four to a layer; the measured pictures cover the same region.
-    func compose(_ region: PixelRect, current: Texture?, original: Texture?, coarseMasks: Texture?, commands: inout Commands) throws -> Texture {
+    func compose(_ region: PixelRect, current: Texture?, original: Texture?, coarse: CoarseMeasures?, commands: inout Commands) throws -> Texture {
         let texture = try transients.textureArray(width: region.width, height: region.height, layers: layers.count, format: .rgba16Float, label: "masks")
         for (layer, list) in layers.enumerated() {
             var params = Params()
@@ -566,10 +638,59 @@ final class RenderPass {
                 try renderer.kernel("mask_compose", "mask_compose"), width: region.width, height: region.height,
                 [
                     .params(params), .buffer(data), .buffer(mattes), .texture(current ?? renderer.nothing), .texture(original ?? renderer.nothing),
-                    .texture(coarseMasks ?? renderer.noMasks), .storage(texture),
+                    .texture(coarse?.masks ?? renderer.noMasks), .storage(texture), .texture(coarse?.ranks ?? renderer.nothing),
                 ])
         }
         return texture
+    }
+
+    /// `ReferenceRenderer.imageLevels` of the coarse input through `curve`, and each slider's terms
+    /// for those levels (the plan's levels `block`): a 4 × 1 texture (`levels_finish.wgsl`).
+    func levels(_ proxy: Texture, curve: UInt32, block: UInt32, commands: inout Commands) throws -> StageFields {
+        let side = Self.levelsBlock(width: proxy.width, height: proxy.height)
+        let (across, down) = (proxy.width / side, proxy.height / side)
+        let values = try transients.texture(width: across, height: down, format: .r32Float, label: "level blocks")
+        var blocks = Params()
+        blocks.ivec2(across, down)
+        blocks.int(side)
+        blocks.uint(Int(curve))
+        commands.dispatch(
+            try renderer.kernel("levels_blocks", "levels_blocks"), width: across, height: down, [.params(blocks), .buffer(data), .texture(proxy), .storage(values)])
+        // The ranks each percentile lies between (linear between them, as FittedModel.imageLevels).
+        let count = across * down
+        var wanted: [Int] = []
+        var fractions: [Double] = []
+        for q in [1.0, 50, 99.9] {
+            let r = q / 100 * Double(count - 1)
+            let i = Int(r.rounded(.down))
+            wanted += [i, Swift.min(i + 1, count - 1)]
+            fractions.append(r - Double(i))
+        }
+        let kept = try transients.texture(width: 6, height: 1, format: .r32Float, label: "level ranks")
+        var rank = Params()
+        rank.int(across)
+        rank.int(count)
+        rank.ivec4(wanted[0], wanted[1], wanted[2], wanted[3])
+        rank.ivec4(wanted[4], wanted[5], 0, 0)
+        commands.dispatch(try renderer.kernel("levels_rank", "levels_rank"), width: count, [.params(rank), .texture(values), .storage(kept)])
+        let levels = try transients.texture(width: 4, height: 1, format: .rgba32Float, label: "levels")
+        var finish = Params()
+        finish.int(across)
+        finish.int(count)
+        finish.uint(Int(block))
+        finish.vec4(fractions)
+        commands.dispatch(
+            try renderer.kernel("levels_finish", "levels_finish"), width: 256,
+            [.params(finish), .buffer(data), .texture(values), .texture(kept), .storage(levels)])
+        transients.release(values, kept)
+        return .levels(levels)
+    }
+
+    /// The side of `FittedModel.imageLevels`' blocks over a coarse picture: about 64 to its long
+    /// edge, whole blocks only, and at least one block across and down.
+    static func levelsBlock(width: Int, height: Int) -> Int {
+        let side = Swift.max(1, Int((Double(Swift.max(width, height)) / 64).rounded()))
+        return Swift.min(side, Swift.min(width, height))
     }
 
     // MARK: Spatial primitives

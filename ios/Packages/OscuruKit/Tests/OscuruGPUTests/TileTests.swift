@@ -17,7 +17,9 @@ struct TileTests {
     }
 
     /// Every spatial stage reaching across tile edges, local adjustments through masks that
-    /// measure, grow and snap, frame areas laid over by theirs, and a turned, shrunk geometry.
+    /// measure, rank, grow and snap or sit on the sensor of a turned photo, frame areas laid over by
+    /// theirs, Whites, Blacks and Contrast following the picture's levels, and a turned, shrunk
+    /// geometry.
     func plan(proxyEdge: Int) -> RenderPlan {
         var sky = Mask(area: MaskArea(type: "linear"))
         sky.color = HueRange(hue: 210, range: 120)
@@ -27,15 +29,25 @@ struct TileTests {
         var dark = Mask(area: MaskArea(type: "frame"))
         dark.luminance = ValueRange(from: 0, to: 0.4, feather: 0.1)
         dark.measure = "original"
+        var bright = Mask(area: MaskArea(type: "frame"))
+        bright.luminance = ValueRange(from: 0.6, to: 1, feather: 0.1, rank: true)
+        var spot = MaskArea(type: "radial")
+        spot.space = "sensor"
+        (spot.x, spot.y, spot.width, spot.height, spot.angle, spot.feather) = (0.6, 0.35, 0.45, 0.3, 20, 0.5)
         let turn = 4 * Double.pi / 180
         let (c, s) = (cos(turn) * 0.9, sin(turn) * 0.9)
         let stages: [RenderPlan.Stage] = [
             .geometry(RenderPlan.Geometry(outputAspect: 4.0 / 3, homography: [c, -s * 0.75, 0.5 - 0.5 * c + 0.5 * s * 0.75, s * 4 / 3, c, 0.5 - 0.5 * s * 4 / 3 - 0.5 * c, 0, 0, 1], distortion: [1, -0.05, 0, 0])),
-            .exposure(RenderPlan.Exposure(gain: 1.4, local: [RenderPlan.Local(mask: 0, value: [0.7, 0.75, 0.9]), RenderPlan.Local(mask: 2, value: [1.6, 1.6, 1.6])])),
+            .exposure(RenderPlan.Exposure(gain: 1.4, local: [
+                RenderPlan.Local(mask: 0, value: [0.7, 0.75, 0.9]), RenderPlan.Local(mask: 2, value: [1.6, 1.6, 1.6]),
+                RenderPlan.Local(mask: 5, value: [0.8, 0.8, 0.85]), RenderPlan.Local(mask: 6, value: [1.3, 1.2, 1.0]),
+            ])),
             .adaptiveTone(RenderPlan.AdaptiveTone(
                 amounts: .init(highlights: -0.5, shadows: 0.4, clarity: 0.3, texture: 0.6, dehaze: 0.2),
                 local: [RenderPlan.Local(mask: 1, value: .init(clarity: 0.5, texture: 0.5))])),
-            .toneCurve(RenderPlan.ToneCurve(curve: RenderPlan.Table(encoding: .log2(minEV: -10, maxEV: 3), values: (0..<96).map { Float(pow(Double($0) / 95, 1.1)) }))),
+            .toneCurve(RenderPlan.ToneCurve(
+                curve: RenderPlan.Table(encoding: .log2(minEV: -10, maxEV: 3), values: (0..<96).map { Float(pow(Double($0) / 95, 1.1)) }),
+                levels: RenderPlan.Levels(whites: 25, blacks: -15, contrast: 30))),
             .detail(RenderPlan.Detail(sharpen: 0.6, radius: 0.008, localSmooth: [RenderPlan.Local(mask: 2, value: 0.8)])),
             .vignette(RenderPlan.Vignette(amount: -0.3)),
             .halation(RenderPlan.Halation(strength: 0.4, radius: 0.03, threshold: 0.6, color: [1, 0.5, 0.3])),
@@ -43,7 +55,8 @@ struct TileTests {
         ]
         var still = Mask(area: MaskArea(type: "radial"))
         still.grow = 0.03
-        var plan = OscuruGPUTests.plan(stages, masks: [sky, subject, dark, still, Mask(area: MaskArea(type: "linear"))], proxyEdge: proxyEdge)
+        var plan = OscuruGPUTests.plan(stages, masks: [sky, subject, dark, still, Mask(area: MaskArea(type: "linear")), bright, Mask(area: spot)], proxyEdge: proxyEdge)
+        plan.orientation = 6
         plan.raw.frames = FrameMerge(way: .single(1))
         plan.areas = [RenderPlan.FrameArea(mask: 3, way: .single(2)), RenderPlan.FrameArea(mask: 4, way: .single(3))]
         return plan
