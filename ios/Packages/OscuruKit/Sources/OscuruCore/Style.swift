@@ -29,7 +29,7 @@ public struct Look: Codable, Equatable, Sendable {
     ]
 
     /// Mask areas found or placed afresh on each photo, so a local adjustment made of them suits any photo.
-    public static let portableAreas: Set<String> = ["subject", "people", "radial", "linear", "frame"]
+    public static let portableAreas: Set<String> = ["subject", "people", "sky", "radial", "linear", "frame"]
 
     public init(
         settings: [String: JSONValue], temperatureShift: Double = 0, tintShift: Double = 0, local: [LocalAdjustment] = [], profile: CreativeProfile? = nil

@@ -27,12 +27,20 @@ public struct MaskArea: Codable, Equatable, Sendable {
     public var strokes: [[[Double]]] = []
     /// Brush: its diameter as a fraction of the frame's long edge.
     public var size = 0.03
+    /// Turned inside out before it joins the mask: everywhere but the area.
+    public var invert = false
 
     public init(type: String) {
         self.type = type
     }
 
     public var json: JSONValue {
+        guard invert, case .object(var members) = shape else { return shape }
+        members["invert"] = .bool(true)
+        return .object(members)
+    }
+
+    var shape: JSONValue {
         func points(_ list: [[Double]]) -> JSONValue { .array(list.map { .array($0.map { .number($0) }) }) }
         switch type {
         case "radial":
@@ -195,6 +203,10 @@ public struct Mask: Codable, Equatable, Sendable {
             throw StateError("\(path).type must be one of \(Specs.maskAreas.map { "\"\($0)\"" }.joined(separator: ", ")), got \((members["type"] ?? .null).described)")
         }
         var area = MaskArea(type: type)
+        if let flag = members["invert"], flag != .null {
+            guard let invert = flag.boolValue else { throw StateError("\(path).invert must be true or false, got \(flag.described)") }
+            area.invert = invert
+        }
         let position = (min: -0.5, max: 1.5)
         func point(_ path: String, _ value: JSONValue?, within range: (min: Double, max: Double) = position) throws -> [Double] {
             guard let pair = value?.arrayValue, pair.count == 2 else {
@@ -211,7 +223,7 @@ public struct Mask: Codable, Equatable, Sendable {
         }
         switch type {
         case "radial":
-            let input = try checkKeys(path, value, ["type", "x", "y", "width", "height", "angle", "feather"])
+            let input = try checkKeys(path, value, ["type", "x", "y", "width", "height", "angle", "feather", "invert"])
             for key in ["x", "y", "width", "height"] where input[key] == nil {
                 throw StateError("\(path) of type \"radial\" needs x, y, width and height")
             }
@@ -222,14 +234,14 @@ public struct Mask: Codable, Equatable, Sendable {
             if let value = input["angle"] { area.angle = try checkNumber("\(path).angle", value, (-180, 180)) }
             if let value = input["feather"] { area.feather = try checkNumber("\(path).feather", value, (0, 1)) }
         case "linear":
-            let input = try checkKeys(path, value, ["type", "from", "to"])
+            let input = try checkKeys(path, value, ["type", "from", "to", "invert"])
             area.from = try point("\(path).from", input["from"])
             area.to = try point("\(path).to", input["to"])
             guard hypot(area.to[0] - area.from[0], area.to[1] - area.from[1]) >= 0.01 else {
                 throw StateError("\(path).from and \(path).to must be at least 0.01 apart")
             }
         case "object":
-            let input = try checkKeys(path, value, ["type", "points", "exclude"])
+            let input = try checkKeys(path, value, ["type", "points", "exclude", "invert"])
             area.points = try points("\(path).points", input["points"], atLeast: 1, atMost: maxObjectPoints, within: (0, 1))
             if let value = input["exclude"], value != .null {
                 area.exclude = try points("\(path).exclude", value, atLeast: 0, atMost: maxObjectPoints, within: (0, 1))
@@ -238,11 +250,11 @@ public struct Mask: Codable, Equatable, Sendable {
                 throw StateError("\(path) can have at most \(maxObjectPoints) points and exclude points together, got \(area.points.count + area.exclude.count)")
             }
         case "outline":
-            let input = try checkKeys(path, value, ["type", "points", "feather"])
+            let input = try checkKeys(path, value, ["type", "points", "feather", "invert"])
             area.points = try points("\(path).points", input["points"], atLeast: 3)
             area.feather = try input["feather"].map { try checkNumber("\(path).feather", $0, (0, 0.1)) } ?? 0.003
         case "brush":
-            let input = try checkKeys(path, value, ["type", "strokes", "size", "feather"])
+            let input = try checkKeys(path, value, ["type", "strokes", "size", "feather", "invert"])
             guard let strokes = input["strokes"]?.arrayValue, !strokes.isEmpty else {
                 throw StateError("\(path).strokes must be a list of one or more strokes, each a list of [x, y] points, got \((input["strokes"] ?? .null).described)")
             }
@@ -250,7 +262,7 @@ public struct Mask: Codable, Equatable, Sendable {
             area.size = try input["size"].map { try checkNumber("\(path).size", $0, (0.002, 0.5)) } ?? 0.03
             area.feather = try input["feather"].map { try checkNumber("\(path).feather", $0, (0, 0.1)) } ?? area.size / 4
         default:
-            _ = try checkKeys(path, value, ["type"])
+            _ = try checkKeys(path, value, ["type", "invert"])
         }
         return area
     }
