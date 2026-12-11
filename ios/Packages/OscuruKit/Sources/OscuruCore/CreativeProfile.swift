@@ -39,6 +39,14 @@ public struct CreativeProfile: Codable, Equatable, Sendable {
         return .object(members)
     }
 
+    /// The settings it renders with: its own, or for a fitted black and white profile named without
+    /// them (Lightroom stores its presets' looks "stubbed", without parameters) the fitted model's.
+    public var effectiveSettings: [String: Double] {
+        guard settings.isEmpty, tables == nil, isFittedMonochrome else { return settings }
+        let mono = FittedModelParameters.fitted.monochrome
+        return mono.looks[name]?.settings ?? mono.settings
+    }
+
     /// The names a profile's own settings may have: the photo's numeric settings.
     static func allowsSetting(_ name: String) -> Bool { DevelopSpecs.global.contains { $0.name == name } }
 

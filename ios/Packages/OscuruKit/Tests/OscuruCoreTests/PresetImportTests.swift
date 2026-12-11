@@ -267,12 +267,19 @@ final class PresetImportTests: XCTestCase {
         XCTAssertEqual(added["Clarity2012"], 27)
         var plain = EditingState()
         try plain.set(["Contrast2012": -8, "Highlights2012": -100, "Clarity2012": 27])
-        plain.profile = CreativeProfile(name: "B&W 11", amount: 1.5, tables: nil)
+        plain.profile = CreativeProfile(name: "B&W 11", amount: 1.5, tables: nil, settings: ["Contrast2012": 0])
         try state.set(["ConvertToGrayscale": true])
         try plain.set(["ConvertToGrayscale": true])
         XCTAssertEqual(
             RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, camera: "Apple"),
             RenderPlan(state: plain, defaults: PhotoDefaults(), aspect: 1, camera: "Apple"))
+        // Lightroom's own presets store the look stubbed: the fitted model's settings stand in.
+        let mono = FittedModelParameters.fitted.monochrome
+        XCTAssertEqual(CreativeProfile(name: "B&W 11", tables: nil).effectiveSettings, mono.looks["B&W 11"]?.settings)
+        XCTAssertEqual(CreativeProfile(name: "Adobe Monochrome", tables: nil).effectiveSettings, mono.settings)
+        XCTAssertEqual(CreativeProfile(name: "B&W Red Filter v2", tables: nil).effectiveSettings, mono.settings)
+        XCTAssertEqual(CreativeProfile(name: "Vintage 07", tables: "t").effectiveSettings, [:])
+        XCTAssertEqual(profile.effectiveSettings, profile.settings, "its own win")
     }
 
     func testARangeOverAGradientOutsideTheFrameCoversTheWholePhoto() throws {
