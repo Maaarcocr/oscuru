@@ -8,6 +8,8 @@ struct RenderProgram {
     static let none = UInt32.max
 
     private(set) var words: [UInt32] = []
+    /// Where the fitted model of Whites, Blacks and Contrast is (`levelsModel`), once written.
+    private var levelsModelAt: UInt32?
 
     var offset: UInt32 { UInt32(words.count) }
 
@@ -239,13 +241,16 @@ struct RenderProgram {
 
     // MARK: Levels
 
-    /// Whites, Blacks and Contrast (`FittedModel.toneLevel`), as `levels_finish.wgsl` and
-    /// `render.wgsl`'s `tone_levels` read them: the offsets of the lists of knots ([count,
-    /// knots…]: the curves', the black levels', the white levels', Contrast's), then for Blacks,
-    /// Whites and Contrast in turn [blend, row a, row b], the slider's value lying between the
-    /// fitted rows a and b (the offset of each row's values, or `none` for the slider at 0, which
-    /// changes nothing); `none`, `none` for a slider at 0.
-    mutating func levels(_ levels: RenderPlan.Levels) -> UInt32 {
+    /// The fitted model Whites, Blacks and Contrast follow (`FittedModel.toneLevel`), written once,
+    /// as `levels_finish.wgsl` and `render.wgsl`'s `tone_levels` read it: the offsets of the lists of
+    /// knots ([count, knots…]: the curves', the black levels', the white levels', Contrast's), then
+    /// the offsets of Blacks', Whites' and Contrast's fitted rows in turn, four each (at −100, −50,
+    /// 50 and 100). A Blacks or Whites row is its curve's values on the knots, then its black level's
+    /// on the black knots (of p1), then its white level's on the white knots (of p99.9); a Contrast
+    /// row its change's values on the contrast knots, then its pivot's constant and weights on the
+    /// median and the mean.
+    mutating func levelsModel() -> UInt32 {
+        if let levelsModelAt { return levelsModelAt }
         let fitted = FittedModel.Parameters.fitted.toneLevels
         func list(_ values: [Double]) -> UInt32 {
             let at = offset
@@ -254,27 +259,43 @@ struct RenderProgram {
             return at
         }
         let lists = [list(fitted.knots), list(fitted.blackKnots), list(fitted.whiteKnots), list(fitted.contrastKnots)]
+        var rows: [UInt32] = []
+        for slider in [fitted.blacks, fitted.whites, fitted.contrast] {
+            precondition(slider.count == 4, "Whites, Blacks and Contrast are fitted at −100, −50, 50 and 100")
+            for row in slider {
+                rows.append(offset)
+                floats(row)
+            }
+        }
+        let at = offset
+        for list in lists { uint(list) }
+        for row in rows { uint(row) }
+        levelsModelAt = at
+        return at
+    }
+
+    /// Whites, Blacks and Contrast at `levels`, as `render.wgsl`'s `tone_levels` reads them: the
+    /// model's offset (`levelsModel`), then for Blacks, Whites and Contrast in turn [blend, row a,
+    /// row b], the slider's value lying between its fitted rows a and b (each 0 to 3, at −100, −50,
+    /// 50 and 100, or `none` for the slider's own value at 0, which changes nothing); 0, `none`,
+    /// `none` for a slider at 0.
+    mutating func levels(_ levels: RenderPlan.Levels) -> UInt32 {
+        let model = levelsModel()
         var sliders: [(blend: Double, a: UInt32, b: UInt32)] = []
-        for (value, rows) in [(levels.blacks, fitted.blacks), (levels.whites, fitted.whites), (levels.contrast, fitted.contrast)] {
+        for value in [levels.blacks, levels.whites, levels.contrast] {
             guard value != 0 else {
                 sliders.append((0, Self.none, Self.none))
                 continue
             }
-            // Fitted at -100, -50, 50 and 100; 0 is the slider's own value.
             let values = [-100.0, -50, 0, 50, 100]
             let v = Swift.min(100, Swift.max(-100, value))
             var i = 0
             while i < 3 && v >= values[i + 1] { i += 1 }
-            func row(_ index: Int) -> UInt32 {
-                guard index != 2 else { return Self.none }
-                let at = offset
-                floats(rows[index < 2 ? index : index - 1])
-                return at
-            }
+            func row(_ index: Int) -> UInt32 { index == 2 ? Self.none : UInt32(index < 2 ? index : index - 1) }
             sliders.append(((v - values[i]) / (values[i + 1] - values[i]), row(i), row(i + 1)))
         }
         let at = offset
-        for list in lists { uint(list) }
+        uint(model)
         for slider in sliders {
             float(slider.blend)
             uint(slider.a)
@@ -317,9 +338,6 @@ struct RenderRun {
     enum Spatial {
         /// The adaptive tone at `index` (of the run's stages), with which of its fields it needs.
         case adaptiveTone(index: Int, RenderPlan.AdaptiveTone, clarity: Bool, texture: Bool, dehaze: Bool)
-        /// The tone curve at `index` with Whites, Blacks or Contrast, which follow the levels of
-        /// its coarse input through its `curve` (a table's offset); its levels block's offset.
-        case levels(index: Int, curve: UInt32, block: UInt32)
         case detail(RenderPlan.Detail, smoothing: Bool)
         case halation(index: Int, RenderPlan.Halation)
     }
@@ -407,13 +425,20 @@ extension RenderProgram {
                 }
                 ops.append((Op.adaptiveTone, at))
             case .toneCurve(let tone):
+                // Whites, Blacks and Contrast follow the picture's levels, worked out once for the
+                // whole render (`RenderPass.pictureLevels`): no segment of their own.
                 let curve = table(tone.curve)
-                let block = tone.levels.map { levels($0) } ?? Self.none
-                if tone.levels != nil { start(.levels(index: index, curve: curve, block: block)) }
+                let global = tone.levels.map { levels($0) } ?? Self.none
+                let settings = kept(tone.localLevels).map { ($0.mask, levels($0.value)) }
                 let list = kept(tone.local).map { ($0.mask, table($0.value)) }
                 let at = offset
                 uint(curve)
-                uint(block)
+                uint(global)
+                uint(settings.count)
+                for (mask, setting) in settings {
+                    uint(mask)
+                    uint(setting)
+                }
                 uint(list.count)
                 for (mask, table) in list {
                     uint(mask)

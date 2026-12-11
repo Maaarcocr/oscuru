@@ -47,7 +47,8 @@ struct TileTests {
                 local: [RenderPlan.Local(mask: 1, value: .init(clarity: 0.5, texture: 0.5))])),
             .toneCurve(RenderPlan.ToneCurve(
                 curve: RenderPlan.Table(encoding: .log2(minEV: -10, maxEV: 3), values: (0..<96).map { Float(pow(Double($0) / 95, 1.1)) }),
-                levels: RenderPlan.Levels(whites: 25, blacks: -15, contrast: 30))),
+                levels: RenderPlan.Levels(whites: 25, blacks: -15, contrast: 30),
+                localLevels: [RenderPlan.Local(mask: 6, value: RenderPlan.Levels(whites: 60, blacks: -40, contrast: 10))])),
             .detail(RenderPlan.Detail(sharpen: 0.6, radius: 0.008, localSmooth: [RenderPlan.Local(mask: 2, value: 0.8)])),
             .vignette(RenderPlan.Vignette(amount: -0.3)),
             .halation(RenderPlan.Halation(strength: 0.4, radius: 0.03, threshold: 0.6, color: [1, 0.5, 0.3])),

@@ -22,6 +22,7 @@ struct RendererTests {
             ("area", "area_rows", nil), ("area", "area_columns", nil), ("blur", "blur_rows", .r32Float), ("blur", "blur_columns", .r32Float),
             ("blur", "blur_rows", .rgba32Float), ("blur", "blur_columns", .rgba32Float), ("blur", "blur_rows_tiled", .r32Float),
             ("blur", "blur_columns_tiled", .r32Float), ("blur", "blur_rows_tiled", .rgba32Float), ("blur", "blur_columns_tiled", .rgba32Float),
+            ("blur", "blur_rows_single", .r32Float), ("blur", "blur_columns_single", .r32Float), ("box", "box_rows_tiled", nil), ("box", "box_columns_tiled", nil),
             ("box", "box_rows", nil), ("box", "box_columns", nil),
             ("guided", "guided_terms", nil), ("coefficients", "guided_coefficients", nil), ("extract", "extract", .r32Float),
             ("extract", "extract", .rgba32Float), ("morph_init", "morph_init", nil), ("morph_level", "morph_level", nil),
@@ -196,9 +197,10 @@ struct RendererTests {
         ]
     }
 
-    /// Whites, Blacks and Contrast after the tone curve, following the levels of what the curve
-    /// makes of the stage's coarse input: each at its fitted values, between them and together,
-    /// both ways, over Camera Raw's curve and none, after spatial work and before local curves.
+    /// Whites, Blacks and Contrast after the tone curve, following the levels of the framed
+    /// picture through exposure's gain and the curve: each at its fitted values, between them and
+    /// together, both ways, over Camera Raw's curve and none, after spatial work, with a local
+    /// adjustment's own through a mask and before local curves.
     @Test func toneLevels() throws {
         let settings: [RenderPlan.Levels] = [
             .init(whites: 100, blacks: 0, contrast: 0), .init(whites: -100, blacks: 0, contrast: 0), .init(whites: 0, blacks: 100, contrast: 0),
@@ -210,49 +212,66 @@ struct RendererTests {
         ring.area.width = 0.7
         ring.area.height = 0.6
         ring.area.feather = 0.5
+        var corner = Mask(area: MaskArea(type: "linear"))
+        corner.area.from = [0.2, 0.1]
+        corner.area.to = [0.6, 0.7]
         let local = RenderPlan.Table(encoding: .sRGB, values: (0..<32).map { Float(pow(Double($0) / 31, 0.8)) })
+        func held(_ value: Double) -> Double { Swift.min(100, Swift.max(-100, value)) }
         for curve in curves {
             for levels in settings {
+                // A local adjustment's own, summed with the photo's (as the plan makes them).
+                let own = RenderPlan.Levels(whites: held(levels.whites + 35), blacks: held(levels.blacks - 40), contrast: held(levels.contrast + 30))
                 let stages: [RenderPlan.Stage] = [
                     .exposure(RenderPlan.Exposure(gain: 1.4)),
                     .adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.3, shadows: 0.2, clarity: 0.2))),
-                    .toneCurve(RenderPlan.ToneCurve(curve: curve, levels: levels, local: [RenderPlan.Local(mask: 0, value: local)])),
+                    .toneCurve(RenderPlan.ToneCurve(
+                        curve: curve, levels: levels, localLevels: [RenderPlan.Local(mask: 1, value: own)], local: [RenderPlan.Local(mask: 0, value: local)])),
                 ]
-                let difference = try compare(renderer, plan(stages, masks: [ring]), developed: developed, width: 96, height: 64)
+                let difference = try compare(renderer, plan(stages, masks: [ring, corner]), developed: developed, width: 96, height: 64)
                 #expect(difference.meetsPerPixel, "\(levels): \(difference)")
             }
+            // Only a local adjustment's: the photo's own at 0.
+            let stages: [RenderPlan.Stage] = [
+                .exposure(RenderPlan.Exposure(gain: 0.8)),
+                .toneCurve(RenderPlan.ToneCurve(
+                    curve: curve, localLevels: [
+                        RenderPlan.Local(mask: 0, value: .init(whites: -60, blacks: 45, contrast: 70)),
+                        RenderPlan.Local(mask: 1, value: .init(whites: 20, blacks: 0, contrast: -55)),
+                    ])),
+            ]
+            let difference = try compare(renderer, plan(stages, masks: [ring, corner]), developed: developed, width: 96, height: 64)
+            #expect(difference.meetsPerPixel, "local alone: \(difference)")
         }
     }
 
-    /// The levels themselves, against `ReferenceRenderer.imageLevels`: on blocks of several pixels
-    /// and of one, on a long thin picture, and on one where every block is the same (all ranks tie).
+    /// The levels themselves, against `ReferenceRenderer.pictureLevels`: on blocks of several pixels
+    /// and of one, on a long thin picture, on one where every block is the same (all ranks tie),
+    /// and on one whose lights go past white (clipped before the levels are taken).
     @Test func pictureLevels() throws {
         let levels = RenderPlan.Levels(whites: 40, blacks: -30, contrast: 25)
         let pictures = [
             chart(width: 300, height: 200, seed: 3), chart(width: 60, height: 45, seed: 5), chart(width: 400, height: 9, seed: 6),
             ReferenceImage(width: 90, height: 70) { _, _ in [0.2, 0.18, 0.15] }, ReferenceImage(width: 1, height: 1) { _, _ in [0.5, 0.4, 0.3] },
+            ReferenceImage(width: 120, height: 80) { x, y in [Double(x) / 30, Double(y) / 25, 0.4] },
         ]
         for curve in curves {
             for picture in pictures {
-                let plan = plan([.toneCurve(RenderPlan.ToneCurve(curve: curve, levels: levels))])
+                let plan = plan([.exposure(RenderPlan.Exposure(gain: 1.3)), .toneCurve(RenderPlan.ToneCurve(curve: curve, levels: levels))])
                 let transients = Transients(gpu: gpu)
                 let pass = try RenderPass(
                     renderer: renderer, plan: plan, source: ImageSource(picture), width: picture.width, height: picture.height, mattes: MaskMattes(),
                     output: .linear, transients: transients)
-                guard case .levels(_, let table, let block)? = pass.main.segments.last?.spatial else {
-                    Issue.record("the tone curve with levels starts no segment of its own")
-                    continue
-                }
+                let measure = try #require(pass.levelsMeasure, "a tone curve with levels has them measured")
                 let texture = try gpu.texture(width: picture.width, height: picture.height, format: .rgba32Float, label: "picture")
                 var rgba: [Float] = []
                 for index in stride(from: 0, to: picture.pixels.count, by: 3) { rgba += [picture.pixels[index], picture.pixels[index + 1], picture.pixels[index + 2], 1] }
                 try rgba.withUnsafeBytes { try gpu.write($0, rowBytes: picture.width * 16, to: texture) }
                 var commands = Commands()
-                guard case .levels(let found) = try pass.levels(texture, curve: table, block: block, commands: &commands) else { continue }
+                let found = try pass.levels(texture, gain: measure.gain, curve: measure.curve, model: measure.model, commands: &commands)
                 let readback = commands.read(found)
                 try gpu.run(commands, label: "levels")
                 let measured = readback.floats
-                let expected = ReferenceRenderer.imageLevels(picture, curve: curve)
+                let expected = ReferenceRenderer.pictureLevels(plan, picture)
                 let got = (Double(measured[0]), Double(measured[1]), Double(measured[2]), Double(measured[3]))
                 for (name, value, wanted) in [("p1", got.0, expected.p1), ("p50", got.1, expected.p50), ("p99.9", got.2, expected.p999), ("mean", got.3, expected.mean)] {
                     #expect(abs(value - wanted) <= 2e-6, "\(picture.width) × \(picture.height): \(name) \(value), expected \(wanted)")

@@ -52,12 +52,15 @@ struct MaskTests {
             coarse = ReferenceRenderer.pass(plan, framed: ReferenceRenderer.resample(scene, geometry: geometry, width: 2 * pw, height: 2 * ph), inputs: inputs, coarse: nil).1
         }
         let framed = ReferenceRenderer.resample(scene, geometry: geometry, width: width, height: height)
+        // The levels Whites, Blacks and Contrast follow, measured as ReferenceRenderer.pass does.
+        let leveled = plan.stages.contains { if case .toneCurve(let tone) = $0 { tone.levels != nil || !tone.localLevels.isEmpty } else { false } }
+        let levels = leveled ? ReferenceRenderer.pictureLevels(plan, coarse?.framed ?? ReferenceRenderer.proxy(framed, edge: plan.proxyEdge)) : nil
         var used: [Int: ReferenceImage] = [:]
         func measured(original: Bool) -> ReferenceImage {
             ReferenceRenderer.toDisplayP3(
                 ReferenceRenderer.run(
                     ReferenceRenderer.measurementStages(plan, original: original), on: framed, weights: [], proxyEdge: plan.proxyEdge,
-                    coarse: original ? coarse?.original : coarse?.current, used: &used))
+                    coarse: original ? coarse?.original : coarse?.current, used: &used, levels: levels))
         }
         let current = measured(original: false)
         let original = measured(original: true)

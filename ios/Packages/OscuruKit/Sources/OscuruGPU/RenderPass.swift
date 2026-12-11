@@ -30,6 +30,10 @@ final class RenderPass {
     let matteTable: UInt32
     /// The frame areas' masks: [count, mask…], or `RenderProgram.none` when the plan has none.
     let areaList: UInt32
+    /// What the picture's levels are measured through (`pictureLevels`): exposure's global gain,
+    /// the base curve's table and the fitted model's offset; nil when no tone curve has Whites,
+    /// Blacks or Contrast.
+    let levelsMeasure: (gain: Double, curve: UInt32, model: UInt32)?
     let data: Buffer
     let mattes: Buffer
     /// The textures this render needs only for a while, shared with the frame's other pass.
@@ -42,6 +46,8 @@ final class RenderPass {
     /// What the masks take from the coarse tier, the same for every region: the masks worked out
     /// there and the luminance ranks, with the measured coarse pictures they came from.
     private var coarseCache: CoarseMeasures?
+    /// The picture's levels (`pictureLevels`), the same for every region.
+    private var levelsCache: Texture?
 
     struct CoarseMeasures {
         /// The masks that grow, shrink or snap to edges, one layer each.
@@ -55,13 +61,13 @@ final class RenderPass {
     /// What it keeps for every region (`coarseCache`), to give back once the frame is done: what
     /// it worked out (`workedOut`), then the measured pictures that came from.
     var keptTextures: [Texture?] {
-        cacheLock.withLock { [coarseCache?.masks, coarseCache?.ranks, coarseCache?.current, coarseCache?.original] }
+        cacheLock.withLock { [coarseCache?.masks, coarseCache?.ranks, levelsCache, coarseCache?.current, coarseCache?.original] }
     }
 
     /// What it worked out on the coarse tier from the measured pictures, which a first pass hands
     /// on in its record instead.
     var workedOut: [Texture?] {
-        cacheLock.withLock { [coarseCache?.masks, coarseCache?.ranks] }
+        cacheLock.withLock { [coarseCache?.masks, coarseCache?.ranks, levelsCache] }
     }
 
     struct MaskEntry {
@@ -74,14 +80,11 @@ final class RenderPass {
     /// A spatial stage's fields from the coarse tier, by the stage's index in its run.
     enum StageFields {
         case adaptiveTone(base: Texture, clarity: Texture?, veil: Texture?)
-        /// The picture's levels and the sliders' terms for them (`levels_finish.wgsl`).
-        case levels(Texture)
         case halation(glow: Texture)
 
         var textures: [Texture] {
             switch self {
             case .adaptiveTone(let base, let clarity, let veil): return [base] + [clarity, veil].compactMap { $0 }
-            case .levels(let levels): return [levels]
             case .halation(let glow): return [glow]
             }
         }
@@ -95,10 +98,12 @@ final class RenderPass {
         var original: [Int: StageFields] = [:]
         var currentMeasured: Texture?
         var originalMeasured: Texture?
+        /// The framed picture on the coarse tier, which the tone levels are measured on.
+        var framed: Texture?
 
         /// Every texture it holds.
         var textures: [Texture] {
-            [main, current, original].flatMap { $0.values.flatMap(\.textures) } + [currentMeasured, originalMeasured].compactMap { $0 }
+            [main, current, original].flatMap { $0.values.flatMap(\.textures) } + [currentMeasured, originalMeasured, framed].compactMap { $0 }
         }
     }
 
@@ -184,6 +189,22 @@ final class RenderPass {
         original = plan.masks.contains { measures($0.mask) && $0.mask.measure == "original" }
             ? program.run(ReferenceRenderer.measurementStages(plan, original: true), frame: frame, locals: false, masks: 0, ending: .measure) : nil
 
+        // ReferenceRenderer.pictureLevels measures through the "original" measurement's stages.
+        var gain = 1.0
+        var baseCurve: RenderPlan.Table?
+        for stage in ReferenceRenderer.measurementStages(plan, original: true) {
+            switch stage {
+            case .exposure(let exposure): gain *= exposure.gain
+            case .toneCurve(let tone): baseCurve = tone.curve
+            default: break
+            }
+        }
+        if let baseCurve, plan.stages.contains(where: { if case .toneCurve(let tone) = $0 { tone.levels != nil || !tone.localLevels.isEmpty } else { false } }) {
+            levelsMeasure = (gain, program.table(baseCurve), program.levelsModel())
+        } else {
+            levelsMeasure = nil
+        }
+
         let gpu = renderer.gpu
         let data = try gpu.buffer(bytes: program.words.count * 4, label: "plan")
         try program.words.withUnsafeBytes { try gpu.write($0, to: data) }
@@ -242,7 +263,7 @@ final class RenderPass {
         case .detail(let detail, let smoothing):
             // The guided filter's two box means each reach its radius.
             return Swift.max(Self.blurReach(detail.radius * longEdge), smoothing ? 2 * guidedRadius(detail) : 0)
-        case .levels, .halation:
+        case .halation:
             return 0
         }
     }
@@ -312,6 +333,7 @@ final class RenderPass {
         var record = CoarseRecord()
         let developed = try develop(layout.developed, commands: &commands)
         let areas = try developAreas(layout.developed, commands: &commands)
+        try pictureLevels(region, developed: developed, coarse: coarse, record: &record, commands: &commands)
         let maskTexture = try maskWeights(layout, developed: developed, coarse: coarse, record: &record, commands: &commands)
         let final: PixelFormat
         switch output {
@@ -331,6 +353,7 @@ final class RenderPass {
         let layout = measurementLayout(masks: region)
         var record = CoarseRecord()
         let developed = try develop(layout.developed, commands: &commands)
+        if current != nil { try pictureLevels(region, developed: developed, coarse: coarse, record: &record, commands: &commands) }
         let weights = try maskWeights(layout, developed: developed, coarse: coarse, record: &record, commands: &commands)
         transients.release(developed.texture)
         return weights
@@ -399,6 +422,7 @@ final class RenderPass {
         coarse: [Int: StageFields]?, record: inout [Int: StageFields], final: PixelFormat, picture: Bool = true, commands: inout Commands
     ) throws -> Texture {
         var input: (texture: Texture, region: PixelRect)?
+        let levels = cacheLock.withLock { levelsCache }
         for (index, segment) in run.segments.enumerated() {
             let region = regions[index]
             // Whether this segment's kernel runs.
@@ -441,18 +465,6 @@ final class RenderPass {
                         fine1 = try guided(y, guide: y, radius: guidedRadius(detail), epsilon: 0.0025, sliding: false, commands: &commands)
                     }
                     spent += [y, fine0, fine1]
-                case .levels(let stage, let curve, let block):
-                    let fields: StageFields
-                    if let given = coarse?[stage] {
-                        fields = given
-                    } else {
-                        let proxy = try proxy(try wholeInput(), commands: &commands)
-                        fields = try levels(proxy, curve: curve, block: block, commands: &commands)
-                        transients.release(proxy)
-                        if keepsFields { record[stage] = fields } else { spent += fields.textures }
-                    }
-                    guard case .levels(let levels) = fields else { throw GPUError.invalid("the picture's levels are missing") }
-                    coarse0 = levels
                 case .halation(let stage, let halation):
                     let glow: Texture
                     if case .halation(let given)? = coarse?[stage] {
@@ -494,6 +506,7 @@ final class RenderPass {
                 [
                     .params(params), .buffer(data), .texture(input?.texture ?? developed.texture), .texture(masks.texture), .texture(coarse0),
                     .texture(coarse1), .texture(coarse2), .texture(fine0), .texture(fine1), .storage(out), .texture(laid ?? renderer.noMasks),
+                    .texture(levels ?? nothing),
                 ])
             // The picture this segment read, unless it is the development (the caller's).
             if let before = input { spent.append(before.texture) }
@@ -644,9 +657,58 @@ final class RenderPass {
         return texture
     }
 
-    /// `ReferenceRenderer.imageLevels` of the coarse input through `curve`, and each slider's terms
-    /// for those levels (the plan's levels `block`): a 4 × 1 texture (`levels_finish.wgsl`).
-    func levels(_ proxy: Texture, curve: UInt32, block: UInt32, commands: inout Commands) throws -> StageFields {
+    /// `ReferenceRenderer.pictureLevels`, worked out once for the whole frame before anything that
+    /// reads it: the levels Whites, Blacks and Contrast follow, of the framed picture on the coarse
+    /// tier (a first pass's, `coarse.framed`, or the frame's own: the developed image resampled
+    /// through the geometry alone, area-averaged), through exposure's global gain and the base
+    /// curve. A first pass hands its coarse picture on in its record.
+    func pictureLevels(_ region: PixelRect, developed: Developed, coarse: CoarseRecord?, record: inout CoarseRecord, commands: inout Commands) throws {
+        guard let measure = levelsMeasure, cacheLock.withLock({ levelsCache }) == nil else { return }
+        let proxy: Texture
+        if let given = coarse?.framed {
+            proxy = given
+        } else {
+            guard region == bounds else { throw GPUError.invalid("a part of a frame needs its coarse tier from a first pass") }
+            let framed = try self.framed(developed, commands: &commands)
+            proxy = try self.proxy(framed, commands: &commands)
+            transients.release(framed)
+        }
+        let found = try levels(proxy, gain: measure.gain, curve: measure.curve, model: measure.model, commands: &commands)
+        if coarse?.framed == nil {
+            if keepsFields { record.framed = proxy } else { transients.release(proxy) }
+        }
+        cacheLock.withLock { levelsCache = found }
+    }
+
+    /// The framed picture over the whole frame: the developed image resampled through the geometry,
+    /// before the frame areas and every stage.
+    func framed(_ developed: Developed, commands: inout Commands) throws -> Texture {
+        let out = try transients.texture(width: frame.width, height: frame.height, format: .rgba32Float, label: "framed")
+        var params = Params()
+        params.rect(out.bounds)
+        params.ivec2(0, 0)
+        params.ivec2(frame.width, frame.height)
+        params.ivec2(developed.region.x, developed.region.y)
+        params.ivec2(0, 0)
+        params.ivec2(0, 0)
+        params.uint(0)
+        params.uint(0)
+        params.uint(1)
+        params.uint(Int(geometry))
+        params.uint(Int(RenderProgram.none))
+        let nothing = renderer.nothing
+        commands.dispatch(
+            try renderer.kernel("render", "run", format: out.format), over: out.bounds,
+            [
+                .params(params), .buffer(data), .texture(developed.texture), .texture(renderer.noMasks), .texture(nothing), .texture(nothing),
+                .texture(nothing), .texture(nothing), .texture(nothing), .storage(out), .texture(renderer.noMasks), .texture(nothing),
+            ])
+        return out
+    }
+
+    /// `ReferenceRenderer.imageLevels` of a coarse picture through `gain` and the `curve` table, and
+    /// the terms of each row of the fitted `model` for them: a 13 × 1 texture (`levels_finish.wgsl`).
+    func levels(_ proxy: Texture, gain: Double, curve: UInt32, model: UInt32, commands: inout Commands) throws -> Texture {
         let side = Self.levelsBlock(width: proxy.width, height: proxy.height)
         let (across, down) = (proxy.width / side, proxy.height / side)
         let values = try transients.texture(width: across, height: down, format: .r32Float, label: "level blocks")
@@ -654,6 +716,7 @@ final class RenderPass {
         blocks.ivec2(across, down)
         blocks.int(side)
         blocks.uint(Int(curve))
+        blocks.float(gain)
         commands.dispatch(
             try renderer.kernel("levels_blocks", "levels_blocks"), width: across, height: down, [.params(blocks), .buffer(data), .texture(proxy), .storage(values)])
         // The ranks each percentile lies between (linear between them, as FittedModel.imageLevels).
@@ -673,17 +736,17 @@ final class RenderPass {
         rank.ivec4(wanted[0], wanted[1], wanted[2], wanted[3])
         rank.ivec4(wanted[4], wanted[5], 0, 0)
         commands.dispatch(try renderer.kernel("levels_rank", "levels_rank"), width: count, [.params(rank), .texture(values), .storage(kept)])
-        let levels = try transients.texture(width: 4, height: 1, format: .rgba32Float, label: "levels")
+        let levels = try transients.texture(width: 13, height: 1, format: .rgba32Float, label: "levels")
         var finish = Params()
         finish.int(across)
         finish.int(count)
-        finish.uint(Int(block))
+        finish.uint(Int(model))
         finish.vec4(fractions)
         commands.dispatch(
             try renderer.kernel("levels_finish", "levels_finish"), width: 256,
             [.params(finish), .buffer(data), .texture(values), .texture(kept), .storage(levels)])
         transients.release(values, kept)
-        return .levels(levels)
+        return levels
     }
 
     /// The side of `FittedModel.imageLevels`' blocks over a coarse picture: about 64 to its long
@@ -735,11 +798,13 @@ final class RenderPass {
         let out = try transients.texture(width: source.width, height: source.height, format: format, label: "blur")
         if reach <= Self.mostTiledReach {
             let spans = (x: (source.width + Self.tiledSpan - 1) / Self.tiledSpan, y: (source.height + Self.tiledSpan - 1) / Self.tiledSpan)
+            // One channel sums one channel, not four.
+            let (across, down) = format == .r32Float ? ("blur_rows_single", "blur_columns_single") : ("blur_rows_tiled", "blur_columns_tiled")
             commands.dispatch(
-                try renderer.kernel("blur", "blur_rows_tiled", format: format), width: spans.x * Self.tiledSpan, height: source.height,
+                try renderer.kernel("blur", across, format: format), width: spans.x * Self.tiledSpan, height: source.height,
                 [.params(params), .texture(source), .buffer(buffer), .storage(rows)])
             commands.dispatch(
-                try renderer.kernel("blur", "blur_columns_tiled", format: format), width: source.width, height: spans.y * Self.tiledSpan,
+                try renderer.kernel("blur", down, format: format), width: source.width, height: spans.y * Self.tiledSpan,
                 [.params(params), .texture(rows), .buffer(buffer), .storage(out)])
         } else {
             commands.dispatch(
@@ -751,8 +816,8 @@ final class RenderPass {
         return out
     }
 
-    /// The pixels a workgroup of `blur.wgsl`'s tiled kernels writes, and the widest reach they take
-    /// (its tile holds `tiledSpan + 2 · mostTiledReach` pixels).
+    /// The pixels a workgroup of `blur.wgsl`'s and `box.wgsl`'s tiled kernels writes, and the widest
+    /// reach they take (their tile holds `tiledSpan + 2 · mostTiledReach` pixels).
     static let tiledSpan = 128
     static let mostTiledReach = 128
 
@@ -769,12 +834,23 @@ final class RenderPass {
         params.rect(source.bounds)
         params.int(radius)
         params.int(sliding ? Self.boxRun : 1)
-        let run = sliding ? Self.boxRun : 1
-        let runs = (x: (source.width + run - 1) / run, y: (source.height + run - 1) / run)
         let rows = try transients.texture(width: source.width, height: source.height, format: .rgba32Float, label: "box rows")
-        commands.dispatch(try renderer.kernel("box", "box_rows"), width: runs.x, height: source.height, [.params(params), .texture(source), .storage(rows)])
         let out = try transients.texture(width: source.width, height: source.height, format: .rgba32Float, label: "box")
-        commands.dispatch(try renderer.kernel("box", "box_columns"), width: source.width, height: runs.y, [.params(params), .texture(rows), .storage(out)])
+        if !sliding && radius <= Self.mostTiledReach {
+            // Whole windows from workgroup memory: the same sums, each pixel read about once.
+            let spans = (x: (source.width + Self.tiledSpan - 1) / Self.tiledSpan, y: (source.height + Self.tiledSpan - 1) / Self.tiledSpan)
+            commands.dispatch(
+                try renderer.kernel("box", "box_rows_tiled"), width: spans.x * Self.tiledSpan, height: source.height,
+                [.params(params), .texture(source), .storage(rows)])
+            commands.dispatch(
+                try renderer.kernel("box", "box_columns_tiled"), width: source.width, height: spans.y * Self.tiledSpan,
+                [.params(params), .texture(rows), .storage(out)])
+        } else {
+            let run = sliding ? Self.boxRun : 1
+            let runs = (x: (source.width + run - 1) / run, y: (source.height + run - 1) / run)
+            commands.dispatch(try renderer.kernel("box", "box_rows"), width: runs.x, height: source.height, [.params(params), .texture(source), .storage(rows)])
+            commands.dispatch(try renderer.kernel("box", "box_columns"), width: source.width, height: runs.y, [.params(params), .texture(rows), .storage(out)])
+        }
         transients.release(rows)
         return out
     }

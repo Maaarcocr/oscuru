@@ -50,7 +50,8 @@ struct FilterTests {
         for (width, height) in sizes {
             let values = noise(width, height, seed: UInt32(width * 31 + height))
             let texture = try upload(values, width, height, format: .rgba32Float)
-            for radius in [1, 4, 16, 31, 250] {
+            // Up to the most a tile holds (128), one past it, and far past it.
+            for radius in [1, 4, 16, 31, 128, 129, 250] {
                 for sliding in [true, false] {
                 var commands = Commands()
                 let mean = try pass.boxMean(texture, radius: radius, sliding: sliding, commands: &commands)

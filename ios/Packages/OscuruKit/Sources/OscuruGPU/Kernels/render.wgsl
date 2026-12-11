@@ -44,6 +44,9 @@ struct Params {
 @group(0) @binding(8) var fine1: texture_2d<f32>;
 @group(0) @binding(9) var output: texture_storage_2d<{{FORMAT}}, write>;
 @group(0) @binding(10) var areas: texture_2d_array<f32>;
+// The picture's levels and each fitted row's terms for them (`levels_finish.wgsl`), when the tone
+// curve has Whites, Blacks or Contrast: worked out once per render.
+@group(0) @binding(11) var levels: texture_2d<f32>;
 
 const OP_EXPOSURE = 1u;
 const OP_PROFILE = 2u;
@@ -217,17 +220,20 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
 }
 
 // One fitted row of FittedModel.toneLevel for `slider` (0 Blacks, 1 Whites, 2 Contrast) at encoded
-// luminance `e`, its terms for the picture's levels (`levels_finish`) given; `e` itself for none
-// (the slider's own value, 0). The rows' layout is `levels_finish`'s.
-fn tone_level_row(e: f32, slider: u32, row: u32, terms: vec2f, block: u32) -> f32 {
-    if (row == NONE) { return e; }
+// luminance `e`: row `r` (0 to 3, at −100, −50, 50 and 100) of the levels `model`
+// (`RenderProgram.levelsModel`), with its terms for the picture's levels (`levels_finish`); `e`
+// itself for none (the slider's own value, 0).
+fn tone_level_row(e: f32, slider: u32, r: u32, model: u32) -> f32 {
+    if (r == NONE) { return e; }
+    let row = data[model + 4u + 4u * slider + r];
+    let terms = textureLoad(levels, vec2i(i32(1u + 4u * slider + r), 0), 0).xy;
     if (slider == 2u) {
         // A turn about the pivot.
-        let knots = data[block + 3u];
+        let knots = data[model + 3u];
         return e + interp(knots + 1u, row, data[knots], clamp(e - terms.x, -1.0, 1.0));
     }
     // A curve placed between the picture's black and white levels, carried on straight past them.
-    let knots = data[block];
+    let knots = data[model];
     let black = terms.x;
     let white = terms.y;
     let u = clamp((e - black) / max(white - black, 0.05), -1.0, 2.0);
@@ -238,21 +244,21 @@ fn tone_level_row(e: f32, slider: u32, row: u32, terms: vec2f, block: u32) -> f3
 }
 
 // ReferenceRenderer.toneLevels: Blacks, then Whites, then Contrast on the sRGB-encoded luminance,
-// each between the two fitted rows its value lies between (`RenderProgram.levels`: [the lists of
-// knots, then per slider blend, row a, row b]), colour carried by the luminance's ratio (a black
-// pixel becomes a grey). coarse0 holds the picture's levels and the rows' terms.
-fn tone_levels(c: vec3f, block: u32) -> vec3f {
+// each between the two fitted rows its value lies between (`RenderProgram.levels`: [model, then per
+// slider blend, row a, row b]), colour carried by the luminance's ratio (a black pixel becomes a
+// grey).
+fn tone_levels(c: vec3f, setting: u32) -> vec3f {
+    let model = data[setting];
     let y = max(0.0, luminance(c));
     var e = srgb_encode(y);
     for (var s = 0u; s < 3u; s++) {
-        let at = block + 4u + 3u * s;
+        let at = setting + 1u + 3u * s;
         let row_a = data[at + 1u];
         let row_b = data[at + 2u];
         if (row_a == NONE && row_b == NONE) { continue; }
-        let terms = textureLoad(coarse0, vec2i(i32(s) + 1, 0), 0);
         let w = real(at);
-        let a = tone_level_row(e, s, row_a, terms.xy, block);
-        let b = tone_level_row(e, s, row_b, terms.zw, block);
+        let a = tone_level_row(e, s, row_a, model);
+        let b = tone_level_row(e, s, row_b, model);
         e = clamp((1.0 - w) * a + w * b, 0.0, 1.0);
     }
     let toned = srgb_decode(e);
@@ -260,14 +266,28 @@ fn tone_levels(c: vec3f, block: u32) -> vec3f {
     return c * toned / y;
 }
 
-// [curve table, levels block (or NONE), count, (mask, table)…]
+// ReferenceRenderer.toneCurve: [curve table, the photo's Whites, Blacks and Contrast (or NONE),
+// count, (mask, a local adjustment's)…, count, (mask, table)…]. Each local adjustment's Whites,
+// Blacks and Contrast work from the curve's output too, blended in by its mask in place of the
+// photo's own; then each local curve, the same way.
 fn tone_curve(p: vec3f, o: u32, position: vec2i) -> vec3f {
-    var c = rgb_tone(p, data[o]);
-    let levels = data[o + 1u];
-    if (levels != NONE) { c = tone_levels(c, levels); }
-    let count = data[o + 2u];
-    for (var l = 0u; l < count; l++) {
+    let curved = rgb_tone(p, data[o]);
+    var c = curved;
+    let global = data[o + 1u];
+    if (global != NONE) { c = tone_levels(curved, global); }
+    let settings = data[o + 2u];
+    for (var l = 0u; l < settings; l++) {
         let at = o + 3u + 2u * l;
+        let w = mask_weight(data[at], position);
+        if (w > 0.0) {
+            let adjusted = tone_levels(curved, data[at + 1u]);
+            c += (adjusted - c) * w;
+        }
+    }
+    let curves = o + 3u + 2u * settings;
+    let count = data[curves];
+    for (var l = 0u; l < count; l++) {
+        let at = curves + 1u + 2u * l;
         let w = mask_weight(data[at], position);
         if (w > 0.0) {
             let adjusted = rgb_tone(c, data[at + 1u]);
