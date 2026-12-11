@@ -525,16 +525,16 @@ public enum FittedModel {
     /// display-referred, as `point` takes it). Takes the place of `blackAndWhite` for raw photos.
     /// `look`: one of Lightroom's B&W profiles by name ("B&W 11", "B&W Red Filter v2"), fitted as its
     /// own grey mix and curve; nil or a name not fitted gives Adobe Monochrome. `amount`: the
-    /// profile's Amount (0...2): below 1 a blend from Adobe Monochrome to the look, from 1 up the look.
+    /// profile's Amount (0...2): a blend from Adobe Monochrome to the look, extrapolated past 1. The
+    /// look's own sliders (`Monochrome.Look.settings`) are the plan's, added to the photo's at the amount.
     public static func monochrome(_ lin: RGB, _ st: Settings, look: String? = nil, amount: Double = 1, _ P: Parameters = .fitted) -> RGB {
         let B = P.blackAndWhite
         var M = (base: P.monochrome.base, curve: P.monochrome.curve)
         if let look, let L = P.monochrome.looks[look] { M = (L.base, L.curve) }
         let knots = P.monochrome.curveKnots, mono = P.monochrome
-        // Amount below 1 blends from Adobe Monochrome to the look; at 1 and above the look stays
-        // itself (fitted on Amount renders at 0.5, 1.5 and 2: past 1 Lightroom's Amount is no
-        // simple scale of these parameters, and leaving the look whole was closest)
-        let la = clip(amount, 0, 1)
+        // Amount blends from Adobe Monochrome to the look and extrapolates past 1: with the look's
+        // sliders fitted out (the plan adds them at the amount), this is closest to Camera Raw
+        let la = clip(amount, 0, 2)
         let base = (0..<M.base.count).map { mono.base[$0] + la * (M.base[$0] - mono.base[$0]) }
         let curve = (0..<M.curve.count).map { mono.curve[$0] + la * (M.curve[$0] - mono.curve[$0]) }
         let (h, s, v) = hsv(lin)

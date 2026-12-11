@@ -87,8 +87,8 @@ extension FittedModel {
 
             var M = (base: P.monochrome.base, curve: P.monochrome.curve)
             if let look, let L = P.monochrome.looks[look] { M = (L.base, L.curve) }
-            // Amount below 1 blends from Adobe Monochrome to the look; at 1 and above the look stays itself
-            let w = clip(lookAmount, 0, 1), mono = P.monochrome
+            // Amount blends from Adobe Monochrome to the look, extrapolated past 1 (as FittedModel.monochrome)
+            let w = clip(lookAmount, 0, 2), mono = P.monochrome
             monoBase = (0..<M.base.count).map { mono.base[$0] + w * (M.base[$0] - mono.base[$0]) }
             monoCurve = (0..<M.curve.count).map { mono.curve[$0] + w * (M.curve[$0] - mono.curve[$0]) }
 
