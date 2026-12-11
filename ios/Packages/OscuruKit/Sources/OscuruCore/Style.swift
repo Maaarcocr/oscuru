@@ -7,21 +7,35 @@ import Foundation
 /// replaces the whole look, and keeps white balance as a shift from the as-shot value, so "a
 /// little warmer" stays a little warmer on a photo taken in different light. One imported from a
 /// preset has what its author set, which may include exposure or a white balance of its own.
-/// Crop and local adjustments are never in a look.
+/// A look also carries the local adjustments whose masks fit any photo (the subject, people, a
+/// radial or linear gradient, the whole frame, narrowed by tone, colour or distance); masks drawn
+/// on one photo (an object tapped, an outline, brush strokes) and the crop stay with that photo.
 public struct Look: Codable, Equatable, Sendable {
     /// Camera Raw settings by name, as `photo.current.set` takes them.
     public var settings: [String: JSONValue]
     /// Applied to the photo's as-shot white balance when `settings` has no Temperature (Tint) of its own.
     public var temperatureShift: Double
     public var tintShift: Double
+    /// Local adjustments it adds to a photo, replacing any of the same name.
+    public var local: [LocalAdjustment]
 
     /// The photo's own: what a look saved from a photo leaves as it is.
     public static let ownSettings: Set<String> = ["Exposure2012", "Temperature", "Tint", "Sharpness", "LuminanceSmoothing", "ColorNoiseReduction"]
 
-    public init(settings: [String: JSONValue], temperatureShift: Double = 0, tintShift: Double = 0) {
+    /// Mask areas found or placed afresh on each photo, so a local adjustment made of them suits any photo.
+    public static let portableAreas: Set<String> = ["subject", "people", "radial", "linear", "frame"]
+
+    public init(settings: [String: JSONValue], temperatureShift: Double = 0, tintShift: Double = 0, local: [LocalAdjustment] = []) {
         self.settings = settings
         self.temperatureShift = temperatureShift
         self.tintShift = tintShift
+        self.local = local
+    }
+
+    /// True when its mask fits any photo.
+    public static func isPortable(_ adjustment: LocalAdjustment) -> Bool {
+        let mask = adjustment.mask
+        return (mask.areas + mask.subtract + mask.intersect).allSatisfy { portableAreas.contains($0.type) }
     }
 
     /// The whole look of a photo.
@@ -29,7 +43,8 @@ public struct Look: Codable, Equatable, Sendable {
         let base = EditingState(defaults: defaults)
         self.init(
             settings: (state.develop.json.objectValue ?? [:]).filter { !Look.ownSettings.contains($0.key) },
-            temperatureShift: state.value("Temperature") - base.value("Temperature"), tintShift: state.value("Tint") - base.value("Tint"))
+            temperatureShift: state.value("Temperature") - base.value("Temperature"), tintShift: state.value("Tint") - base.value("Tint"),
+            local: state.local.filter(Look.isPortable))
     }
 
     /// The photo's state with this look's settings in place of its own. Settings the look does
@@ -46,10 +61,13 @@ public struct Look: Codable, Equatable, Sendable {
             let spec = DevelopSpecs.spec(named: name)!
             try? result.set([name: .number(min(spec.max, max(spec.min, base.value(name) + shift)))])
         }
+        for adjustment in local {
+            if let index = result.local.firstIndex(where: { $0.name.lowercased() == adjustment.name.lowercased() }) { result.local[index] = adjustment; continue }
+            try? result.setLocal(name: .string(adjustment.name), settings: ["mask": adjustment.mask.json, "settings": adjustment.develop.changedJSON])
+        }
         return result
     }
 
-    enum CodingKeys: String, CodingKey { case settings, temperatureShift, tintShift }
 
     /// Reads a saved look; one saved before Oscuru used Camera Raw's names has every setting it
     /// did not carry at its default, so it still replaces the whole look.
@@ -62,16 +80,24 @@ public struct Look: Codable, Equatable, Sendable {
                 settings: (full.json.objectValue ?? [:]).filter { !Look.ownSettings.contains($0.key) }, temperatureShift: json["temperatureShift"]?.doubleValue ?? 0,
                 tintShift: json["tintShift"]?.doubleValue ?? 0)
         } else {
+            // Each local adjustment through the state's own checks; one that no longer passes is left out.
+            let local = (json["local"]?.arrayValue ?? []).compactMap { item -> LocalAdjustment? in
+                var state = EditingState()
+                guard (try? state.setLocal(name: item["name"] ?? .null, settings: ["mask": item["mask"] ?? .null, "settings": item["settings"] ?? [:]])) != nil else { return nil }
+                return state.local.first
+            }
             self.init(
                 settings: json["settings"]?.objectValue ?? [:], temperatureShift: json["temperatureShift"]?.doubleValue ?? 0,
-                tintShift: json["tintShift"]?.doubleValue ?? 0)
+                tintShift: json["tintShift"]?.doubleValue ?? 0, local: local)
         }
     }
 
     public func encode(to encoder: Encoder) throws { try json.encode(to: encoder) }
 
     public var json: JSONValue {
-        ["settings": .object(settings), "temperatureShift": .number(temperatureShift), "tintShift": .number(tintShift)]
+        var members: [String: JSONValue] = ["settings": .object(settings), "temperatureShift": .number(temperatureShift), "tintShift": .number(tintShift)]
+        if !local.isEmpty { members["local"] = .array(local.map(\.json)) }
+        return .object(members)
     }
 }
 

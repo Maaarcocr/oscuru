@@ -249,16 +249,30 @@ final class LocalAdjustmentTests: XCTestCase {
 
     // MARK: Filters
 
-    func testALookCarriesGrainAndHalationButNotLocalAdjustments() throws {
+    func testALookCarriesGrainHalationAndMasksThatFitAnyPhoto() throws {
         var state = EditingState()
         try state.set(["GrainAmount": 25])
         try state.set(["HalationAmount": 15])
-        try state.setLocal(name: "pagoda", settings: ["mask": radial, "settings": ["LocalExposure2012": 0.5]])
+        try state.setLocal(name: "vignette", settings: ["mask": radial, "settings": ["LocalExposure2012": 0.5]])
+        try state.setLocal(name: "sky", settings: ["mask": ["area": ["type": "linear", "from": [0.5, 0], "to": [0.5, 0.4]]], "settings": ["LocalDehaze": 20]])
+        try state.setLocal(name: "pagoda", settings: ["mask": ["area": ["type": "object", "points": [[0.4, 0.5]]]], "settings": ["LocalExposure2012": 0.3]])
+        try state.setLocal(name: "him", settings: ["mask": ["area": ["type": "subject"], "subtract": [["type": "brush", "strokes": [[[0.2, 0.2]]]]]], "settings": ["LocalExposure2012": 0.2]])
         let look = Look(state: state, defaults: PhotoDefaults())
-        let applied = look.applied(to: EditingState(), defaults: PhotoDefaults())
+        XCTAssertEqual(look.local.map(\.name), ["vignette", "sky"], "masks drawn on one photo stay with it")
+
+        var other = EditingState()
+        try other.setLocal(name: "sky", settings: ["mask": radial, "settings": ["LocalExposure2012": -1]])
+        try other.setLocal(name: "face", settings: ["mask": radial, "settings": ["LocalExposure2012": 0.4]])
+        let applied = look.applied(to: other, defaults: PhotoDefaults())
         XCTAssertEqual(applied.value("GrainAmount"), 25)
         XCTAssertEqual(applied.value("HalationAmount"), 15)
-        XCTAssertTrue(applied.local.isEmpty, "local adjustments belong to the photo they were made on")
+        XCTAssertEqual(applied.local.map(\.name), ["sky", "face", "vignette"])
+        XCTAssertEqual(applied.local[0].develop["LocalDehaze"], 20, "the look's replaces one of the same name")
+        XCTAssertEqual(applied.local[0].develop["LocalExposure2012"], 0)
+
+        // Saved and read back.
+        let data = try JSONEncoder().encode(look)
+        XCTAssertEqual(try JSONDecoder().decode(Look.self, from: data), look)
     }
 
     // MARK: Pipeline

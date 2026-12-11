@@ -67,9 +67,9 @@ interface PhotoEditor {
      * on the photo, then `save` under a new name).
      */
     get(name: string): SavedStyle;
-    /** Applies a saved style to this photo: the settings it has replace the photo's. Exposure, sharpening, noise reduction, crop and local adjustments stay. */
+    /** Applies a saved style to this photo: the settings it has replace the photo's. Exposure, sharpening, noise reduction and the crop stay; its local adjustments are added, replacing any of the same name. */
     apply(name: string): void;
-    /** Saves the photo's current look (every setting but its exposure, sharpening and noise reduction; no crop or local adjustments) as a style. Saving under an existing name replaces it. */
+    /** Saves the photo's current look (every setting but its exposure, sharpening and noise reduction, and the local adjustments whose masks fit any photo: subject, people, radial, linear, frame; not the crop, or masks of objects, outlines or brush strokes) as a style. Saving under an existing name replaces it. */
     save(name: string): void;
     delete(name: string): void;
   };
@@ -536,6 +536,7 @@ interface SavedStyle {
     settings: Partial<DevelopSettings>;
     temperatureShift: number;
     tintShift: number;
+    local?: LocalAdjustment[];
   };
 }
 
