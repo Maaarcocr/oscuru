@@ -33,16 +33,16 @@ public struct RawFacts: Equatable, Sendable {
 ///
 /// The steps, in order: the stored samples (opcode list 1 applied), linearized (linearization
 /// table, black, white) with every photosite that reached the sensor's clip marked; opcode list 2;
-/// white balance; demosaic; opcode list 3 (the lens's vignetting and colour shading, scaled by
-/// `lensProfileVignettingScale`); camera colours to ProPhoto with calibration; baseline exposure;
+/// white balance; highlight reconstruction (`Highlights`); demosaic; opcode list 3 (the lens's
+/// vignetting and colour shading); camera colours to ProPhoto with calibration; baseline exposure;
 /// the crop; the orientation.
 public final class RawDeveloper: Sendable {
     public let negative: RawNegative
     public let facts: RawFacts
     let color: RawColor
     let stored: StoredPicture
-    /// For each colour of the sensor, the stored value (after the linearization table) from which a
-    /// photosite counts as clipped; infinity for floating point files.
+    /// For each Bayer position, (y % 2) · 2 + x % 2, or each plane: the linear value from which a
+    /// photosite counts as clipped (`Highlights.clipLevels`).
     let clipLevels: [Float]
     /// The file's crop, in pixels of the active area.
     let crop: RawRect
@@ -61,7 +61,7 @@ public final class RawDeveloper: Sendable {
         color = try RawColor(n)
         guard color.planes == 3 else { throw RawNegative.Failure.unsupported("its camera has \(color.planes) colours") }
         stored = try file.stored(codecs: codecs)
-        clipLevels = RawDeveloper.clipLevels(stored, n)
+        clipLevels = Highlights.clipLevels(RawDeveloper.linearized(n, stored), cfa: n.cfa, isFloat: stored.isFloat)
         crop = RawDeveloper.crop(n)
         let quarter = [5, 6, 7, 8].contains(n.orientation)
         facts = RawFacts(
@@ -77,21 +77,30 @@ public final class RawDeveloper: Sendable {
         let area = n.activeArea
         let bounds = (width: area.width, height: area.height)
         var sensor = linearized()
-        // Opcode list 2, on linear light, as the file says (lens corrections only when they're on).
+        // What clipped, found before anything changes the sensor's own levels.
+        let clipped = clippedSamples(sensor)
+        // Opcode list 2, on linear light, as the file says.
         apply(n.opcodes2, to: &sensor, bounds: bounds, stage: 2, settings)
         // White balance: a neutral of the setting's white becomes equal in every channel.
         let balance = transform.cameraWhite.map { Float(1 / $0) }
         var rgb: RawImage
         if let cfa = n.cfa {
-            var mosaic = sensor.samples
-            for y in 0..<sensor.height {
-                for x in 0..<sensor.width { mosaic[y * sensor.width + x] *= balance[cfa.color(x, y)] }
+            var mosaic = sensor
+            mosaic.samples.withUnsafeMutableBufferPointer { m in
+                let mp = m.baseAddress!
+                let width = sensor.width
+                Demosaic.rows(sensor.height) { y in
+                    for x in 0..<width { mp[y * width + x] *= balance[cfa.color(x, y)] }
+                }
             }
-            let planes = Demosaic.bayer(mosaic, width: sensor.width, height: sensor.height, cfa: cfa)
+            let levels = (0..<3).map { c in (0..<4).filter { cfa.color($0 & 1, $0 >> 1) == c }.map { clipLevels[$0] }.min() ?? .infinity }
+            Highlights.reconstruct(&mosaic, clipped: clipped, cfa: cfa, balance: balance, levels: levels)
+            let planes = Demosaic.bayer(mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa)
             rgb = RawImage(width: sensor.width, height: sensor.height, planes: 3, samples: planes)
         } else {
             rgb = sensor
             for i in 0..<(rgb.width * rgb.height) { for c in 0..<3 { rgb.samples[i * 3 + c] *= balance[c] } }
+            Highlights.reconstruct(&rgb, clipped: clipped, cfa: nil, balance: balance, levels: clipLevels)
         }
         // Opcode list 3, on the demosaiced picture (per-plane gains commute with the balance).
         apply(n.opcodes3, to: &rgb, bounds: bounds, stage: 3, settings)
@@ -125,8 +134,9 @@ public final class RawDeveloper: Sendable {
 
     /// The stored picture's active area as linear light: the linearization table, then black
     /// subtracted and divided by white minus the largest black (as the DNG SDK does), unclipped.
-    func linearized() -> RawImage {
-        let n = negative
+    func linearized() -> RawImage { RawDeveloper.linearized(negative, stored) }
+
+    static func linearized(_ n: RawNegative, _ picture: StoredPicture) -> RawImage {
         let area = n.activeArea
         let planes = n.planes
         var image = RawImage(width: area.width, height: area.height, planes: planes)
@@ -136,7 +146,6 @@ public final class RawDeveloper: Sendable {
             return Float(1 / max(white - n.black.maximum(plane: p, planes: planes), 1e-9))
         }
         let black = n.black
-        let picture = stored
         image.samples.withUnsafeMutableBufferPointer { out in
             let op = out.baseAddress!
             Demosaic.rows(area.height) { y in
@@ -152,35 +161,25 @@ public final class RawDeveloper: Sendable {
         return image
     }
 
-    /// For each colour, the stored value from which a photosite counts as clipped: the white level,
-    /// or below it where the sensor's samples pile up (some sensors stop short of the level the file
-    /// gives), less 0.2 % of the range.
-    static func clipLevels(_ picture: StoredPicture, _ n: RawNegative) -> [Float] {
-        let colours = n.cfa != nil ? 3 : n.planes
-        guard !picture.isFloat else { return [Float](repeating: .infinity, count: colours) }
-        let table = n.linearizationTable
-        func mapped(_ v: Int) -> Int { table.isEmpty ? v : Int(table[min(v, table.count - 1)]) }
-        var histograms = [[Int]](repeating: [Int](repeating: 0, count: 65536), count: colours)
-        let area = n.activeArea
-        for y in 0..<area.height {
-            for x in 0..<area.width {
-                for p in 0..<n.planes {
-                    let colour = n.cfa?.color(x, y) ?? p
-                    histograms[colour][mapped(Int(picture.integers[((y + area.y) * picture.width + x + area.x) * picture.planes + p]))] += 1
+    /// Which samples of the linearized picture reached their clip level.
+    func clippedSamples(_ sensor: RawImage) -> [Bool] {
+        var flags = [Bool](repeating: false, count: sensor.samples.count)
+        let levels = clipLevels
+        let bayer = negative.cfa != nil
+        flags.withUnsafeMutableBufferPointer { f in
+            let fp = f.baseAddress!
+            sensor.samples.withUnsafeBufferPointer { s in
+                Demosaic.rows(sensor.height) { y in
+                    for x in 0..<sensor.width {
+                        for p in 0..<sensor.planes {
+                            let i = (y * sensor.width + x) * sensor.planes + p
+                            fp[i] = s[i] >= levels[bayer ? (y & 1) * 2 + (x & 1) : p]
+                        }
+                    }
                 }
             }
         }
-        return (0..<colours).map { c in
-            let plane = n.cfa != nil ? 0 : c
-            let white = plane < n.whiteLevels.count ? n.whiteLevels[plane] : (n.whiteLevels.last ?? 65535)
-            let black = n.black.maximum(plane: plane, planes: n.planes)
-            let range = white - black
-            var level = white
-            if let top = histograms[c].lastIndex(where: { $0 > 0 }), Double(top) < white, Double(top) >= black + 0.8 * range, histograms[c][top] >= 16 {
-                level = Double(top)
-            }
-            return Float(level - 0.002 * range)
-        }
+        return flags
     }
 
     // MARK: Opcodes

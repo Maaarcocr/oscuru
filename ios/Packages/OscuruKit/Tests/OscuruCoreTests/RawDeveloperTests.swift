@@ -1,0 +1,166 @@
+import Foundation
+import XCTest
+
+@testable import OscuruCore
+
+final class RawDeveloperTests: XCTestCase {
+    func develop(_ raw: TestRaw, _ settings: RenderPlan.RawDevelopment = RenderPlan.RawDevelopment(whiteBalance: .asShot)) throws -> ReferenceImage {
+        try RawDeveloper(data: raw.data()).develop(settings)
+    }
+
+    func pixel(_ image: ReferenceImage, _ x: Int, _ y: Int) -> SIMD3<Double> {
+        let i = (y * image.width + x) * 3
+        return SIMD3(Double(image.pixels[i]), Double(image.pixels[i + 1]), Double(image.pixels[i + 2]))
+    }
+
+    func testAGreyDevelopsToANeutralAtItsLevel() throws {
+        let width = 64, height = 48
+        let raw = TestRaw(width: width, height: height, samples: TestRaw.mosaic(width: width, height: height, black: 64) { _, _ in SIMD3(repeating: 0.4) }, black: 64)
+        let image = try develop(raw)
+        XCTAssertEqual(image.width, width)
+        XCTAssertEqual(image.height, height)
+        for (x, y) in [(5, 5), (32, 24), (58, 40)] {
+            let p = pixel(image, x, y)
+            for c in 0..<3 { XCTAssertEqual(p[c], 0.4, accuracy: 0.004, "(\(x), \(y)) channel \(c)") }
+        }
+    }
+
+    func testBaselineExposureScalesTheDevelopedLight() throws {
+        let width = 32, height = 32
+        var raw = TestRaw(width: width, height: height, samples: TestRaw.mosaic(width: width, height: height) { _, _ in SIMD3(repeating: 0.2) })
+        raw.baselineExposure = 1
+        let p = pixel(try develop(raw), 16, 16)
+        for c in 0..<3 { XCTAssertEqual(p[c], 0.4, accuracy: 0.004) }
+    }
+
+    func testOrientationTurnsThePictureUpright() throws {
+        // A bright square in the stored picture's top left corner.
+        let width = 48, height = 32
+        let samples = TestRaw.mosaic(width: width, height: height) { x, y in SIMD3(repeating: x < 12 && y < 8 ? 0.8 : 0.1) }
+        let corners: [Int: (Int, Int)] = [1: (0, 0), 3: (1, 1), 6: (1, 0), 8: (0, 1)]   // where it ends up, as (right?, bottom?)
+        for (orientation, corner) in corners {
+            var raw = TestRaw(width: width, height: height, samples: samples)
+            raw.orientation = orientation
+            let image = try develop(raw)
+            let quarter = orientation >= 5
+            XCTAssertEqual(image.width, quarter ? height : width)
+            XCTAssertEqual(image.height, quarter ? width : height)
+            let x = corner.0 == 1 ? image.width - 3 : 2, y = corner.1 == 1 ? image.height - 3 : 2
+            XCTAssertGreaterThan(pixel(image, x, y).y, 0.6, "orientation \(orientation)")
+        }
+    }
+
+    // MARK: Highlights
+
+    /// Light rising from 0.5 to 3 times the green clip, left to right, in a picture `height` high.
+    func ramp(_ colour: SIMD3<Double>, width: Int = 160, height: Int = 32) -> TestRaw {
+        let samples = TestRaw.mosaic(width: width, height: height) { x, _ in colour * (0.5 + 2.5 * Double(x) / Double(width - 1)) }
+        return TestRaw(width: width, height: height, samples: samples)
+    }
+
+    func testANeutralLightPastTheGreenClipStaysNeutral() throws {
+        let width = 160
+        let image = try develop(ramp(SIMD3(repeating: 1), width: width))
+        for x in stride(from: 4, to: width - 4, by: 4) {
+            let light = 0.5 + 2.5 * Double(x) / Double(width - 1)
+            let p = pixel(image, x, 16)
+            // Green clips at 1, blue at 1 / 0.6 and red at 2: past that, every channel is a bound.
+            let expected = min(light, 2)
+            for c in 0..<3 { XCTAssertEqual(p[c], expected, accuracy: 0.04 * expected, "x \(x), light \(light), channel \(c)") }
+        }
+    }
+
+    func testAWarmLightPastTheGreenClipTakesTheColourBesideIt() throws {
+        // An amber surface, just under the clip on the left and 1.3 times brighter on the right, where
+        // green clips and red and blue are still read. Near the edge the clipped side takes the
+        // colour of the side beside it; far from it, the colour fades to the neutral's estimate.
+        let colour = SIMD3<Double>(1.4, 1, 0.6)
+        let width = 1024, height = 32, edge = 512
+        let samples = TestRaw.mosaic(width: width, height: height) { x, _ in colour * (x < edge ? 0.95 : 1.3) }
+        let image = try develop(TestRaw(width: width, height: height, samples: samples))
+        let reference = pixel(image, edge / 2, 16) / 0.95
+        let truth = reference * 1.3
+        // With the field neutral, green would be the geometric mean of red and blue: √(1.4 · 0.6) = 0.917.
+        for x in stride(from: edge + 2, to: width - 4, by: 2) {
+            let p = pixel(image, x, 16)
+            let tolerance = x < edge + 6 ? 0.03 : 0.1
+            for c in 0..<3 { XCTAssertEqual(p[c] / truth[c], 1, accuracy: tolerance, "x \(x), channel \(c)") }
+            // Never more magenta than the neutral estimate allows.
+            XCTAssertGreaterThan(p.y / truth.y, 0.9, "x \(x)")
+        }
+    }
+
+    func testClippedPhotositesOnlyGetBrighter() throws {
+        let width = 96, height = 32
+        // Uneven light across a clip edge: stripes of colour, some channels clipped.
+        let samples = TestRaw.mosaic(width: width, height: height) { x, y in
+            SIMD3(1.2 + 0.6 * sin(Double(x) / 5), 1.4 + 0.5 * cos(Double(y) / 3), 0.8 + 0.9 * sin(Double(x + y) / 7))
+        }
+        let raw = TestRaw(width: width, height: height, samples: samples)
+        let developer = try RawDeveloper(data: raw.data())
+        let sensor = developer.linearized()
+        let clipped = developer.clippedSamples(sensor)
+        XCTAssertTrue(clipped.contains(true))
+        var mosaic = sensor
+        let balance: [Float] = [2, 1, 1 / 0.6]
+        for y in 0..<height { for x in 0..<width { mosaic.samples[y * width + x] *= balance[developer.negative.cfa!.color(x, y)] } }
+        let before = mosaic.samples
+        Highlights.reconstruct(&mosaic, clipped: clipped, cfa: developer.negative.cfa, balance: balance, levels: [0.99, 0.99, 0.99])
+        for i in before.indices {
+            if clipped[i] { XCTAssertGreaterThanOrEqual(mosaic.samples[i], before[i]) } else { XCTAssertEqual(mosaic.samples[i], before[i]) }
+        }
+    }
+
+    func testClipLevelsFollowWhereTheSamplesPileUp() {
+        // Green photosites clip anywhere from 0.975 to 1 (as iPhones do), red exactly at 1, blue never.
+        let width = 200, height = 200
+        var image = RawImage(width: width, height: height, planes: 1)
+        var state: UInt64 = 42
+        for y in 0..<height {
+            for x in 0..<width {
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                let random = Float(state >> 40) / Float(1 << 24)
+                let position = (y & 1) * 2 + (x & 1)
+                let light = Float(x) / Float(width) * 1.6
+                let value: Float
+                switch position {
+                case 0: value = min(light, 1)                                  // red
+                case 3: value = light * 0.5                                    // blue, never clipped
+                default: value = light >= 0.975 ? 0.975 + 0.025 * random : light  // greens
+                }
+                image.samples[y * width + x] = value
+            }
+        }
+        let levels = Highlights.clipLevels(image, cfa: ColorFilterArray(rows: 2, columns: 2, colors: [0, 1, 1, 2]), isFloat: false)
+        XCTAssertEqual(levels[0], 0.9925, accuracy: 0.003)
+        XCTAssertEqual(levels[1], 0.97, accuracy: 0.003)
+        XCTAssertEqual(levels[2], 0.97, accuracy: 0.003)
+        XCTAssertEqual(levels[3], 0.998)
+        XCTAssertEqual(Highlights.clipLevels(image, cfa: nil, isFloat: true), [.infinity])
+    }
+
+    func testLeastChromaKeepsWhatIsKnownAndMovesAlongTemperature() {
+        func solve(_ values: SIMD3<Float>, _ clipped: (Bool, Bool, Bool)) -> SIMD3<Float> {
+            let y = Highlights.leastChroma(SIMD3(log(values.x), log(values.y), log(values.z)), clipped: clipped)
+            return SIMD3(exp(y.x), exp(y.y), exp(y.z))
+        }
+        func near(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ message: String) {
+            for c in 0..<3 { XCTAssertEqual(a[c], b[c], accuracy: 0.002, message) }
+        }
+        // A sky: red read, green and blue clipped with blue's bound above red. Green goes between.
+        near(solve(SIMD3(1.5, 0.948, 1.746), (false, true, true)), SIMD3(1.5, 1.6183, 1.746), "sky")
+        // A warm object: blue read, red and green clipped. Green between, on the temperature line.
+        near(solve(SIMD3(2.44, 0.975, 0.6), (true, true, false)), SIMD3(2.44, 1.2100, 0.6), "warm")
+        // Only green clipped: the geometric mean of red and blue, or its bound.
+        near(solve(SIMD3(1.7, 1.0, 1.38), (false, true, false)), SIMD3(1.7, 1.5317, 1.38), "green")
+        near(solve(SIMD3(0.7, 1.0, 0.4), (false, true, false)), SIMD3(0.7, 1.0, 0.4), "green at its bound")
+        // Only red clipped: extrapolated along temperature from green and blue, or its bound.
+        near(solve(SIMD3(1.0, 1.0, 0.8), (true, false, false)), SIMD3(1.1952, 1.0, 0.8), "red")
+        near(solve(SIMD3(2.0, 1.0, 0.8), (true, false, false)), SIMD3(2.0, 1.0, 0.8), "red at its bound")
+        // Everything clipped: neutral at the highest bound. Nothing clipped: as it is.
+        near(solve(SIMD3(1.0, 1.2, 0.8), (true, true, true)), SIMD3(1.2, 1.2, 1.2), "all")
+        near(solve(SIMD3(1.0, 1.2, 0.8), (false, false, false)), SIMD3(1.0, 1.2, 0.8), "none")
+        // Two clipped below the known channel: they follow it.
+        near(solve(SIMD3(1.0, 0.9, 1.3), (true, true, false)), SIMD3(1.3, 1.3, 1.3), "follow")
+    }
+}
