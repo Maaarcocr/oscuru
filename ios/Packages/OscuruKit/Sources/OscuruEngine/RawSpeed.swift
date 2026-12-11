@@ -187,7 +187,8 @@ public enum RawSpeed {
   /// The file's bytes: a landscape-like scene (a sky over ground, edges and fine texture, a lamp
   /// that clips), with a sensor's noise. A mosaic is 12-bit samples with a black level; a linear
   /// picture, 16-bit. Stored as the phone stores its raw files: lossless JPEG tiles, eight across
-  /// and four down (528 × 756 pixels for its 12 MP sensor).
+  /// and four down (the phone's are 528 × 756 pixels for its 12 MP sensor), each side a multiple
+  /// of 16 as TIFF asks (Image I/O finds no picture in a small file whose tiles are 40 × 60).
   static func data(_ file: File) -> Data {
     let w = file.width, h = file.height
     var writer = DNGWriter(width: w, height: h)
@@ -199,7 +200,7 @@ public enum RawSpeed {
     writer.planes = planes
     writer.black = Int(black)
     writer.white = Int(white)
-    writer.tile = (width: ((w + 7) / 8 + 1) / 2 * 2, height: (h + 3) / 4)
+    writer.tile = (width: ((w + 7) / 8 + 15) / 16 * 16, height: ((h + 3) / 4 + 15) / 16 * 16)
     var samples = [UInt16](repeating: 0, count: w * h * planes)
     samples.withUnsafeMutableBufferPointer { out in
       let base = out.baseAddress!

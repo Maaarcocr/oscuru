@@ -102,6 +102,24 @@ final class SpeedTests: XCTestCase {
         try apple.render(
           filter, scale: 0.5, settings: RenderPlan.RawDevelopment(whiteBalance: .temperature(kelvin: 5000, tint: 0)), region: PixelRect(x: 0, y: 0, width: 160, height: 120),
           into: texture)
+        // Whether Core Image reduces these files' noise at all, for reading the speed test's noise
+        // reduction cases: what its strongest setting changes.
+        func developed(_ amount: Float) -> [Float] {
+          filter.scaleFactor = 1
+          if filter.isLuminanceNoiseReductionSupported { filter.luminanceNoiseReductionAmount = amount }
+          if filter.isColorNoiseReductionSupported { filter.colorNoiseReductionAmount = amount }
+          guard let image = filter.outputImage?.atOrigin() else { return [] }
+          var out = [Float](repeating: 0, count: file.width * file.height * 4)
+          apple.context.render(
+            image, toBitmap: &out, rowBytes: file.width * 16, bounds: CGRect(x: 0, y: 0, width: file.width, height: file.height), format: .RGBAf,
+            colorSpace: nil)
+          return out
+        }
+        let plain = developed(0), reduced = developed(1)
+        let change = zip(plain, reduced).reduce(0.0) { $0 + Double(abs($1.0 - $1.1)) } / Double(max(plain.count, 1))
+        print(
+          "\(file.name): Core Image's noise reduction (luminance \(filter.isLuminanceNoiseReductionSupported ? "supported" : "not supported"), colour \(filter.isColorNoiseReductionSupported ? "supported" : "not supported")) at its strongest changes a sample by \(change) on average"
+        )
       } catch {
         var seen = "nothing"
         if let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
