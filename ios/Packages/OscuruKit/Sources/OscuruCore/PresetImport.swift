@@ -110,7 +110,9 @@ public enum PresetImport {
                 unsupported.append(key)
             }
         }
-        if raw.lookGrayscale, settings[DevelopSpecs.grayscale] == nil { settings[DevelopSpecs.grayscale] = .bool(true) }
+        if raw.lookGrayscale || raw.lookName.map(isMonochromeLook) == true, settings[DevelopSpecs.grayscale] == nil {
+            settings[DevelopSpecs.grayscale] = .bool(true)
+        }
         // Lightroom fixes the splits' order; keep only splits that still rise once clamped.
         let splitNames = ["ParametricShadowSplit", "ParametricMidtoneSplit", "ParametricHighlightSplit"]
         let splits = splitNames.map { settings[$0]?.doubleValue ?? DevelopSpecs.spec(named: $0)!.defaultValue }
@@ -196,6 +198,14 @@ public enum PresetImport {
             }
         }
         return (state.local, notes)
+    }
+
+    /// Whether a profile look is black and white by its name, for presets that name a look
+    /// without its parameters: Lightroom's "B&W 01"…"B&W 12" and colour filters, and the
+    /// monochrome profiles.
+    static func isMonochromeLook(_ name: String) -> Bool {
+        let name = name.trimmingCharacters(in: .whitespaces)
+        return name.hasPrefix("B&W ") || name.hasPrefix("B&W\u{00A0}") || name.localizedCaseInsensitiveContains("monochrome")
     }
 
     /// A correction's masks as one `Mask`: adding (blend mode 0) joins an area, subtracting (1)

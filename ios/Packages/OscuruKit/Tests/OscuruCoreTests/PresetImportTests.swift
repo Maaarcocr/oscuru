@@ -227,6 +227,18 @@ final class PresetImportTests: XCTestCase {
         XCTAssertEqual(try PresetImport.read(Data(text.utf8), fileName: "My Look.xmp").name, "My Look")
     }
 
+    func testABlackAndWhiteLookNamedWithoutItsParametersTurnsThePhotoGrey() throws {
+        let start = xmp.range(of: "<crs:Look>")!.lowerBound
+        let end = xmp.range(of: "</crs:Look>")!.upperBound
+        let named = xmp.replacingCharacters(
+            in: start..<end, with: #"<crs:Look><rdf:Description crs:Name="B&amp;W 11" crs:Amount="1.2"/></crs:Look>"#)
+        let preset = try PresetImport.read(Data(named.utf8), fileName: "bw.xmp")
+        XCTAssertEqual(preset.profile, "B&W 11")
+        XCTAssertEqual(preset.look.settings["ConvertToGrayscale"], .bool(true))
+        XCTAssertTrue(PresetImport.isMonochromeLook("Adobe Monochrome"))
+        XCTAssertFalse(PresetImport.isMonochromeLook("Vintage 07"))
+    }
+
     func testARangeOverAGradientOutsideTheFrameCoversTheWholePhoto() throws {
         func gradient(_ zero: (Double, Double), _ full: (Double, Double)) -> JSONValue {
             .object(["What": .string("Mask/Gradient"), "ZeroX": .number(zero.0), "ZeroY": .number(zero.1), "FullX": .number(full.0), "FullY": .number(full.1)])
