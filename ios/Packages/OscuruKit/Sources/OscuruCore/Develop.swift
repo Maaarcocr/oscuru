@@ -152,7 +152,7 @@ public enum DevelopSpecs {
         "detail": detail.map(\.name),
         "effects": effects.map(\.name),
     ]
-    public static let resetSections = ["all", "light", "whiteBalance", "presence", "curves", "hsl", "grayscale", "grading", "calibration", "detail", "effects", "local", "crop", "frames"]
+    public static let resetSections = ["all", "light", "whiteBalance", "presence", "curves", "hsl", "grayscale", "grading", "calibration", "detail", "effects", "local", "crop", "frames", "profile"]
 
     static let byName: [String: ParamSpec] = Dictionary(uniqueKeysWithValues: (global + localAdjustments).map { ($0.name, $0) })
 

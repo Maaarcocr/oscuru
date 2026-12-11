@@ -48,6 +48,8 @@ final class AppModel {
         scriptedModel: ModelClient? = nil
     ) {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        // The tables of creative profiles brought in with Lightroom presets.
+        ProfileLibrary.shared.folder = root.appending(path: "profiles", directoryHint: .isDirectory)
         engine = Engine(models: Bundle.main.url(forResource: "Models", withExtension: nil))
         library = Library(root: root.appending(path: "photos", directoryHint: .isDirectory), engine: engine)
         account = Account(identity: identity, folder: root, base: server, transport: transport, stream: stream, defaults: UITesting.isActive ? nil : .standard)

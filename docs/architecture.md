@@ -36,6 +36,8 @@ The loop has no limits: no cap on scripts, no spending limit, no timeout on requ
 
 The transcript is the photo's history (see Agent): the photo's settings now are the latest it recorded, and every version in it can be shown again and restored. Everything that changes the photo (a script, a style, restoring a version) goes through `PhotoEditor.set` and is written there. `doc.json` keeps a copy of the current settings so the library can show and export photos without opening their conversations.
 
+**Creative profiles** (`CreativeProfile.swift`) come with Lightroom presets whose author made one: the preset file carries its tables (an RGB table, a hue/saturation/value table, or both, in Adobe's text encoding of zlib-compressed binary, whose format and application the DNG SDK publishes). `PresetImport` keeps them in `ProfileLibrary` (a `profiles` folder, one file per profile, by an id derived from the tables), and the state and the style name only the profile, its amount and that id, so neither the transcript nor the model's context carries tables. `RenderRecipe` turns the profile into a 33³ cube over ProPhoto RGB with gamma 1.8, applied right after the base rendering and calibration, as Camera Raw applies it. `Inflate.swift` decompresses the tables in plain Swift. Oscuru ships no profile tables of its own: Adobe's built-in profiles are only named, and the fitted Adobe-like base stands in for them.
+
 **Calibration** (`Calibration.swift`) turns and scales the red, green and blue primaries every colour is mixed from, and tints the shadows green or magenta. A style carries it with the rest of its look.
 
 ## Rendering

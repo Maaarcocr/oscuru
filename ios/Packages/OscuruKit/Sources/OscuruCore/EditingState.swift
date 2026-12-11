@@ -111,6 +111,8 @@ public struct EditingState: Codable, Equatable, Sendable {
     public var crop: Crop
     /// How a shot's frames are merged into the picture; nil unless the camera kept them.
     public var frames: FrameMerge?
+    /// A creative profile from a Lightroom preset, applied after the base rendering; nil for none.
+    public var profile: CreativeProfile?
 
     /// The state of an untouched photo: Camera Raw's defaults, with the photo's as-shot white
     /// balance and the RAW decoder's own sharpening and noise reduction.
@@ -226,6 +228,7 @@ public struct EditingState: Codable, Equatable, Sendable {
         case "local": local = []
         case "frames": frames = fresh.frames
         case "crop": crop = fresh.crop
+        case "profile": profile = nil
         default: develop.restore(DevelopSpecs.sections[name] ?? [], from: fresh.develop)
         }
     }
@@ -248,6 +251,7 @@ public struct EditingState: Codable, Equatable, Sendable {
             ],
         ]
         if let frames { members["frames"] = frames.json }
+        if let profile { members["profile"] = profile.json }
         return .object(members)
     }
 
@@ -279,6 +283,7 @@ public struct EditingState: Codable, Equatable, Sendable {
             frames = FrameMerge(way: .single(1))
             try setFrames(value, count: FrameMerge.maxFrames)
         }
+        if let value = json["profile"], value != .null { profile = try CreativeProfile.parse("profile", value) }
     }
 
     // MARK: Codable
@@ -318,7 +323,7 @@ public struct EditingState: Codable, Equatable, Sendable {
         }
         let old = before.json
         let new = json
-        for section in ["develop", "local", "crop", "frames"] { compare(section, old[section] ?? .null, new[section] ?? .null) }
+        for section in ["develop", "local", "crop", "frames", "profile"] { compare(section, old[section] ?? .null, new[section] ?? .null) }
         return changes
     }
 

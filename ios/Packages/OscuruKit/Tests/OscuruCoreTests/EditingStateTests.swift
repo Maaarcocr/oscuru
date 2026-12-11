@@ -278,7 +278,7 @@ final class EditingStateTests: XCTestCase {
         var state = try develop(["Exposure2012": 1])
         assertStateError(
             try state.reset(section: "everything", defaults: PhotoDefaults()),
-            "reset section must be one of \"all\", \"light\", \"whiteBalance\", \"presence\", \"curves\", \"hsl\", \"grayscale\", \"grading\", \"calibration\", \"detail\", \"effects\", \"local\", \"crop\", \"frames\", got \"everything\"")
+            "reset section must be one of \"all\", \"light\", \"whiteBalance\", \"presence\", \"curves\", \"hsl\", \"grayscale\", \"grading\", \"calibration\", \"detail\", \"effects\", \"local\", \"crop\", \"frames\", \"profile\", got \"everything\"")
         assertStateError(try state.reset(section: 3, defaults: PhotoDefaults()), contains: "reset section must be one of", "got 3")
         XCTAssertEqual(state.value("Exposure2012"), 1)
     }

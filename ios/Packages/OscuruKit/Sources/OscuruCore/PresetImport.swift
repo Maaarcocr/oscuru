@@ -60,7 +60,11 @@ public enum PresetImport {
         var name: String?
         var settings: [String: JSONValue] = [:]
         var lookName: String?
+        var lookAmount = 1.0
         var lookGrayscale = false
+        /// The look's table references (`RGBTable`, `LookTable`) and the tables by name (`Table_…`).
+        var lookTables: [String: String] = [:]
+        var tables: [String: String] = [:]
         var localAdjustments = 0
     }
 
@@ -84,7 +88,7 @@ public enum PresetImport {
         var settings: [String: JSONValue] = [:]
         var unsupported: [String] = []
         let customWhiteBalance = raw.settings["WhiteBalance"].map { $0.stringValue.map { ["custom"].contains($0.lowercased()) } ?? false } ?? true
-        for (key, value) in raw.settings where !metadata.contains(key) && !localKeys.contains(key) {
+        for (key, value) in raw.settings where !metadata.contains(key) && !localKeys.contains(key) && !key.hasPrefix("Table_") {
             if (key == "Temperature" || key == "Tint") && !customWhiteBalance { continue }
             if let spec = DevelopSpecs.spec(named: key), DevelopSpecs.global.contains(where: { $0.name == key }) {
                 guard let number = number(value) else {
@@ -113,8 +117,17 @@ public enum PresetImport {
 
         let name = raw.name.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackName
         let profile = raw.lookName ?? raw.settings["CameraProfile"]?.stringValue
+        var look = Look(settings: settings)
+        if let lookName = raw.lookName {
+            func table(_ key: String) -> String? { raw.lookTables[key].flatMap { raw.tables["Table_\($0)"] } }
+            let (rgb, lookTable) = (table("RGBTable"), table("LookTable"))
+            if rgb.flatMap(ProfileTables.rgbTable) != nil || lookTable.flatMap(ProfileTables.lookTable) != nil {
+                let id = ProfileLibrary.shared.add(rgbTable: rgb, lookTable: lookTable)
+                look.profile = CreativeProfile(name: lookName, amount: min(2, max(0, raw.lookAmount)), tables: id)
+            }
+        }
         return ImportedPreset(
-            name: name, look: Look(settings: settings), profile: profile, unsupported: unsupported.sorted(), localAdjustments: raw.localAdjustments)
+            name: name, look: look, profile: profile, unsupported: unsupported.sorted(), localAdjustments: raw.localAdjustments)
     }
 
     static func number(_ value: JSONValue) -> Double? {
@@ -209,8 +222,14 @@ public enum PresetImport {
                         preset.settings[local] = .string(value)
                     } else if inLook, path.count == 1, local == "Name" {
                         preset.lookName = value
+                    } else if inLook, path.count == 1, local == "Amount" {
+                        preset.lookAmount = Double(value) ?? 1
+                    } else if local.hasPrefix("Table_") {
+                        preset.tables[local] = value
                     } else if inLook, path.last == "Parameters", local == "ConvertToGrayscale" {
                         preset.lookGrayscale = value.lowercased() == "true"
+                    } else if inLook, path.last == "Parameters", local == "RGBTable" || local == "LookTable" {
+                        preset.lookTables[local] = value
                     }
                 }
             }

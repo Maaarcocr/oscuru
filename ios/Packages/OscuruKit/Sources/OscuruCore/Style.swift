@@ -18,6 +18,8 @@ public struct Look: Codable, Equatable, Sendable {
     public var tintShift: Double
     /// Local adjustments it adds to a photo, replacing any of the same name.
     public var local: [LocalAdjustment]
+    /// A creative profile from a Lightroom preset, applied after the base rendering.
+    public var profile: CreativeProfile?
 
     /// The photo's own: what a look saved from a photo leaves as it is.
     public static let ownSettings: Set<String> = ["Exposure2012", "Temperature", "Tint", "Sharpness", "LuminanceSmoothing", "ColorNoiseReduction"]
@@ -25,7 +27,10 @@ public struct Look: Codable, Equatable, Sendable {
     /// Mask areas found or placed afresh on each photo, so a local adjustment made of them suits any photo.
     public static let portableAreas: Set<String> = ["subject", "people", "radial", "linear", "frame"]
 
-    public init(settings: [String: JSONValue], temperatureShift: Double = 0, tintShift: Double = 0, local: [LocalAdjustment] = []) {
+    public init(
+        settings: [String: JSONValue], temperatureShift: Double = 0, tintShift: Double = 0, local: [LocalAdjustment] = [], profile: CreativeProfile? = nil
+    ) {
+        self.profile = profile
         self.settings = settings
         self.temperatureShift = temperatureShift
         self.tintShift = tintShift
@@ -44,7 +49,7 @@ public struct Look: Codable, Equatable, Sendable {
         self.init(
             settings: (state.develop.json.objectValue ?? [:]).filter { !Look.ownSettings.contains($0.key) },
             temperatureShift: state.value("Temperature") - base.value("Temperature"), tintShift: state.value("Tint") - base.value("Tint"),
-            local: state.local.filter(Look.isPortable))
+            local: state.local.filter(Look.isPortable), profile: state.profile)
     }
 
     /// The photo's state with this look's settings in place of its own. Settings the look does
@@ -61,6 +66,7 @@ public struct Look: Codable, Equatable, Sendable {
             let spec = DevelopSpecs.spec(named: name)!
             try? result.set([name: .number(min(spec.max, max(spec.min, base.value(name) + shift)))])
         }
+        result.profile = profile
         for adjustment in local {
             if let index = result.local.firstIndex(where: { $0.name.lowercased() == adjustment.name.lowercased() }) { result.local[index] = adjustment; continue }
             try? result.setLocal(name: .string(adjustment.name), settings: ["mask": adjustment.mask.json, "settings": adjustment.develop.changedJSON])
@@ -88,7 +94,8 @@ public struct Look: Codable, Equatable, Sendable {
             }
             self.init(
                 settings: json["settings"]?.objectValue ?? [:], temperatureShift: json["temperatureShift"]?.doubleValue ?? 0,
-                tintShift: json["tintShift"]?.doubleValue ?? 0, local: local)
+                tintShift: json["tintShift"]?.doubleValue ?? 0, local: local,
+                profile: json["profile"].flatMap { try? CreativeProfile.parse("profile", $0) })
         }
     }
 
@@ -97,6 +104,7 @@ public struct Look: Codable, Equatable, Sendable {
     public var json: JSONValue {
         var members: [String: JSONValue] = ["settings": .object(settings), "temperatureShift": .number(temperatureShift), "tintShift": .number(tintShift)]
         if !local.isEmpty { members["local"] = .array(local.map(\.json)) }
+        if let profile { members["profile"] = profile.json }
         return .object(members)
     }
 }

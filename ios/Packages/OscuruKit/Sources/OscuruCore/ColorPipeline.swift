@@ -302,6 +302,38 @@ public enum ColorPipeline {
         }
     }
 
+    /// A creative profile as a 3D table over ProPhoto RGB encoded with gamma 1.8 (ROMM RGB), laid out
+    /// like `colorCube`, or nil when its tables are not at hand. Cached, as photos re-render often.
+    public static func profileCube(_ profile: CreativeProfile, size: Int = cubeSize) -> [Float]? {
+        let key = "\(profile.tables) \(profile.amount) \(size)"
+        if let hit = profileCubes.withLock({ $0[key] }) { return hit }
+        guard let transform = profile.transform else { return nil }
+        var cube = [Float](repeating: 1, count: size * size * size * 4)
+        let step = 1 / Double(size - 1)
+        var offset = 0
+        for blue in 0..<size {
+            for green in 0..<size {
+                for red in 0..<size {
+                    var r = pow(Double(red) * step, 1.8)
+                    var g = pow(Double(green) * step, 1.8)
+                    var b = pow(Double(blue) * step, 1.8)
+                    transform(&r, &g, &b)
+                    cube[offset] = Float(pow(Swift.max(0, r), 1 / 1.8))
+                    cube[offset + 1] = Float(pow(Swift.max(0, g), 1 / 1.8))
+                    cube[offset + 2] = Float(pow(Swift.max(0, b), 1 / 1.8))
+                    offset += 4
+                }
+            }
+        }
+        profileCubes.withLock {
+            if $0.count > 8 { $0.removeAll() }
+            $0[key] = cube
+        }
+        return cube
+    }
+
+    private static let profileCubes = Locked<[String: [Float]]>([:])
+
     /// `localColor` as a 3D table laid out like `colorCube`, or nil when it changes nothing.
     public static func localColorCube(_ adjustment: LocalAdjustment, size: Int = cubeSize) -> [Float]? {
         guard let color = localColor(adjustment) else { return nil }
@@ -658,5 +690,19 @@ public enum ColorPipeline {
         }
         if !colorIsIdentity(state) { ColorStage(state.develop).apply(&r, &g, &b) }
         return (r, g, b)
+    }
+}
+
+/// A value behind a lock, for caches shared between rendering threads.
+final class Locked<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+
+    init(_ value: Value) { self.value = value }
+
+    func withLock<T>(_ work: (inout Value) -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return work(&value)
     }
 }

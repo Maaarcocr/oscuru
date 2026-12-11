@@ -107,6 +107,10 @@ public struct RenderRecipe: Equatable, Sendable {
     /// How a shot's frames are merged; nil for the photo's file as it is.
     public var frames: FrameMerge?
     public var toneTableSize: Int = 0
+    /// A creative profile, as Float32 RGBA over ProPhoto RGB encoded with gamma 1.8 (ROMM RGB),
+    /// `profileCubeSize`³ entries, red fastest; empty for none.
+    public var profileCube = Data()
+    public var profileCubeSize: Int = 0
     public var cubeSize: Int = 0
     /// Float32 RGB triples, `toneTableSize` of them. Empty for no tone stage.
     public var toneTable = Data()
@@ -128,6 +132,10 @@ public struct RenderRecipe: Equatable, Sendable {
         let d = state.develop
         exposureEV = d["Exposure2012"]
         colorMatrix = ColorPipeline.calibrationMatrix(d)
+        if let profile = state.profile, let cube = ColorPipeline.profileCube(profile) {
+            profileCubeSize = ColorPipeline.cubeSize
+            profileCube = cube.withUnsafeBufferPointer { Data(buffer: $0) }
+        }
         if d["Temperature"] != base["Temperature"] || d["Tint"] != base["Tint"] {
             temperature = d["Temperature"]
             tint = d["Tint"]

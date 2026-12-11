@@ -170,7 +170,7 @@ interface PhotoDocument {
   revert(): void;
 }
 
-type ResetSection = "all" | "light" | "whiteBalance" | "presence" | "curves" | "hsl" | "grayscale" | "grading" | "calibration" | "detail" | "effects" | "local" | "crop" | "frames";
+type ResetSection = "all" | "light" | "whiteBalance" | "presence" | "curves" | "hsl" | "grayscale" | "grading" | "calibration" | "detail" | "effects" | "local" | "crop" | "frames" | "profile";
 /** [input, output], both 0 to 255, as in Camera Raw. */
 type CurvePoint = [number, number];
 /** Part of the frame, as fractions from its top-left corner. */
@@ -537,6 +537,11 @@ interface EditingState {
   crop: CropSettings;
   /** Only on a photo whose frames were kept. */
   frames?: FrameMerge;
+  /**
+   * A creative profile that came with a Lightroom preset, applied after the base rendering at
+   * `amount` (1 as made). Only a style from a preset puts one on; `reset("profile")` takes it off.
+   */
+  profile?: { name: string; amount: number; tables: string };
 }
 
 /**
@@ -551,6 +556,7 @@ interface SavedStyle {
     temperatureShift: number;
     tintShift: number;
     local?: LocalAdjustment[];
+    profile?: { name: string; amount: number; tables: string };
   };
 }
 
