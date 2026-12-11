@@ -272,11 +272,17 @@ enum Demosaic {
     /// outputs.
     static func rows(_ height: Int, _ body: (Int) -> Void) {
         let bands = min(max(height / 64, 1), 64)
+        each(bands) { band in
+            for y in (band * height / bands)..<((band + 1) * height / bands) { body(y) }
+        }
+    }
+
+    /// Runs `body` for every index, in parallel, each a task of its own: for a few large pieces of
+    /// work. Each index's work must touch only its own outputs.
+    static func each(_ count: Int, _ body: (Int) -> Void) {
         withoutActuallyEscaping(body) { body in
-            let rows = RowWork(body: body)
-            DispatchQueue.concurrentPerform(iterations: bands) { band in
-                for y in (band * height / bands)..<((band + 1) * height / bands) { rows.body(y) }
-            }
+            let work = RowWork(body: body)
+            DispatchQueue.concurrentPerform(iterations: count) { work.body($0) }
         }
     }
 }

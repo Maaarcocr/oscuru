@@ -44,7 +44,9 @@ public final class RawDeveloper: Sendable {
     public let negative: RawNegative
     public let facts: RawFacts
     package let color: RawColor
-    let stored: StoredPicture
+    /// The stored picture (opcode list 1 applied): decoded with the developer, and decoded again
+    /// when something needs it after `letGoOfPicture()`.
+    private let picture: Picture
     /// For each Bayer position, (y % 2) · 2 + x % 2, or each plane: the linear value from which a
     /// photosite counts as clipped (`Highlights.clipLevels`).
     package let clipLevels: [Float]
@@ -72,10 +74,66 @@ public final class RawDeveloper: Sendable {
         crop = layout.crop
         lens = layout.lens
         facts = layout.facts
-        stored = try file.stored(codecs: codecs)
-        let sensor = RawDeveloper.linearized(n, stored)
-        clipLevels = Highlights.clipLevels(sensor, cfa: n.cfa, isFloat: stored.isFloat)
-        noise = NoiseReduction.estimate(sensor, cfa: n.cfa, profile: n.noiseProfile)
+        let stored = try file.stored(codecs: codecs)
+        picture = Picture(file: file, codecs: codecs, stored: stored)
+        (clipLevels, noise) = RawDeveloper.survey(n, stored)
+    }
+
+    /// Lets go of the stored picture, for when a graphics processor holds what it needs of it: the
+    /// next use on the processor decodes it again.
+    package func letGoOfPicture() { picture.letGo() }
+
+    /// A developer's stored picture: kept, or decoded again from the file.
+    private final class Picture: @unchecked Sendable {
+        let file: RawFile
+        let codecs: RawCodecs
+        private let lock = NSLock()
+        private var kept: StoredPicture?
+
+        init(file: RawFile, codecs: RawCodecs, stored: StoredPicture) {
+            self.file = file
+            self.codecs = codecs
+            kept = stored
+        }
+
+        func stored() throws -> StoredPicture {
+            try lock.withLock {
+                if let kept { return kept }
+                let made = try file.stored(codecs: codecs)
+                kept = made
+                return made
+            }
+        }
+
+        func letGo() { lock.withLock { kept = nil } }
+    }
+
+    /// The sensor's clip levels (`Highlights.clipLevels`) and noise (`NoiseReduction.estimate`),
+    /// found in one pass over its linearized samples, a band of about `bandSamples` at a time.
+    static func survey(_ n: RawNegative, _ picture: StoredPicture, bandSamples: Int = 1 << 22) -> (clipLevels: [Float], noise: NoiseReduction.Model) {
+        let w = n.activeArea.width, h = n.activeArea.height, planes = n.planes
+        var histograms = picture.isFloat ? nil : Highlights.ClipHistograms(positions: n.cfa != nil ? 4 : planes)
+        var blocks = NoiseReduction.NoiseBlocks(width: w, height: h, planes: planes, cfa: n.cfa)
+        let step = blocks.rowsPerBlockRow, margin = blocks.margin, blockRows = blocks.blockRows
+        let perBand = max(1, bandSamples / (step * w * planes))
+        // A band's rows of blocks, the rows above and below their neighbours take, and the last
+        // band's rows past the last row of blocks.
+        var band = [Float](repeating: 0, count: ((perBand + 1) * step + 2 * margin) * w * planes)
+        var first = 0
+        band.withUnsafeMutableBufferPointer { b in
+            let bp = b.baseAddress!
+            repeat {
+                let last = min(first + perBand, blockRows)
+                let end = last == blockRows ? h : last * step
+                let rows = max(first * step - margin, 0)..<min(end + margin, h)
+                linearize(n, picture, rows: rows, into: bp)
+                histograms?.add(bp + (first * step - rows.lowerBound) * w * planes, rows: (first * step)..<end, width: w, planes: planes, bayer: n.cfa != nil)
+                if last > first { blocks.add(first..<last, samples: bp, rows: rows) }
+                first = last
+            } while first < blockRows
+        }
+        let levels = histograms?.levels ?? [Float](repeating: .infinity, count: n.cfa != nil ? 4 : planes)
+        return (levels, NoiseReduction.model(blocks.points, profile: n.noiseProfile))
     }
 
     /// What a file's development is, known before its picture is decoded: whether it can be
@@ -155,9 +213,9 @@ public final class RawDeveloper: Sendable {
     /// its clip level marked (found before anything changes the sensor's own levels), then opcode
     /// list 2, then kept as half floats (as the graphics processor holds them: 11 bits of precision,
     /// finer than any sensor's noise).
-    package func sensor() -> (samples: RawImage, clipped: [Bool]) {
+    package func sensor() throws -> (samples: RawImage, clipped: [Bool]) {
         let area = negative.activeArea
-        var sensor = linearized()
+        var sensor = try linearized()
         let clipped = clippedSamples(sensor)
         apply(negative.opcodes2, to: &sensor, bounds: (area.width, area.height), stage: 2)
         let row = sensor.width * sensor.planes
@@ -177,11 +235,12 @@ public final class RawDeveloper: Sendable {
     /// picture.
     package func halfSensor(
         channels: Int, stripSamples: Int = 1 << 22, _ body: (Range<Int>, UnsafeBufferPointer<UInt16>) throws -> Void
-    ) rethrows -> (clipped: [UInt32], any: Bool) {
+    ) throws -> (clipped: [UInt32], any: Bool) {
         let n = negative
         let w = n.activeArea.width, h = n.activeArea.height, planes = n.planes
         let rowsPerStrip = max(1, stripSamples / (w * planes))
-        let whole: (samples: RawImage, clipped: [Bool])? = n.opcodes2.isEmpty ? nil : sensor()
+        let whole: (samples: RawImage, clipped: [Bool])? = n.opcodes2.isEmpty ? nil : try sensor()
+        let stored = try picture.stored()
         var bits = [UInt32](repeating: 0, count: (w * h * planes + 31) / 32)
         var linear = [Float](repeating: 0, count: whole == nil ? rowsPerStrip * w * planes : 0)
         var halves = [UInt16](repeating: 0, count: rowsPerStrip * w * channels)
@@ -202,7 +261,7 @@ public final class RawDeveloper: Sendable {
                     } else {
                         linear.withUnsafeMutableBufferPointer { l in
                             let lp = l.baseAddress!
-                            linearize(rows: rows, into: lp)
+                            RawDeveloper.linearize(n, stored, rows: rows, into: lp)
                             let marked = RawDeveloper.mark(first: first, count: count, into: b.baseAddress!) { i in
                                 let pixel = i / planes
                                 return lp[i - first] >= levels[bayer ? (pixel / w & 1) * 2 + (pixel % w & 1) : i % planes]
@@ -257,7 +316,7 @@ public final class RawDeveloper: Sendable {
         let n = negative
         let area = n.activeArea
         let bounds = (width: area.width, height: area.height)
-        var rgb = demosaiced(v)
+        var rgb = try demosaiced(v)
         // Noise reduction, on the white-balanced camera colours.
         NoiseReduction.apply(&rgb.samples, width: rgb.width, height: rgb.height, cfa: n.cfa, model: v.noise, parameters: v.reduction)
         // Opcode list 3, on the demosaiced picture (per-plane gains commute with the balance). With
@@ -310,9 +369,9 @@ public final class RawDeveloper: Sendable {
 
     /// The picture as it reaches the noise reduction: white balanced, its clipped photosites
     /// reconstructed, demosaiced. White-balanced camera colours, three planes over the active area.
-    package func demosaiced(_ v: Values) -> RawImage {
+    package func demosaiced(_ v: Values) throws -> RawImage {
         let n = negative
-        let (sensor, clipped) = self.sensor()
+        let (sensor, clipped) = try self.sensor()
         let balance = v.balance
         guard let cfa = n.cfa else {
             var rgb = sensor
@@ -337,12 +396,7 @@ public final class RawDeveloper: Sendable {
 
     /// The stored picture's active area as linear light: the linearization table, then black
     /// subtracted and divided by white minus the largest black (as the DNG SDK does), unclipped.
-    package func linearized() -> RawImage { RawDeveloper.linearized(negative, stored) }
-
-    /// Rows `rows` of `linearized()`, their samples one after another into `out`.
-    package func linearize(rows: Range<Int>, into out: UnsafeMutablePointer<Float>) {
-        RawDeveloper.linearize(negative, stored, rows: rows, into: out)
-    }
+    package func linearized() throws -> RawImage { RawDeveloper.linearized(negative, try picture.stored()) }
 
     static func linearized(_ n: RawNegative, _ picture: StoredPicture) -> RawImage {
         let area = n.activeArea

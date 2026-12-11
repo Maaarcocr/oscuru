@@ -16,23 +16,15 @@ extension NoiseReduction {
     /// red, and 13 % high for green and 25 % for blue, whose samples come out lightly smoothed. Without
     /// one, each colour's scale and offset are fitted to the levels, from below.
     static func estimate(_ sensor: RawImage, cfa: ColorFilterArray?, profile: [NoiseModel]) -> Model {
-        var points = [[(level: Double, variance: Double)]](repeating: [], count: 3)
-        if let cfa {
-            for p in 0..<4 {
-                let colour = cfa.color(p & 1, p >> 1)
-                guard colour < 3 else { continue }
-                let w = (sensor.width - (p & 1)) / 2, h = (sensor.height - (p >> 1)) / 2
-                var plane = [Float](repeating: 0, count: w * h)
-                for y in 0..<h { for x in 0..<w { plane[y * w + x] = sensor.samples[(2 * y + (p >> 1)) * sensor.width + 2 * x + (p & 1)] } }
-                points[colour] += levels(plane, width: w, height: h)
-            }
-        } else {
-            for c in 0..<min(sensor.planes, 3) {
-                var plane = [Float](repeating: 0, count: sensor.width * sensor.height)
-                for i in 0..<plane.count { plane[i] = sensor.samples[i * sensor.planes + c] }
-                points[c] = levels(plane, width: sensor.width, height: sensor.height)
-            }
+        var blocks = NoiseBlocks(width: sensor.width, height: sensor.height, planes: sensor.planes, cfa: cfa)
+        sensor.samples.withUnsafeBufferPointer { s in
+            blocks.add(0..<blocks.blockRows, samples: s.baseAddress!, rows: 0..<sensor.height)
         }
+        return model(blocks.points, profile: profile)
+    }
+
+    /// The model for each colour's (level, noise variance) points.
+    static func model(_ points: [[(level: Double, variance: Double)]], profile: [NoiseModel]) -> Model {
         var scale = SIMD3<Float>.zero, offset = SIMD3<Float>.zero
         if !profile.isEmpty {
             for c in 0..<3 {
@@ -53,46 +45,113 @@ extension NoiseReduction {
         return Model(scale: scale, offset: offset)
     }
 
-    /// (level, noise variance) of one plane's samples, per level bin with enough blocks.
-    static func levels(_ plane: [Float], width: Int, height: Int) -> [(level: Double, variance: Double)] {
-        let block = 8
-        let bw = width / block, bh = height / block
-        guard bw > 0, bh > 0 else { return [] }
-        let edges = (0...21).map { 0.001 * pow(800.0, Double($0) / 21) }
-        var bins = [[Double]](repeating: [], count: 21), means = [Double](repeating: 0, count: 21)
-        @inline(__always) func at(_ x: Int, _ y: Int) -> Float {
-            plane[NoiseReductionPicture.mirror(y, height) * width + NoiseReductionPicture.mirror(x, width)]
+    /// The estimate's blocks, gathered a band of the sensor's rows at a time: each Bayer position's
+    /// (or plane's) 8 × 8 blocks of its own samples, each sample against its four neighbours (the
+    /// plane mirrored at its edges), binned by the block's mean.
+    struct NoiseBlocks {
+        static let block = 8
+        /// The level bins' edges: 21 logarithmic bins from 0.001 to 0.8.
+        static let edges = (0...21).map { 0.001 * pow(800.0, Double($0) / 21) }
+        /// The sensor's size and samples a pixel.
+        let width: Int, height: Int, planes: Int
+        let cfa: ColorFilterArray?
+        /// The Bayer positions ((y % 2) · 2 + x % 2) of the three colours, or the planes.
+        let positions: [Int]
+        /// Each position's bins: its blocks' variances, and the sum of their means.
+        private var variances: [[[Double]]]
+        private var means: [[Double]]
+
+        init(width: Int, height: Int, planes: Int, cfa: ColorFilterArray?) {
+            self.width = width
+            self.height = height
+            self.planes = planes
+            self.cfa = cfa
+            positions = cfa.map { cfa in (0..<4).filter { cfa.color($0 & 1, $0 >> 1) < 3 } } ?? Array(0..<min(planes, 3))
+            variances = [[[Double]]](repeating: [[Double]](repeating: [], count: 21), count: 4)
+            means = [[Double]](repeating: [Double](repeating: 0, count: 21), count: 4)
         }
-        let correction = 0.7260536  // the 5th percentile of χ²(63) / 63
-        let scale = Float(1 / 1.25.squareRoot())
-        for by in 0..<bh {
-            for bx in 0..<bw {
-                var sum = 0.0, top: Float = -.infinity
-                var rs = 0.0, rq = 0.0
-                for y in (by * block)..<((by + 1) * block) {
-                    for x in (bx * block)..<((bx + 1) * block) {
-                        let v = plane[y * width + x]
-                        sum += Double(v)
-                        top = max(top, v)
-                        let r = Double((v - (at(x - 1, y) + at(x + 1, y) + at(x, y - 1) + at(x, y + 1)) / 4) * scale)
-                        rs += r
-                        rq += r * r
+
+        /// A position's plane: its size, and where its sample (x, y) is among the sensor's.
+        func plane(_ p: Int) -> (width: Int, height: Int) {
+            cfa == nil ? (width, height) : ((width - (p & 1)) / 2, (height - (p >> 1)) / 2)
+        }
+
+        /// Rows of blocks: the most any position has.
+        var blockRows: Int { positions.map { plane($0).height / Self.block }.max() ?? 0 }
+        /// The sensor rows a row of blocks covers, and how many more above and below it its samples'
+        /// neighbours take.
+        var rowsPerBlockRow: Int { cfa == nil ? Self.block : 2 * Self.block }
+        var margin: Int { cfa == nil ? 1 : 2 }
+
+        /// Adds every position's rows of blocks `blockRows`, from the sensor's rows `rows`, whose
+        /// samples start at `samples`: rows that hold those blocks and their neighbours.
+        mutating func add(_ blockRows: Range<Int>, samples: UnsafePointer<Float>, rows: Range<Int>) {
+            let block = Self.block, edges = Self.edges
+            let shapes = positions.map { plane($0) }
+            let across = shapes.map { $0.width / block }
+            let jobs = positions.count * blockRows.count
+            // Each block's bin (-1 when it's left out), mean and variance, by position, row, column.
+            let firsts = (0..<positions.count).map { i in across[..<i].reduce(0, +) * blockRows.count }
+            let total = across.reduce(0, +) * blockRows.count
+            var found = [(bin: Int, mean: Double, variance: Double)](repeating: (-1, 0, 0), count: total)
+            let width = width, planes = planes, bayer = cfa != nil, positions = positions
+            // The difference filter's residual has 1.25 times the samples' own variance.
+            let scale = Float(1 / 1.25.squareRoot())
+            found.withUnsafeMutableBufferPointer { out in
+                let op = out.baseAddress!
+                Demosaic.each(jobs) { job in
+                    let i = job / blockRows.count, by = blockRows.lowerBound + job % blockRows.count
+                    let p = positions[i], shape = shapes[i]
+                    guard by < shape.height / block else { return }
+                    @inline(__always) func at(_ x: Int, _ y: Int) -> Float {
+                        let px = NoiseReductionPicture.mirror(x, shape.width), py = NoiseReductionPicture.mirror(y, shape.height)
+                        let sx = bayer ? 2 * px + (p & 1) : px, sy = bayer ? 2 * py + (p >> 1) : py
+                        return samples[((sy - rows.lowerBound) * width + sx) * planes + (bayer ? 0 : p)]
+                    }
+                    for bx in 0..<across[i] {
+                        var sum = 0.0, top: Float = -.infinity
+                        var rs = 0.0, rq = 0.0
+                        for y in (by * block)..<((by + 1) * block) {
+                            for x in (bx * block)..<((bx + 1) * block) {
+                                let v = at(x, y)
+                                sum += Double(v)
+                                top = max(top, v)
+                                let r = Double((v - (at(x - 1, y) + at(x + 1, y) + at(x, y - 1) + at(x, y + 1)) / 4) * scale)
+                                rs += r
+                                rq += r * r
+                            }
+                        }
+                        let n = Double(block * block)
+                        let mean = sum / n
+                        let index = firsts[i] + (by - blockRows.lowerBound) * across[i] + bx
+                        guard top <= 0.85, mean >= edges[0], mean < edges[21] else { continue }
+                        let variance = (rq - rs * rs / n) / (n - 1)
+                        op[index] = (min(Int(log(mean / 0.001) / log(800.0) * 21), 20), mean, variance)
                     }
                 }
-                let n = Double(block * block)
-                let mean = sum / n
-                guard top <= 0.85, mean >= edges[0], mean < edges[21] else { continue }
-                let variance = (rq - rs * rs / n) / (n - 1)
-                let bin = min(Int(log(mean / 0.001) / log(800.0) * 21), 20)
-                bins[bin].append(variance)
-                means[bin] += mean
+            }
+            for i in positions.indices {
+                let p = positions[i]
+                for j in firsts[i]..<(firsts[i] + across[i] * blockRows.count) where found[j].bin >= 0 {
+                    variances[p][found[j].bin].append(found[j].variance)
+                    means[p][found[j].bin] += found[j].mean
+                }
             }
         }
-        var out: [(level: Double, variance: Double)] = []
-        for b in 0..<21 where bins[b].count >= 300 {
-            out.append((means[b] / Double(bins[b].count), percentile(bins[b].sorted(), 5) / correction))
+
+        /// Each colour's (level, noise variance) points: per position, a point for each level bin
+        /// with enough blocks.
+        var points: [[(level: Double, variance: Double)]] {
+            let correction = 0.7260536  // the 5th percentile of χ²(63) / 63
+            var points = [[(level: Double, variance: Double)]](repeating: [], count: 3)
+            for p in positions {
+                let colour = cfa.map { $0.color(p & 1, p >> 1) } ?? p
+                for b in 0..<21 where variances[p][b].count >= 300 {
+                    points[colour].append((means[p][b] / Double(variances[p][b].count), percentile(variances[p][b].sorted(), 5) / correction))
+                }
+            }
+            return points
         }
-        return out
     }
 
     /// The `q`th percentile of sorted values, interpolated between neighbours (as numpy does).

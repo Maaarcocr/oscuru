@@ -8,10 +8,12 @@ import OscuruGPU
 ///
 /// Opening reads only the file's layout (its size, colours, crop and lens warp: `facts`) and checks
 /// that its picture can be decoded; `prepare` decodes the picture on the processor, linearizes it
-/// and uploads it once. Each development then runs on the graphics processor in work areas small
-/// enough to bound the memory it takes (`RawWork`), each with a margin around the part it writes so
-/// that every step sees what the whole picture would show it. A file whose opcode lists ask for what
-/// the kernels don't do is developed by the CPU reference instead, and uploaded.
+/// and uploads it once, a strip at a time, then lets go of the processor's copy (the half-float
+/// sensor on the graphics processor is all later developments read). Each development then runs on
+/// the graphics processor in work areas small enough to bound the memory it takes (`RawWork`), each
+/// with a margin around the part it writes so that every step sees what the whole picture would
+/// show it. A file whose opcode lists ask for what the kernels don't do is developed by the CPU
+/// reference instead, and uploaded.
 public final class RawSource: SceneSource, @unchecked Sendable {
     /// What stage 1 tells the stages after it about the file.
     public let facts: RawFacts
@@ -81,6 +83,9 @@ public final class RawSource: SceneSource, @unchecked Sendable {
             // A device that was lost and opened again leaves nothing usable behind.
             uploads = [key: made]
         }
+        // The graphics processor holds the sensor now. The processor's copy of the picture is for
+        // developments the kernels can't do, which decode it again if they come.
+        if RawWork.Plan(developer: developer, values: values) != nil { developer.letGoOfPicture() }
         return made
     }
 

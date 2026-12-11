@@ -47,33 +47,70 @@ package enum Highlights {
     /// median of its first 20 (and at least 32), everything from where the pile falls under a tenth
     /// of its peak, less 0.5 %, is clipped; otherwise from 0.998. Floating point pictures don't clip.
     static func clipLevels(_ image: RawImage, cfa: ColorFilterArray?, isFloat: Bool) -> [Float] {
-        let positions = cfa != nil ? 4 : image.planes
-        guard !isFloat else { return [Float](repeating: .infinity, count: positions) }
-        let start: Float = 0.85, binWidth: Float = 0.0025
-        let bins = 60
-        var histograms = [[Int]](repeating: [Int](repeating: 0, count: bins), count: positions)
+        guard !isFloat else { return [Float](repeating: .infinity, count: cfa != nil ? 4 : image.planes) }
+        var histograms = ClipHistograms(positions: cfa != nil ? 4 : image.planes)
         image.samples.withUnsafeBufferPointer { s in
-            for y in 0..<image.height {
-                for x in 0..<image.width {
-                    for p in 0..<image.planes {
-                        let v = s[(y * image.width + x) * image.planes + p]
-                        guard v >= start || !v.isFinite else { continue }
-                        let position = cfa != nil ? (y & 1) * 2 + (x & 1) : p
-                        histograms[position][v.isFinite ? min(Int((v - start) / binWidth), bins - 1) : bins - 1] += 1
+            histograms.add(s.baseAddress!, rows: 0..<image.height, width: image.width, planes: image.planes, bayer: cfa != nil)
+        }
+        return histograms.levels
+    }
+
+    /// The histograms `clipLevels` reads, gathered a band of rows at a time.
+    struct ClipHistograms {
+        static let start: Float = 0.85, binWidth: Float = 0.0025
+        static let bins = 60
+        /// Each position's counts, one after another.
+        private var counts: [Int]
+        let positions: Int
+
+        init(positions: Int) {
+            self.positions = positions
+            counts = [Int](repeating: 0, count: positions * Self.bins)
+        }
+
+        /// Counts the sensor's rows `rows`, whose samples (`width` pixels of `planes`) start at
+        /// `samples`.
+        mutating func add(_ samples: UnsafePointer<Float>, rows: Range<Int>, width: Int, planes: Int, bayer: Bool) {
+            let size = counts.count, bins = Self.bins, start = Self.start, binWidth = Self.binWidth
+            let pieces = min(max(rows.count / 16, 1), 64)
+            var partial = [Int](repeating: 0, count: pieces * size)
+            partial.withUnsafeMutableBufferPointer { out in
+                let op = out.baseAddress!
+                Demosaic.each(pieces) { piece in
+                    let counts = op + piece * size
+                    for row in (piece * rows.count / pieces)..<((piece + 1) * rows.count / pieces) {
+                        let line = samples + row * width * planes
+                        let y = rows.lowerBound + row
+                        for x in 0..<width {
+                            for p in 0..<planes {
+                                let v = line[x * planes + p]
+                                guard v >= start || !v.isFinite else { continue }
+                                let position = bayer ? (y & 1) * 2 + (x & 1) : p
+                                counts[position * bins + (v.isFinite ? min(Int((v - start) / binWidth), bins - 1) : bins - 1)] += 1
+                            }
+                        }
                     }
                 }
             }
+            for piece in 0..<pieces {
+                for i in 0..<size { counts[i] += partial[piece * size + i] }
+            }
         }
-        return histograms.map { h in
-            let fallback: Float = 0.998
-            let lower = h[0..<20].sorted()
-            let base = lower[10] + 1
-            let peakIndex = (bins - 20..<bins).max { h[$0] < h[$1] }!
-            let peak = h[peakIndex]
-            guard peak >= max(32, 5 * base) else { return fallback }
-            var edge = peakIndex
-            while edge > 0, Double(h[edge - 1]) >= 0.1 * Double(peak) { edge -= 1 }
-            return start + Float(edge) * binWidth - 0.005
+
+        var levels: [Float] {
+            let bins = Self.bins
+            return (0..<positions).map { position in
+                let h = Array(counts[(position * bins)..<((position + 1) * bins)])
+                let fallback: Float = 0.998
+                let lower = h[0..<20].sorted()
+                let base = lower[10] + 1
+                let peakIndex = (bins - 20..<bins).max { h[$0] < h[$1] }!
+                let peak = h[peakIndex]
+                guard peak >= max(32, 5 * base) else { return fallback }
+                var edge = peakIndex
+                while edge > 0, Double(h[edge - 1]) >= 0.1 * Double(peak) { edge -= 1 }
+                return Self.start + Float(edge) * Self.binWidth - 0.005
+            }
         }
     }
 

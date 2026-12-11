@@ -138,7 +138,7 @@ final class RawDeveloperTests: XCTestCase {
         }
         let raw = TestRaw(width: width, height: height, samples: samples)
         let developer = try RawDeveloper(data: raw.data())
-        let sensor = developer.linearized()
+        let sensor = try developer.linearized()
         let clipped = developer.clippedSamples(sensor)
         XCTAssertTrue(clipped.contains(true))
         var mosaic = sensor
@@ -177,6 +177,57 @@ final class RawDeveloperTests: XCTestCase {
         XCTAssertEqual(levels[2], 0.97, accuracy: 0.003)
         XCTAssertEqual(levels[3], 0.998)
         XCTAssertEqual(Highlights.clipLevels(image, cfa: nil, isFloat: true), [.infinity])
+    }
+
+    /// Opening a file finds its clip levels and noise a band of rows at a time: the same as on the
+    /// whole linearized picture, whatever the bands.
+    func testTheSurveyOfTheSensorDoesNotDependOnItsBands() throws {
+        // Noisy light at three levels down the picture, past the clip on the right.
+        let width = 646, height = 615
+        var state: UInt64 = 7
+        func normal() -> Double {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            let u = (Double(state >> 11) + 0.5) / Double(1 << 53)
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            let v = Double(state >> 11) / Double(1 << 53)
+            return (-2 * log(u)).squareRoot() * cos(2 * Double.pi * v)
+        }
+        func light(_ x: Int, _ y: Int) -> SIMD3<Double> {
+            let level: Double = x > width - 80 ? 1.3 : [0.02, 0.1, 0.4][min(3 * y / height, 2)]
+            let sigma = (2e-4 * level + 1e-6).squareRoot()
+            return SIMD3(level + sigma * normal(), level + sigma * normal(), level + sigma * normal())
+        }
+        let mosaic = TestRaw(width: width, height: height, samples: TestRaw.mosaic(width: width, height: height, black: 64, light: light), black: 64)
+        let planes = TestRaw(width: width, height: height, samples: TestRaw.planes(width: width, height: height, light: light), planes: 3, white: 65535)
+        for (name, raw) in [("mosaic", mosaic), ("three planes", planes)] {
+            let file = try RawFile(data: raw.data())
+            let n = file.negative, stored = try file.stored()
+            let whole = RawDeveloper.linearized(n, stored)
+            let levels = Highlights.clipLevels(whole, cfa: n.cfa, isFloat: false)
+            let noise = NoiseReduction.estimate(whole, cfa: n.cfa, profile: n.noiseProfile)
+            XCTAssertLessThan(levels.min()!, 0.998, "\(name): the pile at the green clip is found")
+            XCTAssertEqual(Double(noise.scale.y), 2e-4, accuracy: 1e-4, "\(name): the noise is measured")
+            for bandSamples in [1, 30_000, 1 << 22] {
+                let survey = RawDeveloper.survey(n, stored, bandSamples: bandSamples)
+                XCTAssertEqual(survey.clipLevels, levels, "\(name), bands of \(bandSamples)")
+                XCTAssertEqual(survey.noise.scale, noise.scale, "\(name), bands of \(bandSamples)")
+                XCTAssertEqual(survey.noise.offset, noise.offset, "\(name), bands of \(bandSamples)")
+            }
+        }
+    }
+
+    /// A developer that let go of its picture (a graphics processor holds it) decodes it again for
+    /// what needs it on the processor.
+    func testADeveloperThatLetGoOfItsPictureDecodesItAgain() throws {
+        let width = 64, height = 48
+        let raw = TestRaw(width: width, height: height, samples: TestRaw.mosaic(width: width, height: height) { x, y in
+            SIMD3(0.2 + Double(x) / 100, 0.3, 0.1 + Double(y) / 80)
+        })
+        let developer = try RawDeveloper(data: raw.data())
+        let settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        let before = try developer.develop(settings)
+        developer.letGoOfPicture()
+        XCTAssertEqual(try developer.develop(settings).pixels, before.pixels)
     }
 
     func testLeastChromaKeepsWhatIsKnownAndMovesAlongTemperature() {
