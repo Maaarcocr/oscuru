@@ -1,0 +1,327 @@
+import Foundation
+import XCTest
+
+@testable import OscuruCore
+
+final class ReferenceRendererTests: XCTestCase {
+    let identity: [Double] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+
+    func grey(_ value: Double, width: Int = 8, height: Int = 6) -> ReferenceImage {
+        ReferenceImage(width: width, height: height) { _, _ in [value, value, value] }
+    }
+
+    func plan(_ stages: [RenderPlan.Stage], masks: [Mask] = []) -> RenderPlan {
+        RenderPlan(raw: RenderPlan.RawDevelopment(whiteBalance: .asShot), masks: masks.map(RenderPlan.MaskPlan.init), stages: stages)
+    }
+
+    func testAPlanWithNoStagesOnlyEncodesTheOutput() {
+        let out = ReferenceRenderer.render(plan([]), developed: grey(0.18), width: 8, height: 6)
+        // A neutral stays neutral through the white-point adaptation, sRGB-encoded.
+        for channel in 0..<3 { XCTAssertEqual(out[3, 3][channel], ColorPipeline.encode(0.18), accuracy: 2e-4) }
+    }
+
+    func testOutputFitsColoursIntoRangeKeepingTheirLuminance() {
+        let saturated = ReferenceImage(width: 1, height: 1) { _, _ in [0.0, 0.0, 0.6] }
+        let out = ReferenceRenderer.output(saturated, space: .sRGB)
+        for value in out[0, 0] { XCTAssert((0...1).contains(value)) }
+    }
+
+    func testGeometryFollowsFlipsAndCrops() {
+        // A ramp across: value = column.
+        let ramp = ReferenceImage(width: 16, height: 8) { x, _ in [Double(x), 0, 0] }
+        var crop = Crop()
+        crop.flipHorizontal = true
+        let flipped = RenderPlan.geometry(crop, aspect: 2)
+        let out = ReferenceRenderer.resample(ramp, geometry: flipped, width: 16, height: 8)
+        XCTAssertEqual(out[0, 4][0], 15, accuracy: 1e-6)
+        XCTAssertEqual(out[15, 4][0], 0, accuracy: 1e-6)
+
+        var left = Crop()
+        left.width = 0.5
+        let half = RenderPlan.geometry(left, aspect: 2)
+        XCTAssertEqual(half.outputAspect, 1, accuracy: 1e-9)
+        let cropped = ReferenceRenderer.resample(ramp, geometry: half, width: 8, height: 8)
+        XCTAssertEqual(cropped[0, 4][0], 0, accuracy: 1e-6)
+        XCTAssertEqual(cropped[7, 4][0], 7, accuracy: 1e-6)
+    }
+
+    func testAQuarterTurnMovesTheTopToTheRight() {
+        let rows = ReferenceImage(width: 8, height: 4) { _, y in [Double(y), 0, 0] }
+        var crop = Crop()
+        crop.rotation = 90
+        let turned = RenderPlan.geometry(crop, aspect: 2)
+        XCTAssertEqual(turned.outputAspect, 0.5, accuracy: 1e-9)
+        let out = ReferenceRenderer.resample(rows, geometry: turned, width: 4, height: 8)
+        // Turned clockwise: the source's top row (0) is now the right-hand column.
+        XCTAssertEqual(out[3, 4][0], 0, accuracy: 1e-6)
+        XCTAssertEqual(out[0, 4][0], 3, accuracy: 1e-6)
+    }
+
+    func testShrinkingAveragesInsteadOfSkipping() {
+        // A fine checkerboard shrinks to its mean grey, not to one of its squares.
+        let checks = ReferenceImage(width: 32, height: 32) { x, y in (x + y) % 2 == 0 ? [1, 1, 1] : [0, 0, 0] }
+        let out = ReferenceRenderer.resample(checks, geometry: RenderPlan.Geometry(outputAspect: 1, homography: identity), width: 4, height: 4)
+        XCTAssertEqual(out[1, 1][0], 0.5, accuracy: 0.02)
+    }
+
+    func testLocalExposureFollowsItsMask() {
+        var area = MaskArea(type: "radial")
+        area.width = 0.5
+        area.height = 0.5
+        area.feather = 0
+        let stages: [RenderPlan.Stage] = [.exposure(RenderPlan.Exposure(gain: 1, local: [RenderPlan.Local(mask: 0, value: [2, 2, 2])]))]
+        let out = ReferenceRenderer.renderLinear(plan(stages, masks: [Mask(area: area)]), developed: grey(0.1, width: 20, height: 20), width: 20, height: 20)
+        XCTAssertEqual(out[10, 10][0], 0.2, accuracy: 1e-6)
+        XCTAssertEqual(out[0, 0][0], 0.1, accuracy: 1e-6)
+    }
+
+    func testMasksJoinCutAndInvert() {
+        func area(_ type: String, from: [Double], to: [Double]) -> MaskArea {
+            var area = MaskArea(type: type)
+            area.from = from
+            area.to = to
+            return area
+        }
+        // Full on the left half, nothing on the right.
+        let left = area("linear", from: [0.45, 0.5], to: [0.55, 0.5])
+        let linear = ReferenceRenderer.mask(Mask(area: left), width: 20, height: 4, measured: nil, inputs: .init())
+        XCTAssertEqual(linear[2 * 20 + 2], 1)
+        XCTAssertEqual(linear[2 * 20 + 17], 0)
+
+        var cut = Mask(area: MaskArea(type: "frame"))
+        cut.subtract = [left]
+        let subtracted = ReferenceRenderer.mask(cut, width: 20, height: 4, measured: nil, inputs: .init())
+        XCTAssertEqual(subtracted[2 * 20 + 2], 0)
+        XCTAssertEqual(subtracted[2 * 20 + 17], 1)
+
+        var inverted = Mask(area: left)
+        inverted.invert = true
+        XCTAssertEqual(ReferenceRenderer.mask(inverted, width: 20, height: 4, measured: nil, inputs: .init()), subtracted)
+
+        var shrunk = Mask(area: left)
+        shrunk.grow = -0.1
+        let smaller = ReferenceRenderer.mask(shrunk, width: 20, height: 4, measured: nil, inputs: .init(), proxyEdge: 20)
+        XCTAssertEqual(smaller[2 * 20 + 9], 0)
+        XCTAssertEqual(smaller[2 * 20 + 4], 1)
+    }
+
+    func testBrushStrokesAndOutlinesCoverWhatTheyDraw() {
+        // A soft edge follows a Gaussian-blurred straight edge: half strength on the edge itself.
+        var soft = MaskArea(type: "outline")
+        soft.points = [[0.5, -0.5], [1.5, -0.5], [1.5, 1.5], [0.5, 1.5]]
+        soft.feather = 0.1
+        let edge = ReferenceRenderer.mask(Mask(area: soft), width: 100, height: 10, measured: nil, inputs: .init())
+        XCTAssertEqual(Double(edge[5 * 100 + 49] + edge[5 * 100 + 50]) / 2, 0.5, accuracy: 1e-6)
+        XCTAssertEqual(Double(edge[5 * 100 + 55]), 0.5 * erfc(-5.5 / (5 * 2.0.squareRoot())), accuracy: 1e-6)
+
+        var brush = MaskArea(type: "brush")
+        brush.strokes = [[[0.1, 0.5], [0.9, 0.5]]]
+        brush.size = 0.1
+        brush.feather = 0
+        let stroke = ReferenceRenderer.mask(Mask(area: brush), width: 40, height: 40, measured: nil, inputs: .init())
+        XCTAssertEqual(stroke[20 * 40 + 20], 1, accuracy: 0.01)
+        XCTAssertEqual(stroke[5 * 40 + 20], 0)
+
+        var outline = MaskArea(type: "outline")
+        outline.points = [[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]]
+        outline.feather = 0
+        let square = ReferenceRenderer.mask(Mask(area: outline), width: 40, height: 40, measured: nil, inputs: .init())
+        XCTAssertEqual(square[20 * 40 + 20], 1)
+        XCTAssertEqual(square[2 * 40 + 2], 0)
+    }
+
+    func testFoundAreasAndDepthComeFromThePhoto() {
+        let matte = ReferenceMatte(width: 2, height: 1, values: [1, 0])
+        let inputs = ReferenceRenderer.MaskInputs(matte: { _ in matte }, depth: ReferenceMatte(width: 1, height: 2, values: [0, 1]))
+        let subject = ReferenceRenderer.mask(Mask(area: MaskArea(type: "subject")), width: 10, height: 10, measured: nil, inputs: inputs)
+        XCTAssertEqual(subject[5 * 10 + 0], 1)
+        XCTAssertEqual(subject[5 * 10 + 9], 0)
+        var near = Mask(area: MaskArea(type: "frame"))
+        near.depth = ValueRange(from: 0, to: 0.3, feather: 0.05)
+        let weights = ReferenceRenderer.mask(near, width: 10, height: 10, measured: nil, inputs: inputs)
+        XCTAssertEqual(weights[0 * 10 + 5], 1, accuracy: 1e-6)
+        XCTAssertEqual(weights[9 * 10 + 5], 0, accuracy: 1e-6)
+        // Without a depth estimate a depth band is empty.
+        XCTAssertEqual(ReferenceRenderer.mask(near, width: 10, height: 10, measured: nil, inputs: .init()).max(), 0)
+    }
+
+    func testToneCurvesKeepHues() {
+        let curve = RenderPlan.table(.sRGB) { pow($0, 0.5) }
+        let p = ReferenceRenderer.rgbTone([0.4, 0.1, 0.2], curve.evaluate)
+        XCTAssertEqual(p[0], 0.4.squareRoot(), accuracy: 1e-3)
+        XCTAssertEqual(p[1], 0.1.squareRoot(), accuracy: 1e-3)
+        XCTAssertEqual((p[2] - p[1]) / (p[0] - p[1]), (0.2 - 0.1) / (0.4 - 0.1), accuracy: 1e-9)
+    }
+
+    func testAnIdentityCubeChangesNothing() {
+        for encoding in [RenderPlan.Encoding.sRGB, .gamma18] {
+            let n = 17
+            var values: [Float] = []
+            for b in 0..<n {
+                for g in 0..<n {
+                    for r in 0..<n { values += [r, g, b].map { Float(Double($0) / Double(n - 1)) } }
+                }
+            }
+            let cube = RenderPlan.Cube(size: n, input: encoding, output: encoding, values: values)
+            let out = ReferenceRenderer.lookup(cube, [0.03, 0.5, 0.91])
+            XCTAssertEqual(out[0], 0.03, accuracy: 1e-6)
+            XCTAssertEqual(out[1], 0.5, accuracy: 1e-6)
+            XCTAssertEqual(out[2], 0.91, accuracy: 1e-6)
+        }
+    }
+
+    func testShadowsLiftTheDarkAndLeaveTheBright() {
+        let halves = ReferenceImage(width: 40, height: 10) { x, _ in x < 20 ? [0.01, 0.01, 0.01] : [0.9, 0.9, 0.9] }
+        var image = halves
+        ReferenceRenderer.adaptiveTone(&image, RenderPlan.AdaptiveTone(amounts: .init(shadows: 1)), weight: { _ in nil }, proxyEdge: 1024)
+        XCTAssertGreaterThan(image[5, 5][0], 0.015)
+        XCTAssertEqual(image[35, 5][0], 0.9, accuracy: 0.01)
+    }
+
+    func testClarityAndTextureLeaveAFlatPictureAlone() {
+        var image = grey(0.3, width: 30, height: 20)
+        ReferenceRenderer.adaptiveTone(&image, RenderPlan.AdaptiveTone(amounts: .init(clarity: 1, texture: 1)), weight: { _ in nil }, proxyEdge: 1024)
+        XCTAssertEqual(image[15, 10][0], 0.3, accuracy: 1e-6)
+    }
+
+    func testGrainIsTheSameEveryTimeAndCentredOnNothing() {
+        let a = ReferenceRenderer.grainNoise(12.5, 7.5, cell: 2, roughness: 0.5, seed: 7)
+        XCTAssertEqual(a, ReferenceRenderer.grainNoise(12.5, 7.5, cell: 2, roughness: 0.5, seed: 7))
+        XCTAssertNotEqual(a, ReferenceRenderer.grainNoise(12.5, 7.5, cell: 2, roughness: 0.5, seed: 8))
+        var sum = 0.0
+        var squares = 0.0
+        for y in 0..<200 {
+            for x in 0..<200 {
+                let n = ReferenceRenderer.grainNoise(Double(x) * 3.7 + 0.5, Double(y) * 3.7 + 0.5, cell: 2, roughness: 0, seed: 1)
+                sum += n
+                squares += n * n
+            }
+        }
+        XCTAssertEqual(sum / 40000, 0, accuracy: 0.03)
+        // Between nodes the interpolation softens it below the nodes' unit spread.
+        XCTAssert((0.5...1).contains((squares / 40000).squareRoot()))
+    }
+
+    func testAVignetteDarkensCornersNotTheMiddle() {
+        var image = grey(0.5, width: 30, height: 20)
+        ReferenceRenderer.vignette(&image, RenderPlan.Vignette(amount: -1))
+        XCTAssertEqual(image[15, 10][0], 0.5, accuracy: 1e-6)
+        XCTAssertLessThan(image[0, 0][0], 0.1)
+    }
+
+    func testAPlanFromSettingsRendersAndSurvivesCoding() throws {
+        var state = EditingState()
+        try state.set(["Exposure2012": .number(0.5), "Shadows2012": .number(30), "Saturation": .number(20), "PostCropVignetteAmount": .number(-20), "GrainAmount": .number(20)])
+        try state.setLocal(name: "sky", settings: ["mask": ["area": ["type": "linear", "from": [0.5, 0], "to": [0.5, 0.5]]], "settings": ["LocalExposure2012": -0.5]])
+        var plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1.5)
+        plan.proxyEdge = 12
+        XCTAssertEqual(plan.raw.whiteBalance, .asShot)
+        let kinds = plan.stages.map { stage -> String in
+            switch stage {
+            case .exposure: return "exposure"
+            case .adaptiveTone: return "adaptiveTone"
+            case .toneCurve: return "toneCurve"
+            case .pointColor: return "pointColor"
+            case .vignette: return "vignette"
+            case .grain: return "grain"
+            default: return "other"
+            }
+        }
+        XCTAssertEqual(kinds, ["exposure", "adaptiveTone", "toneCurve", "pointColor", "vignette", "grain"])
+        let decoded = try JSONDecoder().decode(RenderPlan.self, from: JSONEncoder().encode(plan))
+        XCTAssertEqual(decoded, plan)
+
+        let chart = ReferenceImage(width: 24, height: 16) { x, y in [Double(x) / 24, Double(y) / 16, 0.1] }
+        let out = ReferenceRenderer.render(plan, developed: chart, width: 24, height: 16)
+        XCTAssert(out.pixels.allSatisfy { (0...1).contains($0) })
+        // The sky's darkening reaches the top and not the bottom.
+        let top = ReferenceRenderer.renderLinear(plan, developed: grey(0.18, width: 24, height: 16), width: 24, height: 16)
+        XCTAssertLessThan(top[12, 0][1], top[12, 15][1])
+    }
+
+    func testTablesPlaceTheirEntriesByTheirEncoding() {
+        for encoding in [RenderPlan.TableEncoding.log2(minEV: -16, maxEV: 8), .linear(min: -1, max: 3), .gamma18, .sRGB] {
+            let table = RenderPlan.table(encoding, count: 257) { $0 }
+            for index in [0, 1, 2, 100, 256] { XCTAssertEqual(table.position(table.input(index)), Double(index), accuracy: 1e-9) }
+            // An identity table gives back its input between entries too, up to the interpolation.
+            XCTAssertEqual(table.evaluate(table.input(100)), table.input(100), accuracy: 1e-6)
+        }
+        let scene = RenderPlan.table(.log2(minEV: -16, maxEV: 8), count: 4097) { $0 }
+        XCTAssertEqual(scene.evaluate(0.18), 0.18, accuracy: 0.18 * 1e-4)
+        XCTAssertEqual(scene.evaluate(1000), 256, accuracy: 1e-3)
+    }
+
+    func testCubesInterpolateTetrahedrally() {
+        // A cube of r · g · b: tetrahedral interpolation is exact along the grey diagonal and
+        // linear along each path between corners.
+        let n = 2
+        var values: [Float] = []
+        for b in 0..<n {
+            for g in 0..<n {
+                for r in 0..<n { values += [Float(r * g * b), 0, 0] }
+            }
+        }
+        let cube = RenderPlan.Cube(size: n, input: .linear, output: .linear, values: values)
+        XCTAssertEqual(ReferenceRenderer.lookup(cube, [0.3, 0.3, 0.3])[0], 0.3, accuracy: 1e-12)
+        // fr > fg > fb: 000 → 100 → 110 → 111, only the last step rises, by fb.
+        XCTAssertEqual(ReferenceRenderer.lookup(cube, [0.9, 0.5, 0.2])[0], 0.2, accuracy: 1e-12)
+    }
+
+    func testTheFileLensWarpComposesWithTheRest() {
+        let ramp = ReferenceImage(width: 21, height: 21) { x, y in [Double(x), Double(y), 0] }
+        let flat = RenderPlan.Geometry(outputAspect: 1, homography: identity, lens: RenderPlan.WarpRectilinear(radial: [1, 0, 0, 0]))
+        XCTAssertEqual(ReferenceRenderer.resample(ramp, geometry: flat, width: 21, height: 21), ReferenceRenderer.resample(ramp, geometry: RenderPlan.Geometry(outputAspect: 1, homography: identity), width: 21, height: 21))
+        // Barrel correction takes the corners from farther out: the middle stays.
+        let barrel = RenderPlan.Geometry(outputAspect: 1, homography: identity, lens: RenderPlan.WarpRectilinear(radial: [0.9, 0.1, 0, 0]))
+        let out = ReferenceRenderer.resample(ramp, geometry: barrel, width: 21, height: 21)
+        XCTAssertEqual(out[10, 10][0], 10, accuracy: 1e-9)
+        XCTAssertLessThan(out[15, 10][0], 15)
+    }
+
+    func testAreaResamplingKeepsTheMean() {
+        let values: [Float] = (0..<35).map { Float($0 % 7) }
+        let out = ReferenceRenderer.areaResample(values, channels: 1, width: 7, height: 5, to: 3, 2)
+        XCTAssertEqual(Double(out.reduce(0, +)) / 6, Double(values.reduce(0, +)) / 35, accuracy: 1e-5)
+    }
+
+    func testThePreviewAndTheExportGetTheSameAdaptiveTone() {
+        // A gradient with a bright bump, at two sizes: the coarse tier sees the same picture.
+        func scene(_ size: Int) -> ReferenceImage {
+            ReferenceImage(width: size, height: size) { x, y in
+                let u = (Double(x) + 0.5) / Double(size)
+                let v = (Double(y) + 0.5) / Double(size)
+                let value = 0.02 + 0.1 * u + 0.8 * exp(-pow(hypot(u - 0.6, v - 0.4) / 0.1, 2))
+                return [value, value, value]
+            }
+        }
+        let tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.8, shadows: 0.6, clarity: 0.5))
+        var small = scene(32)
+        var large = scene(64)
+        ReferenceRenderer.adaptiveTone(&small, tone, weight: { _ in nil }, proxyEdge: 32)
+        ReferenceRenderer.adaptiveTone(&large, tone, weight: { _ in nil }, proxyEdge: 32)
+        let shrunk = ReferenceRenderer.areaResample(large.pixels, channels: 3, width: 64, height: 64, to: 32, 32)
+        var worst = 0.0
+        for index in stride(from: 0, to: shrunk.count, by: 3) where Double(small.pixels[index]) > 0 {
+            let e = abs(log2(Double(shrunk[index]) / Double(small.pixels[index])))
+            worst = max(worst, e)
+        }
+        // Within a twentieth of a stop everywhere.
+        XCTAssertLessThan(worst, 0.05)
+    }
+
+    func testRefinedMasksSnapToThePicture() {
+        // A hard circle a little larger than a bright square: snapping pulls the mask in to the square.
+        let picture = ReferenceImage(width: 200, height: 200) { x, y in (50..<150).contains(x) && (50..<150).contains(y) ? [0.9, 0.9, 0.9] : [0.1, 0.1, 0.1] }
+        var area = MaskArea(type: "radial")
+        area.width = 0.54
+        area.height = 0.54
+        area.feather = 0
+        var mask = Mask(area: area)
+        mask.refine = 1
+        let snapped = ReferenceRenderer.mask(mask, width: 200, height: 200, measured: picture, inputs: .init(), proxyEdge: 100)
+        let loose = ReferenceRenderer.mask(Mask(area: area), width: 200, height: 200, measured: picture, inputs: .init())
+        XCTAssertEqual(loose[100 * 200 + 47], 1)
+        XCTAssertLessThan(snapped[100 * 200 + 47], 0.5)
+        XCTAssertGreaterThan(snapped[100 * 200 + 53], 0.9)
+    }
+}

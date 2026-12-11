@@ -10,39 +10,37 @@ Settings are Camera Raw's own (`Develop.swift`). Each slider sits at the stage w
 
 ## Working space
 
-From stage 2 to stage 9 colours are linear ProPhoto RGB (ROMM primaries, D50 white), 32-bit float, not clipped. Values above 1 are kept until the tone curve. This is Camera Raw's working space, so its tables and the fitted models apply without conversion.
+From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM primaries, D50 white), 32-bit float, not clipped. Values above 1 are kept until the tone curve. This is Camera Raw's working space, so its tables and the fitted models apply without conversion.
 
 ## Stages
 
-1. **Raw development**: from the file to a scene-linear image.
+`RenderPlan.swift` holds each stage's parameters; `ReferenceRenderer.swift` gives each one's exact maths. This list says what each is for.
+
+1. **Raw development** (`RenderPlan.RawDevelopment`): from the file to a scene-linear image.
    - Unpack: the core's DNG reader, or LibRaw for other makers' raw formats.
    - Linearize: black level, white level, linearization table.
    - DNG opcode lists 1 and 2, among them lens shading gain maps.
-   - Demosaic.
-   - DNG opcode list 3: WarpRectilinear (distortion) and FixVignetteRadial. These run when `LensProfileEnable` is on, or always where the file says they must.
-   - White balance and camera colour:
-     - `Temperature` and `Tint` give a camera neutral.
-     - ColorMatrix and ForwardMatrix are interpolated between the file's two illuminants for that white.
-     - Calibration (`RedHue`…`BlueSaturation`) adjusts the primaries here, as in Camera Raw.
-     - The result is ProPhoto, D50.
+   - Demosaic, or the merge of a shot's kept frames (`frames`).
+   - Lens corrections, when `lensProfileEnable` is on (or always where the file says they must): vignetting and gain maps (FixVignetteRadial, scaled by `lensProfileVignettingScale`) and lateral chromatic aberration (red and blue moved onto green) are applied here. The shared distortion (WarpRectilinear) is only reported, for the geometry stage, so that every photo is resampled once.
+   - White balance: `asShot` uses the file's own neutral exactly; otherwise kelvin and tint give a camera neutral. ColorMatrix and ForwardMatrix are interpolated between the file's two illuminants for that white.
+   - Calibration (`redHue`…`blueSaturation`): a 3×3 on white-balanced camera RGB that moves the camera's own primaries in hue and saturation, then puts white back. Its constants are fitted.
    - Highlight reconstruction where channels clip.
-   - Noise reduction (`LuminanceSmoothing`, `ColorNoiseReduction`), on linear data.
+   - Noise reduction (luminance smoothing with detail and contrast, colour with detail and smoothness), on linear data.
    - Baseline exposure, from the file.
+   - The file's embedded profile (HueSatMap, LookTable, ToneCurve, ProRAW's gain table map) is read and reported, not applied.
 
-   Out: a scene-linear ProPhoto image with its size, the lens geometry still to apply, and the file's facts.
+   Out: scene-linear ProPhoto, Y = 1 a neutral at the sensor's clip point, and the file's facts.
 
-2. **Exposure**: `Exposure2012` as a gain of 2^EV in scene light.
-3. **Profile**: Oscuru's fitted Adobe-Color-like base.
-   - A hue/saturation map, an analytic model with fitted parameters.
-   - `ShadowTint`.
-   - Exposure comes before this map, as Lightroom does it.
-4. **Global tone, adaptive and spatial**: `Highlights2012`, `Shadows2012`, `Clarity2012`, `Texture`, `Dehaze`.
-   - These are computed on a base/detail split of luminance, so they need neighbourhoods. They are the only spatial stages before the tone curve.
-5. **Tone curve to display**: the fitted base tone curve with its highlight shoulder, together with `Contrast2012`, `Whites2012` and `Blacks2012` as fitted point curves.
+2. **Geometry**: one resampling, from each output pixel to a place in the developed image: crop, quarter turns, flips and straightening, perspective and Upright (one homography), manual distortion, then the file's own WarpRectilinear as stage 1 reports it. The source is block-averaged to within 2× of the output, then sampled with Catmull-Rom weights.
+   - It comes first so that every later stage, masks included, works in the output frame: a radius means the same in a preview and an export, and a mask drawn on what the person sees lands where they drew it.
+3. **Exposure**: `Exposure2012` as a gain of 2^EV in scene light; local exposure and white balance as gains raised to the mask's weight.
+4. **Profile**: Oscuru's fitted Adobe-Color-like base: a hue/saturation map with fitted parameters, and `ShadowTint`. Exposure comes before this map, as Lightroom does it.
+5. **Adaptive tone**: `Highlights2012`, `Shadows2012`, `Clarity2012`, `Texture`, `Dehaze` and their local counterparts, on a base/detail split of log luminance.
+6. **Tone curve to display**: the fitted base tone curve with its highlight shoulder, together with `Contrast2012`, `Whites2012` and `Blacks2012`, applied hue-preserving as Camera Raw does; local contrast, whites and blacks as curves blended by mask.
    - Contrast and Whites+ adapt to the image's own statistics (measured on a small preview), so they are point curves whose parameters depend on the image.
    - From here values are display-referred, 0 to 1.
-6. **Creative profile**: a preset's own `RGBTable` and `LookTable` (`CreativeProfile.swift`), at its amount. This is where Camera Raw applies them: after the base tone curve.
-7. **Point colour**, in Lightroom's measured order:
+7. **Creative profile**: a preset's own `RGBTable` and `LookTable` (`CreativeProfile.swift`), at its amount, as a cube. This is where Camera Raw applies them: after the base tone curve.
+8. **Point colour**, in Lightroom's measured order, as one cube:
    1. `Saturation`
    2. HSL (`HueAdjustment*`, `SaturationAdjustment*`, `LuminanceAdjustment*`), on HSV of linear ProPhoto, with the fitted range centres
    3. `Vibrance`
@@ -50,21 +48,35 @@ From stage 2 to stage 9 colours are linear ProPhoto RGB (ROMM primaries, D50 whi
    5. colour grading
    6. with `ConvertToGrayscale`, the gray mixer (`GrayMixer*`) in place of HSL
 
-   All are per pixel, so they collapse into one 3D table whenever no local adjustment needs them separately.
-8. **Local adjustments**: each one's settings are applied at the stage where their global counterpart sits, weighted by its mask:
-   - local exposure, white balance, highlights, shadows, clarity, texture and dehaze at stages 2–5;
-   - local curves, HSL, grading and toning at stage 7.
+   Each local adjustment's curves, HSL, grading and toning are a cube of their own, blended by its mask.
+9. **Detail**: `Sharpness` and `LocalSharpness`, local luminance smoothing, on display-light luminance.
+10. **Effects**: `PostCropVignetteAmount` with midpoint, feather and roundness; Oscuru's halation; `GrainAmount`, `GrainSize`, `GrainFrequency` as deterministic grain every renderer draws the same.
+11. **Output**: ProPhoto to the destination (Display P3 for screen and HEIC, sRGB for JPEG when asked), fitted into range toward each pixel's own luminance, and encoded.
 
-   Masks are computed once, on the image after stage 3 (or on the original when `measure` is "original"). Subject, people and depth come from the shared models.
-9. **Detail**: `Sharpness` (with radius, detail and masking when they come in) and local `LocalSharpness`.
-10. **Geometry**: one resampling that combines lens distortion (profile and `LensManualDistortionAmount`), perspective and Upright, straightening, crop, rotation and flips.
-    - It is applied to the full-resolution image once, at the end of the spatial stages.
-    - Masks are positioned in its output frame, as they are today.
-11. **Effects**:
-    - `PostCropVignetteAmount`, with midpoint, feather, roundness and style, on the cropped frame;
-    - `GrainAmount`, `GrainSize`, `GrainFrequency`;
-    - Oscuru's halation.
-12. **Output**: ProPhoto to the destination (Display P3 for screen and HEIC, sRGB for JPEG when asked), with gamut mapping and encoding.
+## Masks
+
+Masks are computed once, after geometry, over the output frame, in the order `Mask` gives: areas joined (strongest wins), intersected (weakest wins), subtracted, inverted, times tone and colour ranges and the depth band, then grown or shrunk (a disc) and snapped to edges.
+
+- Radial, linear, outline and brush areas are data in the plan, evaluated per pixel. Outline and brush edges are soft by ½ erfc of the signed distance over σ, which is a Gaussian blur of a straight edge, so no raster is drawn.
+- Subject, people, tapped objects and depth are mattes over the output frame from the platform's models. The renderer never runs a model.
+- Tone and colour ranges and edge snapping are measured on encoded Display P3 of the picture without local adjustments: "current" through every stage up to point colour, "original" through exposure's gain and the base tone curve only.
+- A mask that grows or snaps is worked out on the coarse tier and brought back; snapping comes back as guided-filter coefficients applied to the full-size luma, so its edge is sharp.
+
+## Tiers, tables and tolerances
+
+Agreed with the GPU renderer:
+
+- **Two tiers for spatial work.** The detail tier is the working picture, radii in fractions of its long edge (texture, sharpening, smoothing, soft mask edges). The coarse tier is the stage's input area-averaged to `RenderPlan.proxyEdge` (1024) on the long edge; fields from it come back bilinearly, edge-aware ones as guided-filter coefficients A · I + B (the adaptive tone's base, clarity, dehaze's veil, halation, growing and snapping masks). A preview and an export get the same fields, and exports can be tiled.
+- **1D tables** (`RenderPlan.Table`): about 4096 values over a declared encoding (linear range, log₂ with a linear toe for scene light, gamma 1.8, sRGB), linear interpolation.
+- **3D tables** (`RenderPlan.Cube`): N³ RGB, red fastest, declared input and output encodings, tetrahedral interpolation with float weights in both renderers. Only after the tone curve, where values are 0 to 1.
+- **Plans hold relative units only.** The executor chooses the working resolution and the tiling.
+- **Tolerances**, GPU against the reference on the synthetic charts, ΔE2000:
+
+| Stages | Mean | 99th percentile | Max |
+|---|---|---|---|
+| Per-pixel | ≤ 0.1 | | ≤ 0.5 |
+| Spatial | ≤ 0.2 | ≤ 0.6 | ≤ 1.0 |
+| End to end | ≤ 0.2 | ≤ 0.6 | ≤ 1.0 |
 
 ## Contract between the three
 
