@@ -28,6 +28,10 @@ package struct DNGWriter {
     package var tags: [Int: [UInt8]] = [:]
     /// SubTileBlockSize: the strip is stored in blocks of this many rows and columns.
     package var subTileBlock: (rows: Int, columns: Int)?
+    /// `data(samples:)` writes the picture in lossless JPEG tiles of this size, as cameras do (a
+    /// Bayer tile as two components side by side, its precision the white level's bits), rather
+    /// than in one strip.
+    package var tile: (width: Int, height: Int)?
     package var make = "Oscuru"
     package var model = "Test camera"
 
@@ -45,7 +49,9 @@ package struct DNGWriter {
     /// D65 white reads it.
     package static let camera: [Double] = {
         let xyzToSRGB: [Double] = [3.2404542, -1.5371385, -0.4985314, -0.9692660, 1.8760108, 0.0415560, 0.0556434, -0.2040259, 1.0572252]
-        return (0..<9).map { xyzToSRGB[$0] * neutral[$0 / 3] }
+        var matrix = [Double](repeating: 0, count: 9)
+        for i in 0..<9 { matrix[i] = xyzToSRGB[i] * neutral[i / 3] }
+        return matrix
     }()
 
     /// Samples as a strip of `bits`-bit values: 16 as little-endian words, any other number packed
@@ -75,8 +81,40 @@ package struct DNGWriter {
         return out
     }
 
-    /// The file, its picture `strip`.
-    package func data(strip pixels: [UInt8]) -> Data {
+    /// The file, its picture `samples` (`planes` a pixel, rows top to bottom): in lossless JPEG
+    /// tiles if `tile` says so, else in one strip as `bits` says.
+    package func data(samples: [UInt16]) -> Data {
+        guard let tile else { return data(strip: strip(samples)) }
+        precondition(planes > 1 || tile.width % 2 == 0, "a Bayer tile is two components side by side")
+        let across = (width + tile.width - 1) / tile.width, down = (height + tile.height - 1) / tile.height
+        let precision = max(2, Int.bitWidth - white.leadingZeroBitCount)
+        var tiles = [[UInt8]](repeating: [], count: across * down)
+        tiles.withUnsafeMutableBufferPointer { out in
+            let out = out.baseAddress!
+            Demosaic.each(across * down) { index in
+                let left = index % across * tile.width, top = index / across * tile.height
+                // Tiles past the picture's edge are whole, filled out with the samples at its edge.
+                var piece = [UInt16](repeating: 0, count: tile.width * tile.height * planes)
+                for y in 0..<tile.height {
+                    let row = min(top + y, height - 1)
+                    for x in 0..<tile.width {
+                        let column = min(left + x, width - 1)
+                        for p in 0..<planes { piece[(y * tile.width + x) * planes + p] = samples[(row * width + column) * planes + p] }
+                    }
+                }
+                let components = planes == 1 ? 2 : planes
+                out[index] = LosslessJPEG.encode(piece, columns: tile.width * planes / components, rows: tile.height, components: components, precision: precision)
+            }
+        }
+        return file(pieces: tiles, tiled: true)
+    }
+
+    /// The file, its picture `strip` (stored as it is given, compressed as `compression` says).
+    package func data(strip pixels: [UInt8]) -> Data { file(pieces: [pixels], tiled: false) }
+
+    /// The file: a header, the directory, its values, then the picture's pieces (one strip, or
+    /// tiles of `tile`'s size).
+    private func file(pieces: [[UInt8]], tiled: Bool) -> Data {
         var entries: [(tag: Int, type: Int, count: Int, bytes: [UInt8])] = []
         func le16(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF)] }
         func le32(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v >> 16 & 0xFF), UInt8(v >> 24 & 0xFF)] }
@@ -93,16 +131,24 @@ package struct DNGWriter {
         long(TIFFTag.newSubfileType, [0])
         long(TIFFTag.imageWidth, [width])
         long(TIFFTag.imageLength, [height])
-        short(TIFFTag.bitsPerSample, [Int](repeating: bits, count: planes))
-        short(TIFFTag.compression, [compression])
+        short(TIFFTag.bitsPerSample, [Int](repeating: tiled ? 16 : bits, count: planes))
+        short(TIFFTag.compression, [tiled ? 7 : compression])
         short(TIFFTag.photometric, [planes == 1 ? 32803 : 34892])
         bytes(TIFFTag.make, 2, Array(make.utf8) + [0])
         bytes(TIFFTag.model, 2, Array(model.utf8) + [0])
         short(TIFFTag.orientation, [orientation])
         short(TIFFTag.samplesPerPixel, [planes])
-        long(TIFFTag.rowsPerStrip, [height])
-        long(TIFFTag.stripByteCounts, [pixels.count])
-        long(TIFFTag.stripOffsets, [0])  // set below
+        // Where the pieces are, set below.
+        let offsetsTag = tiled ? TIFFTag.tileOffsets : TIFFTag.stripOffsets
+        if let tile, tiled {
+            long(TIFFTag.tileWidth, [tile.width])
+            long(TIFFTag.tileLength, [tile.height])
+            long(TIFFTag.tileByteCounts, pieces.map(\.count))
+        } else {
+            long(TIFFTag.rowsPerStrip, [height])
+            long(TIFFTag.stripByteCounts, pieces.map(\.count))
+        }
+        long(offsetsTag, [Int](repeating: 0, count: pieces.count))
         short(TIFFTag.planarConfiguration, [1])
         if planes == 1 {
             short(TIFFTag.cfaRepeatPatternDim, [2, 2])
@@ -125,15 +171,22 @@ package struct DNGWriter {
         if let block = subTileBlock { long(TIFFTag.subTileBlockSize, [block.rows, block.columns]) }
         for (tag, value) in tags { bytes(tag, 7, value) }
         entries.sort { $0.tag < $1.tag }
-        // Header, the directory, its values, then the picture.
+        // Header, the directory, its values, then the pieces: where they start is known once the
+        // values are laid out (the offsets take the same room whatever they are).
         let directorySize = 2 + entries.count * 12 + 4
+        var at = 8 + directorySize
+        for e in entries where e.bytes.count > 4 { at += (e.bytes.count + 1) / 2 * 2 }
+        var offsets: [Int] = []
+        for piece in pieces {
+            offsets.append(at)
+            at += piece.count
+        }
+        if let index = entries.firstIndex(where: { $0.tag == offsetsTag }) { entries[index].bytes = offsets.flatMap(le32) }
         var valuesAt = 8 + directorySize
         var directory: [UInt8] = le16(entries.count)
         var values: [UInt8] = []
-        var stripOffsetEntry = 0
-        for (index, e) in entries.enumerated() {
+        for e in entries {
             directory += le16(e.tag) + le16(e.type) + le32(e.count)
-            if e.tag == TIFFTag.stripOffsets { stripOffsetEntry = 8 + 2 + index * 12 + 8 }
             if e.bytes.count <= 4 {
                 directory += e.bytes + [UInt8](repeating: 0, count: 4 - e.bytes.count)
             } else {
@@ -144,10 +197,11 @@ package struct DNGWriter {
             }
         }
         directory += le32(0)
-        var file = Data([0x49, 0x49] + le16(42) + le32(8) + directory + values)
-        let pictureAt = file.count
-        file.append(contentsOf: pixels)
-        file.replaceSubrange(stripOffsetEntry..<(stripOffsetEntry + 4), with: le32(pictureAt))
+        var file = Data(capacity: at)
+        file.append(contentsOf: [0x49, 0x49, 42, 0, 8, 0, 0, 0])
+        file.append(contentsOf: directory)
+        file.append(contentsOf: values)
+        for piece in pieces { file.append(contentsOf: piece) }
         return file
     }
 }

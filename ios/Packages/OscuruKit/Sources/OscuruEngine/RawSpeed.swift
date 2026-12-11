@@ -176,7 +176,8 @@ public enum RawSpeed {
 
   /// The file's bytes: a landscape-like scene (a sky over ground, edges and fine texture, a lamp
   /// that clips), with a sensor's noise. A mosaic is 12-bit samples with a black level; a linear
-  /// picture, 16-bit.
+  /// picture, 16-bit. Stored as the phone stores its raw files: lossless JPEG tiles, eight across
+  /// and four down (528 × 756 pixels for its 12 MP sensor).
   static func data(_ file: File) -> Data {
     let w = file.width, h = file.height
     var writer = DNGWriter(width: w, height: h)
@@ -188,8 +189,9 @@ public enum RawSpeed {
     writer.planes = planes
     writer.black = Int(black)
     writer.white = Int(white)
-    var strip = [UInt8](repeating: 0, count: w * h * planes * 2)
-    strip.withUnsafeMutableBufferPointer { out in
+    writer.tile = (width: ((w + 7) / 8 + 1) / 2 * 2, height: (h + 3) / 4)
+    var samples = [UInt16](repeating: 0, count: w * h * planes)
+    samples.withUnsafeMutableBufferPointer { out in
       let base = out.baseAddress!
       let cfa = writer.cfa
       DispatchQueue.concurrentPerform(iterations: h) { y in
@@ -207,15 +209,12 @@ public enum RawSpeed {
             hash ^= hash >> 12
             let n = (Float(hash & 0xFFFF) / 65535 - 0.5) * 3.46
             let sample = black + signal * (white - black) + n * (2 + 8 * signal.squareRoot())
-            let value = UInt16(min(max(sample.rounded(), 0), white))
-            let i = ((y * w + x) * planes + p) * 2
-            base[i] = UInt8(value & 0xFF)
-            base[i + 1] = UInt8(value >> 8)
+            base[(y * w + x) * planes + p] = UInt16(min(max(sample.rounded(), 0), white))
           }
         }
       }
     }
-    return writer.data(strip: strip)
+    return writer.data(samples: samples)
   }
 
   /// The scene's light (white-balanced camera light, 1 = a channel's clip) at (u, v) across and

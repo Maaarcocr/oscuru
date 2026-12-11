@@ -166,6 +166,176 @@ enum LosslessJPEG {
         return output
     }
 
+    // MARK: Writing
+
+    /// `samples` (`rows` rows of `columns` pixels, `components` side by side, each below
+    /// 2^`precision`) as lossless JPEG with `predictor`, each component's differences in a Huffman
+    /// code made for them (ITU T.81, annex K.2), as cameras write DNG tiles: a Bayer tile is two
+    /// components side by side, in half as many columns.
+    static func encode(_ samples: [UInt16], columns: Int, rows: Int, components: Int, precision: Int = 16, predictor: Int = 1) -> [UInt8] {
+        precondition(samples.count >= columns * rows * components && (1...4).contains(components) && (2...16).contains(precision) && (1...7).contains(predictor))
+        let rowLength = columns * components
+        // Each sample's difference from its prediction (made as `decode` makes it), modulo 2^16,
+        // as −32767…32768.
+        var differences = [Int32](repeating: 0, count: rowLength * rows)
+        var counts = [[Int]](repeating: [Int](repeating: 0, count: 17), count: components)
+        let start = 1 << (precision - 1)
+        for row in 0..<rows {
+            for column in 0..<columns {
+                for plane in 0..<components {
+                    let index = row * rowLength + column * components + plane
+                    let predicted: Int
+                    if row == 0 && column == 0 {
+                        predicted = start
+                    } else if row == 0 {
+                        predicted = Int(samples[index - components])
+                    } else if column == 0 {
+                        predicted = Int(samples[index - rowLength])
+                    } else {
+                        let left = Int(samples[index - components])
+                        let above = Int(samples[index - rowLength])
+                        let corner = Int(samples[index - rowLength - components])
+                        switch predictor {
+                        case 1: predicted = left
+                        case 2: predicted = above
+                        case 3: predicted = corner
+                        case 4: predicted = left + above - corner
+                        case 5: predicted = left + ((above - corner) >> 1)
+                        case 6: predicted = above + ((left - corner) >> 1)
+                        default: predicted = (left + above) >> 1
+                        }
+                    }
+                    var difference = (Int(samples[index]) - predicted) & 0xFFFF
+                    if difference > 32768 { difference -= 65536 }
+                    differences[index] = Int32(difference)
+                    counts[plane][size(difference)] += 1
+                }
+            }
+        }
+
+        var out: [UInt8] = [0xFF, 0xD8]
+        func word(_ value: Int) -> [UInt8] { [UInt8(value >> 8 & 0xFF), UInt8(value & 0xFF)] }
+        // A code table for each component, in the slot of its number.
+        var codes: [[(code: Int, length: Int)]] = []
+        for plane in 0..<components {
+            let table = LosslessJPEG.table(counts[plane])
+            out += [0xFF, 0xC4]
+            out += word(2 + 1 + 16 + table.symbols.count)
+            out.append(UInt8(plane))
+            out += table.lengths
+            out += table.symbols
+            var codeOf = [(code: Int, length: Int)](repeating: (0, 0), count: 17)
+            var code = 0, k = 0
+            for length in 1...16 {
+                for _ in 0..<Int(table.lengths[length - 1]) {
+                    codeOf[Int(table.symbols[k])] = (code, length)
+                    code += 1
+                    k += 1
+                }
+                code <<= 1
+            }
+            codes.append(codeOf)
+        }
+        out += [0xFF, 0xC3]
+        out += word(8 + 3 * components)
+        out.append(UInt8(precision))
+        out += word(rows)
+        out += word(columns)
+        out.append(UInt8(components))
+        for plane in 0..<components { out += [UInt8(plane), 0x11, 0] }
+        out += [0xFF, 0xDA]
+        out += word(6 + 2 * components)
+        out.append(UInt8(components))
+        for plane in 0..<components { out += [UInt8(plane), UInt8(plane << 4)] }
+        out += [UInt8(predictor), 0, 0]
+
+        out.reserveCapacity(out.count + differences.count * 2)
+        var buffer: UInt64 = 0
+        var held = 0
+        func put(_ value: Int, _ bits: Int) {
+            buffer = buffer << UInt64(bits) | UInt64(value & ((1 << bits) - 1))
+            held += bits
+            while held >= 8 {
+                let byte = UInt8(buffer >> UInt64(held - 8) & 0xFF)
+                out.append(byte)
+                // A data byte of FF is followed by a zero, so that it is no marker.
+                if byte == 0xFF { out.append(0) }
+                held -= 8
+            }
+        }
+        for (index, difference) in differences.enumerated() {
+            let d = Int(difference), s = size(d)
+            let code = codes[index % components][s]
+            put(code.code, code.length)
+            if s > 0, s < 16 { put(d < 0 ? d + (1 << s) - 1 : d, s) }
+        }
+        // The last byte filled with ones.
+        if held > 0 { put(0x7F, 8 - held) }
+        return out + [0xFF, 0xD9]
+    }
+
+    /// How many bits a difference takes: its Huffman symbol (16 for 32768, which takes no more).
+    @inline(__always)
+    private static func size(_ difference: Int) -> Int {
+        difference == 0 ? 0 : difference == 32768 ? 16 : Int.bitWidth - abs(difference).leadingZeroBitCount
+    }
+
+    /// A Huffman code for symbols 0…16 used `counts` times, as a DHT gives it: how many codes have
+    /// each length from 1 to 16, and the symbols, shortest code first. ITU T.81, annex K.2: the
+    /// Huffman procedure with a symbol kept back so that no code is all ones, its lengths over 16
+    /// brought down, the symbols sorted by length.
+    static func table(_ counts: [Int]) -> (lengths: [UInt8], symbols: [UInt8]) {
+        let kept = counts.count
+        var frequency = counts + [1]
+        var codeSize = [Int](repeating: 0, count: kept + 1)
+        var others = [Int](repeating: -1, count: kept + 1)
+        while true {
+            // The two least frequent (the larger symbol first among equals), merged.
+            var v1 = -1, v2 = -1
+            for v in 0...kept where frequency[v] > 0 && (v1 < 0 || frequency[v] <= frequency[v1]) { v1 = v }
+            for v in 0...kept where frequency[v] > 0 && v != v1 && (v2 < 0 || frequency[v] <= frequency[v2]) { v2 = v }
+            guard v1 >= 0, v2 >= 0 else { break }
+            frequency[v1] += frequency[v2]
+            frequency[v2] = 0
+            var v = v1
+            codeSize[v] += 1
+            while others[v] >= 0 {
+                v = others[v]
+                codeSize[v] += 1
+            }
+            others[v] = v2
+            v = v2
+            codeSize[v] += 1
+            while others[v] >= 0 {
+                v = others[v]
+                codeSize[v] += 1
+            }
+        }
+        var bits = [Int](repeating: 0, count: 2 * kept + 2)
+        for v in 0...kept where codeSize[v] > 0 { bits[codeSize[v]] += 1 }
+        // Lengths over 16: two codes of the longest length become one a bit shorter, and a
+        // shorter code becomes two a bit longer (figure K.3).
+        for i in stride(from: bits.count - 1, to: 16, by: -1) {
+            while bits[i] > 0 {
+                var j = i - 2
+                while bits[j] == 0 { j -= 1 }
+                bits[i] -= 2
+                bits[i - 1] += 1
+                bits[j + 1] += 2
+                bits[j] -= 1
+            }
+        }
+        // The kept-back symbol had the longest code.
+        var longest = 16
+        while bits[longest] == 0 { longest -= 1 }
+        bits[longest] -= 1
+        var symbols: [UInt8] = []
+        for length in 1..<bits.count {
+            for v in 0..<kept where codeSize[v] == length { symbols.append(UInt8(v)) }
+        }
+        return (bits[1...16].map { UInt8($0) }, symbols)
+    }
+
     /// A JPEG's entropy-coded bits, most significant first, with its stuffed zero bytes taken out.
     private struct Bits {
         let input: UnsafePointer<UInt8>

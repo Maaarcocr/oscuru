@@ -228,7 +228,14 @@ package enum Highlights {
         let maps = [redLogs, blueLogs, weights]
         let fine = maps.map { ReferenceRenderer.blur($0, width: w, height: h, sigma: fineSigma) }
         let coarse = maps.map { coarseBlur($0, width: w, height: h, sigma: coarseSigma * Double(max(w, h))) }
-        return (0..<count).map { i in SIMD3(fine[0][i] + coarse[0][i], fine[1][i] + coarse[1][i], fine[2][i] + coarse[2][i]) }
+        var out = [SIMD3<Float>](repeating: .zero, count: count)
+        for i in 0..<count {
+            let red: Float = fine[0][i] + coarse[0][i]
+            let blue: Float = fine[1][i] + coarse[1][i]
+            let weight: Float = fine[2][i] + coarse[2][i]
+            out[i] = SIMD3(red, blue, weight)
+        }
+        return out
     }
 
     /// A wide blur done small: means of `coarseBlock`² cells (edge blocks over the cells they hold),

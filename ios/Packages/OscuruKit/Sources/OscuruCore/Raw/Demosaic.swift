@@ -88,8 +88,8 @@ enum Demosaic {
                         let ym2 = my(y - 2) * w, ym1 = my(y - 1) * w, y0 = y * w, yp1 = my(y + 1) * w, yp2 = my(y + 2) * w
                         for x in 0..<w {
                             let c = f[y0 + x]
-                            let eh = 0.5 * (f[y0 + mx(x - 1)] + f[y0 + mx(x + 1)]) + 0.25 * (2 * c - f[y0 + mx(x - 2)] - f[y0 + mx(x + 2)])
-                            let ev = 0.5 * (f[ym1 + x] + f[yp1 + x]) + 0.25 * (2 * c - f[ym2 + x] - f[yp2 + x])
+                            let eh: Float = 0.5 * (f[y0 + mx(x - 1)] + f[y0 + mx(x + 1)]) + 0.25 * (2 * c - f[y0 + mx(x - 2)] - f[y0 + mx(x + 2)])
+                            let ev: Float = 0.5 * (f[ym1 + x] + f[yp1 + x]) + 0.25 * (2 * c - f[ym2 + x] - f[yp2 + x])
                             let green = color(x, y) == 1
                             dhp[y0 + x] = green ? c - eh : eh - c
                             dvp[y0 + x] = green ? c - ev : ev - c
@@ -145,11 +145,11 @@ enum Demosaic {
                                             wp[i + 2] = ww
                                             wp[i + 3] = we
                                             guard color(x, y) != 1 else { continue }
-                                            let north = (dv[ym2 + x] + dv[ym1 + x] + dv[y0 + x]) / 3
-                                            let south = (dv[y0 + x] + dv[yp1 + x] + dv[yp2 + x]) / 3
-                                            let west = (dh[y0 + mx(x - 2)] + dh[y0 + mx(x - 1)] + dh[y0 + x]) / 3
-                                            let east = (dh[y0 + x] + dh[y0 + mx(x + 1)] + dh[y0 + mx(x + 2)]) / 3
-                                            let difference = (wn * north + ws * south + ww * west + we * east) / (wn + ws + ww + we)
+                                            let north: Float = (dv[ym2 + x] + dv[ym1 + x] + dv[y0 + x]) / 3
+                                            let south: Float = (dv[y0 + x] + dv[yp1 + x] + dv[yp2 + x]) / 3
+                                            let west: Float = (dh[y0 + mx(x - 2)] + dh[y0 + mx(x - 1)] + dh[y0 + x]) / 3
+                                            let east: Float = (dh[y0 + x] + dh[y0 + mx(x + 1)] + dh[y0 + mx(x + 2)]) / 3
+                                            let difference: Float = (wn * north + ws * south + ww * west + we * east) / (wn + ws + ww + we)
                                             gp[y0 + x] = f[y0 + x] + difference
                                         }
                                     }

@@ -30,6 +30,22 @@ final class RawDecoderTests: XCTestCase {
         XCTAssertEqual(stored.floats, values.map(Float.init))
     }
 
+    /// Lossless JPEG tiles, as cameras write them, are read back as written: a mosaic and a
+    /// three-plane picture, with tiles past the picture's edges.
+    func testLosslessJPEGTilesAreReadAsWritten() throws {
+        for planes in [1, 3] {
+            let (w, h) = (100, 70)
+            let values = (0..<(w * h * planes)).map { UInt16(($0 * 2_654_435_761) % 4096) }
+            var writer = DNGWriter(width: w, height: h)
+            writer.planes = planes
+            writer.tile = (width: 32, height: 24)
+            let file = try RawFile(data: writer.data(samples: values))
+            XCTAssertEqual(file.negative.storage.compression, 7)
+            XCTAssertEqual(file.negative.storage.offsets.count, 4 * 3)
+            XCTAssertEqual(try file.stored().integers, values, "\(planes) planes")
+        }
+    }
+
     /// A strip stored block by block (SubTileBlockSize) is read back into rows, at any depth.
     func testSamplesStoredInBlocksAreReadIntoRows() throws {
         let block = (rows: 2, columns: 4)
