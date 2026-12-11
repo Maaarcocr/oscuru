@@ -499,14 +499,15 @@ public enum PresetImport {
                     let (namespace, local) = XMPReader.split(key)
                     guard namespace == XMPReader.crs || namespace == "crs" || key.hasPrefix("crs:") else { continue }
                     sawCameraRaw = true
-                    if path.isEmpty {
+                    if local.hasPrefix("Table_") {
+                        // Lightroom writes a look's tables at the top level, beside the settings.
+                        preset.tables[local] = value
+                    } else if path.isEmpty {
                         preset.settings[local] = .string(value)
                     } else if inLook, path.count == 1, local == "Name" {
                         preset.lookName = value
                     } else if inLook, path.count == 1, local == "Amount" {
                         preset.lookAmount = Double(value) ?? 1
-                    } else if local.hasPrefix("Table_") {
-                        preset.tables[local] = value
                     } else if inLook, path.last == "Parameters", local == "ConvertToGrayscale" {
                         preset.lookGrayscale = value.lowercased() == "true"
                     } else if inLook, path.last == "Parameters", local == "RGBTable" || local == "LookTable" {

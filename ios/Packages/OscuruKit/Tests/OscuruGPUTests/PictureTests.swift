@@ -138,6 +138,17 @@ import Testing
         #expect(cropped.values.allSatisfy { $0 > 0.99 }, "cropped to the left half, it fills the frame")
         // The frame shows half the developed image across: twice the matte's points per frame.
         #expect(Matte.framedSize(of: matte, frame: left.frameSize(sourceWidth: 400, sourceHeight: 300), sourceWidth: 400, sourceHeight: 300) == (20, 30))
+        // What the model found is decided over the whole photo: cropped out of the frame, the
+        // subject is still found (so its background is the whole frame).
+        let right = plan(state { $0.crop.x = 0.5; $0.crop.width = 0.5 }, width: 400, height: 300)
+        let away = matte.framed(through: right.geometryStage, sourceWidth: 400, sourceHeight: 300, width: 20, height: 30)
+        #expect(away.values.allSatisfy { $0 < 0.01 } && matte.found && away.found, "cropped away, the subject is still found")
+        // A matte none of which reaches `ReferenceRenderer.foundMatte` found nothing, and is not framed.
+        let faint = Matte(width: 40, height: 30, values: (0..<1200).map { Float($0 % 40) / 100 })
+        #expect(!faint.found && Matte(width: 1, height: 1, values: [0.5]).found)
+        var plan = flipped
+        plan.masks = [RenderPlan.MaskPlan(mask: Mask(area: MaskArea(type: "subject")))]
+        #expect(PhotoMattes(found: { _ in faint }).framed(for: plan, sourceWidth: 400, sourceHeight: 300).matte(MaskArea(type: "subject")) == nil)
 
         var mattes = PhotoMattes(found: { $0 == "subject" ? matte : nil })
         var asked = 0
@@ -145,8 +156,6 @@ import Testing
             asked += 1
             return nil
         }
-        var plan = flipped
-        plan.masks = [RenderPlan.MaskPlan(mask: Mask(area: MaskArea(type: "subject")))]
         let given = mattes.framed(for: plan, sourceWidth: 400, sourceHeight: 300)
         let subject = try #require(given.matte(MaskArea(type: "subject")))
         #expect(subject.sample(0.9, 0.5) > 0.99)

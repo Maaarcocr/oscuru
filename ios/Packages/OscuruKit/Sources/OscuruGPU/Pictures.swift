@@ -90,7 +90,8 @@ public struct PhotoMattes: @unchecked Sendable {
                 if area.type == "object" {
                     return cache.value("object|\(area.points)|\(area.exclude)") { object(area) }
                 }
-                return cache.value(area.type) { found(area.type).map(framed) }
+                // A matte that found nothing is not framed: its area is empty either way.
+                return cache.value(area.type) { found(area.type).flatMap { $0.found ? framed($0) : nil } }
             }, depth: depth)
     }
 }
@@ -234,7 +235,8 @@ extension Matte {
     /// This matte, over the developed image (upright and uncropped), brought over the output frame
     /// of `geometry` at `width` × `height`: each value is this matte's at the place the geometry
     /// takes that point of the frame from (`ReferenceRenderer.place`), bilinearly, edges clamped
-    /// (`ReferenceMatte.sample`). `sourceWidth` × `sourceHeight` is the developed image's size.
+    /// (`ReferenceMatte.sample`). `sourceWidth` × `sourceHeight` is the developed image's size. It
+    /// keeps this matte's `found`: what the model found over the whole photo.
     public func framed(through geometry: RenderPlan.Geometry?, sourceWidth: Int, sourceHeight: Int, width: Int, height: Int) -> Matte {
         var out = [Float](repeating: 0, count: width * height)
         let values = self.values
@@ -262,7 +264,7 @@ extension Matte {
                 }
             }
         }
-        return Matte(width: width, height: height, values: out)
+        return Matte(width: width, height: height, values: out, found: found)
     }
 
     /// The size a matte over the developed image is framed at: as many of its points across the

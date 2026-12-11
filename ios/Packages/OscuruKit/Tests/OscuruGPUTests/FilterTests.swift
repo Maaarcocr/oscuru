@@ -74,7 +74,8 @@ struct FilterTests {
     @Test(arguments: [PixelFormat.r32Float, .rg32Float, .rgba32Float])
     func blursAreTheReferencesBothTiledAndNot(format: PixelFormat) throws {
         let channels = channels(format)
-        for (width, height) in sizes {
+        // And rows and columns longer than two of the tiled kernels' spans, ending part way through a third.
+        for (width, height) in sizes + [(2 * RenderPass.blurSpan + 77, 5), (5, 2 * RenderPass.blurSpan + 77)] {
             let values = noise(width, height, seed: UInt32(width + 7 * height))
             let texture = try upload(values, width, height, format: format)
             // Reaches of 1, 23, 62, the most a tile holds (128), and one past it.

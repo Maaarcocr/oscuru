@@ -42,8 +42,14 @@ print(choices[0][1]["name"], "on", choices[0][0].split(".")[-1], file=sys.stderr
 print(choices[0][1]["udid"])
 ')"
 fi
-xcrun simctl boot "$SIMULATOR_UDID" 2>/dev/null || true
-xcrun simctl bootstatus "$SIMULATOR_UDID" -b
+# Starts the simulator unless it is running. It is asked before each language too: on the CI Macs
+# it has shut down after a passing run, and the next language then failed at once ("Unable to
+# lookup in current state: Shutdown").
+boot_simulator() {
+  xcrun simctl boot "$SIMULATOR_UDID" 2>/dev/null || true
+  xcrun simctl bootstatus "$SIMULATOR_UDID" -b
+}
+boot_simulator
 "$ROOT/scripts/fetch-models.sh"
 "$ROOT/scripts/fetch-webgpu.sh"
 (cd ios && xcodegen generate)
@@ -53,6 +59,7 @@ STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 # Italian runs in dark mode, so the screenshots show both appearances.
 for run in en:US:light it:IT:dark; do
   IFS=: read -r LANGUAGE REGION APPEARANCE <<<"$run"
+  boot_simulator
   xcrun simctl ui "$SIMULATOR_UDID" appearance "$APPEARANCE"
   RESULT="$ROOT/ios/build/TestResults-$LANGUAGE-$STAMP.xcresult"
   OUTPUT="$ROOT/ios/build/test-$LANGUAGE-$STAMP.log"
@@ -75,8 +82,7 @@ for run in en:US:light it:IT:dark; do
     if grep -q "Test Case" "$OUTPUT"; then exit 1; fi
     echo "The test runner never started a test; restarting the simulator and trying once more." >&2
     xcrun simctl shutdown "$SIMULATOR_UDID" 2>/dev/null || true
-    xcrun simctl boot "$SIMULATOR_UDID" 2>/dev/null || true
-    xcrun simctl bootstatus "$SIMULATOR_UDID" -b
+    boot_simulator
     xcrun simctl ui "$SIMULATOR_UDID" appearance "$APPEARANCE"
     run_tests
   fi

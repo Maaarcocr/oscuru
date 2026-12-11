@@ -140,15 +140,27 @@ jobs:
               exit 1
             }
           tail -2 release-build.log
+      # A run that hangs stops here, short of the job's limit, so its log is still saved.
       - name: Run the UI tests in English and Italian
+        timeout-minutes: 38
         run: |
           ./scripts/test-ios.sh > ui-tests.log 2>&1 || {
             grep -E 'error:|XCTAssert|failed|Failing tests' ui-tests.log | sort -u | head -80
             tail -40 ui-tests.log
             exit 1
           }
+      - name: Save logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-logs
+          path: |
+            release-build.log
+            ui-tests.log
+          if-no-files-found: ignore
       - name: Export UI test screenshots
         if: always()
+        timeout-minutes: 5
         run: |
           mkdir -p ios/build/screenshots
           for result in ios/build/*.xcresult; do
@@ -163,12 +175,3 @@ jobs:
           name: ios-screenshots
           path: ios/build/screenshots
           if-no-files-found: warn
-      - name: Save logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-logs
-          path: |
-            release-build.log
-            ui-tests.log
-          if-no-files-found: ignore

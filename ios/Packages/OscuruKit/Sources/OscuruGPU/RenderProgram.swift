@@ -146,13 +146,14 @@ struct RenderProgram {
         }
     }
 
-    /// An area, in the layout `mask.wgsl` reads; `matte` gives a platform matte's index (or `none`).
+    /// An area, in the layout `mask.wgsl` reads; `matte` gives a platform matte's index, or `none`
+    /// where the model found nothing.
     mutating func area(_ area: MaskArea, op: Int, sensor: Sensor, matte: (MaskArea) -> UInt32) -> UInt32 {
         let at = offset
         uint(op)
-        func head(_ kind: Int) {
+        func head(_ kind: Int, inverted: Bool? = nil) {
             uint(kind)
-            flag(area.invert)
+            flag(inverted ?? area.invert)
             float(area.feather)
         }
         let masks = FittedModel.Parameters.fitted.masks
@@ -196,8 +197,10 @@ struct RenderProgram {
         case "frame":
             head(2)
         case "subject", "people", "object", "sky":
-            head(3)
-            uint(matte(area))
+            // Where the model found nothing (`none`) the area is empty, inverted or not.
+            let index = matte(area)
+            head(3, inverted: area.invert && index != Self.none)
+            uint(index)
         case "outline":
             head(4)
             uint(area.points.count)

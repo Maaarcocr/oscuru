@@ -11,7 +11,8 @@
 // 3 matte, 4 outline, 5 brush, 6 everything, 7 radial on the sensor, 8 linear on the sensor),
 // invert, feather, then by kind: radial x, y, width, height, cos, sin, its profile over the
 // normalised radius; linear from x, y, to x, y, its profile along the gradient; matte index (or
-// NONE); outline count, points (x, y)…; brush size, segment count, segments (ax, ay, bx, by)…],
+// NONE where the model found nothing: an empty area, written uninverted); outline count, points
+// (x, y)…; brush size, segment count, segments (ax, ay, bx, by)…],
 // positions in fractions of the frame. On the sensor: the geometry's offset, the orientation, the
 // sensor's width and height in pixels, then radial x, y (fractions of the sensor) and the inverse
 // of Camera Raw's ellipse (C⁻¹'s xx, xy, yy, in its pixels), its profile; linear from x, y, the

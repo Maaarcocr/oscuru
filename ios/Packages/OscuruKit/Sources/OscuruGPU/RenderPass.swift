@@ -149,7 +149,8 @@ final class RenderPass {
                 layer = coarseLayers
                 coarseLayers += 1
             }
-            let at = program.mask(mask, coarseLayer: layer, depth: depth, sensor: sensor) { index(of: given.matte($0)) }
+            // A subject, people, object or sky matte that found nothing is as none (its area is empty).
+            let at = program.mask(mask, coarseLayer: layer, depth: depth, sensor: sensor) { area in index(of: given.matte(area).flatMap { $0.found ? $0 : nil }) }
             entries.append(MaskEntry(offset: at, mask: mask, coarseLayer: layer))
         }
         masks = entries
@@ -872,7 +873,7 @@ final class RenderPass {
         let rows = try transients.texture(width: source.width, height: source.height, format: format, label: "blur rows")
         let out = try transients.texture(width: source.width, height: source.height, format: format, label: "blur")
         if reach <= Self.mostTiledReach {
-            let spans = (x: (source.width + Self.tiledSpan - 1) / Self.tiledSpan, y: (source.height + Self.tiledSpan - 1) / Self.tiledSpan)
+            let spans = (x: (source.width + Self.blurSpan - 1) / Self.blurSpan, y: (source.height + Self.blurSpan - 1) / Self.blurSpan)
             // One or two channels sum only those, not four.
             let (rowsKernel, columnsKernel) =
                 switch format {
@@ -881,10 +882,10 @@ final class RenderPass {
                 default: ("blur_rows_tiled", "blur_columns_tiled")
                 }
             commands.dispatch(
-                try renderer.kernel("blur", rowsKernel, format: format), width: spans.x * Self.tiledSpan, height: source.height,
+                try renderer.kernel("blur", rowsKernel, format: format), width: spans.x * Self.blurInvocations, height: source.height,
                 [.params(across), .texture(source), .buffer(buffer), .storage(rows)])
             commands.dispatch(
-                try renderer.kernel("blur", columnsKernel, format: format), width: source.width, height: spans.y * Self.tiledSpan,
+                try renderer.kernel("blur", columnsKernel, format: format), width: source.width, height: spans.y * Self.blurInvocations,
                 [.params(params), .texture(rows), .buffer(buffer), .storage(out)])
         } else {
             commands.dispatch(
@@ -896,10 +897,16 @@ final class RenderPass {
         return out
     }
 
-    /// The pixels a workgroup of `blur.wgsl`'s and `box.wgsl`'s tiled kernels writes, and the widest
-    /// reach they take (their tile holds `tiledSpan + 2 · mostTiledReach` pixels).
+    /// The pixels a workgroup of `box.wgsl`'s tiled kernels writes, and the widest reach they and
+    /// `blur.wgsl`'s take (a tile holds its span and twice that reach).
     static let tiledSpan = 128
     static let mostTiledReach = 128
+
+    /// A workgroup of `blur.wgsl`'s tiled kernels: its invocations, each working out
+    /// `blurOutputs` neighbouring pixels, so it writes `blurSpan` pixels of a row or column.
+    static let blurInvocations = 128
+    static let blurOutputs = 4
+    static let blurSpan = blurInvocations * blurOutputs
 
     /// How many pixels of a row or column one invocation of `box.wgsl` slides its window along.
     static let boxRun = 16
