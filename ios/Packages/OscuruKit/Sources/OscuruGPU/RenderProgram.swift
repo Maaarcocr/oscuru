@@ -304,6 +304,24 @@ struct RenderProgram {
         return at
     }
 
+    /// Local adjustments' Temperature and Tint (`RenderPlan.Balance`), as `render.wgsl`'s
+    /// `tone_balance` reads them: [to scene table, to display table, count, (mask, red, green and
+    /// blue gains)…]; `none` when no local adjustment has any.
+    mutating func balance(_ list: [RenderPlan.Local<[Double]>], toScene: RenderPlan.Table, toDisplay: RenderPlan.Table) -> UInt32 {
+        guard !list.isEmpty else { return Self.none }
+        let scene = table(toScene)
+        let display = table(toDisplay)
+        let at = offset
+        uint(scene)
+        uint(display)
+        uint(list.count)
+        for local in list {
+            uint(local.mask)
+            floats(local.value, count: 3)
+        }
+        return at
+    }
+
     /// A mask, in the layout `mask.wgsl` reads.
     mutating func mask(_ mask: Mask, coarseLayer: Int?, depth: UInt32, sensor: Sensor, matte: (MaskArea) -> UInt32) -> UInt32 {
         var areas = [area(mask.area, op: 0, sensor: sensor, matte: matte)]
@@ -429,12 +447,14 @@ extension RenderProgram {
                 // whole render (`RenderPass.pictureLevels`): no segment of their own.
                 let curve = table(tone.curve)
                 let global = tone.levels.map { levels($0) } ?? Self.none
+                let balanced = tone.balance.map { balance(kept($0.local), toScene: $0.toScene, toDisplay: $0.toDisplay) } ?? Self.none
                 let list = kept(tone.localTones).map { local in
                     (local.mask, local.value.channels.map { table($0) } ?? Self.none, local.value.tone.map { table($0) } ?? Self.none)
                 }
                 let at = offset
                 uint(curve)
                 uint(global)
+                uint(balanced)
                 uint(list.count)
                 for (mask, channels, toned) in list {
                     uint(mask)
