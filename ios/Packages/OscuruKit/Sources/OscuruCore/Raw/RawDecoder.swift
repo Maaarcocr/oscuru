@@ -106,8 +106,11 @@ struct RawDecoder {
         guard [1, 7, 8, 34892, 52546].contains(s.compression) else { throw RawNegative.Failure.unsupported("its compression (\(s.compression)) is not read") }
         if s.compression == 52546, codecs.jpegXL == nil { throw RawNegative.Failure.unsupported("its JPEG XL compression needs the platform's decoder") }
         if s.compression == 34892, codecs.lossyJPEG == nil { throw RawNegative.Failure.unsupported("its lossy JPEG needs the platform's decoder") }
-        if s.subTileBlockRows > 1 || s.subTileBlockColumns > 1, s.compression != 1 {
-            throw RawNegative.Failure.unsupported("its tiles are made of blocks")
+        if s.subTileBlockRows > 1 || s.subTileBlockColumns > 1 {
+            guard s.compression == 1 else { throw RawNegative.Failure.unsupported("its tiles are made of blocks") }
+            guard s.pieceHeight % s.subTileBlockRows == 0, s.pieceWidth % s.subTileBlockColumns == 0 else {
+                throw RawNegative.Failure.damaged("its tiles are not made of whole blocks")
+            }
         }
         // What `unpack` reads (uncompressed and deflated pieces).
         if [1, 8].contains(s.compression), !(floating ? [16, 24, 32].contains(bits) : (1...32).contains(bits)) {
@@ -131,6 +134,8 @@ struct RawDecoder {
         let across = (width + s.pieceWidth - 1) / s.pieceWidth
         let down = (height + s.pieceHeight - 1) / s.pieceHeight
         let piecesPerPlane = across * down
+        // Pieces stored block by block (SubTileBlockSize); blocks one row high are rows already.
+        let blocks = s.subTileBlockRows > 1
         var integers = wide ? [UInt16]() : [UInt16](repeating: 0, count: width * height * planes)
         var floats = wide ? [Float](repeating: 0, count: width * height * planes) : [Float]()
         let failure = DecodeFailure()
@@ -147,20 +152,59 @@ struct RawDecoder {
                         // Strips are as tall as the rows left; tiles are always whole.
                         let rows = s.tiled ? s.pieceHeight : min(s.pieceHeight, height - top)
                         let columns = s.pieceWidth
-                        let samples = try self.piece(index, columns: columns, rows: rows, planes: piecePlanes)
                         let validRows = min(rows, height - top), validColumns = min(columns, width - left)
-                        for row in 0..<validRows {
-                            for column in 0..<validColumns {
-                                for p in 0..<piecePlanes {
-                                    let from = (row * columns + column) * piecePlanes + p
-                                    let to = ((top + row) * width + left + column) * planes + plane + p
-                                    switch samples {
-                                    case .integers(let values): out.integers![to] = values[from]
-                                    case .floats(let values):
-                                        if wide { out.floats![to] = values[from] } else { out.integers![to] = UInt16(min(max(values[from].rounded(), 0), 65535)) }
+                        // Uncompressed 16-bit samples go straight into the picture, unless they are
+                        // stored in blocks.
+                        if s.compression == 1, bits == 16, !floating, !blocks {
+                            let offset = s.offsets[index], count = s.counts[index]
+                            guard count >= columns * rows * piecePlanes * 2 else { throw RawNegative.Failure.damaged("a piece of its raw picture is too short") }
+                            let big = s.bigEndian
+                            self.file.bytes.withUnsafeBufferPointer { all in
+                                let words = UnsafeRawPointer(all.baseAddress! + offset)
+                                let picture = out.integers!
+                                Demosaic.rows(validRows) { row in
+                                    let to = picture + ((top + row) * width + left) * planes + plane
+                                    for column in 0..<validColumns {
+                                        for p in 0..<piecePlanes {
+                                            let word = words.loadUnaligned(fromByteOffset: 2 * ((row * columns + column) * piecePlanes + p), as: UInt16.self)
+                                            to[column * planes + p] = big ? UInt16(bigEndian: word) : UInt16(littleEndian: word)
+                                        }
                                     }
                                 }
                             }
+                            return
+                        }
+                        var samples = try self.piece(index, columns: columns, rows: rows, planes: piecePlanes)
+                        if blocks {
+                            guard rows % s.subTileBlockRows == 0 else { throw RawNegative.Failure.damaged("a piece of its raw picture is not made of whole blocks") }
+                            let block = (rows: s.subTileBlockRows, columns: s.subTileBlockColumns)
+                            switch samples {
+                            case .integers(let values): samples = .integers(RawDecoder.unblocked(values, columns: columns, rows: rows, planes: piecePlanes, block: block))
+                            case .floats(let values): samples = .floats(RawDecoder.unblocked(values, columns: columns, rows: rows, planes: piecePlanes, block: block))
+                            }
+                        }
+                        // Row by row into the picture: whole runs when the piece holds every plane,
+                        // else one plane's samples `planes` apart.
+                        func place<T>(_ values: [T], into picture: UnsafeMutablePointer<T>) {
+                            values.withUnsafeBufferPointer { v in
+                                for row in 0..<validRows {
+                                    let from = v.baseAddress! + row * columns * piecePlanes
+                                    let to = picture + ((top + row) * width + left) * planes + plane
+                                    if piecePlanes == planes {
+                                        to.update(from: from, count: validColumns * planes)
+                                    } else {
+                                        for column in 0..<validColumns { to[column * planes] = from[column] }
+                                    }
+                                }
+                            }
+                        }
+                        switch samples {
+                        case .integers(let values):
+                            place(values, into: out.integers!)
+                        case .floats(let values) where wide:
+                            place(values, into: out.floats!)
+                        case .floats(let values):
+                            place(values.map { UInt16(min(max($0.rounded(), 0), 65535)) }, into: out.integers!)
                         }
                     } catch {
                         failure.record(error)
@@ -177,6 +221,25 @@ struct RawDecoder {
     enum Samples {
         case integers([UInt16])
         case floats([Float])
+    }
+
+    /// A piece's samples (`columns` × `rows` pixels, `planes` a pixel) stored as SubTileBlockSize
+    /// says, block by block (each `block.rows` × `block.columns` pixels, row by row), the blocks
+    /// row by row, put back into rows, as the DNG SDK reorders them.
+    static func unblocked<T>(_ values: [T], columns: Int, rows: Int, planes: Int, block: (rows: Int, columns: Int)) -> [T] {
+        var out = values
+        let run = block.columns * planes
+        var from = 0
+        for blockTop in stride(from: 0, to: rows, by: block.rows) {
+            for blockLeft in stride(from: 0, to: columns, by: block.columns) {
+                for row in blockTop..<(blockTop + block.rows) {
+                    let to = (row * columns + blockLeft) * planes
+                    for i in 0..<run { out[to + i] = values[from + i] }
+                    from += run
+                }
+            }
+        }
+        return out
     }
 
     /// The samples of one strip or tile, `columns` × `rows` × `planes`, row after row.
@@ -254,7 +317,15 @@ struct RawDecoder {
         case (16, false):
             try need(count * 2)
             var out = [UInt16](repeating: 0, count: count)
-            for i in 0..<count { out[i] = RawDecoder.word(input, 2 * i, big) }
+            out.withUnsafeMutableBufferPointer { o in
+                let op = o.baseAddress!, words = UnsafeRawPointer(input.baseAddress!)
+                Demosaic.rows(rows) { row in
+                    for i in (row * perRow)..<((row + 1) * perRow) {
+                        let word = words.loadUnaligned(fromByteOffset: 2 * i, as: UInt16.self)
+                        op[i] = big ? UInt16(bigEndian: word) : UInt16(littleEndian: word)
+                    }
+                }
+            }
             return .integers(out)
         case (16, true):
             try need(count * 2)

@@ -30,6 +30,32 @@ final class RawDecoderTests: XCTestCase {
         XCTAssertEqual(stored.floats, values.map(Float.init))
     }
 
+    /// A strip stored block by block (SubTileBlockSize) is read back into rows, at any depth.
+    func testSamplesStoredInBlocksAreReadIntoRows() throws {
+        let block = (rows: 2, columns: 4)
+        for (bits, planes) in [(16, 1), (12, 1), (16, 3)] {
+            let values = (0..<(width * height * planes)).map { UInt16(($0 * 2_654_435_761) % (1 << bits)) }
+            // The blocks one after another, each row by row.
+            var stored: [UInt16] = []
+            for top in stride(from: 0, to: height, by: block.rows) {
+                for left in stride(from: 0, to: width, by: block.columns) {
+                    for y in top..<(top + block.rows) {
+                        stored += values[((y * width + left) * planes)..<((y * width + left + block.columns) * planes)]
+                    }
+                }
+            }
+            var raw = TestRaw(width: width, height: height, samples: stored, planes: planes, white: (1 << bits) - 1)
+            raw.bits = bits
+            raw.subTileBlock = block
+            let picture = try RawFile(data: raw.data()).stored()
+            XCTAssertEqual(picture.integers, values, "\(bits) bits, \(planes) planes")
+        }
+        // Blocks that don't divide the picture's pieces are refused before decoding.
+        var raw = TestRaw(width: width, height: height, samples: samples(4095))
+        raw.subTileBlock = (rows: 3, columns: 4)
+        XCTAssertThrowsError(try RawFile(data: raw.data()).checkStored())
+    }
+
     func testTilesThePlatformDecodesAreReadAsStored() throws {
         let values = samples(4095)
         let plain = TestRaw(width: width, height: height, samples: values)

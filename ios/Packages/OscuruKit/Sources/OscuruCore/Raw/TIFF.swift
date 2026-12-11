@@ -321,5 +321,6 @@ package enum TIFFTag {
     package static let jxlDistance = 52553
     package static let jxlEffort = 52554
     package static let jxlDecodeSpeed = 52555
+    package static let subTileBlockSize = 50974
     package static let rowInterleaveFactor = 50975
 }

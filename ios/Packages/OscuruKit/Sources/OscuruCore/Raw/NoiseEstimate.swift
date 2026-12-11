@@ -108,17 +108,39 @@ extension NoiseReduction {
                         let sx = bayer ? 2 * px + (p & 1) : px, sy = bayer ? 2 * py + (p >> 1) : py
                         return samples[((sy - rows.lowerBound) * width + sx) * planes + (bayer ? 0 : p)]
                     }
+                    // Away from the plane's edges the neighbours are where they are: steps of
+                    // `dx` and `dy` samples from plane sample (0, 0), at `origin`.
+                    let dx = bayer ? 2 : planes, dy = (bayer ? 2 : 1) * width * planes
+                    let origin = bayer ? ((p >> 1) - rows.lowerBound) * width + (p & 1) : -rows.lowerBound * width * planes + p
+                    let inside = by > 0 && (by + 1) * block < shape.height
                     for bx in 0..<across[i] {
                         var sum = 0.0, top: Float = -.infinity
                         var rs = 0.0, rq = 0.0
-                        for y in (by * block)..<((by + 1) * block) {
-                            for x in (bx * block)..<((bx + 1) * block) {
-                                let v = at(x, y)
-                                sum += Double(v)
-                                top = max(top, v)
-                                let r = Double((v - (at(x - 1, y) + at(x + 1, y) + at(x, y - 1) + at(x, y + 1)) / 4) * scale)
-                                rs += r
-                                rq += r * r
+                        if inside, bx > 0, (bx + 1) * block < shape.width {
+                            var line = origin + by * block * dy + bx * block * dx
+                            for _ in 0..<block {
+                                var k = line
+                                for _ in 0..<block {
+                                    let v = samples[k]
+                                    sum += Double(v)
+                                    top = max(top, v)
+                                    let r = Double((v - (samples[k - dx] + samples[k + dx] + samples[k - dy] + samples[k + dy]) / 4) * scale)
+                                    rs += r
+                                    rq += r * r
+                                    k += dx
+                                }
+                                line += dy
+                            }
+                        } else {
+                            for y in (by * block)..<((by + 1) * block) {
+                                for x in (bx * block)..<((bx + 1) * block) {
+                                    let v = at(x, y)
+                                    sum += Double(v)
+                                    top = max(top, v)
+                                    let r = Double((v - (at(x - 1, y) + at(x + 1, y) + at(x, y - 1) + at(x, y + 1)) / 4) * scale)
+                                    rs += r
+                                    rq += r * r
+                                }
                             }
                         }
                         let n = Double(block * block)

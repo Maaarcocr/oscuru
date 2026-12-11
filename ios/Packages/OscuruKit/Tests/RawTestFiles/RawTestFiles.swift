@@ -33,6 +33,8 @@ package struct TestRaw {
     package var strip: [UInt8]?
     /// More tags, written as UNDEFINED bytes (a ProfileGainTableMap, say).
     package var tags: [Int: [UInt8]] = [:]
+    /// SubTileBlockSize: the strip (samples or `strip`) is stored in blocks of this many rows and columns.
+    package var subTileBlock: (rows: Int, columns: Int)?
 
     package init(
         width: Int, height: Int, samples: [UInt16], planes: Int = 1, cfa: [UInt8] = [0, 1, 1, 2], black: Int = 0, white: Int = 4095,
@@ -86,6 +88,7 @@ package struct TestRaw {
         writer.defaultCrop = defaultCrop
         writer.opcodeList3 = opcodeList3
         writer.tags = tags
+        writer.subTileBlock = subTileBlock
         return writer.data(strip: strip ?? writer.strip(samples))
     }
 }

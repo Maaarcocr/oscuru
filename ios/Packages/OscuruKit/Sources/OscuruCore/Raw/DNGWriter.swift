@@ -26,6 +26,8 @@ package struct DNGWriter {
     package var opcodeList3: [UInt8]?
     /// More tags, written as UNDEFINED bytes (a ProfileGainTableMap, say).
     package var tags: [Int: [UInt8]] = [:]
+    /// SubTileBlockSize: the strip is stored in blocks of this many rows and columns.
+    package var subTileBlock: (rows: Int, columns: Int)?
     package var make = "Oscuru"
     package var model = "Test camera"
 
@@ -88,7 +90,7 @@ package struct DNGWriter {
             }
             entries.append((tag, signed ? 10 : 5, values.count, b))
         }
-        short(TIFFTag.newSubfileType, [0])
+        long(TIFFTag.newSubfileType, [0])
         long(TIFFTag.imageWidth, [width])
         long(TIFFTag.imageLength, [height])
         short(TIFFTag.bitsPerSample, [Int](repeating: bits, count: planes))
@@ -120,6 +122,7 @@ package struct DNGWriter {
             long(TIFFTag.defaultCropSize, [crop.width, crop.height])
         }
         if let list = opcodeList3 { bytes(TIFFTag.opcodeList3, 7, list) }
+        if let block = subTileBlock { long(TIFFTag.subTileBlockSize, [block.rows, block.columns]) }
         for (tag, value) in tags { bytes(tag, 7, value) }
         entries.sort { $0.tag < $1.tag }
         // Header, the directory, its values, then the picture.

@@ -386,7 +386,7 @@ extension RawNegative {
         storage.planarConfiguration = rawInteger(TIFFTag.planarConfiguration) ?? 1
         storage.bigEndian = file.bigEndian
         storage.jpegTables = raw[TIFFTag.jpegTables].map { Data(file.data($0)) }
-        if let block = rawIntegers(50974), block.count == 2, block[0] > 0, block[1] > 0 {
+        if let block = rawIntegers(TIFFTag.subTileBlockSize), block.count == 2, block[0] > 0, block[1] > 0 {
             storage.subTileBlockRows = block[0]
             storage.subTileBlockColumns = block[1]
         }

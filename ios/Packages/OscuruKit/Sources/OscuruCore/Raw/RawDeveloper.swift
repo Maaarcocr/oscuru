@@ -246,6 +246,7 @@ public final class RawDeveloper: Sendable {
         var halves = [UInt16](repeating: 0, count: rowsPerStrip * w * channels)
         var any = false
         let levels = clipLevels, bayer = n.cfa != nil
+        let lowest = levels.min() ?? .infinity
         for top in stride(from: 0, to: h, by: rowsPerStrip) {
             let rows = top..<min(top + rowsPerStrip, h)
             let first = top * w * planes, count = rows.count * w * planes
@@ -263,8 +264,11 @@ public final class RawDeveloper: Sendable {
                             let lp = l.baseAddress!
                             RawDeveloper.linearize(n, stored, rows: rows, into: lp)
                             let marked = RawDeveloper.mark(first: first, count: count, into: b.baseAddress!) { i in
+                                // Where the sample is only matters for the few that reach the lowest level.
+                                let v = lp[i - first]
+                                guard v >= lowest else { return false }
                                 let pixel = i / planes
-                                return lp[i - first] >= levels[bayer ? (pixel / w & 1) * 2 + (pixel % w & 1) : i % planes]
+                                return v >= levels[bayer ? (pixel / w & 1) * 2 + (pixel % w & 1) : i % planes]
                             }
                             if marked { any = true }
                             RawDeveloper.halve(lp, rows: rows.count, width: w, planes: planes, channels: channels, into: out.baseAddress!)
@@ -407,20 +411,51 @@ public final class RawDeveloper: Sendable {
 
     static func linearize(_ n: RawNegative, _ picture: StoredPicture, rows: Range<Int>, into op: UnsafeMutablePointer<Float>) {
         let area = n.activeArea
-        let planes = n.planes
-        let table = n.linearizationTable.map(Float.init)
+        let planes = n.planes, width = area.width
+        let table = picture.isFloat ? [] : n.linearizationTable.map(Float.init)
         let scales = (0..<planes).map { p -> Float in
             let white = p < n.whiteLevels.count ? n.whiteLevels[p] : (n.whiteLevels.last ?? 65535)
             return Float(1 / max(white - n.black.maximum(plane: p, planes: planes), 1e-9))
         }
         let black = n.black
+        let pattern = black.repeatColumns
+        // Whole numbers with neither a table nor column deltas, as phones store them: a row at a
+        // time with its blacks worked out once. Anything else sample by sample.
+        let plain = !picture.isFloat && table.isEmpty && black.deltaH.isEmpty && picture.planes == planes
         Demosaic.rows(rows.count) { row in
             let y = rows.lowerBound + row
-            for x in 0..<area.width {
-                for p in 0..<planes {
-                    var v = picture.value(x + area.x, y + area.y, p)
-                    if !table.isEmpty, !picture.isFloat { v = table[min(Int(v), table.count - 1)] }
-                    op[(row * area.width + x) * planes + p] = (v - Float(black.level(x, y, plane: p, planes: planes))) * scales[p]
+            let out = op + row * width * planes
+            let first = ((y + area.y) * picture.width + area.x) * planes
+            guard plain else {
+                for x in 0..<width {
+                    for p in 0..<planes {
+                        var v = picture.value(x + area.x, y + area.y, p)
+                        if !table.isEmpty { v = table[min(Int(v), table.count - 1)] }
+                        out[x * planes + p] = (v - Float(black.level(x, y, plane: p, planes: planes))) * scales[p]
+                    }
+                }
+                return
+            }
+            // The row's black for each column of the pattern and each plane, summed as
+            // `BlackLevels.level` sums it.
+            withUnsafeTemporaryAllocation(of: Float.self, capacity: pattern * planes) { blacks in
+                for c in 0..<pattern {
+                    for p in 0..<planes { blacks[c * planes + p] = Float(black.level(c, y, plane: p, planes: planes)) }
+                }
+                scales.withUnsafeBufferPointer { scale in
+                    picture.integers.withUnsafeBufferPointer { stored in
+                        let source = stored.baseAddress! + first
+                        // b: where column x's blacks start (its place in the pattern).
+                        var b = 0
+                        for x in 0..<width {
+                            for p in 0..<planes {
+                                let i = x * planes + p
+                                out[i] = (Float(source[i]) - blacks[b + p]) * scale[p]
+                            }
+                            b += planes
+                            if b == pattern * planes { b = 0 }
+                        }
+                    }
                 }
             }
         }
