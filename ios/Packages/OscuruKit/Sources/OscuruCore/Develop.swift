@@ -223,6 +223,17 @@ public struct Develop: Equatable, Sendable {
     /// A setting's value, or 0 for one this set does not have.
     public subscript(name: String) -> Double { values[name] ?? 0 }
 
+    /// These settings with `deltas` times `scale` added, each kept in its range; names this set
+    /// does not have are left out.
+    public func adding(_ deltas: [String: Double], times scale: Double) -> Develop {
+        var out = self
+        for (name, delta) in deltas {
+            guard let value = values[name], let spec = specs.first(where: { $0.name == name }) else { continue }
+            out.values[name] = Swift.min(spec.max, Swift.max(spec.min, value + delta * scale))
+        }
+        return out
+    }
+
     public func curve(_ name: String) -> [[Double]] { curves[name] ?? DevelopSpecs.identityCurve }
 
     public func isIdentityCurve(_ name: String) -> Bool { curve(name).allSatisfy { abs($0[0] - $0[1]) < 1e-6 } }

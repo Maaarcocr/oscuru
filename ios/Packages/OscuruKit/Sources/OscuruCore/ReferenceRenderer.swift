@@ -568,7 +568,8 @@ public enum ReferenceRenderer {
     ///   positive) or to the strokes' edge (`size` wide, round ends); the weight is
     ///   ½ erfc(−s / (σ √2)), σ = feather / 2 of the long edge and at least half a pixel: a straight
     ///   edge blurred by a Gaussian of σ.
-    /// - Subject, people, object and sky: the platform's matte, or nothing.
+    /// - Subject, people, object and sky: the platform's matte. Where it found nothing (no matte,
+    ///   or none of it reaching `foundMatte`) the area is empty, inverted or not.
     /// - An inverted area is one minus all that.
     /// The share of `picture` (a measured one) whose luma lies below each of 257 evenly spaced
     /// levels from 0 to 1: its 256-bin histogram, summed. Each pixel is shared linearly between
@@ -597,6 +598,9 @@ public enum ReferenceRenderer {
         let i = Swift.min(255, Int(x))
         return ranks[i] + (ranks[i + 1] - ranks[i]) * (x - Double(i))
     }
+
+    /// The least a matte must reach somewhere for its area to count as found.
+    public static let foundMatte: Float = 0.5
 
     static func area(_ area: MaskArea, width: Int, height: Int, inputs: MaskInputs) -> [Float] {
         if area.space == "sensor", area.type == "radial" || area.type == "linear" { return sensorArea(area, width: width, height: height, inputs: inputs) }
@@ -634,7 +638,10 @@ public enum ReferenceRenderer {
         case "frame":
             values = [Float](repeating: 1, count: width * height)
         case "subject", "people", "object", "sky":
-            if let matte = inputs.matte(area) { values = matte.resized(width: width, height: height) }
+            // Measured: where Camera Raw finds nothing, the area is empty inverted or not (no
+            // subject, no background either).
+            guard let matte = inputs.matte(area), matte.values.contains(where: { $0 >= Self.foundMatte }) else { return values }
+            values = matte.resized(width: width, height: height)
         case "outline":
             let polygon = area.points.map { ($0[0] * Double(width), $0[1] * Double(height)) }
             each { px, py in
@@ -888,6 +895,15 @@ public enum ReferenceRenderer {
             let x = index % image.width
             let y = index / image.width
             var p = rgbTone(image[x, y], tone.curve.evaluate)
+            if let balance = tone.balance {
+                for local in balance.local {
+                    guard let w = weight(local.mask)?[index], w > 0 else { continue }
+                    var scene = rgbTone(p, balance.toScene.evaluate)
+                    for c in 0..<3 { scene[c] = Swift.max(0, scene[c] * local.value[c]) }
+                    let adjusted = rgbTone(scene, balance.toDisplay.evaluate)
+                    for c in 0..<3 { p[c] += (adjusted[c] - p[c]) * Double(w) }
+                }
+            }
             for local in tone.localTones {
                 guard let w = weight(local.mask)?[index], w > 0 else { continue }
                 var adjusted = p

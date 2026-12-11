@@ -255,6 +255,48 @@ struct RendererTests {
         }
     }
 
+    /// Local adjustments' Temperature and Tint on display light right after the curve
+    /// (`RenderPlan.Balance`, Camera Raw's fitted curves around each one's gains): warm, cool,
+    /// magenta, green and mixed, over Camera Raw's curve and none, the later over the earlier where
+    /// their masks meet; before their own Whites, Blacks and Contrast and the photo's levels, and
+    /// after spatial work.
+    @Test func localBalance() throws {
+        var ring = Mask(area: MaskArea(type: "radial"))
+        ring.area.width = 0.7
+        ring.area.height = 0.6
+        ring.area.feather = 0.5
+        var corner = Mask(area: MaskArea(type: "linear"))
+        corner.area.from = [0.2, 0.1]
+        corner.area.to = [0.6, 0.7]
+        func gains(temperature: Double, tint: Double) -> [Double] {
+            FittedModel.localWhiteBalanceGains(temperature: temperature / 100, tint: tint / 100).map { pow(2, $0) }
+        }
+        let settings: [(Double, Double)] = [(100, 0), (-100, 0), (0, 100), (0, -100), (45, -30), (-20, 60)]
+        let tones = [RenderPlan.Local(mask: 0, value: RenderPlan.LocalTone(channels: RenderPlan.Table(encoding: .sRGB, values: (0..<32).map {
+            Float(0.04 + 1.02 * pow(Double($0) / 31, 0.8))
+        })))]
+        for curve in curves {
+            for (temperature, tint) in settings {
+                let balance = RenderPlan.Balance.fitted([
+                    RenderPlan.Local(mask: 0, value: gains(temperature: temperature, tint: tint)),
+                    RenderPlan.Local(mask: 1, value: gains(temperature: -tint, tint: temperature / 2)),
+                ])
+                let alone: [RenderPlan.Stage] = [.exposure(RenderPlan.Exposure(gain: 1.2)), .toneCurve(RenderPlan.ToneCurve(curve: curve, balance: balance))]
+                let difference = try compare(renderer, plan(alone, masks: [ring, corner]), developed: developed, width: 96, height: 64)
+                #expect(difference.meetsPerPixel, "\(temperature), \(tint): \(difference)")
+            }
+            let balance = RenderPlan.Balance.fitted([RenderPlan.Local(mask: 1, value: gains(temperature: 60, tint: -40))])
+            let together: [RenderPlan.Stage] = [
+                .exposure(RenderPlan.Exposure(gain: 1.4)),
+                .adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.3, shadows: 0.2, clarity: 0.2))),
+                .toneCurve(RenderPlan.ToneCurve(
+                    curve: curve, levels: RenderPlan.Levels(whites: 30, blacks: -20, contrast: 25), localTones: tones, balance: balance)),
+            ]
+            let difference = try compare(renderer, plan(together, masks: [ring, corner]), developed: developed, width: 96, height: 64)
+            #expect(difference.meetsPerPixel, "with Whites, Blacks and Contrast: \(difference)")
+        }
+    }
+
     /// The levels themselves, against `ReferenceRenderer.pictureLevels`: on blocks of several pixels
     /// and of one, on a long thin picture, on one where every block is the same (all ranks tie),
     /// and on one whose lights go past white (clipped before the levels are taken).
@@ -349,8 +391,8 @@ struct RendererTests {
 
     /// A photo's own plan (the fitted base profile and curve, every global setting, a crop with a
     /// turn and a quarter turn, perspective, local adjustments through snapped, coloured and
-    /// toned masks), at sizes that take their coarse tier from the frame, an area average and a
-    /// first pass.
+    /// toned masks, with their own temperature, tint and whites), at sizes that take their coarse
+    /// tier from the frame, an area average and a first pass.
     @Test func aPhotoEditedEveryWay() throws {
         var state = EditingState()
         try state.set([
@@ -364,12 +406,14 @@ struct RendererTests {
             name: "sky",
             settings: [
                 "mask": ["area": ["type": "linear", "from": [0.5, 0], "to": [0.5, 0.45]], "color": ["hue": 220, "range": 90]],
-                "settings": ["LocalExposure2012": -0.6, "LocalDehaze": 30, "LocalSaturation": 20],
+                "settings": ["LocalExposure2012": -0.6, "LocalDehaze": 30, "LocalSaturation": 20, "LocalTemperature": -20, "LocalTint": 8],
             ])
         try state.setLocal(
             name: "subject",
             settings: [
-                "mask": ["area": ["type": "subject"], "refine": 0.7], "settings": ["LocalShadows2012": 30, "LocalClarity2012": 20, "LocalTexture": -20, "LocalHue": 10],
+                "mask": ["area": ["type": "subject"], "refine": 0.7], "settings": [
+                    "LocalShadows2012": 30, "LocalClarity2012": 20, "LocalTexture": -20, "LocalHue": 10, "LocalTemperature": 15, "LocalWhites2012": 10,
+                ],
             ])
         try state.setLocal(
             name: "edges",
@@ -384,6 +428,9 @@ struct RendererTests {
         state.crop.angle = 3
         state.crop.rotation = 90
         var plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1.5)
+        #expect(
+            plan.stages.contains { if case .toneCurve(let tone) = $0 { tone.balance?.local.count == 2 && tone.localTones.count == 1 } else { false } },
+            "the local adjustments' temperature, tint and whites are in the plan")
         let geometry = try #require(plan.stages.lazy.compactMap { stage -> RenderPlan.Geometry? in
             if case .geometry(let geometry) = stage { return geometry }
             return nil

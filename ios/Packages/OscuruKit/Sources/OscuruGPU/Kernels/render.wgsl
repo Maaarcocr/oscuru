@@ -266,16 +266,39 @@ fn tone_levels(c: vec3f, setting: u32) -> vec3f {
     return c * toned / y;
 }
 
+// Local adjustments' Temperature and Tint at `b` ([to scene table, to display table, count, (mask,
+// red, green and blue gains)…]), each blended in by its mask in turn: the picture back to scene
+// light through the first table (hue-preserving), the gains, then to display light through the
+// second.
+fn tone_balance(p: vec3f, b: u32, position: vec2i) -> vec3f {
+    var c = p;
+    let count = data[b + 2u];
+    for (var l = 0u; l < count; l++) {
+        let at = b + 3u + 4u * l;
+        let w = mask_weight(data[at], position);
+        if (w > 0.0) {
+            let gains = vec3f(real(at + 1u), real(at + 2u), real(at + 3u));
+            let scene = max(vec3f(0.0), rgb_tone(c, data[b]) * gains);
+            let adjusted = rgb_tone(scene, data[b + 1u]);
+            c += (adjusted - c) * w;
+        }
+    }
+    return c;
+}
+
 // ReferenceRenderer.toneCurve: [curve table, the photo's Whites, Blacks and Contrast (or NONE),
-// count, (mask, Whites and Blacks table or NONE, Contrast table or NONE)…]. After the curve, each
-// local adjustment's Whites and Blacks (one table on each channel alike) and then its Contrast
-// (hue-preserving), blended in by its mask in turn; then the photo's own Whites, Blacks and
-// Contrast, which follow the picture's levels.
+// local Temperature and Tint (or NONE), count, (mask, Whites and Blacks table or NONE, Contrast
+// table or NONE)…]. After the curve, each local adjustment's Temperature and Tint
+// (`tone_balance`); then each one's Whites and Blacks (one table on each channel alike) and then
+// its Contrast (hue-preserving), blended in by its mask in turn; then the photo's own Whites,
+// Blacks and Contrast, which follow the picture's levels.
 fn tone_curve(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var c = rgb_tone(p, data[o]);
-    let count = data[o + 2u];
+    let balance = data[o + 2u];
+    if (balance != NONE) { c = tone_balance(c, balance, position); }
+    let count = data[o + 3u];
     for (var l = 0u; l < count; l++) {
-        let at = o + 3u + 3u * l;
+        let at = o + 4u + 3u * l;
         let w = mask_weight(data[at], position);
         if (w > 0.0) {
             var adjusted = c;

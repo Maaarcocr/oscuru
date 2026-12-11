@@ -51,8 +51,7 @@ import Testing
         #expect(worst < 0.01)
     }
 
-    /// The round trips read back a picture of their size in each way, taking turns with the other
-    /// side or alone.
+    /// The round trips read back a picture of their size, taking turns with the other side.
     @Test func roundTripsReadBackTheirPictures() throws {
         let benchmark = Benchmark(gpu: gpu)
         benchmark.runs = 2
@@ -63,20 +62,13 @@ import Testing
             { asked.append("\(width) × \(height)") }
         }
         let results = benchmark.run()
-        let ways = RoundTripWay.compared
-        #expect(results.map(\.name).prefix(2) == ["One pixel read back", "One pixel read back, alone"])
-        #expect(results.count == 2 * ways.count)
-        for (index, result) in results.enumerated() {
-            let way = ways[index % ways.count]
+        #expect(results.map(\.name) == ["One pixel read back", "A picture of 64 × 48 read back (8-bit)"])
+        for result in results {
             #expect(result.failure == nil, "\(result.name): \(result.failure ?? "")")
-            #expect(result.seconds.count == 2 && result.apple?.count == (way.withApple ? 2 : nil), "\(result.name)")
-            // Packed by a kernel where the device allows it, otherwise copied: no other kernel.
-            let packed = way.ways.readback == .packed && gpu.hasMappableStorage
-            #expect(result.kernels.map(\.kernel) == (packed ? ["pack.pack"] : []), "\(result.name)")
-            #expect(result.phases?.submissions == 1, "\(result.name): one submission")
+            #expect(result.seconds.count == 2 && result.apple?.count == 2, "\(result.name)")
+            #expect(result.kernels.isEmpty && (result.phases?.submissions ?? 0) == 1, "\(result.name): one submission, no kernel")
         }
-        let turns = ways.filter(\.withApple).count
-        #expect(asked == Array(repeating: "1 × 1", count: 3 * turns) + Array(repeating: "64 × 48", count: 3 * turns), "warmed up once, then each run")
+        #expect(asked == Array(repeating: "1 × 1", count: 3) + Array(repeating: "64 × 48", count: 3), "warmed up once, then each run")
     }
 
     @Test func everyCaseRunsAndIsProfiled() throws {
@@ -101,7 +93,7 @@ import Testing
             #expect(result.seconds.count >= 1, "\(result.name)")
         }
         for result in results.dropLast() {
-            #expect(result.apple?.count == result.seconds.count, "\(result.name): the other side takes turns with it")
+            #expect(result.apple?.count == result.seconds.count, "\(result.name): the other side ran as often")
             #expect((result.mostMemory ?? 0) > 0, "\(result.name)")
             #expect((result.phases?.submissions ?? 0) >= 1, "\(result.name)")
             if gpu.hasTimestamps {
@@ -188,6 +180,27 @@ import Testing
         private var pictures: [RenderedPicture?] = []
         func add(_ picture: RenderedPicture?) { lock.withLock { pictures.append(picture) } }
         var all: [RenderedPicture?] { lock.withLock { pictures } }
+    }
+
+    /// Each side's runs come together, with `between` between the two sides (told which went
+    /// first), and Apple's side goes first in every other case.
+    @Test func eachSideRunsOnItsOwn() throws {
+        final class Log: @unchecked Sendable { var runs = "" }
+        let log = Log()
+        let benchmark = Benchmark(gpu: gpu)
+        benchmark.runs = 2
+        benchmark.minimumRuns = 2
+        benchmark.warmUps = 1
+        benchmark.between = { first in log.runs += first == .ours ? "|o" : "|a" }
+        for name in ["first", "second", "ours alone"] {
+            benchmark.add(
+                Benchmark.Case(group: "Test", name: name, ours: { { log.runs += "o" } }, apple: name == "ours alone" ? nil : { { log.runs += "a" } }))
+        }
+        let results = benchmark.run()
+        // Ours: warmed up once, timed twice, profiled twice; Apple's: warmed up once, timed twice.
+        #expect(log.runs == "ooooo|oaaa" + "aaa|aooooo" + "ooooo")
+        #expect(results.map { $0.seconds.count } == [2, 2, 2])
+        #expect(results.map { $0.apple?.count } == [2, 2, nil])
     }
 
     @Test func aFailingSideIsReportedAndTheOtherStillRuns() throws {

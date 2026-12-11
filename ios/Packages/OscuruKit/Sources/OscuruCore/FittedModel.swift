@@ -835,11 +835,30 @@ public enum FittedModel {
         return rgb(h + acc.x, clip(s * exp(acc.y), 0, 1), v * exp(acc.z))
     }
 
+    /// Clipped highlights, on camera RGB (1 = the sensor clip): in white-balanced camera space
+    /// (camera / neutral) each channel near the clip is raised toward the pixel's largest channel, by
+    /// smoothstep(camera; highlightClipStart, 1), so a pixel with clipped channels goes toward neutral
+    /// white instead of the cast of its unclipped ones. `neutral`: the white balance being rendered.
+    public static func reconstructHighlights(_ cameraRGB: RGB, neutral: [Double], _ P: Parameters = .fitted) -> RGB {
+        let start = P.profile.highlightClipStart
+        guard start < 1, cameraRGB.max() > start else { return cameraRGB }
+        let n = RGB(neutral[0], neutral[1], neutral[2])
+        let w = cameraRGB / n
+        let big = w.max()
+        var out = w
+        for i in 0..<3 {
+            var t = clip((cameraRGB[i] - start) / (1 - start), 0, 1)
+            t = t * t * (3 - 2 * t)
+            out[i] = w[i] + t * (max(big, w[i]) - w[i])
+        }
+        return out * n
+    }
+
     /// Camera RGB (black- and white-levelled, the DNG's vignetting fix applied) → linear ProPhoto,
     /// display-referred, with exposure before the profile.
     public static func profile(_ settings: FittedProfileSettings, _ cameraRGB: RGB, _ P: Parameters = .fitted) -> RGB {
         let M = cameraToProPhoto(settings.tags)
-        var lin = M * cameraRGB
+        var lin = M * reconstructHighlights(cameraRGB, neutral: settings.tags.asShotNeutral, P)
         let ev = (settings.tags.baselineExposure ?? 0) + settings.exposure + settings.offset
         lin = hueSatMap(lin, P.profile.standard) * pow(2, ev)
         let curve: [Double]
