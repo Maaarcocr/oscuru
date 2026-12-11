@@ -371,7 +371,7 @@ extension GPU {
         guard let commandBuffer = wgpuCommandEncoderFinish(encoder, nil) else { throw GPUError.invalid("the commands could not be finished") }
         defer { wgpuCommandBufferRelease(commandBuffer) }
         let submitting = DispatchTime.now().uptimeNanoseconds
-        withUnsafePointer(to: commandBuffer) { wgpuQueueSubmit(queue, 1, $0) }
+        var submission = withUnsafePointer(to: commandBuffer) { wgpuQueueSubmitForIndex(queue, 1, $0) }
         let waiting = DispatchTime.now().uptimeNanoseconds
         // The device is asked whether the work is done every twentieth of the time waited so far,
         // between 50 microseconds and a millisecond, so the answer comes at most about 5% late.
@@ -382,6 +382,10 @@ extension GPU {
             let waited = (DispatchTime.now().uptimeNanoseconds - waiting) / 1000
             usleep(UInt32(Swift.min(1000, Swift.max(50, waited / 20))))
         }
+        // Then WebGPU's own wait for this submission, which returns at once when it is done. Some
+        // drivers say work is done before it is (Mesa's software Vulkan, as soon as it is handed
+        // over), and only this wait holds the run until it really is.
+        _ = wgpuDevicePoll(device, 1, &submission)
         let done = DispatchTime.now().uptimeNanoseconds
         submitted.recording = Double(submitting - started) / 1e9
         submitted.submitting = Double(waiting - submitting) / 1e9
