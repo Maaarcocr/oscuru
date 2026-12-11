@@ -197,9 +197,11 @@ public final class GPU: @unchecked Sendable {
     public func resetMostMemory() { memory.resetMost() }
 
     /// Runs `work`, profiling every run of work on this device meanwhile (`GPUProfile`): each
-    /// kernel in a pass of its own, timed by the graphics processor where it can take timestamps.
-    public func profiled<T>(_ work: () throws -> T) rethrows -> (result: T, profile: GPUProfile) {
+    /// kernel in a pass of its own, timed by the graphics processor where it can take timestamps,
+    /// otherwise (or when asked, `byProcessorClock`) submitted alone and timed by the processor's clock.
+    public func profiled<T>(byProcessorClock: Bool = false, _ work: () throws -> T) rethrows -> (result: T, profile: GPUProfile) {
         let profile = GPUProfile()
+        if byProcessorClock || !hasTimestamps { profile.clockedByProcessor() }
         lock.withLock { profiling = profile }
         defer { lock.withLock { profiling = nil } }
         return (try work(), profile)
@@ -468,12 +470,34 @@ public final class GPU: @unchecked Sendable {
     public func run(_ commands: Commands, label: String = "") throws {
         guard !commands.operations.isEmpty else { return }
         try lock.withLock {
+            if let profile = profiling, profile.byProcessorClock {
+                try runClocked(commands, label: label, profile: profile)
+                return
+            }
             let submitted: Submitted = try checked(label.isEmpty ? "running work" : label) {
                 try encodeAndSubmit(commands, label: label)
             }
             try finish(submitted.readbacks)
             if let profile = profiling { try record(submitted, in: profile) }
         }
+    }
+
+    /// Profiles work by the processor's clock (on a device that takes no timestamps): each piece of
+    /// it is submitted alone and waited for, and each kernel timed from its submission to its end.
+    /// Holding `lock`.
+    private func runClocked(_ commands: Commands, label: String, profile: GPUProfile) throws {
+        var readbacks: [(Readback, Buffer, Int)] = []
+        for operation in commands.operations {
+            var alone = Commands()
+            alone.operations = [operation]
+            let submitted: Submitted = try checked(label.isEmpty ? "running work" : label) {
+                try encodeAndSubmit(alone, label: label)
+            }
+            readbacks += submitted.readbacks
+            profile.add(recording: submitted.recording, waiting: submitted.waiting)
+            if case .dispatch(let kernel, _, _) = operation { profile.add(kernel: kernel.label, seconds: submitted.waiting) }
+        }
+        try finish(readbacks)
     }
 }
 

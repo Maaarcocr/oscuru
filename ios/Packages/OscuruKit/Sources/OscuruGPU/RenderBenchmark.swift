@@ -4,7 +4,8 @@ import OscuruCore
 /// The renderer's cases: what the app draws, at the sizes it draws them, of made-up photos as large
 /// as the phone's own RAW files (`PatternSource`), the photo as opened and edited the way the
 /// assistant often edits one. A picture's plan is made once per edit, so it is timed as a case of
-/// its own, and the pictures time the rendering alone.
+/// its own, and the pictures time the rendering alone. The photo's developments are kept as the
+/// app keeps them (`KeptDevelopments`): what is timed is drawing it again after an edit.
 extension Benchmark {
     /// A picture the app asks for, said plainly enough for another library to draw the same.
     public struct Scene: Sendable {
@@ -105,9 +106,10 @@ extension Benchmark {
         RenderPlan(state: state, defaults: defaults, aspect: Double(width) / Double(height), camera: "Apple", output: RenderPlan.Output(space: space))
     }
 
-    /// Adds a case for each scene, with `apple` making the same picture with Apple's library when
-    /// given, and one for making the edit's plan.
-    public func addRenderer(_ renderer: Renderer, scenes: [Scene], apple: ((Scene) -> () throws -> () throws -> Void)? = nil) {
+    /// Adds a case for each scene, with `apple` readying the same picture with Apple's library
+    /// when given (from the scene and the plan Oscuru draws it with, for its sizes), and one for
+    /// making the edit's plan.
+    public func addRenderer(_ renderer: Renderer, scenes: [Scene], apple: ((Scene, RenderPlan) throws -> () throws -> Void)? = nil) {
         // Plans by state and size, made once for the cases that share them.
         let plans = PlanCache()
         for scene in scenes {
@@ -115,7 +117,7 @@ extension Benchmark {
                 Case(
                     group: "Renderer", name: scene.name,
                     ours: {
-                        let source = PatternSource(width: scene.width, height: scene.height)
+                        let source = KeptDevelopments(PatternSource(width: scene.width, height: scene.height))
                         let plan = try plans.plan(edited: scene.edited, width: scene.width, height: scene.height)
                         // The subject as Vision finds it: a matte the size of the picture it looked at.
                         let long = Swift.max(scene.width, scene.height)
@@ -125,8 +127,8 @@ extension Benchmark {
                             if scene.export {
                                 let size = plan.renderSize(sourceWidth: source.width, sourceHeight: source.height, maxEdge: 0)
                                 var canvas = Data(count: size.width * size.height * 4)
-                                try canvas.withUnsafeMutableBytes { (memory: UnsafeMutableRawBufferPointer) in
-                                    try renderer.renderTiles(plan, source: source, size: size, mattes: mattes) { rect, pixels in
+                                try canvas.withUnsafeMutableBytes { (memory: UnsafeMutableRawBufferPointer) -> Void in
+                                    _ = try renderer.renderTiles(plan, source: source, size: size, mattes: mattes) { rect, pixels in
                                         pixels.withUnsafeBytes { (tile: UnsafeRawBufferPointer) in
                                             for row in 0..<rect.height {
                                                 (memory.baseAddress! + ((rect.y + row) * size.width + rect.x) * 4)
@@ -140,7 +142,7 @@ extension Benchmark {
                             }
                         }
                     },
-                    apple: apple.map { $0(scene) }))
+                    apple: apple.map { ready in { try ready(scene, try plans.plan(edited: scene.edited, width: scene.width, height: scene.height)) } }))
         }
         add(
             Case(

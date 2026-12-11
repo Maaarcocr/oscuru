@@ -212,7 +212,7 @@ extension GPU {
         let started = DispatchTime.now().uptimeNanoseconds
         var submitted = Submitted()
         var queries: QuerySet?
-        if profiling != nil {
+        if let profile = profiling, !profile.byProcessorClock {
             let dispatches = commands.dispatchCount
             submitted.untimed = !hasTimestamps || dispatches > GPU.maxTimedKernels
             let count = 2 * min(dispatches, GPU.maxTimedKernels)

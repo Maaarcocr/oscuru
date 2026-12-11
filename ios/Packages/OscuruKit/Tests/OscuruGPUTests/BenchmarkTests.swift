@@ -60,8 +60,9 @@ import Testing
         // Exports of these sizes come as one tile; one at least must come in several.
         scenes.append(Benchmark.Scene(name: "Export in tiles", width: 2200, height: 240, edited: true, maxEdge: 0, export: true))
         var compared = 0
-        benchmark.addRenderer(renderer, scenes: scenes) { _ in
-            { { compared += 1 } }
+        benchmark.addRenderer(renderer, scenes: scenes) { scene, plan in
+            #expect(plan.renderSize(sourceWidth: scene.width, sourceHeight: scene.height, maxEdge: scene.maxEdge).width > 0)
+            return { compared += 1 }
         }
         var started: [String] = []
         let results = benchmark.run { _, name in started.append(name) }
@@ -86,6 +87,32 @@ import Testing
         #expect(report.contains("Conversation card (1400 px), edited"))
         #expect(Benchmark.markdown(results, title: "Speed test").contains("| Renderer: Export in tiles |"))
         if ProcessInfo.processInfo.environment["OSCURU_BENCHMARK"] == "1" { print(report) }
+    }
+
+    @Test func profilingTimesEveryKernelAndChangesNothing() throws {
+        var state = EditingState()
+        try state.set(["Exposure2012": 0.3, "Clarity2012": 30, "Sharpness": 40, "PostCropVignetteAmount": -20])
+        let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 4.0 / 3.0)
+        let source = PatternSource(width: 400, height: 300)
+        let plain = try renderer.picture(plan, source: source, maxEdge: 0)
+        var dispatches = 0
+        for byClock in [false, true] {
+            let (picture, profile) = try gpu.profiled(byProcessorClock: byClock) { try renderer.picture(plan, source: source, maxEdge: 0) }
+            #expect(picture.pixels == plain.pixels, "profiled the same")
+            #expect(profile.byProcessorClock == (byClock || !gpu.hasTimestamps))
+            guard profile.byProcessorClock || gpu.hasTimestamps else { continue }
+            #expect(profile.kernels.contains { $0.kernel.hasPrefix("render") }, "the fused kernel ran")
+            #expect((profile.gpuSeconds ?? 0) > 0)
+            let runs = profile.kernels.reduce(0) { $0 + $1.runs }
+            if profile.byProcessorClock {
+                // Each kernel (and copy and read) submitted alone.
+                #expect(profile.submissions >= runs + 1)
+            } else {
+                #expect(profile.submissions == 1)
+            }
+            if dispatches > 0 { #expect(runs == dispatches, "both ways time every kernel") }
+            dispatches = runs
+        }
     }
 
     @Test func aFailingSideIsReportedAndTheOtherStillRuns() throws {

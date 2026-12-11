@@ -162,6 +162,27 @@ final class EngineTests: XCTestCase {
     XCTAssertEqual(full, Size(width: 400, height: 200))
   }
 
+  func testAnEditsPlanIsMadeOnceForEverySpaceItIsDrawnIn() throws {
+    let url = try makePNG("plan.png", width: 64, height: 48, paint: grey(0.4))
+    let session = try PhotoSession(url: url)
+    let defaults = session.info.defaults
+    var edited = try state { try $0.set(["Exposure2012": 0.5, "Saturation": 20, "Vibrance": 15]) }
+    edited.crop.width = 0.5
+    let screen = session.plan(edited, defaults: defaults, space: .displayP3)
+    let model = session.plan(edited, defaults: defaults, space: .sRGB)
+    XCTAssertEqual(screen.output.space, .displayP3)
+    XCTAssertEqual(model.output.space, .sRGB)
+    var sameButEncoded = model
+    sameButEncoded.output = screen.output
+    XCTAssertEqual(sameButEncoded, screen, "only the encoding differs")
+    // Kept or made afresh, it is the same plan.
+    XCTAssertEqual(screen, RenderPlan(state: edited, defaults: defaults, aspect: 64.0 / 48.0, output: RenderPlan.Output(space: .displayP3)))
+    // The whole frame has no crop; another edit is another plan.
+    XCTAssertNotEqual(session.plan(edited, defaults: defaults, space: .displayP3, fullFrame: true).stages, screen.stages)
+    try edited.set(["Exposure2012": 1])
+    XCTAssertNotEqual(session.plan(edited, defaults: defaults, space: .displayP3).stages, screen.stages)
+  }
+
   func testExportWritesAFullResolutionFile() throws {
     let url = try makePNG("big.png", width: 400, height: 200, paint: grey(0.4))
     let original = try Data(contentsOf: url)

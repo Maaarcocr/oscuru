@@ -38,6 +38,9 @@ public final class Benchmark: @unchecked Sendable {
         public var submissions: Int?
         /// One run's kernels, the longest first.
         public var kernels: [GPUProfile.KernelTime] = []
+        /// Whether the kernels were timed by the processor's clock, each submitted alone, as on a
+        /// device that takes no timestamps (`GPUProfile.byProcessorClock`).
+        public var kernelsByProcessorClock = false
         /// The most graphics memory the renderer held at once during the runs, in bytes.
         public var mostMemory: Int?
         /// Apple's library's times for the same work.
@@ -133,6 +136,7 @@ public final class Benchmark: @unchecked Sendable {
                 result.recordingSeconds = profile.recordingSeconds
                 result.submissions = profile.submissions
                 result.kernels = profile.kernels
+                result.kernelsByProcessorClock = profile.byProcessorClock
             } catch {
                 failures.append("profiling: \(error)")
             }
@@ -180,7 +184,9 @@ public final class Benchmark: @unchecked Sendable {
         }
         let profiled = results.filter { !$0.kernels.isEmpty }
         if !profiled.isEmpty {
-            text += "\nWhere the graphics processor's time goes (one run, each kernel in a pass of its own)\n"
+            text += "\nWhere the graphics processor's time goes (one run, each kernel in a pass of its own"
+            text += profiled.contains { $0.kernelsByProcessorClock }
+                ? "; this device takes no timestamps, so each kernel ran alone, timed by the processor's clock)\n" : ")\n"
             for result in profiled {
                 let total = result.kernels.reduce(0) { $0 + $1.seconds }
                 text += "  \(result.name): \(milliseconds(total)) in \(result.kernels.reduce(0) { $0 + $1.runs }) kernels\n"
@@ -206,6 +212,9 @@ public final class Benchmark: @unchecked Sendable {
         let failed = results.filter { $0.failure != nil }
         if !failed.isEmpty {
             text += "\n" + failed.map { "- \($0.name) failed: \($0.failure ?? "")" }.joined(separator: "\n") + "\n"
+        }
+        if results.contains(where: { $0.kernelsByProcessorClock }) {
+            text += "\nThis device takes no timestamps: GPU time is each kernel run alone, timed by the processor's clock.\n"
         }
         return text
     }

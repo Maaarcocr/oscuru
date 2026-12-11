@@ -2,7 +2,9 @@ import Foundation
 
 /// Where a device's time goes while it is profiled (`GPU.profiled`): each kernel's time on the
 /// graphics processor, from timestamps written around it, and the time spent recording work and
-/// waiting for it.
+/// waiting for it. A device that takes no timestamps (a virtual machine's graphics processor)
+/// runs each kernel alone instead, timed by the processor's clock (`byProcessorClock`): each
+/// kernel's time then includes submitting it and hearing that it finished.
 ///
 /// Profiled work runs each kernel in a compute pass of its own, so kernels cannot overlap there:
 /// its graphics-processor time is each kernel's own cost, and can add up to a little more than the
@@ -21,8 +23,15 @@ public final class GPUProfile: @unchecked Sendable {
     private var waited = 0.0
     private var submitted = 0
     private var timed = true
+    private var clocked = false
 
     public init() {}
+
+    /// Whether the kernels were timed by the processor's clock, one submission each, rather than by
+    /// the graphics processor's timestamps.
+    public var byProcessorClock: Bool { lock.withLock { clocked } }
+
+    func clockedByProcessor() { lock.withLock { clocked = true } }
 
     func add(kernel: String, seconds: Double) {
         lock.withLock {
