@@ -65,10 +65,7 @@ public final class ImageSource: SceneSource, @unchecked Sendable {
         guard let picture = lock.withLock({ uploadedTo === gpu ? uploaded : nil }) else {
             throw GPUError.invalid("the picture was not prepared for this graphics processor")
         }
-        let k = Int((1 / scale).rounded())
-        guard k >= 1, abs(Double(k) * scale - 1) < 1e-9 else { throw GPUError.invalid("a picture develops at scales of 1 / k only, not \(scale)") }
-        let size = PixelRect(x: 0, y: 0, width: (width + k - 1) / k, height: (height + k - 1) / k)
-        guard region.intersection(size) == region, !region.isEmpty else { throw GPUError.invalid("developing \(region) of a picture of \(size)") }
+        let k = try developedSize(of: region, at: scale).k
         if k == 1 {
             commands.copy(picture, region, to: texture, at: origin)
             return
@@ -82,5 +79,15 @@ public final class ImageSource: SceneSource, @unchecked Sendable {
         commands.dispatch(
             try gpu.kernel(file: "block", entry: "block_average", constants: ["FORMAT": texture.format.wgsl]), over: region,
             [.params(params), .texture(picture), .storage(texture)])
+    }
+
+    /// At scale 1 the upload itself, which is never written again; below it nil, as each
+    /// development there is worked out anew (`KeptDevelopments` keeps them).
+    public func whole(scale: Double, settings: RenderPlan.RawDevelopment, gpu: GPU, commands: inout Commands) throws -> Texture? {
+        guard try developedSize(at: scale).k == 1 else { return nil }
+        guard let picture = lock.withLock({ uploadedTo === gpu ? uploaded : nil }) else {
+            throw GPUError.invalid("the picture was not prepared for this graphics processor")
+        }
+        return picture
     }
 }

@@ -109,6 +109,8 @@ public final class Texture: @unchecked Sendable {
 
     /// The device's count of what its textures and buffers take, which this one leaves when it goes.
     private let memory: MemoryUse?
+    /// The render's transients it was made among, which take it back once given back.
+    weak var transients: Transients?
 
     init(
         texture: WGPUTexture, view: WGPUTextureView, width: Int, height: Int, depth: Int, layers: Int = 1, isArray: Bool = false, format: PixelFormat,
