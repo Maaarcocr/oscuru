@@ -1,0 +1,789 @@
+import Foundation
+
+/// Oscuru's fitted colour model: closed-form functions with fitted parameters that reproduce the
+/// look of the reference raw editor's develop controls, so that imported presets render the same
+/// here. Every stage is an analytic formula; the numbers live in `FittedModelParameters`. No
+/// sampled tables or cubes from any other product are used.
+///
+/// The functions mirror the reference implementation (`model.py` in the calibration tools) one to
+/// one, in plain Double maths, so the two agree to rounding (see FittedModelTests):
+///
+///     point(settings, rgb)          Saturation → HSL (or the B&W mixer) → Vibrance → curves
+///                                   (parametric, RGB hue-preserving, R/G/B) → colour grading,
+///                                   on linear ProPhoto RGB (D50)
+///     exposure(rgb, ev)             exposure on a rendered image (display-referred)
+///     profile(settings, cameraRGB)  camera RGB → linear ProPhoto: the camera matrices, a hue /
+///                                   saturation map, a tone curve (standard or colour look)
+///     vignetteGain, distortionSource, perspectiveMatrix
+///                                   the lens corrections and transform, on normalised coordinates
+///
+/// Colour spaces: linear ProPhoto RGB is the working space between stages. HSL, Saturation and
+/// Vibrance use HSV of it; Saturation and Vibrance first move to a "scene" space (an inverse tone
+/// curve, applied hue-preserving) and back. Curves and colour grading use ProPhoto primaries with
+/// the sRGB transfer curve.
+public enum FittedModel {
+    public typealias Parameters = FittedModelParameters
+    public typealias Settings = FittedSettings
+    public typealias RGB = SIMD3<Double>
+
+    static let colourNames = ["Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"]
+    static let prophotoY = RGB(0.2880402, 0.7118741, 0.0000857)
+
+    // MARK: - Helpers
+
+    /// Python's / numpy's float modulo: the result takes the sign of the divisor.
+    @inline(__always) static func mod(_ a: Double, _ m: Double) -> Double { a - m * (a / m).rounded(.down) }
+
+    @inline(__always) static func clip(_ x: Double, _ lo: Double, _ hi: Double) -> Double { x < lo ? lo : (x > hi ? hi : x) }
+
+    static func srgbDecode(_ v: Double) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+
+    static func srgbEncode(_ v: Double) -> Double { v <= 0.0031308 ? v * 12.92 : 1.055 * pow(max(v, 0), 1 / 2.4) - 0.055 }
+
+    /// Linear ProPhoto → ProPhoto primaries with the sRGB transfer curve.
+    static func encode(_ lin: RGB) -> RGB {
+        RGB(srgbEncode(max(lin.x, 0)), srgbEncode(max(lin.y, 0)), srgbEncode(max(lin.z, 0)))
+    }
+
+    static func decode(_ e: RGB) -> RGB {
+        RGB(srgbDecode(clip(e.x, 0, 1)), srgbDecode(clip(e.y, 0, 1)), srgbDecode(clip(e.z, 0, 1)))
+    }
+
+    /// numpy's `interp`: piecewise linear through (xp, fp), constant beyond the ends.
+    static func interp(_ x: Double, _ xp: [Double], _ fp: [Double]) -> Double {
+        let n = xp.count
+        if x <= xp[0] { return x == xp[0] || n == 1 ? fp[0] : fp[0] }
+        if x >= xp[n - 1] { return fp[n - 1] }
+        var lo = 0
+        var hi = n - 1
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2
+            if xp[mid] <= x { lo = mid } else { hi = mid }
+        }
+        let slope = (fp[hi] - fp[lo]) / (xp[hi] - xp[lo])
+        return slope * (x - xp[lo]) + fp[lo]
+    }
+
+    /// a + (b - a) * t, element by element.
+    static func lerp(_ a: [Double], _ b: [Double], _ t: Double) -> [Double] {
+        var out = a
+        for i in 0..<a.count { out[i] = a[i] + (b[i] - a[i]) * t }
+        return out
+    }
+
+    static func dot(_ a: [Double], _ b: [Double]) -> Double {
+        var s = 0.0
+        for i in 0..<a.count { s += a[i] * b[i] }
+        return s
+    }
+
+    /// HSV of an RGB triple, hue in degrees.
+    static func hsv(_ x: RGB) -> (h: Double, s: Double, v: Double) {
+        let r = x.x, g = x.y, b = x.z
+        let mx = max(r, g, b)
+        let mn = min(r, g, b)
+        let c = mx - mn
+        let safe = c > 1e-12 ? c : 1
+        var h: Double
+        if mx == r {
+            h = mod((g - b) / safe, 6)
+        } else if mx == g {
+            h = (b - r) / safe + 2
+        } else {
+            h = (r - g) / safe + 4
+        }
+        h *= 60
+        if !(c > 1e-12) { h = 0 }
+        let s = mx > 1e-12 ? c / max(mx, 1e-12) : 0
+        return (h, s, mx)
+    }
+
+    static func rgb(_ hue: Double, _ s: Double, _ v: Double) -> RGB {
+        let h = mod(hue, 360) / 60
+        let fl = h.rounded(.down)
+        let i = Int(mod(fl, 6))
+        let f = h - fl
+        let p = v * (1 - s)
+        let q = v * (1 - s * f)
+        let t = v * (1 - s * (1 - f))
+        switch i {
+        case 0: return RGB(v, t, p)
+        case 1: return RGB(q, v, p)
+        case 2: return RGB(p, v, t)
+        case 3: return RGB(p, q, v)
+        case 4: return RGB(t, p, v)
+        default: return RGB(v, p, q)
+        }
+    }
+
+    /// `f` applied hue-preserving: on the largest and smallest channel, the middle one kept at its
+    /// fraction between them.
+    static func rgbTone(_ x: RGB, _ f: (Double) -> Double) -> RGB {
+        var order = [0, 1, 2]
+        order.sort { x[$0] < x[$1] }
+        let lo = x[order[0]], mid = x[order[1]], hi = x[order[2]]
+        let tl = f(lo), th = f(hi)
+        let fr = hi > lo ? (mid - lo) / (hi - lo) : 0
+        var out = RGB()
+        out[order[0]] = tl
+        out[order[1]] = tl + fr * (th - tl)
+        out[order[2]] = th
+        return out
+    }
+
+    /// The piecewise-linear interpolation of `values` on uniform knots over [0, 1].
+    static func hat(_ x: Double, _ values: [Double]) -> Double {
+        let n = values.count
+        let step = 1.0 / Double(n - 1)
+        var s = 0.0
+        for j in 0..<n {
+            let k = Double(j) / Double(n - 1)
+            let w = 1 - abs(x - k) / step
+            if w > 0 { s += w * values[j] }
+        }
+        return s
+    }
+
+    /// [1, cos h, sin h, cos 2h, sin 2h, cos 3h, sin 3h].
+    static func harmonics(_ h: Double) -> [Double] {
+        let r = h * .pi / 180
+        return [1, cos(r), sin(r), cos(2 * r), sin(2 * r), cos(3 * r), sin(3 * r)]
+    }
+
+    static func windowWeights(_ hue: Double, _ w: Parameters.HueWindows) -> [Double] {
+        let h = mod(hue, 360)
+        let c = w.centres.map { mod($0, 360) }
+        var out = [Double](repeating: 0, count: 8)
+        for i in 0..<8 {
+            let span = mod(c[(i + 1) % 8] - c[i], 360)
+            let t = mod(h - c[i], 360) / span
+            guard t < 1 else { continue }
+            let tt = clip(t, 0, 1)
+            let a = pow(tt, w.power), b = pow(1 - tt, w.power)
+            let sb = a / (a + b)
+            out[i] += 1 - sb
+            out[(i + 1) % 8] += sb
+        }
+        return out
+    }
+
+    static func roundChroma(_ h: Double, _ amp: Double) -> Double {
+        let x = (mod(h, 60) - 30) * .pi / 180
+        return amp * log(cos(30 * Double.pi / 180) / cos(x))
+    }
+
+    // MARK: - HSL
+
+    static func feat(_ s: Double, _ v: Double) -> [Double] {
+        let q = s.squareRoot(), u = v.squareRoot()
+        return [1, s, s * s, q, u, v, s * u, s * v, q * u, s * s * s]
+    }
+
+    static func mixFeat(_ s: Double, _ v: Double) -> [Double] { [1, s, v, s * v, v * v, s * s] }
+
+    enum HSLKind { case hue, saturation, luminance }
+
+    static func hslOne(_ lin: RGB, _ P: Parameters.HSL, _ ci: Int, _ kind: HSLKind, _ a: Double) -> RGB {
+        let win = P.windows
+        let colour = P.colours[ci]
+        let (h, s, v) = hsv(lin)
+        let w = windowWeights(h, win)[ci]
+        let e = w * a / 100
+        let F = feat(s, v)
+        let A = F.map { $0 * e } + F.map { $0 * (e * e) }
+        switch kind {
+        case .hue:
+            let coef = a > 0 ? colour.huePositive : colour.hueNegative
+            let cen = win.centres
+            let gap = { (i: Int) in mod(cen[(i + 1) % 8] - cen[i], 360) }
+            let shift = { (i: Int) in max(win.shiftMinimum, win.shiftFraction * gap(i)) }
+            let hp = h + e * (a > 0 ? shift(ci) : shift((ci + 7) % 8))
+            let s2 = s * exp(roundChroma(h, win.roundChroma) - roundChroma(hp, win.roundChroma)) * (1 + dot(A, coef.saturation))
+            return rgb(hp, clip(s2, 0, 1), max(v * (1 + dot(A, coef.value)), 0))
+        case .saturation where a < 0:
+            let coef = colour.saturationNegative
+            let m = mixFeat(s, v)
+            let k = 1 + e * dot(m, coef.k)
+            let t = dot(m, coef.t)
+            let mx = max(lin.x, lin.y, lin.z), mn = min(lin.x, lin.y, lin.z)
+            let g = mx - t * (mx - mn)
+            return RGB(repeating: g) + k * (lin - RGB(repeating: g))
+        case .saturation:
+            let coef = colour.saturationPositive
+            let G = 1 / max(1 - e * dot(F, coef.power), 0.05)
+            let s2 = 1 - pow(1 - clip(s, 0, 1), G)
+            return rgb(h, clip(s2, 0, 1), max(v * (1 + e * dot(F, coef.value)), 0))
+        case .luminance:
+            let coef = a > 0 ? colour.luminancePositive : colour.luminanceNegative
+            return rgb(h, clip(s * (1 + dot(A, coef.saturation)), 0, 1), max(v * (1 + dot(A, coef.value)), 0))
+        }
+    }
+
+    static func hsl(_ x: RGB, _ P: Parameters.HSL, _ st: Settings) -> RGB {
+        var lin = x
+        for (kind, key) in [(HSLKind.hue, "HueAdjustment"), (.saturation, "SaturationAdjustment"), (.luminance, "LuminanceAdjustment")] {
+            for (ci, name) in colourNames.enumerated() {
+                let a = st[key + name]
+                if a != 0 { lin = hslOne(lin, P, ci, kind, a) }
+            }
+        }
+        return lin
+    }
+
+    // MARK: - Saturation and Vibrance (scene space)
+
+    static func toScene(_ x: RGB, _ P: Parameters.Presence) -> RGB {
+        rgbTone(x) { interp($0, P.sceneKnots, P.sceneCurve) }
+    }
+
+    static func fromScene(_ x: RGB, _ P: Parameters.Presence) -> RGB {
+        rgbTone(RGB(max(x.x, 0), max(x.y, 0), max(x.z, 0))) { interp($0, P.sceneCurve, P.sceneKnots) }
+    }
+
+    static func saturation(_ lin: RGB, _ P: Parameters.Presence, _ a: Double) -> RGB {
+        let X = toScene(lin, P)
+        let (_, s, v) = hsv(X)
+        let e = a / 100
+        let kf = [1, s, s * s, v, s * v, v * v]
+        let k = 1 + e * dot(kf, e > 0 ? P.saturationPositive : P.saturationNegative)
+        let g = (X * P.greyWeights).sum()
+        return fromScene(RGB(repeating: g) + k * (X - RGB(repeating: g)), P)
+    }
+
+    static func vibranceBasis(_ h: Double, _ s: Double, _ v: Double) -> [Double] {
+        let hue = harmonics(h)
+        let q = s.squareRoot()
+        let sv = [1, q, s, s * s, v, s * v, v * v, q * v]
+        var out: [Double] = []
+        out.reserveCapacity(56)
+        for a in sv { for b in hue { out.append(a * b) } }
+        return out
+    }
+
+    static func vibranceMap(_ lin: RGB, _ P: Parameters.Presence, _ coef: Parameters.VibranceMap) -> RGB {
+        let (h, s, v) = hsv(toScene(lin, P))
+        let B = vibranceBasis(h, s, v)
+        let s2 = clip(s + s * dot(B, coef.ds), 0, 1)
+        return fromScene(rgb(h, s2, v * (1 + s * dot(B, coef.dv))), P)
+    }
+
+    /// The fitted maps at the measured values either side of `a`, blended linearly (0: no change).
+    static func vibrance(_ lin: RGB, _ P: Parameters.Presence, _ a: Double) -> RGB {
+        let pts = P.vibrance.keys.sorted().map(Double.init)
+        let lo: Double, hi: Double
+        if a > 0 {
+            lo = (pts.filter { $0 <= a } + [0]).max()!
+            hi = pts.filter { $0 >= a }.min()!
+        } else {
+            lo = (pts.filter { $0 >= a } + [0]).min()!
+            hi = pts.filter { $0 <= a }.max()!
+        }
+        let outHi = vibranceMap(lin, P, P.vibrance[Int(hi)]!)
+        let outLo = lo == 0 ? lin : vibranceMap(lin, P, P.vibrance[Int(lo)]!)
+        let f = hi == lo ? 1.0 : (a - lo) / (hi - lo)
+        return outLo + f * (outHi - outLo)
+    }
+
+    // MARK: - Curves
+
+    /// A natural cubic spline through the points (flat beyond the ends).
+    public struct NaturalSpline: Sendable {
+        let xs: [Double], ys: [Double], c: [Double]
+
+        public init(xs: [Double], ys: [Double]) {
+            self.xs = xs
+            self.ys = ys
+            let n = xs.count
+            guard n > 2 else { c = []; return }
+            var h = [Double](repeating: 0, count: n - 1)
+            for i in 0..<(n - 1) { h[i] = xs[i + 1] - xs[i] }
+            // Tridiagonal system with natural ends (c0 = c(n-1) = 0), solved by elimination.
+            var diag = [Double](repeating: 1, count: n)
+            var upper = [Double](repeating: 0, count: n)
+            var lower = [Double](repeating: 0, count: n)
+            var r = [Double](repeating: 0, count: n)
+            for i in 1..<(n - 1) {
+                lower[i] = h[i - 1]
+                diag[i] = 2 * (h[i - 1] + h[i])
+                upper[i] = h[i]
+                r[i] = 3 * ((ys[i + 1] - ys[i]) / h[i] - (ys[i] - ys[i - 1]) / h[i - 1])
+            }
+            for i in 1..<n {
+                let m = lower[i] / diag[i - 1]
+                diag[i] -= m * upper[i - 1]
+                r[i] -= m * r[i - 1]
+            }
+            var cc = [Double](repeating: 0, count: n)
+            cc[n - 1] = r[n - 1] / diag[n - 1]
+            for i in stride(from: n - 2, through: 0, by: -1) {
+                cc[i] = (r[i] - upper[i] * cc[i + 1]) / diag[i]
+            }
+            c = cc
+        }
+
+        public func callAsFunction(_ x: Double) -> Double {
+            let n = xs.count
+            if n == 2 { return FittedModel.interp(x, xs, ys) }
+            if x <= xs[0] { return ys[0] }
+            if x >= xs[n - 1] { return ys[n - 1] }
+            var idx = 0  // numpy searchsorted (left) - 1, clipped to [0, n - 2]
+            while idx < n && xs[idx] < x { idx += 1 }
+            let i = min(max(idx - 1, 0), n - 2)
+            let h = xs[i + 1] - xs[i]
+            let t = x - xs[i]
+            let b = (ys[i + 1] - ys[i]) / h - h * (2 * c[i] + c[i + 1]) / 3
+            let d = (c[i + 1] - c[i]) / (3 * h)
+            return ys[i] + b * t + c[i] * t * t + d * t * t * t
+        }
+    }
+
+    /// A point curve (pairs 0...255, flattened) on all channels hue-preserving (`channel` nil) or on one.
+    static func pointCurve(_ lin: RGB, _ points: [Double], channel: Int? = nil) -> RGB {
+        var xs: [Double] = [], ys: [Double] = []
+        for i in stride(from: 0, to: points.count - 1, by: 2) {
+            xs.append(points[i] / 255)
+            ys.append(points[i + 1] / 255)
+        }
+        let spline = NaturalSpline(xs: xs, ys: ys)
+        let f = { (e: Double) in clip(spline(e), 0, 1) }
+        var E = encode(lin)
+        if let channel {
+            E[channel] = f(E[channel])
+            return decode(E)
+        }
+        return decode(rgbTone(E, f))
+    }
+
+    static let parametricRegions: [(String, String)] = [
+        ("ParametricShadows", "shadows"), ("ParametricDarks", "darks"), ("ParametricLights", "lights"), ("ParametricHighlights", "highlights"),
+    ]
+    static let parametricSplits: [(String, String)] = [
+        ("ParametricShadowSplit", "shadow"), ("ParametricMidtoneSplit", "midtone"), ("ParametricHighlightSplit", "highlight"),
+    ]
+    static let defaultSplits: [String: Double] = ["shadow": 25, "midtone": 50, "highlight": 75]
+
+    static func regionOffset(_ P: Parameters.Parametric, _ region: String, _ value: Double, _ splits: [String: Double]) -> [Double] {
+        let n = P.knots.count
+        if value == 0 { return [Double](repeating: 0, count: n) }
+        let sign = value > 0 ? 1 : -1
+        let a = abs(value)
+        let c50 = P.curves["\(region) \(50 * sign)"]!
+        let c100 = P.curves["\(region) \(100 * sign)"]!
+        let base: [Double] = a <= 50 ? c50.map { $0 * a / 50 } : lerp(c50, c100, (a - 50) / 50)
+        let key = ["shadows": "shadow", "highlights": "highlight", "darks": "midtone", "lights": "midtone"][region]!
+        let split = splits[key] ?? defaultSplits[key]!
+        if split == defaultSplits[key]! { return base }
+        let ref = region == "shadows" || region == "highlights" ? 50 * sign : 50
+        let prefix = "\(region) \(ref) \(key)"
+        var names: [Int: String] = [:]
+        for name in P.splitCurves.keys where name.hasPrefix(prefix) {
+            if let range = name.range(of: key, options: .backwards), let u = Int(name[range.upperBound...]) { names[u] = name }
+        }
+        if names.isEmpty { return base }
+        let m = names.keys.sorted()
+        let s = clip(split, Double(m.first!), Double(m.last!))
+        let lo = m.filter { Double($0) <= s }.max()!
+        let hi = m.filter { Double($0) >= s }.min()!
+        let get = { (u: Int) in P.splitCurves[names[u]!]! }
+        let shape: [Double] = lo == hi ? get(lo) : lerp(get(lo), get(hi), (s - Double(lo)) / Double(hi - lo))
+        let defaultSplit = Int(defaultSplits[key]!)
+        let reference = names[defaultSplit] != nil ? get(defaultSplit) : c50
+        var out = base
+        for i in 0..<n { out[i] += (shape[i] - reference[i]) * (a / 50) }
+        return out
+    }
+
+    static func parametric(_ lin: RGB, _ P: Parameters.Parametric, _ st: Settings) -> RGB {
+        let sliders = parametricRegions.compactMap { key, region -> (String, Double)? in
+            let v = st[key]
+            return v != 0 ? (region, v) : nil
+        }
+        if sliders.isEmpty { return lin }
+        var splits: [String: Double] = [:]
+        for (key, name) in parametricSplits where st.has(key) { splits[name] = st[key] }
+        var off = [Double](repeating: 0, count: P.knots.count)
+        for (region, v) in sliders {
+            let o = regionOffset(P, region, v, splits)
+            for i in 0..<off.count { off[i] += o[i] }
+        }
+        return decode(rgbTone(encode(lin)) { clip($0 + interp($0, P.knots, off), 0, 1) })
+    }
+
+    static func curves(_ x: RGB, _ P: Parameters.Parametric, _ st: Settings) -> RGB {
+        var lin = parametric(x, P, st)
+        if let points = st.curves["ToneCurvePV2012"], !points.isEmpty { lin = pointCurve(lin, points) }
+        for (ch, key) in ["ToneCurvePV2012Red", "ToneCurvePV2012Green", "ToneCurvePV2012Blue"].enumerated() {
+            if let points = st.curves[key], !points.isEmpty { lin = pointCurve(lin, points, channel: ch) }
+        }
+        return lin
+    }
+
+    // MARK: - Colour grading
+
+    /// The range's curve with the Blending and Balance changes (measured values, interpolated, the
+    /// two changes added).
+    static func shaped(_ R: Parameters.GradeRange, _ st: Settings) -> [Double] {
+        var W = R.base
+        for (key, table) in [("ColorGradeBlending", R.blending), ("SplitToningBalance", R.balance)] {
+            guard st.has(key), !table.isEmpty else { continue }
+            let vals = table.keys.sorted()
+            let v = clip(st[key], vals.first!, vals.last!)
+            let lo = vals.filter { $0 <= v }.max()!
+            let hi = vals.filter { $0 >= v }.min()!
+            let a = table[lo]!, b = table[hi]!
+            for i in 0..<W.count {
+                let wv = lo == hi ? a[i] : a[i] + (b[i] - a[i]) * (v - lo) / (hi - lo)
+                W[i] += wv - R.base[i]
+            }
+        }
+        return W
+    }
+
+    /// The tint at a saturation as a blend of the fitted levels, linear to 0 below the first.
+    static func satLevels(_ R: Parameters.GradeRange, _ sat: Double) -> [(Int, Double)] {
+        let lv = R.levels.keys.sorted()
+        if sat <= Double(lv.first!) { return [(lv.first!, sat / Double(lv.first!))] }
+        if sat >= Double(lv.last!) { return [(lv.last!, sat / Double(lv.last!))] }
+        let hi = lv.filter { Double($0) >= sat }.min()!
+        let lo = lv.filter { Double($0) <= sat }.max()!
+        if hi == lo { return [(lo, 1)] }
+        let f = (sat - Double(lo)) / Double(hi - lo)
+        return [(lo, 1 - f), (hi, f)]
+    }
+
+    static func grade(_ lin: RGB, _ P: Parameters.Grade, _ st: Settings) -> RGB {
+        let x = encode(lin)
+        var logg = RGB()
+        var gain = RGB(repeating: 1)
+        for (R, hk, sk, mid) in [(P.global, "ColorGradeGlobalHue", "ColorGradeGlobalSat", false), (P.midtone, "ColorGradeMidtoneHue", "ColorGradeMidtoneSat", true)] {
+            let sat = st[sk]
+            guard sat != 0 else { continue }
+            let d = 2 * rgb(st[hk], 1, 1) - RGB(repeating: 1)
+            let sig = pow(sat / 50, R.q)
+            let A = mid ? shaped(R, st) : R.base
+            for c in 0..<3 { logg[c] += sig * hat(x[c], A) * d[c] }
+        }
+        for (R, hk, sk) in [(P.shadow, "SplitToningShadowHue", "SplitToningShadowSaturation"), (P.highlight, "SplitToningHighlightHue", "SplitToningHighlightSaturation")] {
+            let sat = st[sk]
+            guard sat != 0 else { continue }
+            let shapedW = shaped(R, st)
+            let harm = harmonics(st[hk])
+            for (level, f) in satLevels(R, sat) {
+                let L = R.levels[level]!
+                for c in 0..<3 {
+                    let p = dot(harm, L.P[c])
+                    let W = (0..<L.W.count).map { L.W[$0] + shapedW[$0] - R.base[$0] }
+                    gain[c] += f * hat(x[c], W) * p
+                }
+            }
+        }
+        for (R, lk) in [(P.global, "ColorGradeGlobalLum"), (P.midtone, "ColorGradeMidtoneLum"), (P.shadow, "ColorGradeShadowLum"), (P.highlight, "ColorGradeHighlightLum")] {
+            let v = st[lk]
+            guard v != 0 else { continue }
+            let s = v > 0 ? 1 : -1
+            let c50 = R.luminance[50 * s]!, c100 = R.luminance[100 * s]!
+            let L: [Double] = abs(v) <= 50 ? c50 : lerp(c50, c100, (abs(v) - 50) / 50)
+            for c in 0..<3 { logg[c] += hat(x[c], L) * v / 100 }
+        }
+        return RGB(lin.x * exp(logg.x) * max(gain.x, 0), lin.y * exp(logg.y) * max(gain.y, 0), lin.z * exp(logg.z) * max(gain.z, 0))
+    }
+
+    // MARK: - Black & white
+
+    static func blackAndWhite(_ lin: RGB, _ P: Parameters.BlackAndWhite, _ st: Settings) -> RGB {
+        let (h, s, v) = hsv(lin)
+        let hue = harmonics(h)
+        let q = s.squareRoot()
+        let sv = [q, s, s * s, s * v, q * v]
+        var logg = 0.0
+        for i in 0..<sv.count { for j in 0..<hue.count { logg += sv[i] * hue[j] * P.base[i * hue.count + j] } }
+        let w = windowWeights(h, P.windows)
+        let mf = [s, s * s, s.squareRoot(), s * v]
+        for (ci, name) in colourNames.enumerated() {
+            let a = st["GrayMixer" + name]
+            if a != 0 {
+                logg += w[ci] * (a / 100) * dot(mf, a > 0 ? P.mixer[ci].positive : P.mixer[ci].negative)
+            }
+        }
+        let g = (lin * prophotoY).sum() * exp(logg)
+        return RGB(repeating: g)
+    }
+
+    // MARK: - Composition
+
+    public static let order = ["saturation", "hsl", "bw", "vibrance", "curves", "grade"]
+
+    /// All point colour controls in `settings` on one linear ProPhoto RGB colour.
+    public static func point(_ st: Settings, _ input: RGB, _ P: Parameters = .fitted) -> RGB {
+        var lin = input
+        let grey = st["ConvertToGrayscale"] != 0
+        for stage in order {
+            switch stage {
+            case "hsl" where !grey: lin = hsl(lin, P.hsl, st)
+            case "bw" where grey: lin = blackAndWhite(lin, P.blackAndWhite, st)
+            case "vibrance" where st["Vibrance"] != 0: lin = vibrance(lin, P.presence, st["Vibrance"])
+            case "saturation" where st["Saturation"] != 0: lin = saturation(lin, P.presence, st["Saturation"])
+            case "curves": lin = curves(lin, P.parametric, st)
+            case "grade": lin = grade(lin, P.grade, st)
+            default: break
+            }
+        }
+        return lin
+    }
+
+    /// Exposure on a rendered image: out = T(2^ev · U(lin)), U the fitted display → scene curve and
+    /// T its inverse, both hue-preserving.
+    public static func exposure(_ lin: RGB, _ ev: Double, _ P: Parameters = .fitted) -> RGB {
+        let kn = P.exposure.knots, U = P.exposure.displayToScene
+        let X = rgbTone(lin) { interp($0, kn, U) } * pow(2, ev)
+        let top = U[U.count - 1]
+        return rgbTone(RGB(clip(X.x, 0, top), clip(X.y, 0, top), clip(X.z, 0, top))) { interp($0, U, kn) }
+    }
+
+    // MARK: - Profile (camera RGB → linear ProPhoto)
+
+    static let illuminantKelvin: [Int: Double] = [
+        17: 2856, 21: 6504, 20: 5503, 23: 5003, 1: 5500, 2: 4200, 3: 2850, 10: 6000, 11: 7500, 12: 6400, 13: 5000, 14: 4150, 15: 3450,
+    ]
+    static let prophotoToXYZ = Matrix3([0.7976749, 0.1351917, 0.0313534, 0.2880402, 0.7118741, 0.0000857, 0.0, 0.0, 0.8252100])
+    static let bradford = Matrix3([0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296])
+    static let d50 = RGB(0.9642, 1.0, 0.8249)
+
+    /// Camera RGB → linear ProPhoto (D50): the colour matrices interpolated at the as-shot white by
+    /// inverse colour temperature, the white mapped to D50 (Bradford), the neutral landing at Y = 1.
+    public static func cameraToProPhoto(_ tags: FittedCameraTags) -> Matrix3 {
+        let cm1 = Matrix3(tags.colorMatrix1)
+        let cm2 = tags.colorMatrix2.map(Matrix3.init) ?? cm1
+        let t1 = illuminantKelvin[tags.calibrationIlluminant1 ?? 17] ?? 2856
+        let t2 = illuminantKelvin[tags.calibrationIlluminant2 ?? 21] ?? 6504
+        let n = RGB(tags.asShotNeutral[0], tags.asShotNeutral[1], tags.asShotNeutral[2])
+        var cm = cm2
+        for _ in 0..<6 {
+            let white = cm.inverse * n
+            let sum = white.sum()
+            let x = white.x / sum, y = white.y / sum
+            let k = (x - 0.3320) / (y - 0.1858)
+            let t = clip(-449 * k * k * k + 3525 * k * k - 6823.3 * k + 5520.33, min(t1, t2), max(t1, t2))
+            let w = t1 != t2 ? (1 / t - 1 / t2) / (1 / t1 - 1 / t2) : 1
+            cm = cm1 * w + cm2 * (1 - w)
+        }
+        let camToXYZ = cm.inverse
+        let white = camToXYZ * n
+        let s = bradford * (white / white.y), d = bradford * d50
+        let M = prophotoToXYZ.inverse * bradford.inverse * Matrix3.diagonal(d / s) * bradford * camToXYZ
+        return M * (1 / (M * n).y)
+    }
+
+    /// Bilinear over hue nodes (periodic) × saturation nodes: hue shift, log saturation scale, log
+    /// value scale per node.
+    static func hueSatMap(_ lin: RGB, _ M: Parameters.ProfileMap) -> RGB {
+        let (h, s, v) = hsv(lin)
+        let nh = M.hueNodes, ns = M.satNodes
+        let fh = mod(h, 360) / 360 * Double(nh)
+        let i0 = Int(mod(fh.rounded(.down), Double(nh)))
+        let a = fh - fh.rounded(.down)
+        let fs = clip(s, 0, 1) * Double(ns - 1)
+        let j0 = Int(clip(fs.rounded(.down), 0, Double(ns - 2)))
+        let b = fs - Double(j0)
+        var acc = RGB()
+        for (di, wa) in [(0, 1 - a), (1, a)] {
+            for (dj, wb) in [(0, 1 - b), (1, b)] {
+                let node = ((i0 + di) % nh) * ns + (j0 + dj)
+                for c in 0..<3 { acc[c] += wa * wb * M.map[c][node] }
+            }
+        }
+        return rgb(h + acc.x, clip(s * exp(acc.y), 0, 1), v * exp(acc.z))
+    }
+
+    /// Camera RGB (black- and white-levelled, the DNG's vignetting fix applied) → linear ProPhoto,
+    /// display-referred, with exposure before the profile.
+    public static func profile(_ settings: FittedProfileSettings, _ cameraRGB: RGB, _ P: Parameters = .fitted) -> RGB {
+        let M = cameraToProPhoto(settings.tags)
+        var lin = M * cameraRGB
+        let ev = (settings.tags.baselineExposure ?? 0) + settings.exposure + settings.offset
+        lin = hueSatMap(lin, P.profile.standard) * pow(2, ev)
+        let curve: [Double]
+        switch settings.look {
+        case .standard:
+            curve = P.profile.standard.curve
+        case .color:
+            lin = hueSatMap(lin, P.profile.colorLook)
+            curve = P.profile.colorLook.curve
+        }
+        return rgbTone(RGB(max(lin.x, 0), max(lin.y, 0), max(lin.z, 0))) { interp($0, P.profile.curveKnots, curve) }
+    }
+
+    // MARK: - Lens corrections and transform
+    // Coordinates are normalised: (pixel − centre) / half-diagonal, centre = ((W − 1) / 2, (H − 1) / 2).
+
+    /// Manual lens vignetting: the gain in scene-linear light at normalised radius r.
+    public static func vignetteGain(radius r: Double, amount: Double, midpoint: Double, _ P: Parameters = .fitted) -> Double {
+        let L = P.lens
+        let a = min(abs(amount), L.vignetteAmounts.last!)
+        let terms = L.vignetteCoefficients[0][0].count
+        var p = 1.0
+        for j in 0..<terms {
+            let perMid = (0..<L.vignetteMidpoints.count).map { i in interp(a, L.vignetteAmounts, L.vignetteCoefficients[i].map { $0[j] }) }
+            p += interp(midpoint, L.vignetteMidpoints, perMid) * pow(r, Double(2 * (j + 1)))
+        }
+        return amount == 0 ? 1 : pow(p, amount > 0 ? 1 : -1)
+    }
+
+    /// Manual distortion: the normalised source point that output point `dst` samples.
+    public static func distortionSource(_ dst: SIMD2<Double>, amount: Double, _ P: Parameters = .fitted) -> SIMD2<Double> {
+        let s = 1 + amount * (amount > 0 ? P.lens.distortionPositive : P.lens.distortionNegative)
+        let r2 = (dst * dst).sum()
+        return dst * (s + (1 - s) * r2)
+    }
+
+    /// The manual distortion as a radial polynomial, pulling from an output position to the source,
+    /// radii normalised so the developed image's corner is 1:
+    /// r_src = scale · r · (1 + k1 r² + k2 r⁴ + k3 r⁶), returned as [scale, k1, k2, k3]. This is
+    /// the fitted closed form exactly (it keeps the corners fixed, so scale ≠ 1 away from 0 and
+    /// k2 = k3 = 0); measured against the renders it is within 0.35 px at 1024 px.
+    public static func manualDistortion(amount: Double, _ P: Parameters = .fitted) -> [Double] {
+        let s = 1 + amount * (amount > 0 ? P.lens.distortionPositive : P.lens.distortionNegative)
+        return [s, (1 - s) / s, 0, 0]
+    }
+
+    /// Manual lens vignetting: the gain on scene-linear light at a radius normalised so the corner
+    /// is 1. Slider values as in the XMP (VignetteAmount, VignetteMidpoint).
+    public static func lensVignette(amount: Double, midpoint: Double, radius: Double, _ P: Parameters = .fitted) -> Double {
+        vignetteGain(radius: radius, amount: amount, midpoint: midpoint, P)
+    }
+
+    /// The transform sliders (XMP values; scale 100 is no change) as a row-major 3 × 3 homography from
+    /// an output position (0…1 over the frame) to a source position (0…1 over the developed image),
+    /// before crop, for an image of width / height = imageAspect.
+    public static func perspective(vertical: Double = 0, horizontal: Double = 0, rotate: Double = 0, scale: Double = 100, aspect: Double = 0,
+                                   x: Double = 0, y: Double = 0, imageAspect: Double, _ P: Parameters = .fitted) -> [Double] {
+        let st = FittedSettings([
+            "PerspectiveVertical": vertical, "PerspectiveHorizontal": horizontal, "PerspectiveRotate": rotate, "PerspectiveScale": scale,
+            "PerspectiveAspect": aspect, "PerspectiveX": x, "PerspectiveY": y,
+        ])
+        let hd = (imageAspect * imageAspect + 1).squareRoot() / 2
+        let N = Matrix3([imageAspect / hd, 0, -0.5 * imageAspect / hd, 0, 1 / hd, -0.5 / hd, 0, 0, 1])
+        let H = N.inverse * perspectiveMatrix(st, P) * N
+        return H.m.map { $0 / H[2, 2] }
+    }
+
+    /// The transform sliders: the homography taking normalised output points to source points.
+    public static func perspectiveMatrix(_ st: Settings, _ P: Parameters = .fitted) -> Matrix3 {
+        let L = P.lens
+        func sign(_ v: Double) -> Double { v > 0 ? 1 : (v < 0 ? -1 : 0) }
+        func keystone(_ v: Double) -> Double { sign(v) * interp(abs(v), L.keystoneValues, L.keystone) }
+        var K = Matrix3.identity
+        K[2, 1] = keystone(st["PerspectiveVertical"])
+        K[2, 0] = keystone(st["PerspectiveHorizontal"])
+        let t = st["PerspectiveRotate"] * .pi / 180
+        let R = Matrix3([cos(t), sin(t), 0, -sin(t), cos(t), 0, 0, 0, 1])
+        let av = st["PerspectiveAspect"]
+        let a = sign(av) * interp(abs(av), L.aspectValues, L.aspectLog)
+        let sc = 100.0 / (st.has("PerspectiveScale") ? st["PerspectiveScale"] : 100)
+        let A = Matrix3.diagonal(RGB(sc * exp(a), sc * exp(-a), 1))
+        var T = Matrix3.identity
+        T[0, 2] = L.offsetX * st["PerspectiveX"]
+        T[1, 2] = L.offsetY * st["PerspectiveY"]
+        return T * A * R * K
+    }
+}
+
+/// Develop settings by their XMP names: numbers (absent means 0) and point curves (flattened
+/// input/output pairs, 0...255).
+public struct FittedSettings: Sendable, Equatable {
+    public var numbers: [String: Double]
+    public var curves: [String: [Double]]
+
+    public init(_ numbers: [String: Double] = [:], curves: [String: [Double]] = [:]) {
+        self.numbers = numbers
+        self.curves = curves
+    }
+
+    public subscript(_ key: String) -> Double { numbers[key] ?? 0 }
+
+    public func has(_ key: String) -> Bool { numbers[key] != nil }
+}
+
+/// The DNG colour tags the profile stage reads.
+public struct FittedCameraTags: Sendable, Equatable {
+    public var colorMatrix1: [Double]
+    public var colorMatrix2: [Double]?
+    public var calibrationIlluminant1: Int?
+    public var calibrationIlluminant2: Int?
+    public var asShotNeutral: [Double]
+    public var baselineExposure: Double?
+
+    public init(colorMatrix1: [Double], colorMatrix2: [Double]? = nil, calibrationIlluminant1: Int? = nil, calibrationIlluminant2: Int? = nil,
+                asShotNeutral: [Double], baselineExposure: Double? = nil) {
+        self.colorMatrix1 = colorMatrix1
+        self.colorMatrix2 = colorMatrix2
+        self.calibrationIlluminant1 = calibrationIlluminant1
+        self.calibrationIlluminant2 = calibrationIlluminant2
+        self.asShotNeutral = asShotNeutral
+        self.baselineExposure = baselineExposure
+    }
+}
+
+public struct FittedProfileSettings: Sendable, Equatable {
+    public enum Look: Sendable, Equatable { case standard, color }
+    public var tags: FittedCameraTags
+    public var look: Look
+    /// Exposure in EV, applied before the profile.
+    public var exposure: Double
+    /// A per-camera exposure offset in EV.
+    public var offset: Double
+
+    public init(tags: FittedCameraTags, look: Look = .color, exposure: Double = 0, offset: Double = 0) {
+        self.tags = tags
+        self.look = look
+        self.exposure = exposure
+        self.offset = offset
+    }
+}
+
+/// A 3 × 3 matrix, row-major.
+public struct Matrix3: Sendable, Equatable {
+    public var m: [Double]
+
+    public init(_ m: [Double]) {
+        precondition(m.count == 9)
+        self.m = m
+    }
+
+    public static let identity = Matrix3([1, 0, 0, 0, 1, 0, 0, 0, 1])
+
+    public static func diagonal(_ d: SIMD3<Double>) -> Matrix3 { Matrix3([d.x, 0, 0, 0, d.y, 0, 0, 0, d.z]) }
+
+    public subscript(_ r: Int, _ c: Int) -> Double {
+        get { m[r * 3 + c] }
+        set { m[r * 3 + c] = newValue }
+    }
+
+    public static func * (a: Matrix3, b: Matrix3) -> Matrix3 {
+        var out = [Double](repeating: 0, count: 9)
+        for r in 0..<3 { for c in 0..<3 { out[r * 3 + c] = a[r, 0] * b[0, c] + a[r, 1] * b[1, c] + a[r, 2] * b[2, c] } }
+        return Matrix3(out)
+    }
+
+    public static func * (a: Matrix3, v: SIMD3<Double>) -> SIMD3<Double> {
+        SIMD3(a[0, 0] * v.x + a[0, 1] * v.y + a[0, 2] * v.z, a[1, 0] * v.x + a[1, 1] * v.y + a[1, 2] * v.z, a[2, 0] * v.x + a[2, 1] * v.y + a[2, 2] * v.z)
+    }
+
+    public static func * (a: Matrix3, k: Double) -> Matrix3 { Matrix3(a.m.map { $0 * k }) }
+
+    public static func + (a: Matrix3, b: Matrix3) -> Matrix3 { Matrix3((0..<9).map { a.m[$0] + b.m[$0] }) }
+
+    public var inverse: Matrix3 {
+        let a = self
+        let c00 = a[1, 1] * a[2, 2] - a[1, 2] * a[2, 1]
+        let c01 = a[1, 2] * a[2, 0] - a[1, 0] * a[2, 2]
+        let c02 = a[1, 0] * a[2, 1] - a[1, 1] * a[2, 0]
+        let det = a[0, 0] * c00 + a[0, 1] * c01 + a[0, 2] * c02
+        let inv = [
+            c00, a[0, 2] * a[2, 1] - a[0, 1] * a[2, 2], a[0, 1] * a[1, 2] - a[0, 2] * a[1, 1],
+            c01, a[0, 0] * a[2, 2] - a[0, 2] * a[2, 0], a[0, 2] * a[1, 0] - a[0, 0] * a[1, 2],
+            c02, a[0, 1] * a[2, 0] - a[0, 0] * a[2, 1], a[0, 0] * a[1, 1] - a[0, 1] * a[1, 0],
+        ]
+        return Matrix3(inv.map { $0 / det })
+    }
+}
