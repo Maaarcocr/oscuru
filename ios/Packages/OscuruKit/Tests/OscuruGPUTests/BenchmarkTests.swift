@@ -106,11 +106,19 @@ import Testing
         #expect(Benchmark.median([]) == nil)
     }
 
-    /// The real sizes, timed: only when asked (OSCURU_BENCHMARK=1), on a device worth timing.
+    /// The real sizes, timed: only when asked (OSCURU_BENCHMARK=1), on a device worth timing. On
+    /// CI the table goes into the run's summary too.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["OSCURU_BENCHMARK"] == "1")) func realSizes() throws {
         let benchmark = Benchmark(gpu: gpu)
         benchmark.addRenderer(renderer, scenes: Benchmark.scenes())
         let results = benchmark.run { index, name in print("[\(index + 1)/\(benchmark.cases.count)] \(name)") }
-        print(Benchmark.report(results, title: "Oscuru's renderer on \(gpu.name) (\(gpu.backend))"))
+        let title = "Oscuru's renderer on \(gpu.name) (\(gpu.backend))"
+        print(Benchmark.report(results, title: title))
+        if let summary = ProcessInfo.processInfo.environment["GITHUB_STEP_SUMMARY"], let file = FileHandle(forWritingAtPath: summary) {
+            file.seekToEndOfFile()
+            file.write(Data((Benchmark.markdown(results, title: title) + "\n").utf8))
+            try file.close()
+        }
+        for result in results { #expect(result.failure == nil, "\(result.name): \(result.failure ?? "")") }
     }
 }

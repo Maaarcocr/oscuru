@@ -97,6 +97,22 @@ jobs:
       - name: Core, GPU renderer on Metal, engine (sizes, colour, geometry, masks, segmentation, depth, exports, RAW decoding) and JavaScriptCore runtime
         run: swift test --package-path ios/Packages/OscuruKit
 
+  speed:
+    name: Speed of the renderer on a CI Mac (Metal)
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: WebGPU library
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/fetch-webgpu.sh
+      # Optimised, as the app ships; the table also goes into the run's summary.
+      - name: The app's pictures, timed and profiled kernel by kernel
+        env:
+          OSCURU_BENCHMARK: "1"
+        run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter "BenchmarkTests/realSizes"
+
   ios:
     name: App build and UI tests (en + it)
     needs: [strings, core, kit]
