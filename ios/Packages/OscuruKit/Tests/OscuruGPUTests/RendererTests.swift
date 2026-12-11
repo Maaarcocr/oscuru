@@ -1,0 +1,297 @@
+import Foundation
+import Testing
+
+@testable import OscuruCore
+@testable import OscuruGPU
+
+/// The renderer against `ReferenceRenderer`, stage by stage and end to end, on synthetic charts,
+/// within docs/pipeline.md's tolerances (ΔE2000).
+@Suite(.serialized)
+struct RendererTests {
+    let gpu: GPU
+    let renderer: Renderer
+
+    init() throws {
+        gpu = try GPU.shared()
+        renderer = try Renderer(gpu: gpu)
+    }
+
+    @Test func everyKernelCompiles() throws {
+        let kernels: [(String, String, PixelFormat?)] = [
+            ("render", "run", .rgba16Float), ("render", "run", .rgba32Float), ("render", "run", .rgba8Unorm), ("block", "block_average", .rgba16Float),
+            ("area", "area_rows", nil), ("area", "area_columns", nil), ("blur", "blur_rows", .r32Float), ("blur", "blur_columns", .r32Float),
+            ("blur", "blur_rows", .rgba32Float), ("blur", "blur_columns", .rgba32Float), ("box", "box_rows", nil), ("box", "box_columns", nil),
+            ("guided", "guided_terms", nil), ("coefficients", "guided_coefficients", nil), ("extract", "extract", .r32Float),
+            ("extract", "extract", .rgba32Float), ("morph_init", "morph_init", nil), ("morph_level", "morph_level", nil),
+            ("morph_query", "morph_query", nil), ("mask_evaluate", "mask_evaluate", nil), ("mask_compose", "mask_compose", nil),
+            ("overlay", "paint", nil), ("cover", "cover", nil),
+        ]
+        for (file, entry, format) in kernels {
+            do { _ = try renderer.kernel(file, entry, format: format) } catch { Issue.record("\(file).\(entry): \(error)") }
+        }
+    }
+
+    // MARK: Per-pixel stages
+
+    let developed = chart(width: 96, height: 64)
+
+    func perPixel(_ stages: [RenderPlan.Stage], space: RenderPlan.Output.Space = .displayP3, encoded: Bool = false, sourceLocation: SourceLocation = #_sourceLocation) throws {
+        let difference = try compare(renderer, plan(stages, space: space), developed: developed, width: 96, height: 64, encoded: encoded)
+        #expect(difference.meetsPerPixel, "\(difference)", sourceLocation: sourceLocation)
+    }
+
+    @Test(arguments: [RenderPlan.Output.Space.displayP3, .sRGB])
+    func output(space: RenderPlan.Output.Space) throws {
+        try perPixel([], space: space, encoded: true)
+        try perPixel([.exposure(RenderPlan.Exposure(gain: 3))], space: space, encoded: true)
+    }
+
+    @Test func exposure() throws {
+        try perPixel([.exposure(RenderPlan.Exposure(gain: 1.7))])
+        try perPixel([.exposure(RenderPlan.Exposure(gain: 0.3))])
+    }
+
+    @Test func profile() throws {
+        func map(_ hues: Int, _ sats: Int, seed: UInt32) -> RenderPlan.HueSatMap {
+            let nodes = hues * sats
+            return RenderPlan.HueSatMap(
+                hueNodes: hues, saturationNodes: sats, hueShift: (0..<nodes).map { 8 * wobble($0, seed) },
+                logSaturation: (0..<nodes).map { 0.25 * wobble($0, seed + 1) }, logValue: (0..<nodes).map { 0.15 * wobble($0, seed + 2) })
+        }
+        try perPixel([.profile(RenderPlan.Profile(maps: [map(6, 4, seed: 3)]))])
+        try perPixel([.profile(RenderPlan.Profile(maps: [map(90, 30, seed: 11), map(1, 2, seed: 17)], shadowTint: 0.6))])
+        try perPixel([.profile(RenderPlan.Profile(maps: [], shadowTint: -0.8))])
+    }
+
+    @Test func toneCurves() throws {
+        let encodings: [RenderPlan.TableEncoding] = [.log2(minEV: -12, maxEV: 4), .linear(min: 0, max: 2), .gamma18, .sRGB]
+        for encoding in encodings {
+            var table = RenderPlan.Table(encoding: encoding, values: [Float](repeating: 0, count: 257))
+            table.values = (0..<257).map { (index: Int) -> Float in
+                let x: Double = table.input(index)
+                let y: Double = 1.08 * x / (x + 0.16) + 0.002 * wobble(index)
+                return Float(y)
+            }
+            try perPixel([.toneCurve(RenderPlan.ToneCurve(curve: table))])
+        }
+    }
+
+    @Test func cubes() throws {
+        func cube(_ size: Int, input: RenderPlan.Encoding, output: RenderPlan.Encoding) -> RenderPlan.Cube {
+            var values: [Float] = []
+            for b in 0..<size {
+                for g in 0..<size {
+                    for r in 0..<size {
+                        let (x, y, z) = (Double(r) / Double(size - 1), Double(g) / Double(size - 1), Double(b) / Double(size - 1))
+                        let index = (b * size + g) * size + r
+                        values += [
+                            Float(0.85 * x + 0.12 * y + 0.01 * wobble(index)), Float(pow(y, 1.1) + 0.03 * z), Float(0.8 * z + 0.15 * x + 0.01 * wobble(index, 3)),
+                        ]
+                    }
+                }
+            }
+            return RenderPlan.Cube(size: size, input: input, output: output, values: values)
+        }
+        // Cubes come after the tone curve, where values are 0…1: the chart is brought there first.
+        let squeeze = RenderPlan.Exposure(gain: 0.25)
+        try perPixel([.exposure(squeeze), .creativeProfile(cube(17, input: .sRGB, output: .sRGB))])
+        try perPixel([.exposure(squeeze), .pointColor(RenderPlan.PointColor(cube: cube(9, input: .gamma18, output: .linear)))])
+        try perPixel([.exposure(squeeze), .creativeProfile(cube(2, input: .linear, output: .gamma18))])
+    }
+
+    @Test func vignette() throws {
+        try perPixel([.vignette(RenderPlan.Vignette(amount: -0.6, midpoint: 0.4, roundness: 0.3, feather: 0.7))])
+        try perPixel([.exposure(RenderPlan.Exposure(gain: 0.3)), .vignette(RenderPlan.Vignette(amount: 0.5, midpoint: 0.6, roundness: -0.8, feather: 0.2))])
+    }
+
+    @Test func grain() throws {
+        try perPixel([.exposure(RenderPlan.Exposure(gain: 0.4)), .grain(RenderPlan.Grain(strength: 0.4, size: 0.02, roughness: 0.5))])
+        try perPixel([.exposure(RenderPlan.Exposure(gain: 0.4)), .grain(RenderPlan.Grain(strength: 0.6, size: 0.002, roughness: 0, seed: 42))])
+    }
+
+    // MARK: Geometry
+
+    /// Output (u, v) to the developed image: turned by `degrees`, each output pixel spanning
+    /// `scale` source pixels, with a touch of perspective.
+    func homography(turn degrees: Double, scale: Double, output: (Int, Int), source: (Int, Int), perspective: Double = 0) -> [Double] {
+        let (c, s) = (cos(degrees * .pi / 180), sin(degrees * .pi / 180))
+        let (wo, ho, ws, hs) = (Double(output.0), Double(output.1), Double(source.0), Double(source.1))
+        let a = scale * c * wo / ws
+        let b = -scale * s * ho / ws
+        let d = scale * s * wo / hs
+        let e = scale * c * ho / hs
+        let g = 0.6 * perspective
+        let h = -0.4 * perspective
+        let w = 1 - 0.5 * g - 0.5 * h
+        return [a, b, 0.5 * w - 0.5 * a - 0.5 * b, d, e, 0.5 * w - 0.5 * d - 0.5 * e, g, h, w]
+    }
+
+    @Test func geometry() throws {
+        let source = chart(width: 190, height: 127)
+        // Shrinking by about two and a quarter (blocks of 2, the last ones partial), turned, with
+        // perspective, manual distortion, the file's own lens warp and lens vignetting.
+        var g = RenderPlan.Geometry(
+            outputAspect: 80.0 / 56, homography: homography(turn: 7, scale: 2.2, output: (80, 56), source: (190, 127), perspective: 0.08),
+            distortion: [1.01, -0.08, 0.02, 0.004], centre: [0.52, 0.48],
+            lens: RenderPlan.WarpRectilinear(radial: [1, 0.03, -0.01, 0.002], tangential: [0.001, -0.0005], centre: [0.49, 0.51]),
+            vignette: RenderPlan.LensVignette(coefficients: [0.3, -0.1], exponent: 1.2))
+        #expect(ReferenceRenderer.blockSize(g, sourceWidth: 190, sourceHeight: 127, width: 80, height: 56) == 2)
+        var difference = try compare(renderer, plan([.geometry(g)]), developed: source, width: 80, height: 56)
+        #expect(difference.meetsPerPixel, "\(difference)")
+        // Enlarging, past the edges (clamped).
+        g.homography = homography(turn: -20, scale: 0.6, output: (120, 90), source: (190, 127))
+        g.outputAspect = 120.0 / 90
+        difference = try compare(renderer, plan([.geometry(g)]), developed: source, width: 120, height: 90)
+        #expect(difference.meetsPerPixel, "\(difference)")
+        // Shrinking a lot: blocks of 5.
+        let small = RenderPlan.Geometry(outputAspect: 190.0 / 127, homography: [1, 0, 0, 0, 1, 0, 0, 0, 1])
+        #expect(ReferenceRenderer.blockSize(small, sourceWidth: 190, sourceHeight: 127, width: 19, height: 13) == 5)
+        difference = try compare(renderer, plan([.geometry(small)]), developed: source, width: 19, height: 13)
+        #expect(difference.meetsPerPixel, "\(difference)")
+    }
+
+    // MARK: Spatial stages
+
+    let scene = chart(width: 160, height: 120, seed: 5)
+
+    func spatial(_ stages: [RenderPlan.Stage], masks: [Mask] = [], proxyEdges: [Int] = [1024, 96, 64], sourceLocation: SourceLocation = #_sourceLocation) throws {
+        for edge in proxyEdges {
+            let difference = try compare(renderer, plan(stages, masks: masks, proxyEdge: edge), developed: scene, width: 160, height: 120)
+            #expect(difference.meetsSpatial, "proxy edge \(edge): \(difference)", sourceLocation: sourceLocation)
+        }
+    }
+
+    @Test func adaptiveTone() throws {
+        try spatial([.adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.7, shadows: 0.6)))])
+        try spatial([.adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(clarity: 0.6, texture: 0.7)))])
+        try spatial([.adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(highlights: 0.4, shadows: -0.3, clarity: -0.5, texture: -0.6, dehaze: 0.5)))])
+        try spatial([.adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(dehaze: -0.7)))])
+    }
+
+    @Test func detail() throws {
+        try spatial([.detail(RenderPlan.Detail(sharpen: 0.8, radius: 0.006))], proxyEdges: [1024])
+        try spatial([.detail(RenderPlan.Detail(sharpen: -0.6, radius: 0.012))], proxyEdges: [1024])
+        // Smoothing comes only through a mask.
+        let everywhere = Mask(area: MaskArea(type: "frame"))
+        try spatial(
+            [.detail(RenderPlan.Detail(sharpen: 0.3, radius: 0.004, localSmooth: [RenderPlan.Local(mask: 0, value: 0.8)]))], masks: [everywhere],
+            proxyEdges: [1024])
+    }
+
+    @Test func halation() throws {
+        try spatial([.halation(RenderPlan.Halation(strength: 0.6, radius: 0.03, threshold: 0.5, color: [1, 0.45, 0.2]))])
+    }
+
+    /// Spatial stages one after another: each segment's picture feeds the next's fields.
+    @Test func spatialStagesInARow() throws {
+        try spatial([
+            .exposure(RenderPlan.Exposure(gain: 1.3)),
+            .adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.5, shadows: 0.4, clarity: 0.3, texture: 0.3, dehaze: 0.2))),
+            .vignette(RenderPlan.Vignette(amount: -0.3)),
+            .detail(RenderPlan.Detail(sharpen: 0.5, radius: 0.005)),
+            .halation(RenderPlan.Halation(strength: 0.4, radius: 0.02, threshold: 0.6, color: [1, 0.5, 0.3])),
+            .grain(RenderPlan.Grain(strength: 0.2, size: 0.01, roughness: 0.3)),
+        ])
+    }
+
+    // MARK: Frame areas
+
+    /// Parts of the picture developed from other merges of the shot's frames, laid over it right
+    /// after geometry by their masks (later over earlier), the masks measured on the photo alone:
+    /// with the coarse tier from the frame and from a first pass.
+    @Test func frameAreas() throws {
+        var lower = Mask(area: MaskArea(type: "linear"))
+        lower.area.from = [0.5, 0.9]
+        lower.area.to = [0.5, 0.4]
+        var bright = Mask(area: MaskArea(type: "radial"))
+        bright.luminance = ValueRange(from: 0.4, to: 1, feather: 0.2)
+        var local = Mask(area: MaskArea(type: "frame"))
+        local.color = HueRange(hue: 120, range: 90)
+        let stages: [RenderPlan.Stage] = [
+            .geometry(RenderPlan.Geometry(outputAspect: 1.5, homography: homography(turn: 6, scale: 0.85, output: (96, 64), source: (120, 80)))),
+            .exposure(RenderPlan.Exposure(gain: 1.2, local: [RenderPlan.Local(mask: 0, value: [1.5, 1.4, 1.2])])),
+            .adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.4, shadows: 0.3, clarity: 0.2, texture: 0.3, dehaze: 0.1))),
+        ]
+        var plan = OscuruGPUTests.plan(stages, masks: [local, lower, bright])
+        plan.raw.frames = FrameMerge(way: .single(1))
+        plan.areas = [RenderPlan.FrameArea(mask: 1, way: .single(2)), RenderPlan.FrameArea(mask: 2, way: .single(3))]
+        let developed = chart(width: 120, height: 80, seed: 5)
+        let areas = [
+            quantized(ReferenceImage(width: 120, height: 80, pixels: chart(width: 120, height: 80, seed: 6).pixels.map { $0 * 2.5 })),
+            quantized(ReferenceImage(width: 120, height: 80, pixels: chart(width: 120, height: 80, seed: 7).pixels.enumerated().map { $0.offset % 3 == 2 ? $0.element * 3 : $0.element * 0.5 })),
+        ]
+        for edge in [1024, 40] {
+            plan.proxyEdge = edge
+            let difference = try compare(renderer, plan, developed: developed, areas: areas, width: 96, height: 64)
+            #expect(difference.meetsSpatial, "proxy edge \(edge): \(difference)")
+        }
+
+        // The areas show: without them the picture is another.
+        plan.proxyEdge = 1024
+        let laid = try renderOnGPU(renderer, plan, developed, areas: areas, width: 96, height: 64, encoded: false)
+        var bare = plan
+        bare.areas = []
+        let alone = try renderOnGPU(renderer, bare, developed, width: 96, height: 64, encoded: false)
+        let moved = Difference(alone, laid, width: 96) { Lab(proPhoto: $0) }
+        #expect(moved.mean > 2, "the areas moved the picture by only \(moved)")
+    }
+
+    // MARK: End to end
+
+    /// A photo's own plan (the fitted base profile and curve, every global setting, a crop with a
+    /// turn and a quarter turn, perspective, local adjustments through snapped, coloured and
+    /// toned masks), at sizes that take their coarse tier from the frame, an area average and a
+    /// first pass.
+    @Test func aPhotoEditedEveryWay() throws {
+        var state = EditingState()
+        try state.set([
+            "Exposure2012": 0.4, "Contrast2012": 25, "Highlights2012": -40, "Shadows2012": 35, "Whites2012": 10, "Blacks2012": -15, "Texture": 20,
+            "Clarity2012": 15, "Dehaze": 10, "Vibrance": 20, "Saturation": -5, "SplitToningShadowHue": 210, "SplitToningShadowSaturation": 20,
+            "SplitToningHighlightHue": 40, "SplitToningHighlightSaturation": 15, "RedHue": 10, "BlueSaturation": -20, "ShadowTint": 10, "Sharpness": 60,
+            "LensManualDistortionAmount": 15, "VignetteAmount": -30, "PerspectiveVertical": 12, "PostCropVignetteAmount": -25, "GrainAmount": 25,
+            "GrainSize": 30, "HalationAmount": 30,
+        ])
+        try state.setLocal(
+            name: "sky",
+            settings: [
+                "mask": ["area": ["type": "linear", "from": [0.5, 0], "to": [0.5, 0.45]], "color": ["hue": 220, "range": 90]],
+                "settings": ["LocalExposure2012": -0.6, "LocalDehaze": 30, "LocalSaturation": 20],
+            ])
+        try state.setLocal(
+            name: "subject",
+            settings: [
+                "mask": ["area": ["type": "subject"], "refine": 0.7], "settings": ["LocalShadows2012": 30, "LocalClarity2012": 20, "LocalTexture": -20, "LocalHue": 10],
+            ])
+        try state.setLocal(
+            name: "edges",
+            settings: [
+                "mask": ["area": ["type": "radial", "x": 0.5, "y": 0.5, "width": 0.8, "height": 0.8, "feather": 0.7], "invert": true, "luminance": ["from": 0, "to": 0.6]],
+                "settings": ["LocalExposure2012": -0.3, "LocalSharpness": -40, "LocalLuminanceNoise": 30],
+            ])
+        state.crop.x = 0.05
+        state.crop.y = 0.08
+        state.crop.width = 0.85
+        state.crop.height = 0.8
+        state.crop.angle = 3
+        state.crop.rotation = 90
+        var plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1.5)
+        let geometry = try #require(plan.stages.lazy.compactMap { stage -> RenderPlan.Geometry? in
+            if case .geometry(let geometry) = stage { return geometry }
+            return nil
+        }.first)
+        let subject = ReferenceMatte(width: 30, height: 40, values: (0..<1200).map { (index: Int) -> Float in
+            let x = Double(index % 30) / 30
+            let y = Double(index / 30) / 40
+            let value: Double = 1.5 - hypot(x - 0.5, y - 0.6) * 5
+            return Float(Swift.max(0, Swift.min(1, value)))
+        })
+        let source = chart(width: 240, height: 160, seed: 21)
+        let height = 150
+        let width = Int((Double(height) * geometry.outputAspect).rounded())
+        for edge in [1024, 120, 64] {
+            plan.proxyEdge = edge
+            let difference = try compare(renderer, plan, developed: source, width: width, height: height, mattes: Mattes(areas: ["subject": subject]), encoded: true)
+            #expect(difference.meetsSpatial, "proxy edge \(edge): \(difference)")
+        }
+    }
+}

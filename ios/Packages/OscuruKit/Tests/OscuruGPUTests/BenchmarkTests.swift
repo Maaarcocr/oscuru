@@ -1,0 +1,124 @@
+import Foundation
+@testable import OscuruCore
+import Testing
+
+@testable import OscuruGPU
+
+/// The speed test's own workings, on small pictures (Linux's software Vulkan is no place to time
+/// anything): every case runs, profiles and reports. OSCURU_BENCHMARK=1 runs the real sizes and
+/// prints the report.
+@Suite(.serialized) struct BenchmarkTests {
+    let gpu: GPU
+    let renderer: Renderer
+
+    init() throws {
+        gpu = try GPU.shared()
+        renderer = try Renderer(gpu: gpu)
+    }
+
+    @Test func theMadeUpPhotoIsAPhoto() throws {
+        // At scale 1 and at 1 / 3, a block average of it, with the sun far above white and darks below 0.1.
+        let source = PatternSource(width: 300, height: 200)
+        var whole = Readback(region: PixelRect(x: 0, y: 0, width: 1, height: 1), format: .rgba16Float)
+        var third = whole
+        try gpu.run { commands in
+            let full = try gpu.texture(width: 300, height: 200, format: .rgba16Float)
+            try source.develop(PixelRect(x: 0, y: 0, width: 300, height: 200), scale: 1, settings: RenderPlan.RawDevelopment(whiteBalance: .asShot), gpu: gpu, into: full, at: (0, 0), commands: &commands)
+            whole = commands.read(full)
+            let small = try gpu.texture(width: 100, height: 67, format: .rgba16Float)
+            try source.develop(PixelRect(x: 0, y: 0, width: 100, height: 67), scale: 1.0 / 3, settings: RenderPlan.RawDevelopment(whiteBalance: .asShot), gpu: gpu, into: small, at: (0, 0), commands: &commands)
+            third = commands.read(small)
+        }
+        let pixels = whole.floats
+        let greens = stride(from: 1, to: pixels.count, by: 4).map { pixels[$0] }
+        #expect(greens.max()! > 3, "the sun")
+        #expect(greens.min()! < 0.1, "the darks")
+        var rgb = [Float](repeating: 0, count: 300 * 200 * 3)
+        for index in 0..<(300 * 200) {
+            for channel in 0..<3 { rgb[index * 3 + channel] = pixels[index * 4 + channel] }
+        }
+        let block = ReferenceRenderer.blockAverage(ReferenceImage(width: 300, height: 200, pixels: rgb), 3)
+        let small = third.floats
+        var worst: Float = 0
+        for index in 0..<(100 * 67) {
+            for channel in 0..<3 {
+                let expected: Float = block.pixels[index * 3 + channel]
+                let difference: Float = abs(small[index * 4 + channel] - expected)
+                worst = Swift.max(worst, difference / Swift.max(0.05, expected))
+            }
+        }
+        // Halves both ways: a few thousandths.
+        #expect(worst < 0.01)
+    }
+
+    @Test func everyCaseRunsAndIsProfiled() throws {
+        let benchmark = Benchmark(gpu: gpu)
+        benchmark.runs = 1
+        benchmark.minimumRuns = 1
+        benchmark.warmUps = 0
+        var scenes = Benchmark.scenes(sensor: (480, 360), large: (720, 540))
+        // Exports of these sizes come as one tile; one at least must come in several.
+        scenes.append(Benchmark.Scene(name: "Export in tiles", width: 2200, height: 240, edited: true, maxEdge: 0, export: true))
+        var compared = 0
+        benchmark.addRenderer(renderer, scenes: scenes) { _ in
+            { { compared += 1 } }
+        }
+        var started: [String] = []
+        let results = benchmark.run { _, name in started.append(name) }
+        #expect(results.count == scenes.count + 1)
+        #expect(started == benchmark.cases.map(\.name))
+        for result in results {
+            #expect(result.failure == nil, "\(result.name): \(result.failure ?? "")")
+            #expect(result.seconds.count >= 1, "\(result.name)")
+        }
+        for result in results.dropLast() {
+            #expect(result.apple?.count == result.seconds.count, "\(result.name): the other side takes turns with it")
+            #expect((result.mostMemory ?? 0) > 0, "\(result.name)")
+            #expect(result.submissions ?? 0 >= 1, "\(result.name)")
+            if gpu.hasTimestamps {
+                #expect(!result.kernels.isEmpty, "\(result.name)")
+                #expect((result.gpuSeconds ?? 0) > 0, "\(result.name)")
+                #expect(result.kernels.contains { $0.kernel.hasPrefix("render") }, "\(result.name): the fused kernel ran")
+            }
+        }
+        #expect(compared > 0)
+        let report = Benchmark.report(results, title: "Speed test")
+        #expect(report.contains("Conversation card (1400 px), edited"))
+        #expect(Benchmark.markdown(results, title: "Speed test").contains("| Renderer: Export in tiles |"))
+        if ProcessInfo.processInfo.environment["OSCURU_BENCHMARK"] == "1" { print(report) }
+    }
+
+    @Test func aFailingSideIsReportedAndTheOtherStillRuns() throws {
+        struct Broken: Error {}
+        let benchmark = Benchmark(gpu: gpu)
+        benchmark.runs = 2
+        benchmark.add(Benchmark.Case(group: "Test", name: "broken", ours: { throw Broken() }, apple: { { } }))
+        let result = try #require(benchmark.run().first)
+        #expect(result.failure?.contains("Broken") == true)
+        #expect(result.seconds.isEmpty)
+        #expect(result.apple?.count == 2)
+    }
+
+    @Test func quantilesFallBetweenTheNearestValues() {
+        #expect(Benchmark.median([3, 1, 2]) == 2)
+        #expect(Benchmark.median([4, 1, 2, 3]) == 2.5)
+        #expect(Benchmark.quantile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0.9) == 9.1)
+        #expect(Benchmark.median([]) == nil)
+    }
+
+    /// The real sizes, timed: only when asked (OSCURU_BENCHMARK=1), on a device worth timing. On
+    /// CI the table goes into the run's summary too.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["OSCURU_BENCHMARK"] == "1")) func realSizes() throws {
+        let benchmark = Benchmark(gpu: gpu)
+        benchmark.addRenderer(renderer, scenes: Benchmark.scenes())
+        let results = benchmark.run { index, name in print("[\(index + 1)/\(benchmark.cases.count)] \(name)") }
+        let title = "Oscuru's renderer on \(gpu.name) (\(gpu.backend))"
+        print(Benchmark.report(results, title: title))
+        if let summary = ProcessInfo.processInfo.environment["GITHUB_STEP_SUMMARY"], let file = FileHandle(forWritingAtPath: summary) {
+            file.seekToEndOfFile()
+            file.write(Data((Benchmark.markdown(results, title: title) + "\n").utf8))
+            try file.close()
+        }
+        for result in results { #expect(result.failure == nil, "\(result.name): \(result.failure ?? "")") }
+    }
+}

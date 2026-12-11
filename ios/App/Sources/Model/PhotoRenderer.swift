@@ -31,8 +31,6 @@ final class PhotoRenderer: ScriptHost, @unchecked Sendable {
         try engine.with(url) { id, info in try work(PhotoRenderer(engine: engine, id: id, info: info, styles: styles)) }
     }
 
-    private func recipe(_ state: EditingState) -> RenderRecipe { RenderRecipe(state: state, defaults: info.defaults) }
-
     /// The photo as opened.
     var original: EditingState { EditingState(defaults: info.defaults) }
 
@@ -45,17 +43,17 @@ final class PhotoRenderer: ScriptHost, @unchecked Sendable {
 
     /// The photo with these settings, for the screen.
     func picture(of state: EditingState, edge: Double) throws -> CGImage {
-        try engine.image(id: id, recipe: recipe(state), options: RenderOptions(maxEdge: edge))
+        try engine.image(id: id, state: state, defaults: info.defaults, options: RenderOptions(maxEdge: edge))
     }
 
     /// The photo with these settings as a small JPEG, to keep: a library thumbnail, a style's picture.
     func jpeg(of state: EditingState, edge: Double) -> Data? {
-        try? engine.jpeg(id: id, recipe: recipe(state), options: RenderOptions(maxEdge: edge), quality: 0.8)
+        try? engine.jpeg(id: id, state: state, defaults: info.defaults, options: RenderOptions(maxEdge: edge), quality: 0.8)
     }
 
     /// Develops the photo at full resolution into a JPEG file.
     func export(_ state: EditingState, to url: URL) throws {
-        _ = try engine.export(id: id, recipe: recipe(state), to: url)
+        _ = try engine.export(id: id, state: state, defaults: info.defaults, to: url)
     }
 
     /// The photo's settings with a style in place.
@@ -66,27 +64,27 @@ final class PhotoRenderer: ScriptHost, @unchecked Sendable {
     // MARK: ScriptHost
 
     func analysis(of state: EditingState) -> ImageAnalysis? {
-        guard let bitmap = try? engine.bitmap(id: id, recipe: recipe(state)) else { return nil }
+        guard let bitmap = try? engine.bitmap(id: id, state: state, defaults: info.defaults) else { return nil }
         return ImageAnalysis(pixels: bitmap.pixels, width: bitmap.width, height: bitmap.height)
     }
 
     func image(of state: EditingState, region: ScriptRegion?, maxEdge: Int) -> Data? {
         let rect = region.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
-        return try? engine.jpeg(id: id, recipe: recipe(state), options: RenderOptions(maxEdge: Double(maxEdge), region: rect))
+        return try? engine.jpeg(id: id, state: state, defaults: info.defaults, options: RenderOptions(maxEdge: Double(maxEdge), region: rect))
     }
 
     func maskImage(of state: EditingState, mask: Mask, region: ScriptRegion?, maxEdge: Int) -> (jpeg: Data, coverage: Double)? {
         let rect = region.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
-        return try? engine.maskPreview(id: id, recipe: recipe(state), mask: mask, options: RenderOptions(maxEdge: Double(maxEdge), region: rect))
+        return try? engine.maskPreview(id: id, state: state, defaults: info.defaults, mask: mask, options: RenderOptions(maxEdge: Double(maxEdge), region: rect))
     }
 
     func depthImage(of state: EditingState, region: ScriptRegion?, maxEdge: Int) -> Data? {
         let rect = region.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
-        return try? engine.jpeg(id: id, recipe: recipe(state), options: RenderOptions(maxEdge: Double(maxEdge), region: rect, depth: true))
+        return try? engine.jpeg(id: id, state: state, defaults: info.defaults, options: RenderOptions(maxEdge: Double(maxEdge), region: rect, depth: true))
     }
 
     func frameReports(of state: EditingState) throws -> [Int: FrameReport]? {
-        try engine.frameReports(id: id, recipe: recipe(state))
+        try engine.frameReports(id: id, state: state)
     }
 
     func styleNames() -> [String] { styles.styles.map(\.name) }

@@ -3,21 +3,25 @@ import CoreImage.CIFilterBuiltins
 import Foundation
 import ImageIO
 import OscuruCore
+import OscuruGPU
 import UniformTypeIdentifiers
 
-/// One opened photo. The original file is only ever read.
+/// One opened photo: what it is, the pictures it is developed from (pipeline stage 1, for now
+/// through Apple's decoders: `CoreImageSource`), its plans, and what the phone's models found in
+/// it. The original file is only ever read.
 ///
 /// Not thread-safe: `Engine` uses each session only while holding its `lock`.
 public final class PhotoSession {
   let lock = NSLock()
   public let url: URL
   public let isRaw: Bool
-  /// Full-resolution size after the file's own orientation is applied.
+  /// Full-resolution size after the file's own orientation is applied: the developed image's.
   public private(set) var size: CGSize
   public private(set) var info = PhotoInfo(fileName: "", typeIdentifier: "", isRaw: false, width: 0, height: 0)
   /// Image properties (EXIF and friends) to carry into exports.
   public let properties: [String: Any]
 
+  /// The file's own white balance (the RAW decoder's as-shot neutral), where development starts.
   private let rawDefaults: (temperature: Float, tint: Float, sharpness: Float, luminanceNoise: Float, colorNoise: Float)
   private let fullImage: CIImage?
   private let previewImage: CIImage?
@@ -48,24 +52,23 @@ public final class PhotoSession {
   private static let maxMerges = 5
   /// What the kept merges may take together, in bytes.
   private static let mergesRoom = 1_000_000_000
-  /// What Vision found in the photo ("subject", "people"), searched for once each.
-  private var found: [String: CIImage] = [:]
-  private var searched: Set<String> = []
-  /// The photo as Vision sees it: developed as opened, small.
-  private var analysisPicture: CGImage?
+
+  /// What the renderer develops the photo from, at its present size.
+  private var developerAtSize: CoreImageSource?
+  /// What the models found in the photo ("subject", "people", "sky"), over the developed image,
+  /// searched for once each.
+  private var foundMattes: [String: Matte?] = [:]
+  /// The photo as the models see it: developed as opened, small, uncropped.
+  private var analysis: CGImage?
   /// Vision's reading of the photo as framed (`key`), kept for further selections in it.
   private var selectionReading: (key: String, reading: ObjectSelection.Reading)?
-  /// Objects selected so far, by framing and points: their masks.
-  private var selections: [String: CGImage] = [:]
+  /// Objects selected so far, by framing and points: their mattes over the frame.
+  private var selections: [String: Matte?] = [:]
   /// How far each part of the photo is, estimated once, on the whole uncropped picture.
   private var depthMap: DepthMap?
   private var estimatedDepth = false
 
   private static let previewLongEdge: CGFloat = 2560
-  /// The largest development kept for previews, on its long edge: a closely cropped photo's
-  /// preview develops more of the photo, and kept at that size it would hold hundreds of megabytes
-  /// for each photo open. Larger ones are developed for each render instead.
-  private static let keptEdge: CGFloat = 3072
   private static let rawExtensions: Set<String> = [
     "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "srw", "3fr", "erf", "mos", "mrw", "x3f", "iiq", "gpr", "raw",
   ]
@@ -141,117 +144,131 @@ public final class PhotoSession {
     size = wanted
     info.width = Int(wanted.width.rounded())
     info.height = Int(wanted.height.rounded())
-    analysisPicture = nil
+    analysis = nil
+    developerAtSize = nil
   }
 
-  /// The photo after exposure, white balance, noise reduction and (for RAW) sharpening, scaled so that
-  /// its size is about `scale` times the full size, with its extent starting at the origin.
-  /// A shot's frames are merged as `way` says: the picture's own way (`recipe.frames`) unless another is given.
-  func developed(recipe: RenderRecipe, way: FrameMerge.Way? = nil, scale: CGFloat, cache: Bool, context: CIContext) throws -> CIImage {
-    if let source = rawSource(for: way ?? recipe.frames?.way) {
+  // MARK: Developing
+
+  /// What the renderer develops the photo from (pipeline stage 1), at the photo's present size.
+  func developer(context: CIContext) -> CoreImageSource {
+    if let developerAtSize { return developerAtSize }
+    let made = CoreImageSource(width: Int(size.width.rounded()), height: Int(size.height.rounded()), context: context) { [weak self] settings, scale in
+      guard let self else { throw EngineError.renderFailed("the photo was closed") }
+      return try self.developed(settings, scale: scale)
+    }
+    developerAtSize = made
+    return made
+  }
+
+  /// The photo developed as `settings` say (its frames merged their way, white balance, noise
+  /// reduction, calibration), about `scale` times its full size, upright, with its extent at the
+  /// origin, in linear light in Core Image's working space. Exposure and everything after it are
+  /// the renderer's.
+  func developed(_ settings: RenderPlan.RawDevelopment, scale: Double) throws -> CIImage {
+    var image: CIImage
+    if let source = rawSource(for: settings.frames?.way) {
       let filter = source.filter
-      // Cached previews are developed once at a fixed size and scaled down from there, so renders of
-      // different sizes (screen, statistics, the model's pictures) share one decode.
-      let baseScale = min(1, Engine.previewEdge / max(size.width, size.height))
-      var developScale = cache ? max(scale, baseScale) : scale
-      let keep = cache && developScale * max(size.width, size.height) <= PhotoSession.keptEdge
-      if !keep { developScale = scale }
       // The source may be smaller or larger than the photo (frames merged onto a finer grid, or
       // the photo's file beside such a merge): it is developed to the photo's size.
-      let relative = max(size.width, size.height) / max(source.size.width, source.size.height)
-      let key = [
-        Double(developScale), Double(size.width), recipe.exposureEV, recipe.temperature ?? -1, recipe.tint ?? -1000, recipe.sharpening ?? -1,
-        recipe.noiseReduction ?? -1, recipe.colorNoiseReduction ?? -1,
-      ].map { String($0) }.joined(separator: "|")
-      var image: CIImage
-      if keep, let cached = source.developed, cached.key == key {
-        image = cached.image
-      } else {
-        // Frames merged onto a finer grid make a picture four times the sensor's, which the RAW
-        // decoder holds whole while it draws.
-        if let sensor = original?.size, source.size.width * source.size.height > 2 * sensor.width * sensor.height {
-          try makeRoom?(Int(source.size.width * source.size.height) * 24, "draw the frames merged onto a finer grid")
-        }
-        filter.scaleFactor = Float(min(1, developScale * relative))
-        // A merge that holds highlights above its base frame's white sits that much lower in its file.
-        filter.exposure = Float(recipe.exposureEV) + source.brightening
-        filter.neutralTemperature = Float(recipe.temperature ?? Double(rawDefaults.temperature))
-        filter.neutralTint = Float(recipe.tint ?? Double(rawDefaults.tint))
-        if filter.isSharpnessSupported {
-          filter.sharpnessAmount = Float(recipe.sharpening ?? Double(rawDefaults.sharpness))
-        }
-        if filter.isLuminanceNoiseReductionSupported {
-          filter.luminanceNoiseReductionAmount = Float(recipe.noiseReduction ?? Double(rawDefaults.luminanceNoise))
-        }
-        if filter.isColorNoiseReductionSupported {
-          filter.colorNoiseReductionAmount = Float(recipe.colorNoiseReduction ?? Double(rawDefaults.colorNoise))
-        }
-        guard let output = filter.outputImage else {
-          throw EngineError.renderFailed("the RAW decoder produced no image")
-        }
-        image = PhotoSession.applyBaseCurve(to: output.atOrigin())
-        if keep {
-          image = try PhotoSession.bake(image, context: context)
-          source.developed = (key, image)
-        }
+      let relative = Double(max(size.width, size.height) / max(source.size.width, source.size.height))
+      let wanted = scale * relative
+      // Frames merged onto a finer grid make a picture four times the sensor's, which the RAW
+      // decoder holds whole while it draws.
+      if wanted > 0.5, let sensor = original?.size, source.size.width * source.size.height > 2 * sensor.width * sensor.height {
+        try makeRoom?(Int(source.size.width * source.size.height) * 24, "draw the frames merged onto a finer grid")
       }
-      // To the size wanted: down from a kept preview's development, or up from a smaller source.
-      let factor = scale * max(size.width, size.height) / max(image.extent.width, image.extent.height)
-      if abs(factor - 1) > 0.001 {
-        let resize = CIFilter.lanczosScaleTransform()
-        resize.inputImage = image
-        resize.scale = Float(factor)
-        resize.aspectRatio = 1
-        image = (resize.outputImage ?? image).atOrigin()
+      filter.scaleFactor = Float(min(1, wanted))
+      // A merge that holds highlights above its base frame's white sits that much lower in its file.
+      filter.exposure = source.brightening
+      switch settings.whiteBalance {
+      case .asShot:
+        filter.neutralTemperature = rawDefaults.temperature
+        filter.neutralTint = rawDefaults.tint
+      case .temperature(let kelvin, let tint):
+        filter.neutralTemperature = Float(kelvin)
+        filter.neutralTint = Float(tint)
       }
-      return image
+      if filter.isLuminanceNoiseReductionSupported {
+        filter.luminanceNoiseReductionAmount = Float(min(1, max(0, settings.luminanceSmoothing / 100)))
+      }
+      if filter.isColorNoiseReductionSupported {
+        filter.colorNoiseReductionAmount = Float(min(1, max(0, settings.colorNoiseReduction / 100)))
+      }
+      guard let output = filter.outputImage else { throw EngineError.renderFailed("the RAW decoder produced no image") }
+      image = output.atOrigin()
+      if wanted > 1.001 {
+        // A source smaller than the photo, brought up to its size.
+        image = PhotoSession.resized(image, by: wanted)
+      }
+    } else {
+      guard let full = fullImage else { throw EngineError.renderFailed("the photo has no image data") }
+      image = full
+      if let preview = previewImage, scale * Double(max(size.width, size.height)) <= Double(max(preview.extent.width, preview.extent.height)) {
+        image = preview
+      }
+      let factor = scale * Double(max(size.width, size.height) / max(image.extent.width, image.extent.height))
+      if factor < 0.999 { image = PhotoSession.resized(image, by: factor) }
+      if case .temperature(let kelvin, let tint) = settings.whiteBalance {
+        // The photo is taken to be balanced for 6500 K. Declaring its white point to be `kelvin`
+        // and adapting back to 6500 K warms it for higher values, as Camera Raw's slider does.
+        let balance = CIFilter.temperatureAndTint()
+        balance.inputImage = image
+        balance.neutral = CIVector(x: CGFloat(kelvin), y: CGFloat(tint))
+        balance.targetNeutral = CIVector(x: 6500, y: 0)
+        image = balance.outputImage ?? image
+      }
+      if settings.luminanceSmoothing > 0 {
+        let denoise = CIFilter.noiseReduction()
+        denoise.inputImage = image.clampedToExtent()
+        denoise.noiseLevel = Float(min(1, settings.luminanceSmoothing / 100) * 0.06)
+        denoise.sharpness = 0.4
+        image = (denoise.outputImage ?? image).cropped(to: image.extent)
+      }
     }
-
-    guard let full = fullImage else {
-      throw EngineError.renderFailed("the photo has no image data")
-    }
-    var image = full
-    if let preview = previewImage, scale * max(size.width, size.height) <= max(preview.extent.width, preview.extent.height) {
-      image = preview
-    }
-    let factor = scale * max(size.width, size.height) / max(image.extent.width, image.extent.height)
-    if factor < 0.999 {
-      let resize = CIFilter.lanczosScaleTransform()
-      resize.inputImage = image
-      resize.scale = Float(factor)
-      resize.aspectRatio = 1
-      image = (resize.outputImage ?? image).atOrigin()
-    }
-    if recipe.exposureEV != 0 {
-      let exposure = CIFilter.exposureAdjust()
-      exposure.inputImage = image
-      exposure.ev = Float(recipe.exposureEV)
-      image = exposure.outputImage ?? image
-    }
-    if let temperature = recipe.temperature {
-      // The photo is taken to be balanced for 6500 K. Declaring its white point to be `temperature`
-      // and adapting back to 6500 K warms it for higher values, as Camera Raw's slider does.
-      let balance = CIFilter.temperatureAndTint()
-      balance.inputImage = image
-      balance.neutral = CIVector(x: CGFloat(temperature), y: CGFloat(recipe.tint ?? 0))
-      balance.targetNeutral = CIVector(x: 6500, y: 0)
-      image = balance.outputImage ?? image
-    }
-    if let amount = recipe.noiseReduction, amount > 0 {
-      let denoise = CIFilter.noiseReduction()
-      denoise.inputImage = image.clampedToExtent()
-      denoise.noiseLevel = Float(amount * 0.06)
-      denoise.sharpness = 0.4
-      image = (denoise.outputImage ?? image).cropped(to: image.extent)
-    }
-    if let amount = recipe.sharpening, amount > 0 {
-      let sharpen = CIFilter.sharpenLuminance()
-      sharpen.inputImage = image.clampedToExtent()
-      sharpen.sharpness = Float(amount * 1.5)
-      sharpen.radius = Float(max(0.5, 0.0004 * max(image.extent.width, image.extent.height)))
-      image = (sharpen.outputImage ?? image).cropped(to: image.extent)
+    if let matrix = PhotoSession.calibration(settings) {
+      // On linear light, in the working space (linear Rec. 709), where the matrix is defined.
+      image = CoreImageSource.apply(matrix, to: image)
     }
     return image
+  }
+
+  /// The calibration of the camera's primaries as a matrix on linear Rec. 709, or nil for none.
+  static func calibration(_ settings: RenderPlan.RawDevelopment) -> [Double]? {
+    var develop = Develop.photo
+    let values: [String: Double] = [
+      "RedHue": settings.redHue, "RedSaturation": settings.redSaturation, "GreenHue": settings.greenHue,
+      "GreenSaturation": settings.greenSaturation, "BlueHue": settings.blueHue, "BlueSaturation": settings.blueSaturation,
+    ]
+    guard values.values.contains(where: { $0 != 0 }) else { return nil }
+    guard (try? develop.set(.object(values.mapValues { .number($0) }), path: "calibration")) != nil else { return nil }
+    return ColorPipeline.calibrationMatrix(develop)
+  }
+
+  static func resized(_ image: CIImage, by factor: Double) -> CIImage {
+    let resize = CIFilter.lanczosScaleTransform()
+    resize.inputImage = image
+    resize.scale = Float(factor)
+    resize.aspectRatio = 1
+    return (resize.outputImage ?? image).atOrigin()
+  }
+
+  // MARK: Plans
+
+  /// The plan for `state` over this photo, encoded in `space`. `fullFrame` shows the whole frame
+  /// as straightened and turned, without the crop rectangle or the vignette that goes with it.
+  func plan(_ state: EditingState, defaults: PhotoDefaults, space: RenderPlan.Output.Space, fullFrame: Bool = false) -> RenderPlan {
+    var state = state
+    if fullFrame {
+      state.crop.x = 0
+      state.crop.y = 0
+      state.crop.width = 1
+      state.crop.height = 1
+      try? state.set(["PostCropVignetteAmount": 0])
+    }
+    let aspect = Double(size.width / size.height)
+    return RenderPlan(
+      state: state, defaults: defaults, aspect: aspect, camera: isRaw ? (info.make ?? "") : nil, lens: nil, output: RenderPlan.Output(space: space))
   }
 
   // MARK: Frames
@@ -279,9 +296,9 @@ public final class PhotoSession {
 
   /// Lets go of what is kept only to draw faster, all made again when needed (see `Engine.letGo`).
   func letGo() {
-    original?.developed = nil
+    developerAtSize?.letGo()
     sources = []
-    analysisPicture = nil
+    analysis = nil
     selectionReading = nil
   }
 
@@ -373,75 +390,93 @@ public final class PhotoSession {
 
   // MARK: What is in the picture
 
-  /// The subject or people Vision finds in the photo, as a grey mask covering `extent` (the
-  /// developed photo at the size being rendered). Nil when there is nothing of that kind.
-  func foundMask(_ kind: String, extent: CGRect, context: CIContext) -> CIImage? {
-    // Searched for once there is a picture to search: a picture that could not be drawn is looked
-    // for again next time, instead of the photo having no subject from then on.
-    if !searched.contains(kind), let picture = analysisImage(context: context) {
-      searched.insert(kind)
-      found[kind] = kind == "people" ? Effects.findPeople(in: picture) : Effects.findSubject(in: picture)
-    }
-    guard let mask = found[kind] else { return nil }
-    let size = mask.extent.size
-    let transform = CGAffineTransform(scaleX: extent.width / size.width, y: extent.height / size.height)
-      .concatenating(CGAffineTransform(translationX: extent.minX, y: extent.minY))
-    return mask.transformed(by: transform).cropped(to: extent)
+  /// What the models find in the photo, for its masks: the subject, people and sky over the
+  /// developed image, a tapped object over the frame `state` (as framed, `fullFrame` or not) shows,
+  /// and the depth estimate. Each is looked for when a mask first needs it, then kept.
+  func mattes(
+    framing state: EditingState, defaults: PhotoDefaults, fullFrame: Bool, renderer: Renderer, context: CIContext, estimator: @escaping () -> DepthEstimator?
+  ) -> PhotoMattes {
+    PhotoMattes(
+      found: { [unowned self] kind in self.found(kind, renderer: renderer, context: context, estimator: estimator) },
+      object: { [unowned self] area in
+        self.selection(area, framing: state.crop, fullFrame: fullFrame, defaults: defaults, renderer: renderer, context: context)
+      },
+      depth: { [unowned self] in self.depth(renderer: renderer, context: context, estimator: estimator).map(Finding.depth) })
   }
 
-  /// The object at `points` (without what is at `exclude`) in the photo framed as `framing` says,
-  /// as a grey mask over the picture. Vision reads the picture once per framing; each selection is
-  /// kept. Nil when nothing is there or Vision cannot run.
-  func selection(points: [[Double]], exclude: [[Double]], framing: String, picture: () -> CGImage?) -> CGImage? {
-    let key = "\(framing)|\(points)|\(exclude)"
-    if let mask = selections[key] { return mask }
+  /// The subject, people (Vision) or sky (`SkyMatte`, over the depth estimate) over the developed
+  /// image; nil when there is none, or the model cannot run.
+  func found(_ kind: String, renderer: Renderer, context: CIContext, estimator: () -> DepthEstimator?) -> Matte? {
+    if let known = foundMattes[kind] { return known }
+    // Looked for once there is a picture to look in: a picture that could not be drawn is looked
+    // in again next time, instead of the photo having no subject from then on.
+    let matte: Matte?
+    switch kind {
+    case "subject", "people":
+      guard let picture = analysisPicture(renderer: renderer, context: context) else { return nil }
+      matte = kind == "people" ? Finding.people(in: picture) : Finding.subject(in: picture)
+    case "sky":
+      guard let map = depth(renderer: renderer, context: context, estimator: estimator), let picture = analysisPicture(renderer: renderer, context: context)
+      else { return nil }
+      matte = Finding.sky(map, picture: picture)
+    default:
+      return nil
+    }
+    foundMattes[kind] = matte
+    return matte
+  }
+
+  /// The object at the area's points (without what is at its excluded points) in the photo framed
+  /// as `crop` says, as a matte over that frame. Vision reads the picture once per framing; each
+  /// selection is kept. Nil when nothing is there or Vision cannot run.
+  func selection(_ area: MaskArea, framing crop: Crop, fullFrame: Bool, defaults: PhotoDefaults, renderer: Renderer, context: CIContext) -> Matte? {
+    let framing = "\(crop)|\(fullFrame)"
+    let key = "\(framing)|\(area.points)|\(area.exclude)"
+    if let known = selections[key] { return known }
     let reading: ObjectSelection.Reading
     if let saved = selectionReading, saved.key == framing {
       reading = saved.reading
     } else {
-      guard let image = picture() else { return nil }
-      reading = ObjectSelection.Reading(image)
+      // The photo as opened, small, framed as it is now.
+      var opened = EditingState(defaults: defaults)
+      opened.crop = crop
+      let plan = self.plan(opened, defaults: defaults, space: .sRGB, fullFrame: fullFrame)
+      guard let picture = try? renderer.picture(plan, source: developer(context: context), maxEdge: 1024).image(space: PhotoSession.sRGB) else { return nil }
+      reading = ObjectSelection.Reading(picture)
       selectionReading = (framing, reading)
     }
-    guard let mask = ObjectSelection.select(in: reading, points: points, exclude: exclude) else { return nil }
+    let matte = ObjectSelection.select(in: reading, points: area.points, exclude: area.exclude).flatMap { Finding.matte(of: $0, context: context) }
     if selections.count > 32 { selections.removeAll() }
-    selections[key] = mask
-    return mask
-  }
-
-  /// The sky, from the depth estimate (`SkyMatte`), as a grey mask covering `extent`. Nil when the
-  /// photo has none or the model cannot run.
-  func skyMask(estimator: DepthEstimator, extent: CGRect, context: CIContext) -> CIImage? {
-    if !searched.contains("sky"), let map = depth(estimator: estimator, context: context), let picture = analysisImage(context: context) {
-      searched.insert("sky")
-      found["sky"] = Effects.skyImage(map, picture: picture, extent: CGRect(x: 0, y: 0, width: picture.width, height: picture.height))
-    }
-    guard let mask = found["sky"] else { return nil }
-    let size = mask.extent.size
-    let transform = CGAffineTransform(scaleX: extent.width / size.width, y: extent.height / size.height)
-      .concatenating(CGAffineTransform(translationX: extent.minX, y: extent.minY))
-    return mask.transformed(by: transform).cropped(to: extent)
+    selections[key] = matte
+    return matte
   }
 
   /// How far each part of the photo is, over the whole picture as opened (before any crop, so a
   /// crop does not change the scale). Nil when the model cannot run.
-  func depth(estimator: DepthEstimator, context: CIContext) -> DepthMap? {
-    if !estimatedDepth, let picture = analysisImage(context: context) {
+  func depth(renderer: Renderer, context: CIContext, estimator: () -> DepthEstimator?) -> DepthMap? {
+    if !estimatedDepth, let estimator = estimator(), let picture = analysisPicture(renderer: renderer, context: context) {
       estimatedDepth = true
       depthMap = try? estimator.depth(of: picture)
     }
     return depthMap
   }
 
-  func analysisImage(context: CIContext) -> CGImage? {
-    if let analysisPicture { return analysisPicture }
-    let scale = min(1, 1024 / max(size.width, size.height))
-    guard let image = try? developed(recipe: RenderRecipe(), scale: scale, cache: false, context: context),
-      let space = CGColorSpace(name: CGColorSpace.sRGB)
-    else { return nil }
-    analysisPicture = try? context.picture(of: image, space: space)
-    return analysisPicture
+  /// The photo as the models see it: developed as opened, uncropped and unturned, at most 1024
+  /// pixels on its long edge, in sRGB.
+  func analysisPicture(renderer: Renderer, context: CIContext) -> CGImage? {
+    if let analysis { return analysis }
+    var opened = EditingState(defaults: info.defaults)
+    opened.crop = Crop()
+    var plan = self.plan(opened, defaults: info.defaults, space: .sRGB)
+    plan.stages.removeAll {
+      if case .geometry = $0 { return true }
+      return false
+    }
+    analysis = try? renderer.picture(plan, source: developer(context: context), maxEdge: 1024).image(space: PhotoSession.sRGB)
+    return analysis
   }
+
+  static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
 
   /// Leaves Apple's decoder only what the file's own numbers decide: demosaicing, the camera's
   /// colour matrix and white balance, the lens corrections the file carries, and fitting colours
@@ -453,38 +488,6 @@ public final class PhotoSession {
     if filter.isSharpnessSupported { filter.sharpnessAmount = 0 }
     if filter.isLuminanceNoiseReductionSupported { filter.luminanceNoiseReductionAmount = 0 }
     if filter.isColorNoiseReductionSupported { filter.colorNoiseReductionAmount = 0 }
-  }
-
-  private static let baseCurveTable: Data = ColorPipeline.baseCurveTable().withUnsafeBufferPointer { Data(buffer: $0) }
-
-  /// Oscuru's base curve (`ColorPipeline.baseCurve`): the light as measured, with only the
-  /// brightest highlights rolled off towards white.
-  static func applyBaseCurve(to image: CIImage) -> CIImage {
-    guard let space = CGColorSpace(name: CGColorSpace.extendedDisplayP3) else { return image }
-    let filter = CIFilter.colorCurves()
-    filter.inputImage = image
-    filter.curvesData = baseCurveTable
-    filter.curvesDomain = CIVector(x: 0, y: CGFloat(ColorPipeline.baseCurveDomain))
-    filter.colorSpace = space
-    return filter.outputImage ?? image
-  }
-
-  /// Renders to a half-float bitmap in extended linear sRGB, so highlights above white survive.
-  private static func bake(_ image: CIImage, context: CIContext) throws -> CIImage {
-    let width = Int(image.extent.width.rounded(.down))
-    let height = Int(image.extent.height.rounded(.down))
-    guard width > 0, height > 0, let colorSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else {
-      throw EngineError.renderFailed("the developed image is empty")
-    }
-    let rowBytes = width * 8
-    var data = Data(count: rowBytes * height)
-    try data.withUnsafeMutableBytes { buffer in
-      guard let base = buffer.baseAddress else { throw EngineError.renderFailed("there is no room for the developed image") }
-      try context.draw(image, into: base, rowBytes: rowBytes, bounds: CGRect(x: 0, y: 0, width: width, height: height), format: .RGBAh, colorSpace: colorSpace)
-    }
-    return CIImage(
-      bitmapData: data, bytesPerRow: rowBytes, size: CGSize(width: width, height: height), format: .RGBAh,
-      colorSpace: colorSpace)
   }
 
   private static func describe(
@@ -512,15 +515,13 @@ public final class PhotoSession {
   }
 }
 
-/// A RAW picture a photo is developed from: its decoder, how much brighter it is to be shown than
-/// its file says (`MergedFrame.brightening`), and its development at preview size, kept so that
-/// later stages can change without decoding again.
+/// A RAW picture a photo is developed from: its decoder, and how much brighter it is to be shown
+/// than its file says (`MergedFrame.brightening`).
 final class RawSource {
   let filter: CIRAWFilter
   var brightening: Float
   /// Its full size, upright: the sensor's, or twice it for frames merged onto a finer grid.
   let size: CGSize
-  var developed: (key: String, image: CIImage)?
 
   init(filter: CIRAWFilter, size: CGSize, brightening: Float = 0) {
     self.filter = filter
