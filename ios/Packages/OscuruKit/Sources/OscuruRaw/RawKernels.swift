@@ -65,6 +65,7 @@ extension PixelFormat {
         case .rgba32Float: "rgba32float"
         case .r32Float: "r32float"
         case .rg32Float: "rg32float"
+        case .r16Float: "r16float"
         }
     }
 }

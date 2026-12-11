@@ -242,7 +242,9 @@ public final class Engine: @unchecked Sendable {
   /// full-size work, one at a time with every photo's, after letting go of what photos keep, and
   /// shows in `activity` as "speed test" while it waits and works. `progress` hears of each case as
   /// it starts: its number from 1, how many there are, and its name.
-  public func speedTest(scenes: [Benchmark.Scene] = Benchmark.scenes(), progress: (Int, Int, String) -> Void = { _, _, _ in }) throws -> String {
+  public func speedTest(
+    scenes: [Benchmark.Scene] = Benchmark.scenes(), raws: [RawSpeed.File] = RawSpeed.files(), progress: (Int, Int, String) -> Void = { _, _, _ in }
+  ) throws -> String {
     let token = UUID()
     let now = Date()
     let state: Activity.State = isInBackground ? .waitingForScreen : .waitingForLarge
@@ -274,7 +276,7 @@ public final class Engine: @unchecked Sendable {
     }
     enter(.working)
     letGo()
-    let report = try SpeedTest.run(scenes: scenes, progress: progress)
+    let report = try SpeedTest.run(scenes: scenes, raws: raws, progress: progress)
     failed = false
     return report
   }

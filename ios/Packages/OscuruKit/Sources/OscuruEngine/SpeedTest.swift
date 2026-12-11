@@ -7,22 +7,28 @@ import OscuruGPU
 
 /// The speed test: what the app draws, timed with Oscuru's renderer (`Benchmark.addRenderer`) and,
 /// beside each case, with Core Image doing the same work the way the app's engine did before it
-/// had a renderer of its own (`CoreImageScenes`). The app runs it in Settings → Diagnostics, and
-/// the CI Macs on every push.
+/// had a renderer of its own (`CoreImageScenes`); and raw files developed by Oscuru's RAW developer
+/// and by Apple's (`RawSpeed`). The app runs it in Settings → Diagnostics, and the CI Macs on
+/// every push.
 public enum SpeedTest {
-  /// The cases for `scenes`: by default the app's pictures at the sizes of the phone's RAW files.
-  public static func benchmark(scenes: [Benchmark.Scene] = Benchmark.scenes()) throws -> Benchmark {
+  /// The cases for `scenes` and `raws`: by default the app's pictures at the sizes of the phone's
+  /// RAW files, and raw files of those sizes.
+  public static func benchmark(scenes: [Benchmark.Scene] = Benchmark.scenes(), raws: [RawSpeed.File] = RawSpeed.files()) throws -> Benchmark {
     let gpu = try GPU.shared()
     let benchmark = Benchmark(gpu: gpu)
     let coreImage = try CoreImageScenes(gpu: gpu)
+    let coreImageRaw = try CoreImageRaw()
     let renderer = try Renderer(gpu: gpu)
     benchmark.addRoundTrips(apple: { try coreImage.roundTrip(width: $0, height: $1) })
+    RawSpeed.add(to: benchmark, files: raws, apple: coreImageRaw)
     benchmark.addRenderer(renderer, scenes: scenes, apple: coreImage.ready)
     // The side that went first lets go of what it keeps, so the other has the memory to itself.
     benchmark.between = { first in
       switch first {
       case .ours: renderer.letGo()
-      case .apple: coreImage.context.clearCaches()
+      case .apple:
+        coreImage.context.clearCaches()
+        coreImageRaw.context.clearCaches()
       }
     }
     return benchmark
@@ -31,8 +37,10 @@ public enum SpeedTest {
   /// Runs every case and returns the report (`Benchmark.report`): each case's time with both
   /// renderers, and where the graphics processor's time went in ours. Takes minutes; `progress`
   /// hears of each case as it starts (its number from 1, how many there are, its name).
-  public static func run(scenes: [Benchmark.Scene] = Benchmark.scenes(), progress: (Int, Int, String) -> Void = { _, _, _ in }) throws -> String {
-    let made = try SpeedTest.benchmark(scenes: scenes)
+  public static func run(
+    scenes: [Benchmark.Scene] = Benchmark.scenes(), raws: [RawSpeed.File] = RawSpeed.files(), progress: (Int, Int, String) -> Void = { _, _, _ in }
+  ) throws -> String {
+    let made = try SpeedTest.benchmark(scenes: scenes, raws: raws)
     let results = made.run { index, name in progress(index + 1, made.cases.count, name) }
     return Benchmark.report(results, title: title(gpu: made.gpu))
   }

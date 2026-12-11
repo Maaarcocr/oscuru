@@ -15,6 +15,8 @@ public enum PixelFormat: Sendable, Equatable, CaseIterable {
     case r32Float
     /// Two float channels.
     case rg32Float
+    /// One half-float channel, read only: a raw file's mosaic (OscuruRaw).
+    case r16Float
 
     public var bytesPerPixel: Int {
         switch self {
@@ -24,11 +26,12 @@ public enum PixelFormat: Sendable, Equatable, CaseIterable {
         case .rgba32Float: 16
         case .r32Float: 4
         case .rg32Float: 8
+        case .r16Float: 2
         }
     }
 
     /// Whether kernels can write it (`texture_storage_2d`). WebGPU's core formats only.
-    public var isWritable: Bool { self != .r8Unorm }
+    public var isWritable: Bool { self != .r8Unorm && self != .r16Float }
 
     var wgpu: WGPUTextureFormat {
         switch self {
@@ -38,6 +41,7 @@ public enum PixelFormat: Sendable, Equatable, CaseIterable {
         case .rgba32Float: WGPUTextureFormat_RGBA32Float
         case .r32Float: WGPUTextureFormat_R32Float
         case .rg32Float: WGPUTextureFormat_RG32Float
+        case .r16Float: WGPUTextureFormat_R16Float
         }
     }
 

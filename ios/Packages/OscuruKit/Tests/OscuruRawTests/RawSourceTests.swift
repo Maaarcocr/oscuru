@@ -241,6 +241,19 @@ import Testing
         try compare(raw, settings: settings, mostWorkPixels: 1, tolerance: 3e-3, "in work areas")
     }
 
+    /// A file whose opcode list 2 works on the whole sensor before it is uploaded (the others are
+    /// uploaded a strip at a time): a vignette strong enough to push the corners' clipped
+    /// photosites far from white.
+    @Test func listTwoDevelopsAsTheReferenceDoes() throws {
+        var raw = Self.bayer(width: 120, height: 90)
+        raw.tags[TIFFTag.opcodeList2] = TestOpcodes.list([TestOpcodes.fixVignetteRadial([0.6, 0.2], centre: (0.4, 0.6))])
+        try compare(raw, tolerance: 2e-3, "a mosaic")
+        let w = 90, h = 60
+        var planes = TestRaw(width: w, height: h, samples: TestRaw.planes(width: w, height: h, light: Self.scene(width: w, height: h)), planes: 3, white: 65535)
+        planes.tags[TIFFTag.opcodeList2] = raw.tags[TIFFTag.opcodeList2]
+        try compare(planes, tolerance: 2e-3, "three planes")
+    }
+
     /// The profile's gain table map, laid on the picture the file's warp corrects, with lens
     /// corrections on and off, turned and cropped, at 1 / 2 and in work areas.
     @Test func theProfilesGainTableMapDevelopsAsTheReferenceDoes() throws {

@@ -153,13 +153,102 @@ public final class RawDeveloper: Sendable {
 
     /// The sensor's samples ready for the white balance: linearized, with every sample that reached
     /// its clip level marked (found before anything changes the sensor's own levels), then opcode
-    /// list 2.
+    /// list 2, then kept as half floats (as the graphics processor holds them: 11 bits of precision,
+    /// finer than any sensor's noise).
     package func sensor() -> (samples: RawImage, clipped: [Bool]) {
         let area = negative.activeArea
         var sensor = linearized()
         let clipped = clippedSamples(sensor)
         apply(negative.opcodes2, to: &sensor, bounds: (area.width, area.height), stage: 2)
+        let row = sensor.width * sensor.planes
+        sensor.samples.withUnsafeMutableBufferPointer { s in
+            let base = s.baseAddress!
+            Demosaic.rows(sensor.height) { y in
+                for i in (y * row)..<((y + 1) * row) { base[i] = Float(Float16(base[i])) }
+            }
+        }
         return (sensor, clipped)
+    }
+
+    /// `sensor()` as half floats, `channels` a pixel (the ones past the planes zero), handed to
+    /// `body` a strip of rows (about `stripSamples` samples) at a time; and which samples reached
+    /// their clip level, a bit each in order, and whether any did. Only a strip is held at a time on
+    /// top of the stored picture, unless the file has an opcode list 2, which works on the whole
+    /// picture.
+    package func halfSensor(
+        channels: Int, stripSamples: Int = 1 << 22, _ body: (Range<Int>, UnsafeBufferPointer<UInt16>) throws -> Void
+    ) rethrows -> (clipped: [UInt32], any: Bool) {
+        let n = negative
+        let w = n.activeArea.width, h = n.activeArea.height, planes = n.planes
+        let rowsPerStrip = max(1, stripSamples / (w * planes))
+        let whole: (samples: RawImage, clipped: [Bool])? = n.opcodes2.isEmpty ? nil : sensor()
+        var bits = [UInt32](repeating: 0, count: (w * h * planes + 31) / 32)
+        var linear = [Float](repeating: 0, count: whole == nil ? rowsPerStrip * w * planes : 0)
+        var halves = [UInt16](repeating: 0, count: rowsPerStrip * w * channels)
+        var any = false
+        let levels = clipLevels, bayer = n.cfa != nil
+        for top in stride(from: 0, to: h, by: rowsPerStrip) {
+            let rows = top..<min(top + rowsPerStrip, h)
+            let first = top * w * planes, count = rows.count * w * planes
+            bits.withUnsafeMutableBufferPointer { b in
+                halves.withUnsafeMutableBufferPointer { out in
+                    if let whole {
+                        whole.samples.samples.withUnsafeBufferPointer { s in
+                            whole.clipped.withUnsafeBufferPointer { c in
+                                if RawDeveloper.mark(first: first, count: count, into: b.baseAddress!, { c[$0] }) { any = true }
+                                RawDeveloper.halve(s.baseAddress! + first, rows: rows.count, width: w, planes: planes, channels: channels, into: out.baseAddress!)
+                            }
+                        }
+                    } else {
+                        linear.withUnsafeMutableBufferPointer { l in
+                            let lp = l.baseAddress!
+                            linearize(rows: rows, into: lp)
+                            let marked = RawDeveloper.mark(first: first, count: count, into: b.baseAddress!) { i in
+                                let pixel = i / planes
+                                return lp[i - first] >= levels[bayer ? (pixel / w & 1) * 2 + (pixel % w & 1) : i % planes]
+                            }
+                            if marked { any = true }
+                            RawDeveloper.halve(lp, rows: rows.count, width: w, planes: planes, channels: channels, into: out.baseAddress!)
+                        }
+                    }
+                }
+            }
+            try halves.withUnsafeBufferPointer { try body(rows, UnsafeBufferPointer(rebasing: $0[0..<(rows.count * w * channels)])) }
+        }
+        return (bits, any)
+    }
+
+    /// Sets the bits (a bit a sample, over the whole picture) of samples `first` to `first +
+    /// count` that `clipped` says reached their clip level; says whether any did.
+    private static func mark(first: Int, count: Int, into bits: UnsafeMutablePointer<UInt32>, _ clipped: (Int) -> Bool) -> Bool {
+        // Bands of whole 32-sample words (but the first), so that no two share a word; as many as
+        // `Demosaic.rows` spreads over the processor's cores.
+        let words = 32
+        let firstWord = first >> 5, lastWord = (first + count - 1) >> 5
+        let bands = (lastWord - firstWord) / words + 1
+        var found = [Bool](repeating: false, count: bands)
+        found.withUnsafeMutableBufferPointer { f in
+            let fp = f.baseAddress!
+            Demosaic.rows(bands) { band in
+                let start = max(first, (firstWord + band * words) << 5), end = min(first + count, (firstWord + (band + 1) * words) << 5)
+                var any = false
+                for i in start..<end where clipped(i) {
+                    bits[i >> 5] |= 1 << UInt32(i & 31)
+                    any = true
+                }
+                fp[band] = any
+            }
+        }
+        return found.contains(true)
+    }
+
+    /// `rows` rows of `width` pixels of `planes` floats as half floats, `channels` a pixel.
+    private static func halve(_ source: UnsafePointer<Float>, rows: Int, width: Int, planes: Int, channels: Int, into out: UnsafeMutablePointer<UInt16>) {
+        Demosaic.rows(rows) { row in
+            for pixel in (row * width)..<((row + 1) * width) {
+                for c in 0..<channels { out[pixel * channels + c] = c < planes ? Float16(source[pixel * planes + c]).bitPattern : 0 }
+            }
+        }
     }
 
     /// The developed picture for `settings`, at scale 1.
@@ -250,29 +339,37 @@ public final class RawDeveloper: Sendable {
     /// subtracted and divided by white minus the largest black (as the DNG SDK does), unclipped.
     package func linearized() -> RawImage { RawDeveloper.linearized(negative, stored) }
 
+    /// Rows `rows` of `linearized()`, their samples one after another into `out`.
+    package func linearize(rows: Range<Int>, into out: UnsafeMutablePointer<Float>) {
+        RawDeveloper.linearize(negative, stored, rows: rows, into: out)
+    }
+
     static func linearized(_ n: RawNegative, _ picture: StoredPicture) -> RawImage {
         let area = n.activeArea
+        var image = RawImage(width: area.width, height: area.height, planes: n.planes)
+        image.samples.withUnsafeMutableBufferPointer { linearize(n, picture, rows: 0..<area.height, into: $0.baseAddress!) }
+        return image
+    }
+
+    static func linearize(_ n: RawNegative, _ picture: StoredPicture, rows: Range<Int>, into op: UnsafeMutablePointer<Float>) {
+        let area = n.activeArea
         let planes = n.planes
-        var image = RawImage(width: area.width, height: area.height, planes: planes)
         let table = n.linearizationTable.map(Float.init)
         let scales = (0..<planes).map { p -> Float in
             let white = p < n.whiteLevels.count ? n.whiteLevels[p] : (n.whiteLevels.last ?? 65535)
             return Float(1 / max(white - n.black.maximum(plane: p, planes: planes), 1e-9))
         }
         let black = n.black
-        image.samples.withUnsafeMutableBufferPointer { out in
-            let op = out.baseAddress!
-            Demosaic.rows(area.height) { y in
-                for x in 0..<area.width {
-                    for p in 0..<planes {
-                        var v = picture.value(x + area.x, y + area.y, p)
-                        if !table.isEmpty, !picture.isFloat { v = table[min(Int(v), table.count - 1)] }
-                        op[(y * area.width + x) * planes + p] = (v - Float(black.level(x, y, plane: p, planes: planes))) * scales[p]
-                    }
+        Demosaic.rows(rows.count) { row in
+            let y = rows.lowerBound + row
+            for x in 0..<area.width {
+                for p in 0..<planes {
+                    var v = picture.value(x + area.x, y + area.y, p)
+                    if !table.isEmpty, !picture.isFloat { v = table[min(Int(v), table.count - 1)] }
+                    op[(row * area.width + x) * planes + p] = (v - Float(black.level(x, y, plane: p, planes: planes))) * scales[p]
                 }
             }
         }
-        return image
     }
 
     /// Which samples of the linearized picture reached their clip level.

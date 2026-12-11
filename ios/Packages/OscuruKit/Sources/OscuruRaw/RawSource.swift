@@ -176,29 +176,16 @@ final class RawUpload: @unchecked Sendable {
     private var correction: (key: NoiseKey, texture: Texture)?
 
     init(gpu: GPU, developer: RawDeveloper, values: RawDeveloper.Values) throws {
-        let (samples, clipped) = developer.sensor()
-        let w = samples.width, h = samples.height
-        let picture: Texture
-        if samples.planes == 1 {
-            picture = try gpu.texture(width: w, height: h, format: .r32Float, label: "raw sensor")
-            try samples.samples.withUnsafeBytes { try gpu.write($0, rowBytes: w * 4, to: picture) }
-        } else {
-            picture = try gpu.texture(width: w, height: h, format: .rgba32Float, label: "raw sensor")
-            var rgba = [Float](repeating: 0, count: w * h * 4)
-            for i in 0..<(w * h) {
-                rgba[i * 4] = samples.samples[i * 3]
-                rgba[i * 4 + 1] = samples.samples[i * 3 + 1]
-                rgba[i * 4 + 2] = samples.samples[i * 3 + 2]
-            }
-            try rgba.withUnsafeBytes { try gpu.write($0, rowBytes: w * 16, to: picture) }
+        let n = developer.negative
+        let w = n.activeArea.width, h = n.activeArea.height
+        // Half floats, as the reference keeps the sensor: one channel for a mosaic, four (the last
+        // unused) for three planes.
+        let channels = n.planes == 1 ? 1 : 4
+        let picture = try gpu.texture(width: w, height: h, format: n.planes == 1 ? .r16Float : .rgba16Float, label: "raw sensor")
+        let (bits, any) = try developer.halfSensor(channels: channels) { rows, halves in
+            try gpu.write(UnsafeRawBufferPointer(halves), rowBytes: w * channels * 2, to: picture, region: PixelRect(x: 0, y: rows.lowerBound, width: w, height: rows.count))
         }
         sensor = picture
-        var bits = [UInt32](repeating: 0, count: (clipped.count + 31) / 32)
-        var any = false
-        for (i, flag) in clipped.enumerated() where flag {
-            bits[i >> 5] |= 1 << UInt32(i & 31)
-            any = true
-        }
         anyClipped = any
         let flags = try gpu.buffer(bytes: bits.count * 4, label: "raw clipped samples")
         try bits.withUnsafeBytes { try gpu.write($0, to: flags) }

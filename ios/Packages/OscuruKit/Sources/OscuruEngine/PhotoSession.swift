@@ -560,7 +560,7 @@ public final class PhotoSession {
   /// colour matrix and white balance, the lens corrections the file carries, and fitting colours
   /// into range. Its looks are off: no tone curve, no local tone mapping, no noise reduction, no
   /// sharpening. What comes out is linear light, as the sensor measured it.
-  private static func neutralize(_ filter: CIRAWFilter) {
+  static func neutralize(_ filter: CIRAWFilter) {
     filter.boostAmount = 0
     if filter.isLocalToneMapSupported { filter.localToneMapAmount = 0 }
     if filter.isSharpnessSupported { filter.sharpnessAmount = 0 }

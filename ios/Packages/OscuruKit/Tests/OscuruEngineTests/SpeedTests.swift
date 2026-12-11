@@ -12,13 +12,14 @@ import OscuruGPU
 /// Macs' speed job, whose table goes into the run's summary).
 final class SpeedTests: XCTestCase {
   func testBothSidesDrawEveryScene() throws {
-    let benchmark = try SpeedTest.benchmark(scenes: Benchmark.scenes(sensor: (480, 360), large: (720, 540)))
+    let benchmark = try SpeedTest.benchmark(
+      scenes: Benchmark.scenes(sensor: (480, 360), large: (720, 540)), raws: RawSpeed.files(sensor: (480, 360), large: (720, 540)))
     benchmark.runs = 1
     benchmark.minimumRuns = 1
     benchmark.warmUps = 0
     let results = benchmark.run()
-    // Two round trips, the scenes, and making the plan.
-    XCTAssertEqual(results.count, 2 + Benchmark.scenes().count + 1)
+    // Two round trips, four developments of each raw file, the scenes, and making the plan.
+    XCTAssertEqual(results.count, 2 + 4 * RawSpeed.files().count + Benchmark.scenes().count + 1)
     for result in results {
       XCTAssertNil(result.failure, "\(result.name): \(result.failure ?? "")")
       XCTAssertEqual(result.seconds.count, 1, result.name)
@@ -37,7 +38,7 @@ final class SpeedTests: XCTestCase {
     let engine = Engine()
     var steps: [Int] = []
     let scene = Benchmark.Scene(name: "a small card", width: 480, height: 360, edited: true, maxEdge: 200)
-    let report = try engine.speedTest(scenes: [scene]) { step, count, _ in
+    let report = try engine.speedTest(scenes: [scene], raws: []) { step, count, _ in
       steps.append(step)
       XCTAssertEqual(count, 4, "two round trips, the scene and making its plan")
     }

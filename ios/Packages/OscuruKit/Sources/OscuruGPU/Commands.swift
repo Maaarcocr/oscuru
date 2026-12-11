@@ -104,12 +104,13 @@ public final class Readback: @unchecked Sendable {
         self.format = format
     }
 
-    /// The pixels as floats (four per pixel for RGBA formats, one for r32Float, two for rg32Float).
+    /// The pixels as floats (four per pixel for RGBA formats, one for r32Float and r16Float, two for
+    /// rg32Float).
     public var floats: [Float] {
         switch format {
         case .rgba32Float, .r32Float, .rg32Float:
             return data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-        case .rgba16Float:
+        case .rgba16Float, .r16Float:
             return data.withUnsafeBytes { raw in raw.bindMemory(to: UInt16.self).map(Half.float) }
         case .rgba8Unorm, .r8Unorm:
             return data.map { Float($0) / 255 }
