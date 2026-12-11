@@ -109,22 +109,48 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         public var outputAspect: Double
         public var homography: [Double]
         /// Source radius r around `centre`, measured in source pixels and normalized so the developed
-        /// image's corner is 1 from its middle, becomes r · (1 + k1 r² + k2 r⁴ + k3 r⁶).
+        /// image's corner is 1 from its middle, becomes r · (k0 + k1 r² + k2 r⁴ + k3 r⁶).
         public var distortion: [Double]
         public var centre: [Double]
         /// The file's own lens distortion, as stage 1 reports it, applied last on the way to the
         /// developed image so that the whole geometry is one resampling.
         public var lens: WarpRectilinear?
 
-        public init(outputAspect: Double, homography: [Double], distortion: [Double] = [0, 0, 0], centre: [Double] = [0.5, 0.5], lens: WarpRectilinear? = nil) {
+        /// Manual lens vignetting: a gain on the source at its radius (normalized as for `distortion`),
+        /// (1 + c1 r² + c2 r⁴ + …)^exponent.
+        public var vignette: LensVignette?
+
+        public init(
+            outputAspect: Double, homography: [Double], distortion: [Double] = [1, 0, 0, 0], centre: [Double] = [0.5, 0.5], lens: WarpRectilinear? = nil,
+            vignette: LensVignette? = nil
+        ) {
             self.outputAspect = outputAspect
             self.homography = homography
             self.distortion = distortion
             self.centre = centre
             self.lens = lens
+            self.vignette = vignette
         }
 
-        public var isIdentity: Bool { homography == [1, 0, 0, 0, 1, 0, 0, 0, 1] && distortion.allSatisfy { $0 == 0 } && lens == nil }
+        public var isIdentity: Bool {
+            homography == [1, 0, 0, 0, 1, 0, 0, 0, 1] && distortion == [1, 0, 0, 0] && lens == nil && vignette == nil
+        }
+    }
+
+    public struct LensVignette: Codable, Equatable, Sendable {
+        public var coefficients: [Double]
+        public var exponent: Double
+
+        public init(coefficients: [Double], exponent: Double) {
+            self.coefficients = coefficients
+            self.exponent = exponent
+        }
+
+        public func gain(_ radius: Double) -> Double {
+            var p = 1.0
+            for (j, c) in coefficients.enumerated() { p += c * pow(radius, Double(2 * (j + 1))) }
+            return pow(Swift.max(p, 1e-6), exponent)
+        }
     }
 
     /// DNG's WarpRectilinear opcode with one set of coefficients for every channel: from a place
@@ -156,22 +182,45 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         }
     }
 
-    /// The base profile on scene-linear ProPhoto: a hue/saturation map (fitted to Lightroom's Adobe
-    /// Color; identity until the fit lands) and Camera Raw's shadow tint.
+    /// The base profile on scene-linear ProPhoto: hue/saturation maps applied in turn (Oscuru's
+    /// fitted base, `FittedModel`), then Camera Raw's shadow tint.
     public struct Profile: Codable, Equatable, Sendable {
-        /// Hue shift (degrees), saturation scale, value scale, per hue sample (evenly spaced from
-        /// 0°), per saturation sample (evenly spaced 0…1): hue slowest. Empty for none.
-        public var hueSamples: Int
-        public var saturationSamples: Int
-        public var map: [Float]
+        public var maps: [HueSatMap]
         /// −1 (green) … 1 (magenta), in the shadows.
         public var shadowTint: Double
 
-        public init(hueSamples: Int = 0, saturationSamples: Int = 0, map: [Float] = [], shadowTint: Double = 0) {
-            self.hueSamples = hueSamples
-            self.saturationSamples = saturationSamples
-            self.map = map
+        public init(maps: [HueSatMap] = [], shadowTint: Double = 0) {
+            self.maps = maps
             self.shadowTint = shadowTint
+        }
+    }
+
+    /// A map over HSV (hue in degrees) of linear ProPhoto: nodes evenly spaced in hue from 0°
+    /// (`hueNodes`, wrapping) and in saturation from 0 to 1 (`saturationNodes`), node (i, j) at
+    /// i · saturationNodes + j. Each node has a hue shift in degrees, a log saturation scale and a
+    /// log value scale; a colour takes the bilinear blend of its four nodes, its saturation clamped
+    /// to 0…1 for the lookup and after scaling.
+    public struct HueSatMap: Codable, Equatable, Sendable {
+        public var hueNodes: Int
+        public var saturationNodes: Int
+        public var hueShift: [Double]
+        public var logSaturation: [Double]
+        public var logValue: [Double]
+
+        public init(hueNodes: Int, saturationNodes: Int, hueShift: [Double], logSaturation: [Double], logValue: [Double]) {
+            self.hueNodes = hueNodes
+            self.saturationNodes = saturationNodes
+            self.hueShift = hueShift
+            self.logSaturation = logSaturation
+            self.logValue = logValue
+        }
+
+        init(_ map: FittedModelParameters.ProfileMap) {
+            self.init(hueNodes: map.hueNodes, saturationNodes: map.satNodes, hueShift: map.map[0], logSaturation: map.map[1], logValue: map.map[2])
+        }
+
+        var fitted: FittedModelParameters.ProfileMap {
+            FittedModelParameters.ProfileMap(hueNodes: hueNodes, satNodes: saturationNodes, map: [hueShift, logSaturation, logValue], curve: [])
         }
     }
 
@@ -420,6 +469,13 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         public var gamut = Gamut.towardLuminance
 
         public init(space: Space = .displayP3) { self.space = space }
+
+        /// Linear ProPhoto (D50) to the space's linear RGB (D65, Bradford), row-major. Display P3's
+        /// is also how mask ranges are measured.
+        public static func matrix(_ space: Space) -> [Double] { ProfileTables.fromProPhoto(space == .displayP3 ? 3 : 0) }
+
+        /// The space's luminance from its linear RGB.
+        public static func lumaWeights(_ space: Space) -> [Double] { space == .displayP3 ? [0.2289746, 0.6917385, 0.0792869] : [0.2126, 0.7152, 0.0722] }
     }
 }
 
@@ -441,13 +497,14 @@ extension RenderPlan {
         raw.blueSaturation = d["BlueSaturation"]
         raw.luminanceSmoothing = d["LuminanceSmoothing"]
         raw.colorNoiseReduction = d["ColorNoiseReduction"]
+        raw.lensProfileEnable = d["LensProfileEnable"] != 0
         raw.frames = state.frames
         self.raw = raw
         masks = state.local.map { MaskPlan(mask: $0.mask) }
         self.output = output
         var stages: [Stage] = []
 
-        var geometry = RenderPlan.geometry(state.crop, aspect: aspect)
+        var geometry = RenderPlan.geometry(state.crop, aspect: aspect, develop: d)
         if raw.lensProfileEnable { geometry.lens = lens }
         if !geometry.isIdentity { stages.append(.geometry(geometry)) }
 
@@ -461,7 +518,8 @@ extension RenderPlan {
         }
         if d["Exposure2012"] != 0 || !localGains.isEmpty { stages.append(.exposure(Exposure(gain: pow(2, d["Exposure2012"]), local: localGains))) }
 
-        if d["ShadowTint"] != 0 { stages.append(.profile(Profile(shadowTint: d["ShadowTint"] / 100))) }
+        let fitted = FittedModelParameters.fitted.profile
+        stages.append(.profile(Profile(maps: [HueSatMap(fitted.standard), HueSatMap(fitted.colorLook)], shadowTint: d["ShadowTint"] / 100)))
 
         func amounts(_ develop: Develop, prefix: String) -> AdaptiveTone.Amounts {
             AdaptiveTone.Amounts(
@@ -520,8 +578,42 @@ extension RenderPlan {
         self.stages = stages
     }
 
-    /// The crop, straightening, quarter turns and flips as one map from output to source.
-    static func geometry(_ crop: Crop, aspect: Double) -> Geometry {
+    /// The crop, straightening, quarter turns and flips, then the perspective sliders, manual
+    /// distortion and lens vignetting (`FittedModel`), as one map from output to source.
+    static func geometry(_ crop: Crop, aspect: Double, develop d: Develop = .photo) -> Geometry {
+        var geometry = framing(crop, aspect: aspect)
+        let perspective = ["PerspectiveVertical", "PerspectiveHorizontal", "PerspectiveRotate", "PerspectiveAspect", "PerspectiveX", "PerspectiveY"].contains { d[$0] != 0 }
+            || d["PerspectiveScale"] != 100
+        if perspective {
+            let p = FittedModel.perspective(
+                vertical: d["PerspectiveVertical"], horizontal: d["PerspectiveHorizontal"], rotate: d["PerspectiveRotate"], scale: d["PerspectiveScale"],
+                aspect: d["PerspectiveAspect"], x: d["PerspectiveX"], y: d["PerspectiveY"], imageAspect: aspect)
+            geometry.homography = ProfileTables.multiply(p, geometry.homography).map { abs($0) < 1e-12 ? 0 : $0 }
+        }
+        if d["LensManualDistortionAmount"] != 0 {
+            let k = FittedModel.manualDistortion(amount: d["LensManualDistortionAmount"])
+            geometry.distortion = [k[0], k[0] * k[1], k[0] * k[2], k[0] * k[3]]
+        }
+        if d["VignetteAmount"] != 0 {
+            geometry.vignette = lensVignette(amount: d["VignetteAmount"], midpoint: d["VignetteMidpoint"])
+        }
+        return geometry
+    }
+
+    /// `FittedModel.vignetteGain` as its polynomial for one setting.
+    static func lensVignette(amount: Double, midpoint: Double) -> LensVignette {
+        let lens = FittedModelParameters.fitted.lens
+        let a = Swift.min(abs(amount), lens.vignetteAmounts.last!)
+        let terms = lens.vignetteCoefficients[0][0].count
+        let coefficients = (0..<terms).map { j in
+            let perMidpoint = (0..<lens.vignetteMidpoints.count).map { i in FittedModel.interp(a, lens.vignetteAmounts, lens.vignetteCoefficients[i].map { $0[j] }) }
+            return FittedModel.interp(midpoint, lens.vignetteMidpoints, perMidpoint)
+        }
+        return LensVignette(coefficients: coefficients, exponent: amount > 0 ? 1 : -1)
+    }
+
+    /// The crop, straightening, quarter turns and flips alone.
+    static func framing(_ crop: Crop, aspect: Double) -> Geometry {
         // Work in source pixels of a frame `aspect` wide and 1 high, then normalize.
         let turned = crop.rotation % 180 != 0
         let frameWidth = turned ? 1.0 : aspect
@@ -558,15 +650,15 @@ extension RenderPlan {
         return Geometry(outputAspect: outWidth / outHeight, homography: rounded)
     }
 
-    /// Scene light to display light: the ACR3 default curve after a highlight shoulder, then the
-    /// photo's Contrast, Whites and Blacks. Provisional until the fitted base lands.
+    /// Scene light to display light: the fitted base curve (`FittedModel`, its colour look), then
+    /// the photo's Contrast, Whites and Blacks (provisional until their fit lands).
     static func baseToneCurve(_ d: Develop) -> Table {
+        let profile = FittedModelParameters.fitted.profile
         let basic = ColorPipeline.basicTone(d)
-        let contrastLike = ["Contrast2012", "Whites2012", "Blacks2012", "Dehaze"].contains { d[$0] != 0 } || d["Highlights2012"] > 0 || d["Shadows2012"] < 0
+        let contrastLike = ["Contrast2012", "Whites2012", "Blacks2012"].contains { d[$0] != 0 }
         return table(.log2(minEV: -16, maxEV: 8)) { x in
-            let shoulder = 1 - exp(-x * 1.25) * (1 + 0.0 * x)
-            let display = ACR3ToneCurve.evaluate(Swift.min(1, x < 0.6 ? x : 0.6 + 0.4 * (shoulder - (1 - exp(-0.75))) / exp(-0.75)))
-            return contrastLike ? ColorPipeline.decode(basic(ColorPipeline.encode(display))) : display
+            let display = FittedModel.interp(x, profile.curveKnots, profile.colorLook.curve)
+            return contrastLike ? ColorPipeline.decode(basic(ColorPipeline.encode(Swift.max(0, display)))) : display
         }
     }
 
@@ -583,75 +675,70 @@ extension RenderPlan {
         return out
     }
 
-    /// Display-light ProPhoto, sRGB-encoded, to and from encoded Display P3: where the provisional
-    /// colour maths (`ColorPipeline`) work until the fitted models replace them.
-    static func viaDisplayP3(size: Int, _ apply: (inout Double, inout Double, inout Double) -> Void) -> [Float] {
-        let toP3 = ProfileTables.fromProPhoto(3)
-        let fromP3 = ProfileTables.toProPhoto(3)
+    public static let pointColorSize = 33
+
+    /// Develop settings as `FittedModel` reads them, with `rename` mapping local names to the
+    /// global ones the model knows.
+    static func fittedSettings(_ d: Develop, rename: [String: String] = [:]) -> FittedSettings {
+        var numbers: [String: Double] = [:]
+        for (name, value) in d.values { numbers[rename[name] ?? name] = value }
+        numbers["ConvertToGrayscale"] = d.convertToGrayscale ? 1 : 0
+        var curves: [String: [Double]] = [:]
+        for (name, points) in d.curves where !d.isIdentityCurve(name) { curves[name] = points.flatMap { $0 } }
+        return FittedSettings(numbers, curves: curves)
+    }
+
+    /// A cube over display-light ProPhoto, sRGB-encoded in and out.
+    static func displayCube(size: Int = pointColorSize, _ apply: (FittedModel.RGB) -> FittedModel.RGB) -> Cube {
         var values = [Float](repeating: 0, count: size * size * size * 3)
         var offset = 0
         for blue in 0..<size {
             for green in 0..<size {
                 for red in 0..<size {
-                    let linear = [red, green, blue].map { ColorPipeline.decode(Double($0) / Double(size - 1)) }
-                    let p3 = ProfileTables.times(toP3, linear).map { ColorPipeline.encode(Swift.max(0, $0)) }
-                    var (r, g, b) = (p3[0], p3[1], p3[2])
-                    apply(&r, &g, &b)
-                    let back = ProfileTables.times(fromP3, [r, g, b].map(ColorPipeline.decode))
-                    for channel in 0..<3 { values[offset + channel] = Float(ColorPipeline.encode(Swift.max(0, back[channel]))) }
+                    let linear = FittedModel.RGB(
+                        ColorPipeline.decode(Double(red) / Double(size - 1)), ColorPipeline.decode(Double(green) / Double(size - 1)),
+                        ColorPipeline.decode(Double(blue) / Double(size - 1)))
+                    let out = apply(linear)
+                    for channel in 0..<3 { values[offset + channel] = Float(ColorPipeline.encode(Swift.max(0, out[channel]))) }
                     offset += 3
                 }
             }
         }
-        return values
+        return Cube(size: size, input: .sRGB, output: .sRGB, values: values)
     }
 
-    public static let pointColorSize = 33
-
+    /// Saturation, HSL or the gray mixer, Vibrance, point curves and colour grading
+    /// (`FittedModel.point`), or nil when they change nothing.
     static func pointColorCube(_ state: EditingState) -> Cube? {
         let d = state.develop
         let curves = !(DevelopSpecs.curves.allSatisfy(d.isIdentityCurve) && ColorPipeline.parametricIsIdentity(d))
         var colourState = state
         colourState.develop.restore(["ShadowTint", "Dehaze"], from: Develop.photo)
-        let colour = !ColorPipeline.colorIsIdentity(colourState)
-        guard curves || colour else { return nil }
-        let stage = ColorPipeline.ColorStage(colourState.develop)
-        let parametric = ColorPipeline.parametricCurve(d)
-        let master = ColorPipeline.curve(ColorPipeline.unitCurve(d.curve("ToneCurvePV2012")))
-        let channels = ["ToneCurvePV2012Red", "ToneCurvePV2012Green", "ToneCurvePV2012Blue"].map { ColorPipeline.curve(ColorPipeline.unitCurve(d.curve($0))) }
-        let values = viaDisplayP3(size: pointColorSize) { r, g, b in
-            if curves {
-                r = channels[0](master(parametric(r)))
-                g = channels[1](master(parametric(g)))
-                b = channels[2](master(parametric(b)))
-            }
-            if colour { stage.apply(&r, &g, &b) }
-        }
-        return Cube(size: pointColorSize, input: .sRGB, output: .sRGB, values: values)
+        guard curves || !ColorPipeline.colorIsIdentity(colourState) else { return nil }
+        let settings = fittedSettings(d)
+        return displayCube { FittedModel.point(settings, $0) }
     }
 
+    /// A local adjustment's curves, HSL, grading and saturation (`FittedModel.point`, as the
+    /// photo's own), then its hue turn, uniformity and toning (provisional, `ColorPipeline`).
     static func localColorCube(_ adjustment: LocalAdjustment) -> Cube? {
         let a = adjustment.develop
-        let saturation = a["LocalSaturation"] / 100
-        let color = ColorPipeline.localColor(adjustment)
-        let curves = !DevelopSpecs.curves.allSatisfy(a.isIdentityCurve)
-        guard color != nil || saturation != 0 || curves else { return nil }
-        let master = ColorPipeline.curve(ColorPipeline.unitCurve(a.curve("ToneCurvePV2012")))
-        let channels = ["ToneCurvePV2012Red", "ToneCurvePV2012Green", "ToneCurvePV2012Blue"].map { ColorPipeline.curve(ColorPipeline.unitCurve(a.curve($0))) }
-        let values = viaDisplayP3(size: pointColorSize) { r, g, b in
-            if curves {
-                r = channels[0](master(r))
-                g = channels[1](master(g))
-                b = channels[2](master(b))
+        let point = !adjustment.colorIsIdentity || a["LocalSaturation"] != 0
+        let rest = ColorPipeline.localColor(adjustment, withStage: false)
+        guard point || rest != nil else { return nil }
+        let settings = fittedSettings(a, rename: ["LocalSaturation": "Saturation"])
+        let toP3 = ProfileTables.fromProPhoto(3)
+        let fromP3 = ProfileTables.toProPhoto(3)
+        return displayCube { linear in
+            var out = point ? FittedModel.point(settings, linear) : linear
+            if let rest {
+                let p3 = ProfileTables.times(toP3, [out.x, out.y, out.z]).map { ColorPipeline.encode(Swift.max(0, $0)) }
+                var (r, g, b) = (p3[0], p3[1], p3[2])
+                rest(&r, &g, &b)
+                let back = ProfileTables.times(fromP3, [r, g, b].map(ColorPipeline.decode))
+                out = FittedModel.RGB(back[0], back[1], back[2])
             }
-            color?(&r, &g, &b)
-            if saturation != 0 {
-                let y = ColorPipeline.luma(r, g, b)
-                r = ColorPipeline.clamp01(y + (r - y) * (1 + saturation))
-                g = ColorPipeline.clamp01(y + (g - y) * (1 + saturation))
-                b = ColorPipeline.clamp01(y + (b - y) * (1 + saturation))
-            }
+            return out
         }
-        return Cube(size: pointColorSize, input: .sRGB, output: .sRGB, values: values)
     }
 }
