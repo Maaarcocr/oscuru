@@ -123,6 +123,8 @@ public struct Commands: Sendable {
         case dispatch(Kernel, groups: (Int, Int, Int), bindings: [Binding])
         case copy(Texture, PixelRect, to: Texture, at: (x: Int, y: Int), layer: Int)
         case read(Texture, Readback, layer: Int)
+        /// A buffer the work before wrote a readback's pixels into, rows without gaps.
+        case collect(Buffer, Readback)
     }
 
     var operations: [Operation] = []
@@ -173,11 +175,20 @@ public struct Commands: Sendable {
     }
 }
 
+/// A picture read back by a run: the buffer it went into, that buffer's row length, and the kind of
+/// kept buffer it goes back among once read (nil: made for the run alone).
+struct Collected {
+    let readback: Readback
+    let buffer: Buffer
+    let rowBytes: Int
+    let kept: ReadableBuffers.Kind?
+}
+
 /// What a finished submission leaves to collect: the pixels it read back, and while profiling, the
 /// timestamps written around its kernels.
 struct Submitted {
-    /// The readbacks with the buffers they were copied into and those buffers' row length.
-    var readbacks: [(Readback, Buffer, Int)] = []
+    /// The pictures read back, to collect once the work is done.
+    var readbacks: [Collected] = []
     /// The timed kernels' labels, in the order of their pairs of timestamps in `timestamps`.
     var timed: [String] = []
     /// The timestamps, two per timed kernel (before and after it), in the device's ticks.
@@ -207,10 +218,10 @@ extension GPU {
     /// The most kernels one submission times while profiling.
     static let maxTimedKernels = 2048
 
-    /// Encodes `commands`, submits them and waits for them. Called inside `checked`, holding `lock`.
-    /// For a `profile` that times kernels by timestamps, each kernel gets a pass of its own with
-    /// timestamps around it.
-    func encodeAndSubmit(_ commands: Commands, label: String, profile: GPUProfile?) throws -> Submitted {
+    /// Encodes `commands`, submits them and waits for them, the `ways` asked (`RunWays`). Called
+    /// inside `checked`, holding `lock`. For a `profile` that times kernels by timestamps, each
+    /// kernel gets a pass of its own with timestamps around it.
+    func encodeAndSubmit(_ commands: Commands, label: String, profile: GPUProfile?, ways: RunWays) throws -> Submitted {
         let started = DispatchTime.now().uptimeNanoseconds
         var submitted = Submitted()
         var queries: QuerySet?
@@ -339,8 +350,8 @@ extension GPU {
                 endPass()
                 let region = readback.region
                 let rowBytes = (region.width * texture.format.bytesPerPixel + 255) / 256 * 256
-                let buffer = try makeBuffer(
-                    bytes: rowBytes * region.height, usage: WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, label: "readback")
+                let keep = ways.readback != .newBuffer
+                let buffer = try readable(bytes: rowBytes * region.height, kind: .copied, keep: keep)
                 var from = CWebGPUTexelCopyTextureInfo()
                 from.texture = texture.texture
                 from.origin = WGPUOrigin3D(x: UInt32(region.x), y: UInt32(region.y), z: UInt32(layer))
@@ -350,7 +361,10 @@ extension GPU {
                 to.layout.rowsPerImage = UInt32(region.height)
                 var size = CWebGPUExtent3D(UInt32(region.width), UInt32(region.height), 1)
                 wgpuCommandEncoderCopyTextureToBuffer(encoder, &from, &to, &size)
-                submitted.readbacks.append((readback, buffer, rowBytes))
+                submitted.readbacks.append(Collected(readback: readback, buffer: buffer, rowBytes: rowBytes, kept: keep ? .copied : nil))
+            case .collect(let buffer, let readback):
+                submitted.readbacks.append(
+                    Collected(readback: readback, buffer: buffer, rowBytes: readback.region.width * readback.format.bytesPerPixel, kept: .packed))
             }
         }
         endPass()
@@ -367,7 +381,17 @@ extension GPU {
         let submitting = DispatchTime.now().uptimeNanoseconds
         var submission = withUnsafePointer(to: commandBuffer) { wgpuQueueSubmitForIndex(queue, 1, $0) }
         let waiting = DispatchTime.now().uptimeNanoseconds
-        _ = wgpuDevicePoll(device, 1, &submission)
+        if ways.pollsFinely {
+            // Asked whether the work is done every twentieth of the time waited so far, between 50
+            // microseconds and a millisecond: the answer comes at most about 5% late.
+            while wgpuDevicePoll(device, 0, nil) == 0 {
+                if let lost = lostReason { throw GPUError.lost(lost) }
+                let waited = (DispatchTime.now().uptimeNanoseconds - waiting) / 1000
+                usleep(UInt32(Swift.min(1000, Swift.max(50, waited / 20))))
+            }
+        } else {
+            _ = wgpuDevicePoll(device, 1, &submission)
+        }
         let done = DispatchTime.now().uptimeNanoseconds
         submitted.recording = Double(submitting - started) / 1e9
         submitted.submitting = Double(waiting - submitting) / 1e9
@@ -413,19 +437,26 @@ extension GPU {
         try read(bytes)
     }
 
-    /// Maps the readbacks' buffers and copies their pixels out. Holding `lock`.
-    func finish(_ readbacks: [(Readback, Buffer, Int)]) throws {
-        for (readback, buffer, rowBytes) in readbacks {
+    /// Maps the readbacks' buffers and copies their pixels out, then gives kept buffers back.
+    /// Holding `lock`.
+    func finish(_ readbacks: [Collected]) throws {
+        for collected in readbacks {
+            let readback = collected.readback
             let row = readback.region.width * readback.format.bytesPerPixel
             var data = Data(count: row * readback.region.height)
-            try mapped(buffer) { pixels in
+            try mapped(collected.buffer) { pixels in
                 data.withUnsafeMutableBytes { out in
-                    for y in 0..<readback.region.height {
-                        (out.baseAddress! + y * row).copyMemory(from: pixels + y * rowBytes, byteCount: row)
+                    if collected.rowBytes == row {
+                        out.baseAddress!.copyMemory(from: pixels, byteCount: row * readback.region.height)
+                    } else {
+                        for y in 0..<readback.region.height {
+                            (out.baseAddress! + y * row).copyMemory(from: pixels + y * collected.rowBytes, byteCount: row)
+                        }
                     }
                 }
             }
             readback.data = data
+            if let kind = collected.kept { readables.give(collected.buffer, kind: kind) }
         }
     }
 }

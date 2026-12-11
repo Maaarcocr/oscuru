@@ -7,12 +7,18 @@
 // taps: the same sums, in the same order, with a pixel read about three times instead of
 // 2 · reach + 1. The `_single` and `_pair` ones do the same for a picture of one channel
 // (r32float) or two (rg32float), summing only those: the first channels of the same sums.
+//
+// Every kernel reads its source through `mode` (fields.wgsl): AS_IS for a field already made, or
+// a field taken straight from a picture as it is read, which then needs no texture of its own.
 
 //! include "common"
+//! include "fields"
 
 struct Params {
     rect: vec4i,
     reach: i32,
+    mode: u32,
+    threshold: f32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -20,10 +26,16 @@ struct Params {
 @group(0) @binding(2) var<storage, read> weights: array<f32>;
 @group(0) @binding(3) var output: texture_storage_2d<{{FORMAT}}, write>;
 
+// The source's pixel at `p`, through `mode`.
+fn picked(p: vec2i) -> vec4f {
+    return field_of(params.mode, textureLoad(source, p, 0), params.threshold);
+}
+
 fn blurred(texel: vec2i, direction: vec2i) -> vec4f {
+    let size = vec2i(textureDimensions(source));
     var sum = vec4f(0.0);
     for (var k = -params.reach; k <= params.reach; k++) {
-        sum += weights[k + params.reach] * load_clamped(source, texel + k * direction);
+        sum += weights[k + params.reach] * picked(clamp(texel + k * direction, vec2i(0), size - vec2i(1)));
     }
     return sum;
 }
@@ -52,7 +64,7 @@ var<workgroup> tile: array<vec4f, 384>;
 fn fill(first: i32, line: i32, local: i32, rows: bool, extent: i32) {
     for (var i = local; i < span + 2 * params.reach; i += span) {
         let along = clamp(first + i, 0, extent - 1);
-        tile[i] = textureLoad(source, select(vec2i(line, along), vec2i(along, line), rows), 0);
+        tile[i] = picked(select(vec2i(line, along), vec2i(along, line), rows));
     }
 }
 
@@ -96,7 +108,7 @@ var<workgroup> line: array<f32, 384>;
 fn fill_line(first: i32, at: i32, local: i32, rows: bool, extent: i32) {
     for (var i = local; i < span + 2 * params.reach; i += span) {
         let along = clamp(first + i, 0, extent - 1);
-        line[i] = textureLoad(source, select(vec2i(at, along), vec2i(along, at), rows), 0).x;
+        line[i] = picked(select(vec2i(at, along), vec2i(along, at), rows)).x;
     }
 }
 
@@ -138,7 +150,7 @@ var<workgroup> pairs: array<vec2f, 384>;
 fn fill_pairs(first: i32, at: i32, local: i32, rows: bool, extent: i32) {
     for (var i = local; i < span + 2 * params.reach; i += span) {
         let along = clamp(first + i, 0, extent - 1);
-        pairs[i] = textureLoad(source, select(vec2i(at, along), vec2i(along, at), rows), 0).xy;
+        pairs[i] = picked(select(vec2i(at, along), vec2i(along, at), rows)).xy;
     }
 }
 
