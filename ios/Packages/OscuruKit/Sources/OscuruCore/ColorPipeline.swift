@@ -261,11 +261,11 @@ public enum ColorPipeline {
     /// degrees, hues pulled toward the centre of the mask's colour range by `uniformity`, then its
     /// colour ranges and grade as the photo's own colour stage does them, then a wash of the toning
     /// colour. Each keeps luma.
-    public static func localColor(_ adjustment: LocalAdjustment) -> ((inout Double, inout Double, inout Double) -> Void)? {
+    public static func localColor(_ adjustment: LocalAdjustment, withStage: Bool = true) -> ((inout Double, inout Double, inout Double) -> Void)? {
         let turn = adjustment.develop["LocalHue"]
         let uniformity = adjustment.develop["LocalUniformity"] / 100
         let centre = uniformity > 0 ? adjustment.mask.color?.hue : nil
-        let stage = adjustment.colorIsIdentity ? nil : ColorStage(adjustment.develop)
+        let stage = adjustment.colorIsIdentity || !withStage ? nil : ColorStage(adjustment.develop)
         let wash = adjustment.develop["LocalToningSaturation"] / 100
         // The toning colour at unit luma: what a pixel is pulled toward, scaled to its own luma.
         var toning = [1.0, 0.0, 0.0]
