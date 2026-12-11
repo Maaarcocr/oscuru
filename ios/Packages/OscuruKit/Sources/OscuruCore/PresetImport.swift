@@ -172,7 +172,8 @@ public enum PresetImport {
                 var name = LocalAdjustment.cleanName(correction["CorrectionName"]?.stringValue ?? "")
                 if name.isEmpty { name = "Mask \(index)" }
                 while state.local.contains(where: { $0.name == name }) { name += " 2" }
-                let (mask, maskNotes) = self.mask(correction["CorrectionMasks"]?.arrayValue ?? [])
+                // Masks in groups are Version 2, where Camera Raw ignores a radial mask's Flipped (measured).
+                let (mask, maskNotes) = self.mask(correction["CorrectionMasks"]?.arrayValue ?? [], flipped: key != "MaskGroupBasedCorrections")
                 notes += maskNotes.map { "mask \"\(name)\": \($0)" }
                 guard let mask else { continue }
                 let amount = correction["CorrectionAmount"].flatMap(number) ?? 1
@@ -213,7 +214,7 @@ public enum PresetImport {
 
     /// A correction's masks as one `Mask`: adding (blend mode 0) joins an area, subtracting (1)
     /// cuts one out, subtracting an inverted one intersects; luminance and depth ranges narrow it.
-    static func mask(_ masks: [JSONValue]) -> (Mask?, [String]) {
+    static func mask(_ masks: [JSONValue], flipped: Bool = false) -> (Mask?, [String]) {
         var notes: [String] = []
         var joined: [MaskArea] = []
         var subtract: [MaskArea] = []
@@ -244,7 +245,7 @@ public enum PresetImport {
                 }
                 continue
             }
-            guard var area = self.area(item) else {
+            guard var area = self.area(item, flipped: flipped) else {
                 notes.append(what.isEmpty ? "an unknown mask" : what.replacingOccurrences(of: "Mask/", with: "").lowercased() + " " + (item["MaskSubType"]?.stringValue ?? ""))
                 continue
             }
@@ -280,7 +281,7 @@ public enum PresetImport {
     }
 
     /// One of a correction's masks as an area, or nil when Oscuru has none like it.
-    static func area(_ item: JSONValue) -> MaskArea? {
+    static func area(_ item: JSONValue, flipped: Bool = false) -> MaskArea? {
         func value(_ key: String) -> Double? { item[key].flatMap(number) }
         let position = { (v: Double) in min(1.5, max(-0.5, v)) }
         switch item["What"]?.stringValue {
@@ -325,7 +326,7 @@ public enum PresetImport {
             area.height = min(3, max(0.02, height))
             area.angle = min(180, max(-180, angle))
             area.feather = min(1, max(0, (value("Feather") ?? 50) / 100))
-            area.invert = item["Flipped"].flatMap(bool) ?? false
+            area.invert = flipped && item["Flipped"].flatMap(bool) == true
             return area
         case "Mask/Image":
             switch (value("MaskSubType"), value("MaskSubCategoryID")) {

@@ -119,10 +119,10 @@ final class PresetImportTests: XCTestCase {
         let background = try XCTUnwrap(preset.look.local.first { $0.name == "Background" })
         XCTAssertEqual(background.mask.area.type, "subject")
         XCTAssertTrue(background.mask.area.invert)
-        // An inverted subtraction is an intersection; a flipped ellipse is everything outside it.
+        // An inverted subtraction is an intersection; in a Version 2 group Flipped changes nothing.
         let ellipse = try XCTUnwrap(background.mask.intersect.first)
         XCTAssertEqual(ellipse.type, "radial")
-        XCTAssertTrue(ellipse.invert)
+        XCTAssertFalse(ellipse.invert)
         // Turned 10°, it is Camera Raw's ellipse for that box (taken at 4:3) as a rotated ellipse.
         let lr = FittedModel.radialEllipse(halfWidth: 0.3 * 4 / 3, halfHeight: 0.4, angle: 10)
         let (a, b, t) = (ellipse.width / 2 * 4 / 3, ellipse.height / 2, ellipse.angle * .pi / 180)
