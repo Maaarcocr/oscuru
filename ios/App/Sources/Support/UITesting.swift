@@ -34,6 +34,28 @@ enum UITesting {
         showcase.map { pictures(in: $0.appending(path: "references", directoryHint: .isDirectory)) } ?? []
     }
 
+    /// A Lightroom preset to open at launch, as if from Files (`-ui-testing-preset`): warm, faded,
+    /// with a lens correction and a mask that do not carry over.
+    static func samplePreset() -> URL? {
+        guard ProcessInfo.processInfo.arguments.contains("-ui-testing-preset") else { return nil }
+        let xmp = """
+            <x:xmpmeta xmlns:x="adobe:ns:meta/">
+             <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+              <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                crs:Version="16.0" crs:Contrast2012="-15" crs:Shadows2012="+25" crs:Vibrance="-10" crs:LensProfileEnable="1"
+                crs:SplitToningHighlightHue="45" crs:SplitToningHighlightSaturation="20" crs:GrainAmount="20">
+               <crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Faded Summer</rdf:li></rdf:Alt></crs:Name>
+               <crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 25</rdf:li><rdf:li>255, 245</rdf:li></rdf:Seq></crs:ToneCurvePV2012>
+               <crs:MaskGroupBasedCorrections><rdf:Seq><rdf:li><rdf:Description crs:What="Correction"/></rdf:li></rdf:Seq></crs:MaskGroupBasedCorrections>
+              </rdf:Description>
+             </rdf:RDF>
+            </x:xmpmeta>
+            """
+        let url = root.appending(path: "Faded Summer.xmp")
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return (try? Data(xmp.utf8).write(to: url)) != nil ? url : nil
+    }
+
     private static func pictures(in folder: URL) -> [URL] {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         return files.filter { $0.pathExtension.lowercased() == "jpg" }.sorted { $0.lastPathComponent < $1.lastPathComponent }

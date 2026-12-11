@@ -2,23 +2,24 @@ import Foundation
 
 /// The part of an edit that carries over to another photo: its look, as Camera Raw settings.
 ///
-/// A look sets only the settings it has, as a Lightroom preset does: one saved from a photo has
-/// every setting but the photo's own, so it replaces the whole look; an imported preset has only
-/// what its author set. Exposure, sharpening and noise reduction belong to the photo they were
-/// made on and are never in a look, nor are crop and local adjustments. White balance is kept as
-/// a shift from the as-shot value, so "a little warmer" stays a little warmer on a photo taken
-/// in different light.
+/// A look sets only the settings it has, as a Lightroom preset does. One saved from a photo has
+/// every setting but the photo's own (exposure, white balance, sharpening, noise reduction), so it
+/// replaces the whole look, and keeps white balance as a shift from the as-shot value, so "a
+/// little warmer" stays a little warmer on a photo taken in different light. One imported from a
+/// preset has what its author set, which may include exposure or a white balance of its own.
+/// Crop and local adjustments are never in a look.
 public struct Look: Codable, Equatable, Sendable {
     /// Camera Raw settings by name, as `photo.current.set` takes them.
     public var settings: [String: JSONValue]
+    /// Applied to the photo's as-shot white balance when `settings` has no Temperature (Tint) of its own.
     public var temperatureShift: Double
     public var tintShift: Double
 
-    /// The photo's own: what a look leaves as it is. White balance travels as a shift instead.
+    /// The photo's own: what a look saved from a photo leaves as it is.
     public static let ownSettings: Set<String> = ["Exposure2012", "Temperature", "Tint", "Sharpness", "LuminanceSmoothing", "ColorNoiseReduction"]
 
     public init(settings: [String: JSONValue], temperatureShift: Double = 0, tintShift: Double = 0) {
-        self.settings = settings.filter { !Look.ownSettings.contains($0.key) }
+        self.settings = settings
         self.temperatureShift = temperatureShift
         self.tintShift = tintShift
     }
@@ -27,8 +28,8 @@ public struct Look: Codable, Equatable, Sendable {
     public init(state: EditingState, defaults: PhotoDefaults) {
         let base = EditingState(defaults: defaults)
         self.init(
-            settings: state.develop.json.objectValue ?? [:], temperatureShift: state.value("Temperature") - base.value("Temperature"),
-            tintShift: state.value("Tint") - base.value("Tint"))
+            settings: (state.develop.json.objectValue ?? [:]).filter { !Look.ownSettings.contains($0.key) },
+            temperatureShift: state.value("Temperature") - base.value("Temperature"), tintShift: state.value("Tint") - base.value("Tint"))
     }
 
     /// The photo's state with this look's settings in place of its own. Settings the look does
@@ -41,7 +42,7 @@ public struct Look: Codable, Equatable, Sendable {
             if let spec = DevelopSpecs.spec(named: name), let number = value.doubleValue { value = .number(min(spec.max, max(spec.min, number))) }
             try? result.set([name: value])
         }
-        for (name, shift) in [("Temperature", temperatureShift), ("Tint", tintShift)] {
+        for (name, shift) in [("Temperature", temperatureShift), ("Tint", tintShift)] where settings[name] == nil {
             let spec = DevelopSpecs.spec(named: name)!
             try? result.set([name: .number(min(spec.max, max(spec.min, base.value(name) + shift)))])
         }
@@ -58,7 +59,7 @@ public struct Look: Codable, Equatable, Sendable {
             var full = Develop.photo
             try? full.set(LegacySettings.develop(json), path: "style")
             self.init(
-                settings: full.json.objectValue ?? [:], temperatureShift: json["temperatureShift"]?.doubleValue ?? 0,
+                settings: (full.json.objectValue ?? [:]).filter { !Look.ownSettings.contains($0.key) }, temperatureShift: json["temperatureShift"]?.doubleValue ?? 0,
                 tintShift: json["tintShift"]?.doubleValue ?? 0)
         } else {
             self.init(

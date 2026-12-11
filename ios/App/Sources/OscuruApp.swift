@@ -33,6 +33,8 @@ struct OscuruApp: App {
                     if CameraLaunch.take() { model.cameraRequested = true }
                 }
                 .onContinueUserActivity(NSUserActivityTypeLockedCameraCapture) { _ in model.cameraRequested = true }
+                // A Lightroom preset opened in Oscuru from Files, Mail or AirDrop becomes a style.
+                .onOpenURL { url in model.openPreset(url) }
                 // Whether the app is on screen, so that next time it knows whether it crashed (AppModel.endedOnScreen).
                 .onChange(of: phase, initial: true) { _, phase in model.onScreen(phase == .active) }
                 .task {
@@ -41,6 +43,7 @@ struct OscuruApp: App {
                     if UITesting.isActive, model.library.photos.isEmpty {
                         for photo in UITesting.startingPhotos() { _ = try? await model.library.add(from: photo.url, name: photo.name) }
                     }
+                    if let preset = UITesting.samplePreset() { model.openPreset(preset) }
                 }
                 // Credits bought and not yet on the server, now and as they come, for as long as the app runs.
                 .task {

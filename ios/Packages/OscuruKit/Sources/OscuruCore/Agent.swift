@@ -107,6 +107,13 @@ public enum Agent {
             text: words, prompt: "\(opening)\(words)\n\n[Photo context]\n\(context.json.text())\(preface)", pictures: pictures, attached: attached > 0 ? attached : nil)
     }
 
+    /// The intent of a conversation that makes a style from a Lightroom preset: the preset's
+    /// settings are already on the photo and saved as a style under its name, and what did not
+    /// carry over is listed, for the assistant to make up for when the person asks.
+    public static func presetIntent(_ preset: ImportedPreset) -> String {
+        "[New style] [Lightroom preset] The person opened a Lightroom preset. Its settings are already on this photo and saved as the style \"\(preset.name)\"; save it again under that name when you change it. What Oscuru has no setting for did not carry over: the settings listed as unsupported, its profile (Oscuru's own default rendering stands in for it), and its local adjustments. The preset: \(preset.json.text())"
+    }
+
     /// The record for words sent while the assistant works: they join between two steps.
     public static func steer(_ text: String) -> TranscriptEntry.User {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)

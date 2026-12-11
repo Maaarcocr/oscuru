@@ -94,7 +94,13 @@ final class PhotoRenderer: ScriptHost, @unchecked Sendable {
 
     /// The one way a photo's look becomes a style, for the person and the assistant alike.
     func saveStyle(name: String, state: EditingState) -> Bool {
-        styles.save(name: name, look: Look(state: state, defaults: info.defaults), picture: jpeg(of: state, edge: PhotoRenderer.styleEdge)) != nil
+        saveStyle(name: name, look: Look(state: state, defaults: info.defaults), shownOn: state)
+    }
+
+    /// Saves a look as it is (one imported from a preset keeps its own exposure and white balance),
+    /// pictured on `state`, which has it on.
+    func saveStyle(name: String, look: Look, shownOn state: EditingState) -> Bool {
+        styles.save(name: name, look: look, picture: jpeg(of: state, edge: PhotoRenderer.styleEdge)) != nil
     }
 
     func deleteStyle(name: String) -> Bool {

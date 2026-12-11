@@ -76,6 +76,28 @@ final class AppModel {
     /// it and sets this back.
     var cameraRequested = false
 
+    /// A Lightroom preset opened from outside the app (Files, Mail, AirDrop): the library makes a
+    /// style of it, in the conversation that makes styles, and sets this back.
+    var presetRequested: ImportedPreset?
+    /// The name of a file opened from outside the app that is not a preset Oscuru can read.
+    var unreadablePreset: String?
+
+    /// Reads a file opened from outside the app as a Lightroom preset.
+    func openPreset(_ url: URL) {
+        guard PresetImport.fileExtensions.contains(url.pathExtension.lowercased()) else { return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            // iOS hands the app a copy in Documents/Inbox; the style is what is kept.
+            if url.deletingLastPathComponent().lastPathComponent == "Inbox" { try? FileManager.default.removeItem(at: url) }
+        }
+        do {
+            presetRequested = try PresetImport.read(try Data(contentsOf: url), fileName: url.lastPathComponent)
+        } catch {
+            unreadablePreset = url.lastPathComponent
+        }
+    }
+
     // MARK: Photos
 
     /// Opens a photo for editing, or the editor it already has (the assistant may still be at
@@ -298,13 +320,30 @@ final class AppModel {
     /// A conversation for making a style, on a working copy of the newest RAW photo (which has the
     /// most latitude; else the newest photo). It opens with the assistant saying how it can help,
     /// and which photo that is and why it is there. Nil without photos.
-    func makeStyle() async throws -> StyleSession? {
+    ///
+    /// From a Lightroom `preset`, the style is made at once, from the preset's settings, saved
+    /// under its name and shown on the copy; the assistant is there to check it and make up for
+    /// what did not carry over, when asked.
+    func makeStyle(from preset: ImportedPreset? = nil) async throws -> StyleSession? {
         guard let source = library.photos.first(where: { $0.info.isRaw }) ?? library.photos.first else { return nil }
         let folder = FileManager.default.temporaryDirectory.appending(path: "Style \(UUID().uuidString)", directoryHint: .isDirectory)
-        let welcome: LocalizedStringResource = source.info.isRaw ? .styleWelcomeRaw : .styleWelcomePhoto
-        let canvas = try await openCanvas(of: source, in: folder, opening: String(localized: welcome))
-        canvas.intent = "[New style]"
-        return StyleSession(model: self, canvas: canvas, folder: folder)
+        let welcome: String
+        if let preset {
+            welcome = String(localized: .styleWelcomePreset(preset.name))
+        } else {
+            welcome = String(localized: source.info.isRaw ? .styleWelcomeRaw : .styleWelcomePhoto)
+        }
+        let canvas = try await openCanvas(of: source, in: folder, opening: welcome)
+        canvas.intent = preset.map(Agent.presetIntent) ?? "[New style]"
+        let session = StyleSession(model: self, canvas: canvas, folder: folder)
+        if let preset {
+            let style = Style(id: UUID().uuidString, name: preset.name, createdAt: Date(), look: preset.look)
+            await canvas.apply(style)
+            let renderer = canvas.renderer
+            let shown = canvas.state
+            _ = await Rendering.value(for: renderer.id) { renderer.saveStyle(name: preset.name, look: preset.look, shownOn: shown) }
+        }
+        return session
     }
 
     /// A working copy of a photo for the assistant to make a style on: the photo's file opened
