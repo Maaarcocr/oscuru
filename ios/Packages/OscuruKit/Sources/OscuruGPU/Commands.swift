@@ -123,8 +123,6 @@ public struct Commands: Sendable {
         case dispatch(Kernel, groups: (Int, Int, Int), bindings: [Binding])
         case copy(Texture, PixelRect, to: Texture, at: (x: Int, y: Int), layer: Int)
         case read(Texture, Readback, layer: Int)
-        /// A buffer the work before wrote a readback's pixels into, rows without gaps.
-        case collect(Buffer, Readback)
     }
 
     var operations: [Operation] = []
@@ -175,13 +173,11 @@ public struct Commands: Sendable {
     }
 }
 
-/// A picture read back by a run: the buffer it went into, that buffer's row length, and the kind of
-/// kept buffer it goes back among once read (nil: made for the run alone).
+/// A picture read back by a run: the kept buffer it was copied into, and that buffer's row length.
 struct Collected {
     let readback: Readback
     let buffer: Buffer
     let rowBytes: Int
-    let kept: ReadableBuffers.Kind?
 }
 
 /// What a finished submission leaves to collect: the pixels it read back, and while profiling, the
@@ -218,10 +214,10 @@ extension GPU {
     /// The most kernels one submission times while profiling.
     static let maxTimedKernels = 2048
 
-    /// Encodes `commands`, submits them and waits for them, the `ways` asked (`RunWays`). Called
-    /// inside `checked`, holding `lock`. For a `profile` that times kernels by timestamps, each
-    /// kernel gets a pass of its own with timestamps around it.
-    func encodeAndSubmit(_ commands: Commands, label: String, profile: GPUProfile?, ways: RunWays) throws -> Submitted {
+    /// Encodes `commands`, submits them and waits for them. Called inside `checked`, holding `lock`.
+    /// For a `profile` that times kernels by timestamps, each kernel gets a pass of its own with
+    /// timestamps around it.
+    func encodeAndSubmit(_ commands: Commands, label: String, profile: GPUProfile?) throws -> Submitted {
         let started = DispatchTime.now().uptimeNanoseconds
         var submitted = Submitted()
         var queries: QuerySet?
@@ -350,8 +346,7 @@ extension GPU {
                 endPass()
                 let region = readback.region
                 let rowBytes = (region.width * texture.format.bytesPerPixel + 255) / 256 * 256
-                let keep = ways.readback != .newBuffer
-                let buffer = try readable(bytes: rowBytes * region.height, kind: .copied, keep: keep)
+                let buffer = try readable(bytes: rowBytes * region.height)
                 var from = CWebGPUTexelCopyTextureInfo()
                 from.texture = texture.texture
                 from.origin = WGPUOrigin3D(x: UInt32(region.x), y: UInt32(region.y), z: UInt32(layer))
@@ -361,10 +356,7 @@ extension GPU {
                 to.layout.rowsPerImage = UInt32(region.height)
                 var size = CWebGPUExtent3D(UInt32(region.width), UInt32(region.height), 1)
                 wgpuCommandEncoderCopyTextureToBuffer(encoder, &from, &to, &size)
-                submitted.readbacks.append(Collected(readback: readback, buffer: buffer, rowBytes: rowBytes, kept: keep ? .copied : nil))
-            case .collect(let buffer, let readback):
-                submitted.readbacks.append(
-                    Collected(readback: readback, buffer: buffer, rowBytes: readback.region.width * readback.format.bytesPerPixel, kept: .packed))
+                submitted.readbacks.append(Collected(readback: readback, buffer: buffer, rowBytes: rowBytes))
             }
         }
         endPass()
@@ -379,18 +371,16 @@ extension GPU {
         guard let commandBuffer = wgpuCommandEncoderFinish(encoder, nil) else { throw GPUError.invalid("the commands could not be finished") }
         defer { wgpuCommandBufferRelease(commandBuffer) }
         let submitting = DispatchTime.now().uptimeNanoseconds
-        var submission = withUnsafePointer(to: commandBuffer) { wgpuQueueSubmitForIndex(queue, 1, $0) }
+        withUnsafePointer(to: commandBuffer) { wgpuQueueSubmit(queue, 1, $0) }
         let waiting = DispatchTime.now().uptimeNanoseconds
-        if ways.pollsFinely {
-            // Asked whether the work is done every twentieth of the time waited so far, between 50
-            // microseconds and a millisecond: the answer comes at most about 5% late.
-            while wgpuDevicePoll(device, 0, nil) == 0 {
-                if let lost = lostReason { throw GPUError.lost(lost) }
-                let waited = (DispatchTime.now().uptimeNanoseconds - waiting) / 1000
-                usleep(UInt32(Swift.min(1000, Swift.max(50, waited / 20))))
-            }
-        } else {
-            _ = wgpuDevicePoll(device, 1, &submission)
+        // The device is asked whether the work is done every twentieth of the time waited so far,
+        // between 50 microseconds and a millisecond, so the answer comes at most about 5% late.
+        // WebGPU's own wait (on Metal a loop that sleeps a millisecond at a time) cost about 8 ms a
+        // run on the CI Macs: a picture of one pixel came back in 9.3 ms, against 1.1 ms this way.
+        while wgpuDevicePoll(device, 0, nil) == 0 {
+            if let lost = lostReason { throw GPUError.lost(lost) }
+            let waited = (DispatchTime.now().uptimeNanoseconds - waiting) / 1000
+            usleep(UInt32(Swift.min(1000, Swift.max(50, waited / 20))))
         }
         let done = DispatchTime.now().uptimeNanoseconds
         submitted.recording = Double(submitting - started) / 1e9
@@ -456,7 +446,7 @@ extension GPU {
                 }
             }
             readback.data = data
-            if let kind = collected.kept { readables.give(collected.buffer, kind: kind) }
+            readables.give(collected.buffer)
         }
     }
 }

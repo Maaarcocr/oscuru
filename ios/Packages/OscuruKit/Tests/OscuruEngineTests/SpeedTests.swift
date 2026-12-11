@@ -17,19 +17,16 @@ final class SpeedTests: XCTestCase {
     benchmark.minimumRuns = 1
     benchmark.warmUps = 0
     let results = benchmark.run()
-    // The round trips (two sizes, each way), the scenes, and making the plan.
-    XCTAssertEqual(results.count, 2 * RoundTripWay.compared.count + Benchmark.scenes().count + 1)
+    // Two round trips, the scenes, and making the plan.
+    XCTAssertEqual(results.count, 2 + Benchmark.scenes().count + 1)
     for result in results {
       XCTAssertNil(result.failure, "\(result.name): \(result.failure ?? "")")
       XCTAssertEqual(result.seconds.count, 1, result.name)
     }
-    for (result, benchmarkCase) in zip(results, benchmark.cases) where benchmarkCase.apple != nil {
+    for result in results.dropLast() {
       XCTAssertEqual(result.apple?.count, 1, "\(result.name): Core Image drew it too")
       XCTAssertNotNil(result.ratio, result.name)
     }
-    // Core Image takes turns in every case but those that run alone and making the plan.
-    let alone = 2 * RoundTripWay.compared.filter { !$0.withApple }.count + 1
-    XCTAssertEqual(benchmark.cases.filter { $0.apple == nil }.count, alone)
     let report = Benchmark.report(results, title: SpeedTest.title(gpu: try GPU.shared()))
     XCTAssertTrue(report.contains("Core Image"), report)
   }
@@ -40,12 +37,11 @@ final class SpeedTests: XCTestCase {
     let engine = Engine()
     var steps: [Int] = []
     let scene = Benchmark.Scene(name: "a small card", width: 480, height: 360, edited: true, maxEdge: 200)
-    let count = 2 * RoundTripWay.compared.count + 2
-    let report = try engine.speedTest(scenes: [scene]) { step, total, _ in
+    let report = try engine.speedTest(scenes: [scene]) { step, count, _ in
       steps.append(step)
-      XCTAssertEqual(total, count, "the round trips, the scene and making its plan")
+      XCTAssertEqual(count, 4, "two round trips, the scene and making its plan")
     }
-    XCTAssertEqual(steps, Array(1...count))
+    XCTAssertEqual(steps, [1, 2, 3, 4])
     XCTAssertTrue(report.contains("a small card") && report.contains("Core Image"), report)
     let activity = try XCTUnwrap(engine.recentActivity.first)
     XCTAssertEqual(activity.what, "speed test")
