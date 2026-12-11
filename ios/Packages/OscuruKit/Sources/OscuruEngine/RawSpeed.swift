@@ -9,7 +9,9 @@ import OscuruRaw
 /// Apple's (`CIRAWFilter`, its looks off as the app had it), each into a half-float picture on the
 /// graphics processor, nothing read back. The files are made up, as the phone's are in size and
 /// kind: its Bayer RAW and ProRAW (a linear picture at the sensor's full size), stored
-/// uncompressed, so opening one times reading its samples, not a decompressor.
+/// uncompressed, so opening one times reading its samples, not a decompressor. Each side opens
+/// the file from disk as the app does (`PhotoSession`): Apple's decoder by its name, which is how
+/// it knows the file for a DNG.
 public enum RawSpeed {
   /// A made-up raw file to time.
   public struct File: Sendable {
@@ -61,10 +63,10 @@ public enum RawSpeed {
         Benchmark.Case(
           group: group, name: "\(file.name): opened, for the full screen",
           ours: {
-            let data = made.data(file)
+            let url = try made.url(file)
             let texture = try gpu.texture(width: size.width, height: size.height, format: .rgba16Float, label: "speed test development")
             return {
-              let source = try RawSource(data: data)
+              let source = try RawSource(data: try Data(contentsOf: url, options: .mappedIfSafe))
               try source.prepare(gpu: gpu)
               try gpu.run("speed test development") { commands in
                 try source.develop(whole, scale: 1 / Double(k), settings: RenderPlan.RawDevelopment(whiteBalance: .asShot), gpu: gpu, into: texture, at: (0, 0), commands: &commands)
@@ -72,10 +74,10 @@ public enum RawSpeed {
             }
           },
           apple: {
-            let data = made.data(file)
+            let url = try made.url(file)
             let texture = try apple.texture(width: size.width, height: size.height)
             return {
-              let filter = try apple.filter(data)
+              let filter = try apple.filter(url)
               try apple.render(filter, scale: 1 / Double(k), settings: RenderPlan.RawDevelopment(whiteBalance: .asShot), region: whole, into: texture)
             }
           }))
@@ -85,7 +87,7 @@ public enum RawSpeed {
           Benchmark.Case(
             group: group, name: "\(file.name): \(label), for the full screen",
             ours: {
-              let source = try RawSource(data: made.data(file))
+              let source = try RawSource(data: Data(contentsOf: made.url(file), options: .mappedIfSafe))
               try source.prepare(gpu: gpu)
               let texture = try gpu.texture(width: size.width, height: size.height, format: .rgba16Float, label: "speed test development")
               var run = 0
@@ -97,7 +99,7 @@ public enum RawSpeed {
               }
             },
             apple: {
-              let filter = try apple.filter(made.data(file))
+              let filter = try apple.filter(made.url(file))
               let texture = try apple.texture(width: size.width, height: size.height)
               var run = 0
               return {
@@ -114,7 +116,7 @@ public enum RawSpeed {
         Benchmark.Case(
           group: group, name: "\(file.name): at full size, in \(tile)-pixel tiles (an export)",
           ours: {
-            let source = try RawSource(data: made.data(file))
+            let source = try RawSource(data: Data(contentsOf: made.url(file), options: .mappedIfSafe))
             try source.prepare(gpu: gpu)
             let texture = try gpu.texture(width: tile, height: tile, format: .rgba16Float, label: "speed test tile")
             return {
@@ -126,7 +128,7 @@ public enum RawSpeed {
             }
           },
           apple: {
-            let filter = try apple.filter(made.data(file))
+            let filter = try apple.filter(made.url(file))
             let texture = try apple.texture(width: tile, height: tile)
             return {
               for region in tiles {
@@ -146,20 +148,30 @@ public enum RawSpeed {
 
   // MARK: The made-up files
 
-  /// The file last made, kept while its cases run (the cases of one file come one after another).
+  /// The file last made, written to a `.dng` file and kept while its cases run (the cases of one
+  /// file come one after another); deleted when the next is made, or when this goes.
   final class MadeFiles: @unchecked Sendable {
     private let lock = NSLock()
-    private var last: (name: String, data: Data)?
+    private var last: (name: String, url: URL)?
 
-    func data(_ file: File) -> Data {
-      lock.withLock {
-        if let last, last.name == file.name { return last.data }
-        last = nil
-        let data = RawSpeed.data(file)
-        last = (file.name, data)
-        return data
+    /// Where `file` is on disk.
+    func url(_ file: File) throws -> URL {
+      try lock.withLock {
+        if let last, last.name == file.name { return last.url }
+        forget()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("speed-test-\(UUID().uuidString).dng")
+        try RawSpeed.data(file).write(to: url)
+        last = (file.name, url)
+        return url
       }
     }
+
+    private func forget() {
+      if let last { try? FileManager.default.removeItem(at: last.url) }
+      last = nil
+    }
+
+    deinit { forget() }
   }
 
   /// The file's bytes: a landscape-like scene (a sky over ground, edges and fine texture, a lamp
@@ -245,9 +257,9 @@ final class CoreImageRaw: @unchecked Sendable {
     context = CIContext(mtlDevice: device, options: options)
   }
 
-  /// A raw file's filter.
-  func filter(_ data: Data) throws -> CIRAWFilter {
-    guard let filter = CIRAWFilter(imageData: data, identifierHint: "com.adobe.raw-image") else {
+  /// A raw file's filter, opened by the file's name as the app opened raw files.
+  func filter(_ url: URL) throws -> CIRAWFilter {
+    guard let filter = CIRAWFilter(imageURL: url) else {
       throw EngineError.renderFailed("Apple's RAW decoder could not open the file")
     }
     PhotoSession.neutralize(filter)

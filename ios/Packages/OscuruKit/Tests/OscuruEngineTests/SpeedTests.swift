@@ -86,20 +86,25 @@ final class SpeedTests: XCTestCase {
   }
 
   /// Apple's decoder develops the made-up raw files the speed test times (a mosaic and a linear
-  /// picture). When it can't, what Image I/O makes of the file says why.
+  /// picture), opened as the speed test opens them, at their size. When it can't, what Image I/O
+  /// makes of the file says why. (It leaves very small files empty, so these are not.)
   func testAppleDevelopsTheMadeUpRawFiles() throws {
     let apple = try CoreImageRaw()
-    for file in RawSpeed.files(sensor: (96, 64), large: (120, 90)) {
-      let data = RawSpeed.data(file)
-      let texture = try apple.texture(width: 40, height: 30)
+    let made = RawSpeed.MadeFiles()
+    for file in RawSpeed.files(sensor: (320, 240), large: (480, 360)) {
+      let url = try made.url(file)
+      let texture = try apple.texture(width: 160, height: 120)
       do {
-        let filter = try apple.filter(data)
+        let filter = try apple.filter(url)
+        let extent = filter.outputImage?.extent ?? .null
+        XCTAssertEqual(extent.width, CGFloat(file.width), accuracy: 8, "\(file.name): Apple's development is the file's size (\(extent))")
+        XCTAssertEqual(extent.height, CGFloat(file.height), accuracy: 8, "\(file.name): Apple's development is the file's size (\(extent))")
         try apple.render(
-          filter, scale: 0.5, settings: RenderPlan.RawDevelopment(whiteBalance: .temperature(kelvin: 5000, tint: 0)), region: PixelRect(x: 0, y: 0, width: 40, height: 30),
+          filter, scale: 0.5, settings: RenderPlan.RawDevelopment(whiteBalance: .temperature(kelvin: 5000, tint: 0)), region: PixelRect(x: 0, y: 0, width: 160, height: 120),
           into: texture)
       } catch {
         var seen = "nothing"
-        if let source = CGImageSourceCreateWithData(data as CFData, nil) {
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] ?? [:]
           seen = "type \(CGImageSourceGetType(source) as String? ?? "none"), \(CGImageSourceGetCount(source)) images, status \(CGImageSourceGetStatus(source).rawValue), \(properties)"
         }
