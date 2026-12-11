@@ -174,7 +174,7 @@ public enum ReferenceRenderer {
     /// What tone and colour ranges are measured through: "current", every stage up to and
     /// including point colour without local adjustments; "original", exposure's global gain and
     /// the base tone curve only.
-    static func measurementStages(_ plan: RenderPlan, original: Bool) -> [RenderPlan.Stage] {
+    public static func measurementStages(_ plan: RenderPlan, original: Bool) -> [RenderPlan.Stage] {
         guard original else {
             return plan.stages.filter {
                 switch $0 {
@@ -288,14 +288,9 @@ public enum ReferenceRenderer {
     /// averaged in blocks of k × k pixels, k = ⌈s / 2⌉ (blocks at the right and bottom edges average
     /// the pixels they have); then sampled with Catmull-Rom weights, edges clamped.
     static func resample(_ source: ReferenceImage, geometry g: RenderPlan.Geometry, width: Int, height: Int) -> ReferenceImage {
-        func at(_ u: Double, _ v: Double) -> (Double, Double) { place(g, u, v, sourceWidth: source.width, sourceHeight: source.height) }
-        let (cx, cy) = at(0.5, 0.5)
-        let (ax, ay) = at(0.5 + 1 / Double(width), 0.5)
-        let (bx, by) = at(0.5, 0.5 + 1 / Double(height))
         let sw = Double(source.width)
         let sh = Double(source.height)
-        let span = Swift.max(hypot((ax - cx) * sw, (ay - cy) * sh), hypot((bx - cx) * sw, (by - cy) * sh))
-        let k = Swift.max(1, Int((span / 2).rounded(.up)))
+        let k = blockSize(g, sourceWidth: source.width, sourceHeight: source.height, width: width, height: height)
         let prefiltered = k == 1 ? source : blockAverage(source, k)
         var out = ReferenceImage(width: width, height: height, pixels: [Float](repeating: 0, count: width * height * 3))
         for y in 0..<height {
@@ -305,6 +300,19 @@ public enum ReferenceRenderer {
             }
         }
         return out
+    }
+
+    /// The block the source is averaged in before sampling: k = max(1, ⌈s / 2⌉), s the source
+    /// pixels one output pixel spans at the frame's middle (the larger of its two steps).
+    public static func blockSize(_ g: RenderPlan.Geometry, sourceWidth: Int, sourceHeight: Int, width: Int, height: Int) -> Int {
+        func at(_ u: Double, _ v: Double) -> (Double, Double) { place(g, u, v, sourceWidth: sourceWidth, sourceHeight: sourceHeight) }
+        let (cx, cy) = at(0.5, 0.5)
+        let (ax, ay) = at(0.5 + 1 / Double(width), 0.5)
+        let (bx, by) = at(0.5, 0.5 + 1 / Double(height))
+        let sw = Double(sourceWidth)
+        let sh = Double(sourceHeight)
+        let span = Swift.max(hypot((ax - cx) * sw, (ay - cy) * sh), hypot((bx - cx) * sw, (by - cy) * sh))
+        return Swift.max(1, Int((span / 2).rounded(.up)))
     }
 
     static func blockAverage(_ image: ReferenceImage, _ k: Int) -> ReferenceImage {
