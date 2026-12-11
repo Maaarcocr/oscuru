@@ -513,7 +513,7 @@ extension RenderPlan {
     ) {
         let d = state.develop
         let base = EditingState(defaults: defaults).develop
-        let asShot = d["Temperature"] == defaults.temperature && d["Tint"] == defaults.tint
+        let asShot = d["Temperature"] == base["Temperature"] && d["Tint"] == base["Tint"]
         var raw = RawDevelopment(whiteBalance: asShot ? .asShot : .temperature(kelvin: d["Temperature"], tint: d["Tint"]))
         raw.redHue = d["RedHue"]
         raw.redSaturation = d["RedSaturation"]

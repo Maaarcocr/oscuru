@@ -383,6 +383,11 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertLessThan(worst, 0.01)
     }
 
+    func testAnUnchangedWhiteBalanceIsAsShotEvenWhenItStartsRounded() {
+        let defaults = PhotoDefaults(temperature: 5234.7, tint: 3.4)
+        XCTAssertEqual(RenderPlan(state: EditingState(defaults: defaults), defaults: defaults, aspect: 1, camera: "").raw.whiteBalance, .asShot)
+    }
+
     func testAPictureThatIsNotARawKeepsItsOwnColoursAndTones() {
         let plan = RenderPlan(state: EditingState(), defaults: PhotoDefaults(), aspect: 1)
         XCTAssertEqual(plan.stages, [])
