@@ -1674,6 +1674,23 @@
       },
       "extractionState": "manual"
     },
+    "diagnostics.runSpeedTest": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run Speed Test"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esegui test di velocità"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "diagnostics.share": {
       "localizations": {
         "en": {
@@ -1703,6 +1720,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Disegni lenti di recente"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "diagnostics.speedTest": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speed test"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Test di velocità"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "diagnostics.speedTestAbout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Times what the app draws with Oscuru's renderer and with Core Image. It takes a few minutes: keep the app on screen."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Misura quanto ci mette l'app a disegnare con il renderer di Oscuru e con Core Image. Richiede qualche minuto: tieni l'app sullo schermo."
           }
         }
       },
