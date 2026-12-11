@@ -91,6 +91,7 @@ printf '%s\n' \
   "OSCURU_CODE_SIGN_IDENTITY = $IDENTITY" \
   "CURRENT_PROJECT_VERSION = $BUILD_NUMBER" > "$SIGNING_XCCONFIG"
 "$ROOT/scripts/fetch-models.sh"
+"$ROOT/scripts/fetch-webgpu.sh"
 (cd "$ROOT/ios" && xcodegen generate --spec "$SPEC" >/dev/null)
 if ! xcodebuild archive -project "$ROOT/ios/Oscuru.xcodeproj" -scheme Oscuru -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$WORK/Oscuru.xcarchive" -derivedDataPath "$WORK/DerivedData" \

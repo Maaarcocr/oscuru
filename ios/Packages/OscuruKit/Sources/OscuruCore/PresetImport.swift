@@ -110,7 +110,9 @@ public enum PresetImport {
                 unsupported.append(key)
             }
         }
-        if raw.lookGrayscale, settings[DevelopSpecs.grayscale] == nil { settings[DevelopSpecs.grayscale] = .bool(true) }
+        if raw.lookGrayscale || raw.lookName.map(isMonochromeLook) == true, settings[DevelopSpecs.grayscale] == nil {
+            settings[DevelopSpecs.grayscale] = .bool(true)
+        }
         // Lightroom fixes the splits' order; keep only splits that still rise once clamped.
         let splitNames = ["ParametricShadowSplit", "ParametricMidtoneSplit", "ParametricHighlightSplit"]
         let splits = splitNames.map { settings[$0]?.doubleValue ?? DevelopSpecs.spec(named: $0)!.defaultValue }
@@ -123,7 +125,10 @@ public enum PresetImport {
         let profile = raw.lookName ?? raw.settings["CameraProfile"]?.stringValue
         var look = Look(settings: settings)
         look.local = local
-        if let lookName = raw.lookName {
+        if let lookName = raw.lookName, CreativeProfile.isFittedMonochrome(lookName), settings[DevelopSpecs.grayscale] == .bool(true) {
+            // Rendered from Oscuru's own fit of the profile, by name.
+            look.profile = CreativeProfile(name: lookName, amount: min(2, max(0, raw.lookAmount)), tables: nil)
+        } else if let lookName = raw.lookName {
             func table(_ key: String) -> String? { raw.lookTables[key].flatMap { raw.tables["Table_\($0)"] } }
             let (rgb, lookTable) = (table("RGBTable"), table("LookTable"))
             if rgb.flatMap(ProfileTables.rgbTable) != nil || lookTable.flatMap(ProfileTables.lookTable) != nil {
@@ -196,6 +201,14 @@ public enum PresetImport {
             }
         }
         return (state.local, notes)
+    }
+
+    /// Whether a profile look is black and white by its name, for presets that name a look
+    /// without its parameters: Lightroom's "B&W 01"…"B&W 12" and colour filters, and the
+    /// monochrome profiles.
+    static func isMonochromeLook(_ name: String) -> Bool {
+        let name = name.trimmingCharacters(in: .whitespaces)
+        return name.hasPrefix("B&W ") || name.hasPrefix("B&W\u{00A0}") || name.localizedCaseInsensitiveContains("monochrome")
     }
 
     /// A correction's masks as one `Mask`: adding (blend mode 0) joins an area, subtracting (1)
@@ -273,6 +286,18 @@ public enum PresetImport {
         switch item["What"]?.stringValue {
         case "Mask/Gradient":
             guard let zeroX = value("ZeroX"), let zeroY = value("ZeroY"), let fullX = value("FullX"), let fullY = value("FullY") else { return nil }
+            // A gradient whose ramp lies wholly outside the frame (as Lightroom stores a range
+            // mask over the whole photo) covers the frame fully, or not at all.
+            let dx = fullX - zeroX, dy = fullY - zeroY, length = dx * dx + dy * dy
+            if length > 0 {
+                let ramp = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map { ((($0.0 - zeroX) * dx + ($0.1 - zeroY) * dy) / length) }
+                if ramp.allSatisfy({ $0 >= 1 }) { return MaskArea(type: "frame") }
+                if ramp.allSatisfy({ $0 <= 0 }) {
+                    var none = MaskArea(type: "frame")
+                    none.invert = true
+                    return none
+                }
+            }
             var area = MaskArea(type: "linear")
             area.from = [position(fullX), position(fullY)]
             area.to = [position(zeroX), position(zeroY)]

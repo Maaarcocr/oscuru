@@ -9,8 +9,10 @@ import OscuruCore
 
 @testable import OscuruEngine
 
-/// These tests pin down what the TypeScript side assumes about Core Image: table layouts, colour
-/// spaces, directions of rotation and white balance, and that a RAW file goes through the RAW decoder.
+/// The engine as the app uses it: sizes and regions, colour spaces, directions of rotation and
+/// white balance, masks through Vision and the depth model, exports in tiles, RAW files through
+/// the decoder, and a shot's frames. (Each stage's maths is pinned against the reference renderer
+/// in OscuruGPUTests.)
 final class EngineTests: XCTestCase {
   private var directory: URL!
   private var engine: Engine!
@@ -18,7 +20,7 @@ final class EngineTests: XCTestCase {
   override func setUpWithError() throws {
     directory = FileManager.default.temporaryDirectory.appendingPathComponent("oscuru-tests-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    engine = Engine(useSoftwareRenderer: true)
+    engine = Engine()
   }
 
   override func tearDownWithError() throws {
@@ -86,15 +88,18 @@ final class EngineTests: XCTestCase {
   }
 
   /// Renders through the same paths the app uses and returns the picture's size and its pixels.
-  private func render(_ id: String, _ recipe: RenderRecipe = RenderRecipe(), maxEdge: Double = 512, fullFrame: Bool = false, region: CGRect? = nil) throws -> (Size, Pixels) {
+  private func render(_ id: String, _ state: EditingState = EditingState(), maxEdge: Double = 512, fullFrame: Bool = false, region: CGRect? = nil) throws -> (Size, Pixels) {
     let options = RenderOptions(maxEdge: maxEdge, fullFrame: fullFrame, region: region)
-    let image = try engine.image(id: id, recipe: recipe, options: options)
-    let bitmap = try engine.bitmap(id: id, recipe: recipe, options: options, longEdge: 512)
+    let image = try engine.image(id: id, state: state, options: options)
+    let bitmap = try engine.bitmap(id: id, state: state, options: options, longEdge: 512)
     return (Size(width: image.width, height: image.height), Pixels(data: bitmap.pixels, width: bitmap.width, height: bitmap.height))
   }
 
-  private func floats(_ values: [Float]) -> Data {
-    values.withUnsafeBufferPointer { Data(buffer: $0) }
+  /// A state changed from an untouched photo's.
+  private func state(_ change: (inout EditingState) throws -> Void) throws -> EditingState {
+    var state = EditingState()
+    try change(&state)
+    return state
   }
 
   // MARK: Opening
@@ -116,13 +121,13 @@ final class EngineTests: XCTestCase {
   }
 
   func testRenderingAnUnknownSessionFails() {
-    XCTAssertThrowsError(try engine.image(id: "nope", recipe: RenderRecipe(), options: RenderOptions()))
-    XCTAssertThrowsError(try engine.jpeg(id: "nope", recipe: RenderRecipe(), options: RenderOptions()))
+    XCTAssertThrowsError(try engine.image(id: "nope", state: EditingState(), options: RenderOptions()))
+    XCTAssertThrowsError(try engine.jpeg(id: "nope", state: EditingState(), options: RenderOptions()))
   }
 
   // MARK: Output
 
-  func testIdentityRecipeKeepsThePhoto() throws {
+  func testAnUntouchedPictureKeepsItsColours() throws {
     let url = try makePNG("ramp.png", width: 64, height: 32) { x, _ in
       let value = Double(x) / 63
       return (value, value * 0.5, 1 - value)
@@ -161,10 +166,10 @@ final class EngineTests: XCTestCase {
     let url = try makePNG("big.png", width: 400, height: 200, paint: grey(0.4))
     let original = try Data(contentsOf: url)
     _ = try engine.open(id: "a", url: url)
-    var recipe = RenderRecipe()
-    recipe.rotation = 90
+    var turned = EditingState()
+    turned.crop.rotation = 90
     let target = directory.appendingPathComponent("export.jpg")
-    let size = try engine.export(id: "a", recipe: recipe, to: target)
+    let size = try engine.export(id: "a", state: turned, to: target)
     XCTAssertEqual(size.width, 200)
     XCTAssertEqual(size.height, 400)
     let written = try XCTUnwrap(CGImageSourceCreateWithURL(target as CFURL, nil))
@@ -175,45 +180,51 @@ final class EngineTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: url), original)
   }
 
-  /// A full-size export is developed in bands. Across the seams it must be the very picture
-  /// developed whole, with blurs, halation and a grown, feathered local adjustment reaching over them,
-  /// and it keeps the original's capture details.
-  func testAnExportDevelopedInBandsIsThePictureDevelopedWhole() throws {
-    // Stripes and a gradient, so a misplaced or cut-off band would show.
-    let url = try makePNG("bands.png", width: 240, height: 360) { x, y in
-      let stripe = (x / 12 + y / 20) % 2 == 0 ? 0.25 : 0.0
-      return (0.2 + stripe + Double(x) / 600, 0.3 + Double(y) / 900, 0.6 - stripe)
+  /// A full-size export of a photo larger than the coarse tier allows whole is rendered in tiles.
+  /// Across the seams it must be the very picture rendered whole, with clarity, halation and a
+  /// grown, feathered local adjustment reaching over them, and it keeps the original's capture
+  /// details.
+  func testAnExportRenderedInTilesIsThePictureRenderedWhole() throws {
+    let (width, height) = (2600, 1400)
+    // Stripes and a gradient, so a misplaced or cut-off tile would show.
+    let url = try makePNG("tiles.png", width: width, height: height) { x, y in
+      let stripe = (x / 60 + y / 100) % 2 == 0 ? 0.25 : 0.0
+      return (0.2 + stripe + Double(x) / 6500, 0.3 + Double(y) / 3500, 0.6 - stripe)
     }
     _ = try engine.open(id: "a", url: url)
-    var recipe = RenderRecipe()
-    recipe.exposureEV = 0.3
-    recipe.localContrast = [.init(radius: 0.05, intensity: 0.6)]
-    recipe.halation = .init(strength: 0.5, radius: 0.04, threshold: 0.3, color: [1, 0.4, 0.2])
-    var lift = RenderRecipe.LocalPass(
-      mask: try Mask.parse("mask", ["area": ["type": "radial", "x": 0.5, "y": 0.45, "width": 0.6, "height": 0.4, "feather": 0.5], "grow": 0.03]))
-    lift.gains = [1.4, 1.1, 0.8]
-    recipe.local = [lift]
-    recipe.vignette = 0.4
+    let edited = try state {
+      try $0.set(["Exposure2012": 0.3, "Clarity2012": 60, "Texture": 30, "HalationAmount": 50, "HalationRadius": 40, "PostCropVignetteAmount": -40])
+      try $0.setLocal(
+        name: "lift",
+        settings: [
+          "mask": ["area": ["type": "radial", "x": 0.5, "y": 0.45, "width": 0.6, "height": 0.4, "feather": 0.5], "grow": 0.03],
+          "settings": ["LocalExposure2012": 0.5, "LocalTemperature": -20],
+        ])
+    }
 
-    let saved = Engine.exportBandPixels
-    defer { Engine.exportBandPixels = saved }
-    func export(bandPixels: Int, to name: String) throws -> CGImageSource {
-      Engine.exportBandPixels = bandPixels
+    let saved = Engine.exportTileEdge
+    defer { Engine.exportTileEdge = saved }
+    func export(tile: Int, to name: String) throws -> CGImageSource {
+      Engine.exportTileEdge = tile
       let target = directory.appendingPathComponent(name)
-      let size = try engine.export(id: "a", recipe: recipe, to: target)
-      XCTAssertEqual(size.width, 240)
-      XCTAssertEqual(size.height, 360)
+      let size = try engine.export(id: "a", state: edited, to: target)
+      XCTAssertEqual(size.width, width)
+      XCTAssertEqual(size.height, height)
       return try XCTUnwrap(CGImageSourceCreateWithURL(target as CFURL, nil))
     }
-    let once = try export(bandPixels: 1 << 40, to: "whole.jpg")
-    let written = try export(bandPixels: 240 * 50, to: "bands.jpg")  // eight bands, the last one short
+    let once = try export(tile: 1 << 20, to: "whole.jpg")
+    let written = try export(tile: 700, to: "tiles.jpg")  // four across, two down, the last ones short
     func pixels(_ source: CGImageSource) throws -> [UInt8] {
       let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
-      var data = [UInt8](repeating: 0, count: 240 * 360 * 4)
+      var data = [UInt8](repeating: 0, count: width * height * 4)
       let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
-      let context = try XCTUnwrap(
-        CGContext(data: &data, width: 240, height: 360, bitsPerComponent: 8, bytesPerRow: 240 * 4, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-      context.draw(image, in: CGRect(x: 0, y: 0, width: 240, height: 360))
+      try data.withUnsafeMutableBytes { buffer in
+        let context = try XCTUnwrap(
+          CGContext(
+            data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+      }
       return data
     }
     let a = try pixels(once)
@@ -225,14 +236,14 @@ final class EngineTests: XCTestCase {
       worst = max(worst, difference)
       total += difference
     }
-    XCTAssertLessThan(Double(total) / Double(240 * 360 * 3), 0.3, "developed in bands, it is the picture developed whole")
-    // A band out of place by even a row would differ by 50 or more at the stripes' edges; the
+    XCTAssertLessThan(Double(total) / Double(width * height * 3), 0.3, "rendered in tiles, it is the picture rendered whole")
+    // A tile out of place by even a row would differ by 50 or more at the stripes' edges; the
     // JPEG's own rounding of near-equal pictures stays within a few levels.
-    XCTAssertLessThanOrEqual(worst, 16, "and no seam or band out of place shows")
+    XCTAssertLessThanOrEqual(worst, 16, "and no seam or tile out of place shows")
 
     let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(written, 0, nil) as? [String: Any])
     XCTAssertEqual(properties[kCGImagePropertyOrientation as String] as? Int ?? 1, 1)
-    XCTAssertEqual(properties[kCGImagePropertyPixelWidth as String] as? Int, 240)
+    XCTAssertEqual(properties[kCGImagePropertyPixelWidth as String] as? Int, width)
   }
 
   /// On a large render (a zoom into part of a big photo, an export) a mask that snaps to the
@@ -246,16 +257,18 @@ final class EngineTests: XCTestCase {
       return (base, base * 0.9 + Double((x / 64 + y / 64) % 2) * 0.05, base * 0.8)
     }
     _ = try engine.open(id: "b", url: url)
-    var recipe = RenderRecipe()
     // A soft gradient across the edge, snapped to it, darkening what it covers.
-    var pass = RenderRecipe.LocalPass(
-      mask: try Mask.parse("mask", ["area": ["type": "linear", "from": [0.3, 0.5], "to": [0.45, 0.5]], "refine": 1]))
-    pass.gains = [0.4, 0.4, 0.4]
-    recipe.local = [pass]
-    // The whole photo at preview size (masks worked out directly), and its top-left quarter at
-    // twice that (the frame then 4096 across: masks worked out small).
-    let whole = try render("b", recipe, maxEdge: 2048).1
-    let zoom = try render("b", recipe, maxEdge: 2048, region: CGRect(x: 0, y: 0, width: 0.5, height: 0.5)).1
+    let darkened = try state {
+      try $0.setLocal(
+        name: "edge",
+        settings: [
+          "mask": ["area": ["type": "linear", "from": [0.3, 0.5], "to": [0.45, 0.5]], "refine": 1], "settings": ["LocalExposure2012": -1.3],
+        ])
+    }
+    // The whole photo at preview size (masks worked out on the frame itself), and its top-left
+    // quarter at twice that (the frame then 4096 across: masks worked out on a first pass).
+    let whole = try render("b", darkened, maxEdge: 2048).1
+    let zoom = try render("b", darkened, maxEdge: 2048, region: CGRect(x: 0, y: 0, width: 0.5, height: 0.5)).1
     // `render` reads both back at 512 across: the zoom's (x, y) is the whole's (x / 2, y / 2).
     XCTAssertEqual(whole.width, 512)
     XCTAssertEqual(zoom.width, 512)
@@ -300,7 +313,7 @@ final class EngineTests: XCTestCase {
   func testThePictureForTheModelIsAJPEGOfTheRequestedSize() throws {
     let url = try makePNG("big.png", width: 400, height: 200, paint: grey(0.4))
     _ = try engine.open(id: "a", url: url)
-    let data = try engine.jpeg(id: "a", recipe: RenderRecipe(), options: RenderOptions(maxEdge: 200))
+    let data = try engine.jpeg(id: "a", state: EditingState(), options: RenderOptions(maxEdge: 200))
     XCTAssertEqual(Array(data.prefix(2)), [0xFF, 0xD8])
     let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
     let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
@@ -326,9 +339,7 @@ final class EngineTests: XCTestCase {
   func testExposureWorksInLinearLight() throws {
     let url = try makePNG("grey.png", width: 16, height: 16, paint: grey(0.5))
     _ = try engine.open(id: "a", url: url)
-    var recipe = RenderRecipe()
-    recipe.exposureEV = 1
-    let (_, pixels) = try render("a", recipe)
+    let (_, pixels) = try render("a", try state { try $0.set(["Exposure2012": 1]) })
     // sRGB 0.5 is 0.214 linear; one stop up is 0.428 linear, which is sRGB 0.686 (175).
     // Doubling the encoded value instead would give 255.
     XCTAssertEqual(pixels.mean.g, 175, accuracy: 4)
@@ -338,10 +349,7 @@ final class EngineTests: XCTestCase {
     let url = try makePNG("split.png", width: 64, height: 64) { x, _ in x < 32 ? (0.12, 0.12, 0.12) : (0.92, 0.92, 0.92) }
     _ = try engine.open(id: "a", url: url)
     let (_, before) = try render("a")
-    var recipe = RenderRecipe()
-    recipe.shadowAmount = 0.8
-    recipe.highlightAmount = 0.3
-    let (_, after) = try render("a", recipe)
+    let (_, after) = try render("a", try state { try $0.set(["Shadows2012": 80, "Highlights2012": -70]) })
     XCTAssertGreaterThan(after.at(8, 32).g, before.at(8, 32).g + 3, "shadows should open")
     XCTAssertLessThan(after.at(56, 32).g, before.at(56, 32).g - 3, "highlights should come down")
   }
@@ -349,9 +357,7 @@ final class EngineTests: XCTestCase {
   func testLocalContrastLeavesFlatAreasAlone() throws {
     let url = try makePNG("grey.png", width: 64, height: 64, paint: grey(0.5))
     _ = try engine.open(id: "a", url: url)
-    var recipe = RenderRecipe()
-    recipe.localContrast = [.init(radius: 0.02, intensity: 0.7), .init(radius: 0.003, intensity: -0.6)]
-    let (_, pixels) = try render("a", recipe)
+    let (_, pixels) = try render("a", try state { try $0.set(["Clarity2012": 70, "Texture": -60]) })
     XCTAssertEqual(pixels.at(32, 32).g, 128, accuracy: 3)
     XCTAssertEqual(pixels.at(1, 1).g, 128, accuracy: 3)
   }
@@ -361,120 +367,14 @@ final class EngineTests: XCTestCase {
   func testHigherTemperatureIsWarmerAndPositiveTintIsMagenta() throws {
     let url = try makePNG("grey.png", width: 16, height: 16, paint: grey(0.5))
     _ = try engine.open(id: "a", url: url)
-    var warm = RenderRecipe()
-    warm.temperature = 9000
-    warm.tint = 0
-    let warmMean = try render("a", warm).1.mean
+    let warmMean = try render("a", try state { try $0.set(["Temperature": 9000, "Tint": 0]) }).1.mean
     XCTAssertGreaterThan(warmMean.r, warmMean.b + 5, "a higher temperature should warm the photo")
 
-    var cool = RenderRecipe()
-    cool.temperature = 4500
-    cool.tint = 0
-    let coolMean = try render("a", cool).1.mean
+    let coolMean = try render("a", try state { try $0.set(["Temperature": 4500, "Tint": 0]) }).1.mean
     XCTAssertGreaterThan(coolMean.b, coolMean.r + 5, "a lower temperature should cool the photo")
 
-    var magenta = RenderRecipe()
-    magenta.temperature = 6500
-    magenta.tint = 60
-    let magentaMean = try render("a", magenta).1.mean
+    let magentaMean = try render("a", try state { try $0.set(["Temperature": 6500, "Tint": 60]) }).1.mean
     XCTAssertLessThan(magentaMean.g, (magentaMean.r + magentaMean.b) / 2 - 3, "a positive tint should be magenta")
-  }
-
-  // MARK: Tables
-
-  func testToneTableIsAppliedPerChannel() throws {
-    let url = try makePNG("grey.png", width: 16, height: 16, paint: grey(0.25))
-    _ = try engine.open(id: "a", url: url)
-    // Red inverted, green untouched, blue forced to zero, in Display P3.
-    let size = 1024
-    var table: [Float] = []
-    for index in 0..<size {
-      let x = Float(index) / Float(size - 1)
-      table += [1 - x, x, 0]
-    }
-    var recipe = RenderRecipe()
-    recipe.toneTableSize = size
-    recipe.toneTable = floats(table)
-    let (_, pixels) = try render("a", recipe)
-    let pixel = pixels.at(8, 8)
-    // The grey is (0.25, 0.25, 0.25) in P3 too, so the table gives P3 (0.75, 0.25, 0).
-    // Read back as sRGB that is a more saturated (0.81, 0.20, 0): the tables work in P3, not sRGB.
-    XCTAssertEqual(pixel.r, 207, accuracy: 4)
-    XCTAssertEqual(pixel.g, 50, accuracy: 4)
-    XCTAssertLessThan(pixel.b, 12)
-  }
-
-  func testToneTableLookupIsFineEnoughForSmoothGradients() throws {
-    let url = try makePNG("ramp.png", width: 256, height: 4) { x, _ in
-      let value = Double(x) / 255
-      return (value, value, value)
-    }
-    _ = try engine.open(id: "a", url: url)
-    let size = 1024
-    var table: [Float] = []
-    for index in 0..<size {
-      let x = Float(index) / Float(size - 1)
-      table += [x, x, x]
-    }
-    var recipe = RenderRecipe()
-    recipe.toneTableSize = size
-    recipe.toneTable = floats(table)
-    let (_, pixels) = try render("a", recipe)
-    for x in stride(from: 0, to: 256, by: 5) {
-      XCTAssertEqual(pixels.at(x, 2).g, x, accuracy: 1, "identity table at \(x)")
-    }
-  }
-
-  func testColourCubeHasRedVaryingFastest() throws {
-    let url = try makePNG("red.png", width: 16, height: 16) { _, _ in (0.8, 0.1, 0.1) }
-    _ = try engine.open(id: "a", url: url)
-    // Keep only the red coordinate. If blue varied fastest this would keep blue and give black.
-    let size = 9
-    var cube: [Float] = []
-    for _ in 0..<size {
-      for _ in 0..<size {
-        for r in 0..<size {
-          cube += [Float(r) / Float(size - 1), 0, 0, 1]
-        }
-      }
-    }
-    var recipe = RenderRecipe()
-    recipe.cubeSize = size
-    recipe.cube = floats(cube)
-    let (_, pixels) = try render("a", recipe)
-    let pixel = pixels.at(8, 8)
-    XCTAssertGreaterThan(pixel.r, 150)
-    XCTAssertLessThan(pixel.g, 60)
-    XCTAssertLessThan(pixel.b, 60)
-  }
-
-  func testIdentityTablesChangeNothing() throws {
-    let url = try makePNG("colour.png", width: 16, height: 16) { _, _ in (0.7, 0.4, 0.2) }
-    _ = try engine.open(id: "a", url: url)
-    let size = 33
-    var cube: [Float] = []
-    for b in 0..<size {
-      for g in 0..<size {
-        for r in 0..<size {
-          cube += [Float(r) / Float(size - 1), Float(g) / Float(size - 1), Float(b) / Float(size - 1), 1]
-        }
-      }
-    }
-    var table: [Float] = []
-    for index in 0..<256 {
-      let x = Float(index) / 255
-      table += [x, x, x]
-    }
-    var recipe = RenderRecipe()
-    recipe.cubeSize = size
-    recipe.cube = floats(cube)
-    recipe.toneTableSize = 256
-    recipe.toneTable = floats(table)
-    let (_, pixels) = try render("a", recipe)
-    let pixel = pixels.at(8, 8)
-    XCTAssertEqual(pixel.r, 179, accuracy: 3)
-    XCTAssertEqual(pixel.g, 102, accuracy: 3)
-    XCTAssertEqual(pixel.b, 51, accuracy: 3)
   }
 
   // MARK: Geometry
@@ -485,9 +385,9 @@ final class EngineTests: XCTestCase {
 
   func testRotationIsClockwise() throws {
     _ = try engine.open(id: "a", url: try leftRedRightBlue())
-    var recipe = RenderRecipe()
-    recipe.rotation = 90
-    let (result, pixels) = try render("a", recipe)
+    var turned = EditingState()
+    turned.crop.rotation = 90
+    let (result, pixels) = try render("a", turned)
     XCTAssertEqual(result, Size(width: 40, height: 80))
     // Turning clockwise brings the left side to the top.
     XCTAssertGreaterThan(pixels.at(20, 10).r, 200)
@@ -496,15 +396,15 @@ final class EngineTests: XCTestCase {
 
   func testFlipAndCrop() throws {
     _ = try engine.open(id: "a", url: try leftRedRightBlue())
-    var flipped = RenderRecipe()
-    flipped.flipHorizontal = true
+    var flipped = EditingState()
+    flipped.crop.flipHorizontal = true
     XCTAssertGreaterThan(try render("a", flipped).1.at(10, 20).b, 200)
 
-    var cropped = RenderRecipe()
-    cropped.cropX = 0.5
-    cropped.cropWidth = 0.5
-    cropped.cropY = 0.25
-    cropped.cropHeight = 0.5
+    var cropped = EditingState()
+    cropped.crop.x = 0.5
+    cropped.crop.width = 0.5
+    cropped.crop.y = 0.25
+    cropped.crop.height = 0.5
     let (result, pixels) = try render("a", cropped)
     XCTAssertEqual(result, Size(width: 40, height: 20))
     XCTAssertGreaterThan(pixels.at(2, 2).b, 200)
@@ -516,22 +416,22 @@ final class EngineTests: XCTestCase {
   func testCropMeasuresFromTheTop() throws {
     let url = try makePNG("halves.png", width: 40, height: 40) { _, y in y < 20 ? (1, 0, 0) : (0, 0, 1) }
     _ = try engine.open(id: "a", url: url)
-    var recipe = RenderRecipe()
-    recipe.cropY = 0
-    recipe.cropHeight = 0.4
-    let (_, pixels) = try render("a", recipe)
+    var cropped = EditingState()
+    cropped.crop.y = 0
+    cropped.crop.height = 0.4
+    let (_, pixels) = try render("a", cropped)
     XCTAssertGreaterThan(pixels.at(20, 8).r, 200)
   }
 
   func testStraighteningTrimsEmptyCorners() throws {
     let url = try makePNG("white.png", width: 120, height: 80, paint: grey(1))
     _ = try engine.open(id: "a", url: url)
-    var recipe = RenderRecipe()
-    recipe.angle = 10
-    let (result, pixels) = try render("a", recipe)
-    let trim = Engine.straightenScale(angle: 10, size: CGSize(width: 120, height: 80))
-    XCTAssertEqual(Double(result.width), 120 * Double(trim), accuracy: 2)
-    XCTAssertEqual(Double(result.height), 80 * Double(trim), accuracy: 2)
+    var straightened = EditingState()
+    straightened.crop.angle = 10
+    let (result, pixels) = try render("a", straightened)
+    let trim = EditingState.straightenScale(angle: 10, aspect: 1.5)
+    XCTAssertEqual(Double(result.width), 120 * trim, accuracy: 2)
+    XCTAssertEqual(Double(result.height), 80 * trim, accuracy: 2)
     for (x, y) in [(1, 1), (pixels.width - 2, 1), (1, pixels.height - 2), (pixels.width - 2, pixels.height - 2)] {
       XCTAssertGreaterThan(pixels.at(x, y).g, 235, "corner \(x),\(y) should be photo, not empty")
     }
@@ -540,15 +440,11 @@ final class EngineTests: XCTestCase {
   func testVignetteDarkensOrLightensTheCorners() throws {
     let url = try makePNG("grey.png", width: 80, height: 60, paint: grey(0.5))
     _ = try engine.open(id: "a", url: url)
-    var dark = RenderRecipe()
-    dark.vignette = 1
-    let darkened = try render("a", dark).1
+    let darkened = try render("a", try state { try $0.set(["PostCropVignetteAmount": -100]) }).1
     XCTAssertEqual(darkened.at(40, 30).g, 128, accuracy: 4)
     XCTAssertLessThan(darkened.at(1, 1).g, 100)
 
-    var light = RenderRecipe()
-    light.vignette = -1
-    let lightened = try render("a", light).1
+    let lightened = try render("a", try state { try $0.set(["PostCropVignetteAmount": 100]) }).1
     XCTAssertGreaterThan(lightened.at(1, 1).g, 150)
   }
 
@@ -673,12 +569,6 @@ final class EngineTests: XCTestCase {
 
   // MARK: Grain, halation, local adjustments
 
-  private func recipe(_ change: (inout EditingState) throws -> Void) throws -> RenderRecipe {
-    var state = EditingState()
-    try change(&state)
-    return RenderRecipe(state: state, defaults: PhotoDefaults())
-  }
-
   private func spread(_ pixels: Pixels) -> Double {
     let mean = pixels.mean.g
     var sum = 0.0
@@ -696,20 +586,19 @@ final class EngineTests: XCTestCase {
     let skyURL = try makePNG("sky.png", width: 16, height: 16) { _, _ in (0.25, 0.4, 0.75) }
     _ = try engine.open(id: "grey", url: greyURL)
     _ = try engine.open(id: "sky", url: skyURL)
-    let calibrated = try recipe { try $0.set(["BlueSaturation": 80, "BlueHue": 40, "RedHue": 30]) }
-    XCTAssertNotNil(calibrated.colorMatrix)
+    let calibrated = try state { try $0.set(["BlueSaturation": 80, "BlueHue": 40, "RedHue": 30]) }
     let grey = try render("grey", calibrated).1.mean
     XCTAssertEqual(grey.r, grey.g, accuracy: 1.5)
     XCTAssertEqual(grey.g, grey.b, accuracy: 1.5)
     let plain = try render("sky").1.mean
-    let sky = try render("sky", try recipe { try $0.set(["BlueSaturation": 80]) }).1.mean
+    let sky = try render("sky", try state { try $0.set(["BlueSaturation": 80]) }).1.mean
     XCTAssertGreaterThan(sky.b - sky.r, plain.b - plain.r + 5, "more blue saturation should make a sky more colourful")
   }
 
   func testGrainAddsTextureWithoutChangingBrightnessTheSameEveryTime() throws {
     _ = try engine.open(id: "g", url: try makePNG("grey.png", width: 400, height: 300, paint: grey(0.5)))
     let (_, plain) = try render("g")
-    let grainy = try recipe { try $0.set(["GrainAmount": 60, "GrainSize": 100]) }
+    let grainy = try state { try $0.set(["GrainAmount": 60, "GrainSize": 100]) }
     let (_, first) = try render("g", grainy)
     XCTAssertLessThan(spread(plain), 1)
     XCTAssertGreaterThan(spread(first), 3, "grain shows")
@@ -723,7 +612,7 @@ final class EngineTests: XCTestCase {
     }
     _ = try engine.open(id: "h", url: url)
     let (_, plain) = try render("h")
-    let (_, glowing) = try render("h", try recipe { try $0.set(["HalationAmount": 80, "HalationRadius": 60]) })
+    let (_, glowing) = try render("h", try state { try $0.set(["HalationAmount": 80, "HalationRadius": 60]) })
     let near = (before: plain.at(140, 150), after: glowing.at(140, 150))
     XCTAssertGreaterThan(near.after.r, near.before.r + 8, "light spreads just outside the bright area")
     XCTAssertGreaterThan(near.after.r - near.after.b, near.before.r - near.before.b + 5, "and it is red")
@@ -733,7 +622,7 @@ final class EngineTests: XCTestCase {
   func testARadialAdjustmentChangesItsAreaOnly() throws {
     _ = try engine.open(id: "r", url: try makePNG("mid.png", width: 400, height: 300, paint: grey(0.4)))
     let (_, plain) = try render("r")
-    let lit = try recipe {
+    let lit = try state {
       try $0.setLocal(
         name: "middle", settings: ["mask": ["area": ["type": "radial", "x": 0.5, "y": 0.5, "width": 0.5, "height": 0.5, "feather": 0.2]], "settings": ["LocalExposure2012": 1]])
     }
@@ -746,7 +635,7 @@ final class EngineTests: XCTestCase {
   func testALinearGradientFadesFromItsStartToItsEnd() throws {
     _ = try engine.open(id: "s", url: try makePNG("sky.png", width: 400, height: 300, paint: grey(0.6)))
     let (_, plain) = try render("s")
-    let sky = try recipe { try $0.setLocal(name: "sky", settings: ["mask": ["area": ["type": "linear", "from": [0.5, 0], "to": [0.5, 0.5]]], "settings": ["LocalExposure2012": -1]]) }
+    let sky = try state { try $0.setLocal(name: "sky", settings: ["mask": ["area": ["type": "linear", "from": [0.5, 0], "to": [0.5, 0.5]]], "settings": ["LocalExposure2012": -1]]) }
     let (_, result) = try render("s", sky)
     XCTAssertLessThan(result.at(200, 2).g, plain.at(200, 2).g - 20, "full strength at the top")
     XCTAssertLessThan(result.at(200, 75).g, plain.at(200, 75).g - 5, "fading")
@@ -760,12 +649,12 @@ final class EngineTests: XCTestCase {
     }
     _ = try engine.open(id: "q", url: url)
     let (_, plain) = try render("q")
-    let bright = try recipe { try $0.setLocal(name: "bright", settings: ["mask": ["area": ["type": "frame"], "luminance": ["from": 0.6, "to": 1]], "settings": ["LocalExposure2012": -1]]) }
+    let bright = try state { try $0.setLocal(name: "bright", settings: ["mask": ["area": ["type": "frame"], "luminance": ["from": 0.6, "to": 1]], "settings": ["LocalExposure2012": -1]]) }
     let (_, toned) = try render("q", bright)
     XCTAssertLessThan(toned.at(300, 50).g, plain.at(300, 50).g - 20, "bright tones change")
     XCTAssertEqual(Double(toned.at(100, 50).g), Double(plain.at(100, 50).g), accuracy: 2, "dark tones do not")
 
-    let reds = try recipe { try $0.setLocal(name: "reds", settings: ["mask": ["area": ["type": "frame"], "color": ["hue": 0, "range": 60]], "settings": ["LocalSaturation": -100]]) }
+    let reds = try state { try $0.setLocal(name: "reds", settings: ["mask": ["area": ["type": "frame"], "color": ["hue": 0, "range": 60]], "settings": ["LocalSaturation": -100]]) }
     let (_, muted) = try render("q", reds)
     let red = muted.at(100, 220)
     XCTAssertLessThan(red.r - red.b, (plain.at(100, 220).r - plain.at(100, 220).b) / 3, "red loses its colour")
@@ -778,12 +667,12 @@ final class EngineTests: XCTestCase {
     _ = try engine.open(id: "c", url: try makePNG("red.png", width: 400, height: 300) { _, _ in (0.7, 0.2, 0.2) })
     let (_, plain) = try render("c")
     let left: JSONValue = ["area": ["type": "linear", "from": [0.3, 0.5], "to": [0.4, 0.5]]]
-    let (_, turned) = try render("c", try recipe { try $0.setLocal(name: "turn", settings: ["mask": left, "settings": ["LocalHue": 120]]) })
+    let (_, turned) = try render("c", try state { try $0.setLocal(name: "turn", settings: ["mask": left, "settings": ["LocalHue": 120]]) })
     let inside = turned.at(20, 150)
     XCTAssertGreaterThan(inside.g, inside.r + 40, "red turned 120° is green")
     XCTAssertEqual(Double(turned.at(380, 150).r), Double(plain.at(380, 150).r), accuracy: 1, "outside the mask nothing changes")
 
-    let (_, graded) = try render("c", try recipe {
+    let (_, graded) = try render("c", try state {
       try $0.setLocal(name: "grade", settings: ["mask": left, "settings": ["SaturationAdjustmentRed": -100, "ToneCurvePV2012": [[0, 51], [255, 255]]]])
     })
     let grey = graded.at(20, 150)
@@ -794,23 +683,23 @@ final class EngineTests: XCTestCase {
   func testAMaskPreviewPaintsItsAreaAndSaysHowMuchItCovers() throws {
     _ = try engine.open(id: "m", url: try makePNG("plain.png", width: 400, height: 300, paint: grey(0.5)))
     let ellipse = try Mask.parse("mask", ["area": ["type": "radial", "x": 0.5, "y": 0.5, "width": 0.5, "height": 0.5, "feather": 0]])
-    let preview = try engine.maskPreview(id: "m", recipe: RenderRecipe(), mask: ellipse, options: RenderOptions(maxEdge: 512))
+    let preview = try engine.maskPreview(id: "m", state: EditingState(), mask: ellipse, options: RenderOptions(maxEdge: 512))
     XCTAssertFalse(preview.jpeg.isEmpty)
     XCTAssertEqual(preview.coverage, Double.pi * 0.25 * 0.25, accuracy: 0.03)
 
     let nothing = try Mask.parse("mask", ["area": ["type": "frame"], "invert": true])
-    XCTAssertEqual(try engine.maskPreview(id: "m", recipe: RenderRecipe(), mask: nothing, options: RenderOptions(maxEdge: 256)).coverage, 0, accuracy: 0.001)
+    XCTAssertEqual(try engine.maskPreview(id: "m", state: EditingState(), mask: nothing, options: RenderOptions(maxEdge: 256)).coverage, 0, accuracy: 0.001)
 
     // A plain grey has no subject: the mask is empty, not an error.
     let subject = try Mask.parse("mask", ["area": ["type": "subject"]])
-    let found = try engine.maskPreview(id: "m", recipe: RenderRecipe(), mask: subject, options: RenderOptions(maxEdge: 256))
+    let found = try engine.maskPreview(id: "m", state: EditingState(), mask: subject, options: RenderOptions(maxEdge: 256))
     XCTAssertGreaterThanOrEqual(found.coverage, 0)
     XCTAssertLessThanOrEqual(found.coverage, 1)
   }
 
-  private func coverage(_ id: String, _ mask: JSONValue, recipe: RenderRecipe = RenderRecipe(), engine: Engine? = nil) throws -> Double {
+  private func coverage(_ id: String, _ mask: JSONValue, state: EditingState = EditingState(), engine: Engine? = nil) throws -> Double {
     let target: Engine = engine ?? self.engine
-    return try target.maskPreview(id: id, recipe: recipe, mask: try Mask.parse("mask", mask), options: RenderOptions(maxEdge: 400)).coverage
+    return try target.maskPreview(id: id, state: state, mask: try Mask.parse("mask", mask), options: RenderOptions(maxEdge: 400)).coverage
   }
 
   func testJoinedAreasNeverDoubleAndCanBeCutOutOrIntersected() throws {
@@ -823,7 +712,7 @@ final class EngineTests: XCTestCase {
     XCTAssertEqual(try coverage("j", ["area": left, "intersect": right]), 0.2, accuracy: 0.02)
 
     // Where two joined areas overlap, the change is the same as where only one is.
-    let joined = try recipe { try $0.setLocal(name: "both", settings: ["mask": ["area": [left, right]], "settings": ["LocalExposure2012": 1]]) }
+    let joined = try state { try $0.setLocal(name: "both", settings: ["mask": ["area": [left, right]], "settings": ["LocalExposure2012": 1]]) }
     let (_, result) = try render("j", joined)
     XCTAssertEqual(Double(result.at(200, 150).g), Double(result.at(40, 150).g), accuracy: 2)
   }
@@ -832,7 +721,7 @@ final class EngineTests: XCTestCase {
     _ = try engine.open(id: "d", url: try makePNG("grey.png", width: 400, height: 300, paint: grey(0.4)))
     let square: JSONValue = ["type": "outline", "points": [[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]], "feather": 0]
     XCTAssertEqual(try coverage("d", ["area": square]), 0.25, accuracy: 0.02)
-    let lit = try recipe { try $0.setLocal(name: "square", settings: ["mask": ["area": square], "settings": ["LocalExposure2012": 1]]) }
+    let lit = try state { try $0.setLocal(name: "square", settings: ["mask": ["area": square], "settings": ["LocalExposure2012": 1]]) }
     let (_, plain) = try render("d")
     let (_, result) = try render("d", lit)
     XCTAssertGreaterThan(result.at(200, 150).g, plain.at(200, 150).g + 25, "inside")
@@ -856,9 +745,9 @@ final class EngineTests: XCTestCase {
     let url = try makePNG("leaves.png", width: 400, height: 300) { x, _ in x < 200 ? (0.8, 0.15, 0.1) : (0.15, 0.7, 0.2) }
     _ = try engine.open(id: "o", url: url)
     // A style that turns everything grey: on the photo as it is now, nothing is red any more.
-    let grey = try recipe { try $0.set(["Saturation": -100]) }
-    XCTAssertLessThan(try coverage("o", ["area": ["type": "frame"], "color": ["hue": 0, "range": 60]], recipe: grey), 0.05)
-    XCTAssertEqual(try coverage("o", ["area": ["type": "frame"], "color": ["hue": 0, "range": 60], "measure": "original"], recipe: grey), 0.5, accuracy: 0.05)
+    let grey = try state { try $0.set(["Saturation": -100]) }
+    XCTAssertLessThan(try coverage("o", ["area": ["type": "frame"], "color": ["hue": 0, "range": 60]], state: grey), 0.05)
+    XCTAssertEqual(try coverage("o", ["area": ["type": "frame"], "color": ["hue": 0, "range": 60], "measure": "original"], state: grey), 0.5, accuracy: 0.05)
   }
 
   func testMasksGrowShrinkAndSnapToEdges() throws {
@@ -868,22 +757,25 @@ final class EngineTests: XCTestCase {
     XCTAssertGreaterThan(try coverage("e", ["area": square, "grow": 0.02]), base + 0.02)
     XCTAssertLessThan(try coverage("e", ["area": square, "grow": -0.02]), base - 0.02)
 
-    // A soft gradient across a hard edge in the photo steps at that edge once refined.
-    let photo = CIImage(color: CIColor(red: 0.1, green: 0.1, blue: 0.1)).cropped(to: CGRect(x: 0, y: 0, width: 210, height: 300))
-      .composited(over: CIImage(color: CIColor(red: 0.9, green: 0.9, blue: 0.9)).cropped(to: CGRect(x: 0, y: 0, width: 400, height: 300)))
-    let gradient = try Mask.parse("mask", ["area": ["type": "linear", "from": [0.55, 0.5], "to": [0.45, 0.5]]])
-    var refinedMask = gradient
-    refinedMask.refine = 0.6
-    func value(_ mask: Mask, x: Int) -> Double {
-      let image = Effects.mask(mask, over: photo, original: { photo }, found: { _ in nil }, depth: { _ in nil }, context: engine.context)
-      var pixel = [UInt8](repeating: 0, count: 4)
-      engine.context.render(image, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: x, y: 150, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
-      return Double(pixel[0]) / 255
+    // A soft gradient across a hard edge in the photo steps at that edge once refined. The mask's
+    // weight is read from the stops a local exposure of one stop lifts each place by.
+    let edge = try makePNG("edge.png", width: 400, height: 300) { x, _ in x < 210 ? (0.35, 0.35, 0.35) : (0.65, 0.65, 0.65) }
+    _ = try engine.open(id: "edge", url: edge)
+    let plain = try render("edge").1
+    func weights(_ mask: JSONValue) throws -> (Int) -> Double {
+      let lifted = try render("edge", try state { try $0.setLocal(name: "lift", settings: ["mask": mask, "settings": ["LocalExposure2012": 1]]) }).1
+      func linear(_ value: Int) -> Double {
+        let encoded = Double(value) / 255
+        return encoded <= 0.04045 ? encoded / 12.92 : pow((encoded + 0.055) / 1.055, 2.4)
+      }
+      return { x in log2(linear(lifted.at(x, 150).g) / linear(plain.at(x, 150).g)) }
     }
-    XCTAssertLessThan(value(gradient, x: 212) - value(gradient, x: 207), 0.15)
-    XCTAssertGreaterThan(value(refinedMask, x: 212) - value(refinedMask, x: 207), 0.25, "the step moves onto the photo's edge")
-    XCTAssertEqual(value(refinedMask, x: 20), 0, accuracy: 0.02)
-    XCTAssertEqual(value(refinedMask, x: 380), 1, accuracy: 0.02)
+    let gradient = try weights(["area": ["type": "linear", "from": [0.55, 0.5], "to": [0.45, 0.5]]])
+    let refined = try weights(["area": ["type": "linear", "from": [0.55, 0.5], "to": [0.45, 0.5]], "refine": 0.6])
+    XCTAssertLessThan(gradient(212) - gradient(207), 0.15)
+    XCTAssertGreaterThan(refined(212) - refined(207), 0.25, "the step moves onto the photo's edge")
+    XCTAssertEqual(refined(20), 0, accuracy: 0.05)
+    XCTAssertEqual(refined(380), 1, accuracy: 0.05)
   }
 
   /// The folder holding the model `name`, when it has been fetched (scripts/fetch-models.sh).
@@ -903,7 +795,7 @@ final class EngineTests: XCTestCase {
 
   func testDepthRangesKeepWhatIsFarAndShowTheirScale() throws {
     guard let models = models(with: DepthEstimator.name) else { throw XCTSkip("the depth model has not been fetched (scripts/fetch-models.sh)") }
-    let measuring = Engine(useSoftwareRenderer: true, models: models)
+    let measuring = Engine(models: models)
     // Checkered ground receding to a horizon two fifths of the way down, sky above.
     let horizon: Double = 0.4 * 384
     let url = try makePNG("ground.png", width: 512, height: 384) { x, y in
@@ -924,16 +816,16 @@ final class EngineTests: XCTestCase {
     let share = try coverage("d", far, engine: measuring)
     XCTAssertGreaterThan(share, 0.45)
     XCTAssertLessThan(share, 0.8)
-    let lit = try recipe { try $0.setLocal(name: "far", settings: ["mask": far, "settings": ["LocalExposure2012": 1]]) }
-    let plain = try measuring.bitmap(id: "d", recipe: RenderRecipe(), options: RenderOptions(maxEdge: 512), longEdge: 512)
-    let result = try measuring.bitmap(id: "d", recipe: lit, options: RenderOptions(maxEdge: 512), longEdge: 512)
+    let lit = try state { try $0.setLocal(name: "far", settings: ["mask": far, "settings": ["LocalExposure2012": 1]]) }
+    let plain = try measuring.bitmap(id: "d", state: EditingState(), options: RenderOptions(maxEdge: 512), longEdge: 512)
+    let result = try measuring.bitmap(id: "d", state: lit, options: RenderOptions(maxEdge: 512), longEdge: 512)
     let before = Pixels(data: plain.pixels, width: plain.width, height: plain.height)
     let after = Pixels(data: result.pixels, width: result.width, height: result.height)
     XCTAssertGreaterThan(after.at(256, 20).r, before.at(256, 20).r + 15, "the sky brightens")
     XCTAssertEqual(Double(after.at(256, 370).g), Double(before.at(256, 370).g), accuracy: 3, "the near ground does not")
 
     // Shown as greys: black nearest, white farthest, the right way up.
-    let shown = try measuring.bitmap(id: "d", recipe: RenderRecipe(), options: RenderOptions(maxEdge: 256, depth: true), longEdge: 256)
+    let shown = try measuring.bitmap(id: "d", state: EditingState(), options: RenderOptions(maxEdge: 256, depth: true), longEdge: 256)
     let greys = Pixels(data: shown.pixels, width: shown.width, height: shown.height)
     XCTAssertGreaterThan(greys.at(128, 10).g, 220, "the sky is far")
     XCTAssertLessThan(greys.at(128, 185).g, 90, "the ground at the bottom is near")
@@ -942,7 +834,7 @@ final class EngineTests: XCTestCase {
   func testTappingAnObjectSelectsItAndNothingElse() async throws {
     // Vision fetches its model the first time; a Mac that cannot have it skips.
     guard await ObjectSelection.prepare() else { throw XCTSkip("Vision's segmentation model is not on this Mac") }
-    let tapping = Engine(useSoftwareRenderer: true)
+    let tapping = Engine()
     // A dark blue disc on the left and a red square on the right, on light grey.
     let url = try makePNG("things.png", width: 512, height: 384) { x, y in
       let dx = Double(x - 154)
@@ -961,32 +853,14 @@ final class EngineTests: XCTestCase {
     XCTAssertEqual(square, squareArea / picture, accuracy: 0.025, "about the square")
 
     // Through a local adjustment: the disc changes, the square and the background do not.
-    let lit = try recipe { try $0.setLocal(name: "disc", settings: ["mask": ["area": ["type": "object", "points": [[0.3, 0.5]]]], "settings": ["LocalExposure2012": 1]]) }
-    let plain = try tapping.bitmap(id: "t", recipe: RenderRecipe(), options: RenderOptions(maxEdge: 512), longEdge: 512)
-    let result = try tapping.bitmap(id: "t", recipe: lit, options: RenderOptions(maxEdge: 512), longEdge: 512)
+    let lit = try state { try $0.setLocal(name: "disc", settings: ["mask": ["area": ["type": "object", "points": [[0.3, 0.5]]]], "settings": ["LocalExposure2012": 1]]) }
+    let plain = try tapping.bitmap(id: "t", state: EditingState(), options: RenderOptions(maxEdge: 512), longEdge: 512)
+    let result = try tapping.bitmap(id: "t", state: lit, options: RenderOptions(maxEdge: 512), longEdge: 512)
     let before = Pixels(data: plain.pixels, width: plain.width, height: plain.height)
     let after = Pixels(data: result.pixels, width: result.width, height: result.height)
     XCTAssertGreaterThan(after.at(154, 192).b, before.at(154, 192).b + 20, "the disc brightens")
     XCTAssertEqual(Double(after.at(380, 192).r), Double(before.at(380, 192).r), accuracy: 2, "the square does not")
     XCTAssertEqual(Double(after.at(20, 20).g), Double(before.at(20, 20).g), accuracy: 2, "nor the background")
-  }
-
-  func testBaseCurveKeepsMidtonesAndRollsOffHighlights() throws {
-    let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
-    func through(_ value: CGFloat) -> Float {
-      let color = CIColor(red: value, green: value, blue: value, colorSpace: space)!
-      let image = PhotoSession.applyBaseCurve(to: CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1)))
-      var pixel = [Float](repeating: 0, count: 4)
-      engine.context.render(
-        image, toBitmap: &pixel, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBAf, colorSpace: space)
-      return pixel[1]
-    }
-    XCTAssertEqual(through(0.02), 0.02, accuracy: 0.001, "shadows as measured")
-    XCTAssertEqual(through(0.18), 0.18, accuracy: 0.003, "midtones as measured")
-    XCTAssertEqual(through(0.6), 0.6, accuracy: 0.005)
-    XCTAssertEqual(through(1), Float(ColorPipeline.baseCurve(1)), accuracy: 0.01, "white rolls off")
-    XCTAssertGreaterThan(through(4), 0.99, "far brighter than white is white")
-    XCTAssertLessThanOrEqual(through(4), 1.001)
   }
 
   func testBayerRAWGoesThroughTheRAWDecoder() throws {
@@ -1006,8 +880,8 @@ final class EngineTests: XCTestCase {
     let frame = try DNG.frame(of: file)
     XCTAssertEqual(frame.samples.count, 320 * 240)
     XCTAssertEqual(frame.whiteLevel, 65535)
-    _ = try engine.open(id: "before", url: original)
-    let before = try render("before").1.mean
+    let opened = EditingState(defaults: try engine.open(id: "before", url: original).defaults)
+    let before = try render("before", opened).1.mean
 
     // The same picture at half the numbers, with half the white level, is the same picture.
     let halved = frame.samples.map { $0 / 2 }
@@ -1019,7 +893,7 @@ final class EngineTests: XCTestCase {
     XCTAssertTrue(info.isRaw)
     XCTAssertEqual(info.width, 320)
     XCTAssertEqual(info.model, "Test Camera", "the rest of the file is still there")
-    let after = try render("same").1.mean
+    let after = try render("same", opened).1.mean
     XCTAssertEqual(after.g, before.g, accuracy: 4, "levels scaled with the samples develop the same")
     XCTAssertEqual(after.r, after.g, accuracy: 12)
 
@@ -1029,7 +903,7 @@ final class EngineTests: XCTestCase {
       of: file, with: RawFrame(width: frame.width, height: frame.height, samples: halved, blackLevels: frame.blackLevels, whiteLevel: frame.whiteLevel, noiseProfile: frame.noiseProfile)
     ).write(to: darker)
     _ = try engine.open(id: "darker", url: darker)
-    XCTAssertLessThan(try render("darker").1.mean.g, before.g - 15)
+    XCTAssertLessThan(try render("darker", opened).1.mean.g, before.g - 15)
   }
 
   func testAShotsFramesAreMergedTheWayItsSettingsSay() throws {
@@ -1062,12 +936,17 @@ final class EngineTests: XCTestCase {
     XCTAssertEqual(info.json["frames"], 3)
     XCTAssertEqual(info.json["framesKept"], true)
 
-    /// Where the picture has a lamp, of the three places.
+    /// The photo merged as `frames` say.
+    func merged(_ frames: FrameMerge?) -> EditingState {
+      var state = EditingState(defaults: info.defaults)
+      state.frames = frames
+      return state
+    }
+    /// Where the picture has a lamp, of the three places: brighter than the wall below them.
     func lamps(_ id: String, _ frames: FrameMerge?) throws -> [Bool] {
-      var recipe = RenderRecipe()
-      recipe.frames = frames
-      let pixels = try render(id, recipe).1
-      return (1...3).map { pixels.at(place($0).x, place($0).y).g > 170 }
+      let pixels = try render(id, merged(frames)).1
+      let wall = pixels.at(160, 200).g
+      return (1...3).map { pixels.at(place($0).x, place($0).y).g > wall + 30 }
     }
     let base = made.set.merge.base
     let camera = (1...3).map { $0 == base }
@@ -1089,9 +968,7 @@ final class EngineTests: XCTestCase {
 
     // Onto a finer grid (off in the app for now): drawn at scale 1, the photo keeps its size.
     let finer = FrameMerge(way: FrameMerge.Way(base: 1, use: [1, 2, 3], align: .camera, combine: .median, scale: 2))
-    var asked = RenderRecipe()
-    asked.frames = finer
-    let atScaleOne = try render("shot", asked, maxEdge: 0).0
+    let atScaleOne = try render("shot", merged(finer), maxEdge: 0).0
     XCTAssertEqual(atScaleOne.width, wall.width)
     XCTAssertEqual(atScaleOne.height, wall.height)
     engine.finerGrid = true
@@ -1101,30 +978,22 @@ final class EngineTests: XCTestCase {
     // Drawn as such: the photo is twice as wide and high, with all three colours at every
     // pixel; another way laid in through a mask is developed to that size.
     func fineLamps(_ frames: FrameMerge) throws -> [Bool] {
-      var recipe = RenderRecipe()
-      recipe.frames = frames
-      let (size, pixels) = try render("shot", recipe, maxEdge: 0)
+      let (size, pixels) = try render("shot", merged(frames), maxEdge: 0)
       XCTAssertEqual(size.width, 2 * wall.width)
       XCTAssertEqual(size.height, 2 * wall.height)
       let factor = Double(pixels.width) / Double(wall.width)
-      return (1...3).map { pixels.at(Int(Double(place($0).x) * factor), Int(Double(place($0).y) * factor)).g > 170 }
+      let ground = pixels.at(Int(160 * factor), Int(200 * factor)).g
+      return (1...3).map { pixels.at(Int(Double(place($0).x) * factor), Int(Double(place($0).y) * factor)).g > ground + 30 }
     }
     XCTAssertEqual(try fineLamps(finer), [false, false, false])
-    var plainRecipe = RenderRecipe()
-    plainRecipe.frames = removed
-    var fineRecipe = RenderRecipe()
-    fineRecipe.frames = finer
-    XCTAssertEqual(try render("shot", fineRecipe).1.mean.g, try render("shot", plainRecipe).1.mean.g, accuracy: 10, "it develops as the mosaic does")
+    XCTAssertEqual(try render("shot", merged(finer)).1.mean.g, try render("shot", merged(removed)).1.mean.g, accuracy: 10, "it develops as the mosaic does")
     XCTAssertEqual(try fineLamps(FrameMerge(way: finer.way, areas: [FrameMerge.Area(mask: right, way: drawn.way)])), [false, true, true])
 
     // What merging found of each frame: the other two differ from the base where their lamps are.
-    var recipe = RenderRecipe()
-    recipe.frames = drawn
-    let reports = try XCTUnwrap(try engine.frameReports(id: "shot", recipe: recipe))
+    let reports = try XCTUnwrap(try engine.frameReports(id: "shot", state: merged(drawn)))
     XCTAssertEqual(reports.keys.sorted(), [2, 3])
     XCTAssertGreaterThan(reports[2]?.differs ?? 0, 0.005)
-    recipe.frames = nil
-    XCTAssertNil(try engine.frameReports(id: "shot", recipe: recipe))
+    XCTAssertNil(try engine.frameReports(id: "shot", state: merged(nil)))
 
     // With the frames gone, a merge already made is still the picture; one that was never made
     // leaves the photo as its file has it.
@@ -1137,8 +1006,7 @@ final class EngineTests: XCTestCase {
     XCTAssertEqual(try lamps("later", drawn), [true, true, true])
     XCTAssertEqual(try lamps("later", FrameMerge(way: .single(2))), camera)
     XCTAssertEqual(try lamps("later", FrameMerge(way: FrameMerge.Way(base: 2, use: [1, 2, 3], align: .camera, combine: .mean))), camera)
-    recipe.frames = FrameMerge(way: .single(2))
-    XCTAssertNil(try engine.frameReports(id: "later", recipe: recipe))
+    XCTAssertNil(try engine.frameReports(id: "later", state: merged(FrameMerge(way: .single(2)))))
   }
 
   private func checkRAW(_ url: URL) throws {
@@ -1147,30 +1015,29 @@ final class EngineTests: XCTestCase {
     XCTAssertEqual(info.model, "Test Camera")
     XCTAssertGreaterThan(info.defaults.temperature, 2000)
 
-    let (result, neutral) = try render("raw")
+    let opened = EditingState(defaults: info.defaults)
+    let (result, neutral) = try render("raw", opened)
     XCTAssertGreaterThan(result.width, 40)
     let base = neutral.mean
     XCTAssertEqual(base.r, base.g, accuracy: 12, "a grey scene with a neutral white balance should stay grey")
     XCTAssertEqual(base.b, base.g, accuracy: 12)
 
-    var brighter = RenderRecipe()
-    brighter.exposureEV = 1
+    var brighter = opened
+    try brighter.set(["Exposure2012": 1])
     XCTAssertGreaterThan(try render("raw", brighter).1.mean.g, base.g + 15)
 
-    var warmer = RenderRecipe()
-    warmer.temperature = info.defaults.temperature + 3000
-    warmer.tint = info.defaults.tint
+    var warmer = opened
+    try warmer.set(["Temperature": .number(opened.value("Temperature") + 3000)])
     let warm = try render("raw", warmer).1.mean
     XCTAssertGreaterThan(warm.r - warm.b, base.r - base.b + 5, "a higher temperature should warm a RAW too")
 
     // Full-resolution export keeps the RAW's size.
-    let (full, _) = try render("raw", maxEdge: 0)
+    let (full, _) = try render("raw", opened, maxEdge: 0)
     XCTAssertEqual(full.width, info.width)
 
-    // The cached preview development serves renders of other sizes and survives a change of tone settings.
+    // The kept development serves renders of other sizes and other settings after it.
     var toned = brighter
-    toned.toneTableSize = 2
-    toned.toneTable = floats([0, 0, 0, 1, 1, 1])
+    try toned.set(["Contrast2012": 40])
     let (small, _) = try render("raw", toned, maxEdge: 100)
     XCTAssertEqual(max(small.width, small.height), 100)
   }

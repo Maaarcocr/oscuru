@@ -45,6 +45,7 @@ fi
 xcrun simctl boot "$SIMULATOR_UDID" 2>/dev/null || true
 xcrun simctl bootstatus "$SIMULATOR_UDID" -b
 "$ROOT/scripts/fetch-models.sh"
+"$ROOT/scripts/fetch-webgpu.sh"
 (cd ios && xcodegen generate)
 mkdir -p ios/build
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"

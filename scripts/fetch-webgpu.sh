@@ -19,9 +19,9 @@ VERSION="29.0.1.1"
 
 # Official release archives (https://github.com/gfx-rs/wgpu-native/releases/tag/v$VERSION).
 APPLE=(
-  "unknown wgpu-ios-aarch64-release.zip"
-  "unknown wgpu-ios-aarch64-simulator-release.zip"
-  "unknown wgpu-macos-aarch64-release.zip"
+  "e36c9913b9e5095a530fa9121c50b16a4e3dd020e1eebf601f2f47ce24d56941 wgpu-ios-aarch64-release.zip"
+  "750e706765bef3744313745194774d095c916fc21d2a0e7d4d7b0bc4d0c92789 wgpu-ios-aarch64-simulator-release.zip"
+  "a5797a37b1adf720bcd5dcffb291edbbd5b7b14be0a3874c28e6393a655a7a3e wgpu-macos-aarch64-release.zip"
 )
 # PyPI's wgpu 0.33.0 wheels carry wgpu-native 29.0.1.1's library (wgpu/resources/).
 WHEEL_VERSION="0.33.0"
@@ -80,6 +80,16 @@ with zipfile.ZipFile(sys.argv[1]) as wheel, open(sys.argv[2], "wb") as out:
   echo "wgpu-native $VERSION for Linux: $out"
 }
 
+# The sha256 GitHub lists for an asset of the pinned release, to check a new pin against.
+listed_digest() {
+  curl -fsSL ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} \
+    "https://api.github.com/repos/gfx-rs/wgpu-native/releases/tags/v$VERSION" 2>/dev/null | python3 -I -c '
+import json, sys
+name = sys.argv[1]
+print(next((a.get("digest") or "no digest" for a in json.load(sys.stdin)["assets"] if a["name"] == name), "no such asset"))' "$1" \
+    || echo "nothing (the release could not be read)"
+}
+
 apple() {
   local out="$VENDOR/WGPUNative.xcframework" stamp="$VENDOR/.apple-source" sources="" entry
   for entry in "${APPLE[@]}"; do sources+="${entry%% *} "; done
@@ -89,9 +99,10 @@ apple() {
     local expected="${entry%% *}" name="${entry#* }"
     local url="https://github.com/gfx-rs/wgpu-native/releases/download/v$VERSION/$name"
     if [[ "$expected" == "unknown" ]]; then
-      # Not pinned yet: report its checksum to pin, and stop.
+      # Not pinned yet: report its checksum to pin, beside the digest GitHub lists for the release
+      # asset to check it against, and stop.
       curl -fsSL --retry 2 -o "$CACHE/$name.unpinned" --create-dirs "$url"
-      echo "Pin: $(checksum "$CACHE/$name.unpinned") $name" >&2
+      echo "Pin: $(checksum "$CACHE/$name.unpinned") $name (GitHub lists $(listed_digest "$name"))" >&2
       unknown=1
       continue
     fi

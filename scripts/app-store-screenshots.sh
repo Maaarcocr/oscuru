@@ -39,6 +39,7 @@ xcrun simctl bootstatus "$SIMULATOR_UDID" -b
 xcrun simctl status_bar "$SIMULATOR_UDID" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
   --cellularMode active --cellularBars 4 --operatorName "" --batteryState discharging --batteryLevel 100
 "$ROOT/scripts/fetch-models.sh"
+"$ROOT/scripts/fetch-webgpu.sh"
 (cd ios && xcodegen generate)
 OUT="$ROOT/ios/build/app-store"
 rm -rf "$OUT"

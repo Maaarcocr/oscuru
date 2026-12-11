@@ -121,8 +121,8 @@ public final class Readback: @unchecked Sendable {
 public struct Commands: Sendable {
     enum Operation: @unchecked Sendable {
         case dispatch(Kernel, groups: (Int, Int, Int), bindings: [Binding])
-        case copy(Texture, PixelRect, to: Texture, at: (x: Int, y: Int))
-        case read(Texture, Readback)
+        case copy(Texture, PixelRect, to: Texture, at: (x: Int, y: Int), layer: Int)
+        case read(Texture, Readback, layer: Int)
     }
 
     var operations: [Operation] = []
@@ -145,16 +145,23 @@ public struct Commands: Sendable {
         dispatch(kernel, width: rect.width, height: rect.height, bindings)
     }
 
-    /// Copies a rectangle of one texture into another of the same format.
-    public mutating func copy(_ source: Texture, _ region: PixelRect? = nil, to destination: Texture, at origin: (x: Int, y: Int) = (0, 0)) {
-        operations.append(.copy(source, region ?? source.bounds, to: destination, at: origin))
+    /// Copies a rectangle of one texture into another of the same format (into one of its layers
+    /// when it is an array).
+    public mutating func copy(_ source: Texture, _ region: PixelRect? = nil, to destination: Texture, at origin: (x: Int, y: Int) = (0, 0), layer: Int = 0) {
+        operations.append(.copy(source, region ?? source.bounds, to: destination, at: origin, layer: layer))
     }
 
-    /// Reads a rectangle of a 2D texture back; its pixels are in the result once the run is done.
-    public mutating func read(_ texture: Texture, _ region: PixelRect? = nil) -> Readback {
+    /// Reads a rectangle of a 2D texture (or of one layer of an array) back; its pixels are in the
+    /// result once the run is done.
+    public mutating func read(_ texture: Texture, _ region: PixelRect? = nil, layer: Int = 0) -> Readback {
         let readback = Readback(region: region ?? texture.bounds, format: texture.format)
-        operations.append(.read(texture, readback))
+        operations.append(.read(texture, readback, layer: layer))
         return readback
+    }
+
+    /// Adds work recorded elsewhere, to run after what is already here.
+    public mutating func append(_ other: Commands) {
+        operations += other.operations
     }
 
     /// How many kernels run.
@@ -252,17 +259,17 @@ extension GPU {
                     wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, nil)
                 }
                 wgpuComputePassEncoderDispatchWorkgroups(pass, UInt32(groups.0), UInt32(groups.1), UInt32(groups.2))
-            case .copy(let source, let region, let destination, let origin):
+            case .copy(let source, let region, let destination, let origin, let layer):
                 endPass()
                 var from = CWebGPUTexelCopyTextureInfo()
                 from.texture = source.texture
                 from.origin = WGPUOrigin3D(x: UInt32(region.x), y: UInt32(region.y), z: 0)
                 var to = CWebGPUTexelCopyTextureInfo()
                 to.texture = destination.texture
-                to.origin = WGPUOrigin3D(x: UInt32(origin.x), y: UInt32(origin.y), z: 0)
+                to.origin = WGPUOrigin3D(x: UInt32(origin.x), y: UInt32(origin.y), z: UInt32(layer))
                 var size = CWebGPUExtent3D(UInt32(region.width), UInt32(region.height), 1)
                 wgpuCommandEncoderCopyTextureToTexture(encoder, &from, &to, &size)
-            case .read(let texture, let readback):
+            case .read(let texture, let readback, let layer):
                 endPass()
                 let region = readback.region
                 let rowBytes = (region.width * texture.format.bytesPerPixel + 255) / 256 * 256
@@ -270,7 +277,7 @@ extension GPU {
                     bytes: rowBytes * region.height, usage: WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, label: "readback")
                 var from = CWebGPUTexelCopyTextureInfo()
                 from.texture = texture.texture
-                from.origin = WGPUOrigin3D(x: UInt32(region.x), y: UInt32(region.y), z: 0)
+                from.origin = WGPUOrigin3D(x: UInt32(region.x), y: UInt32(region.y), z: UInt32(layer))
                 var to = CWebGPUTexelCopyBufferInfo()
                 to.buffer = buffer.buffer
                 to.layout.bytesPerRow = UInt32(rowBytes)

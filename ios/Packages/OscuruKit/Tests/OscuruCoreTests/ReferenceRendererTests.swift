@@ -215,7 +215,7 @@ final class ReferenceRendererTests: XCTestCase {
         var state = EditingState()
         try state.set(["Exposure2012": .number(0.5), "Shadows2012": .number(30), "Saturation": .number(20), "PostCropVignetteAmount": .number(-20), "GrainAmount": .number(20)])
         try state.setLocal(name: "sky", settings: ["mask": ["area": ["type": "linear", "from": [0.5, 0], "to": [0.5, 0.5]]], "settings": ["LocalExposure2012": -0.5]])
-        var plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1.5)
+        var plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1.5, camera: "")
         plan.proxyEdge = 12
         XCTAssertEqual(plan.raw.whiteBalance, .asShot)
         let kinds = plan.stages.map { stage -> String in
@@ -333,12 +333,13 @@ final class ReferenceRendererTests: XCTestCase {
     // MARK: The fitted model in the plan
 
     func testTheBaseIsTheFittedProfileAndCurve() {
-        let plan = RenderPlan(state: EditingState(), defaults: PhotoDefaults(), aspect: 1)
+        let plan = RenderPlan(state: EditingState(), defaults: PhotoDefaults(), aspect: 1, camera: "")
         let fitted = FittedModelParameters.fitted.profile
         for colour in [[0.18, 0.18, 0.18], [0.3, 0.1, 0.05], [0.02, 0.05, 0.2], [1.5, 0.9, 0.4]] {
             let image = ReferenceImage(width: 1, height: 1) { _, _ in colour }
             let out = ReferenceRenderer.renderLinear(plan, developed: image, width: 1, height: 1)[0, 0]
-            var p = FittedModel.RGB(colour[0], colour[1], colour[2])
+            let gain = pow(2, FittedModel.defaultExposure(make: ""))
+            var p = FittedModel.RGB(colour[0] * gain, colour[1] * gain, colour[2] * gain)
             p = FittedModel.hueSatMap(FittedModel.hueSatMap(p, fitted.standard), fitted.colorLook)
             let expected = FittedModel.rgbTone(FittedModel.RGB(max(p.x, 0), max(p.y, 0), max(p.z, 0))) { FittedModel.interp($0, fitted.curveKnots, fitted.colorLook.curve) }
             for c in 0..<3 { XCTAssertEqual(out[c], expected[c], accuracy: 2e-4) }
@@ -358,6 +359,68 @@ final class ReferenceRendererTests: XCTestCase {
         }
         // Within a hundredth of the encoded range: the cube's sampling, not a different model.
         XCTAssertLessThan(worst, 0.01)
+    }
+
+    func testARawStartsAtItsMakesExposureAndTurnsGreyTheFittedWay() throws {
+        func gain(_ plan: RenderPlan) -> Double? {
+            for stage in plan.stages { if case .exposure(let e) = stage { return e.gain } }
+            return nil
+        }
+        XCTAssertNil(gain(RenderPlan(state: EditingState(), defaults: PhotoDefaults(), aspect: 1)))
+        let apple = try XCTUnwrap(gain(RenderPlan(state: EditingState(), defaults: PhotoDefaults(), aspect: 1, camera: "Apple")))
+        XCTAssertEqual(log2(apple), FittedModel.defaultExposure(make: "Apple"), accuracy: 1e-12)
+
+        var state = EditingState()
+        try state.set(["ConvertToGrayscale": true, "GrayMixerBlue": -40])
+        let cube = try XCTUnwrap(RenderPlan.pointColorCube(state, raw: true))
+        let settings = RenderPlan.fittedSettings(state.develop)
+        var worst = 0.0
+        for colour in [[0.18, 0.18, 0.18], [0.4, 0.2, 0.1], [0.05, 0.1, 0.4]] {
+            let looked = ReferenceRenderer.lookup(cube, colour)
+            let direct = FittedModel.point(settings, FittedModel.RGB(colour[0], colour[1], colour[2]), raw: true)
+            for c in 0..<3 { worst = max(worst, abs(ColorPipeline.encode(looked[c]) - ColorPipeline.encode(max(0, direct[c])))) }
+        }
+        XCTAssertLessThan(worst, 0.01)
+
+        // A fitted black and white profile is rendered by name inside the same cube.
+        state.profile = CreativeProfile(name: "B&W 11", amount: 1.2, tables: nil)
+        let looked = try XCTUnwrap(RenderPlan.pointColorCube(state, raw: true))
+        let colour = [0.4, 0.2, 0.1]
+        let direct = FittedModel.point(settings, FittedModel.RGB(colour[0], colour[1], colour[2]), raw: true, look: "B&W 11", lookAmount: 1.2)
+        let out = ReferenceRenderer.lookup(looked, colour)
+        for c in 0..<3 { XCTAssertEqual(ColorPipeline.encode(out[c]), ColorPipeline.encode(max(0, direct[c])), accuracy: 0.01) }
+        XCTAssertNotEqual(ReferenceRenderer.lookup(cube, colour), out)
+        XCTAssertNoThrow(try CreativeProfile.parse("profile", state.profile!.json))
+        XCTAssertThrowsError(try CreativeProfile.parse("profile", ["name": "Vintage 07", "amount": 1]))
+    }
+
+    func testAnUnchangedWhiteBalanceIsAsShotEvenWhenItStartsRounded() {
+        let defaults = PhotoDefaults(temperature: 5234.7, tint: 3.4)
+        XCTAssertEqual(RenderPlan(state: EditingState(defaults: defaults), defaults: defaults, aspect: 1, camera: "").raw.whiteBalance, .asShot)
+    }
+
+    func testAPictureThatIsNotARawKeepsItsOwnColoursAndTones() {
+        let plan = RenderPlan(state: EditingState(), defaults: PhotoDefaults(), aspect: 1)
+        XCTAssertEqual(plan.stages, [])
+        let image = ReferenceImage(width: 2, height: 1) { x, _ in x == 0 ? [0.18, 0.1, 0.05] : [0.7, 0.8, 0.9] }
+        let out = ReferenceRenderer.renderLinear(plan, developed: image, width: 2, height: 1)
+        for (a, b) in zip(out.pixels, image.pixels) { XCTAssertEqual(a, b, accuracy: 1e-6) }
+    }
+
+    func testFrameAreasLieOverThePictureByTheirMasks() throws {
+        var state = EditingState()
+        var lower = MaskArea(type: "linear")
+        lower.from = [0.5, 0.9]
+        lower.to = [0.5, 0.5]
+        state.frames = FrameMerge(way: .single(1), areas: [FrameMerge.Area(mask: Mask(area: lower), way: .single(2))])
+        let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1)
+        XCTAssertEqual(plan.raw.frames, FrameMerge(way: .single(1)))
+        XCTAssertEqual(plan.areas, [RenderPlan.FrameArea(mask: 0, way: .single(2))])
+        let base = ReferenceImage(width: 8, height: 8) { _, _ in [0.2, 0.2, 0.2] }
+        let other = ReferenceImage(width: 8, height: 8) { _, _ in [0.6, 0.6, 0.6] }
+        let out = ReferenceRenderer.renderLinear(plan, developed: base, areas: [other], width: 8, height: 8)
+        XCTAssertEqual(out[4, 0][1], 0.2, accuracy: 1e-6)
+        XCTAssertEqual(out[4, 7][1], 0.6, accuracy: 0.02)
     }
 
     func testLensSettingsBecomeTheFittedGeometry() throws {
