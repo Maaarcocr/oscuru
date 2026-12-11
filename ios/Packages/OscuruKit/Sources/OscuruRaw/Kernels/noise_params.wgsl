@@ -1,6 +1,6 @@
 // What every step of the noise reduction (NoiseReduction) is given, over a work area's luminance
 // and colour differences, edges mirrored about the work area's edge pixels. The vectors a…f carry
-// each step's own factors (see RawNoiseReduction.swift).
+// each step's own factors (see RawWork.recordNoise).
 
 struct Params {
     size: vec2i,
@@ -16,12 +16,10 @@ struct Params {
     // The edge-avoiding ranges: −1 / (2 range²), and for colour −1 / (4 range²).
     range: f32,
     colour_range: f32,
-    // The Wiener bar, squared, and how much of what it takes away goes.
+    // The gain's bar, (bar²)^power, its power, and how much of what it takes away goes.
     bar: f32,
     amount: f32,
-    // The level's factors against the plain model: on the range's variance and on the detail's.
-    range_factor: f32,
-    detail_factor: f32,
+    power: f32,
     // The noise: variance = scale · level + offset, per colour.
     scale: vec4f,
     offset: vec4f,
@@ -45,7 +43,7 @@ fn site(p: vec2i) -> i32 {
 
 fn variance(m: vec3f) -> vec3f { return noise_variance(m, params.scale.xyz, params.offset.xyz); }
 
-// The Wiener energy: `z` over the 5 × 5 taps at the spacing, the centre counting half, against the
+// The energy: `z` over the 5 × 5 taps at the spacing, the centre counting half, against the
 // others.
 fn energy(z: texture_2d<f32>, p: vec2i) -> f32 {
     var e = 0.0;
@@ -56,4 +54,13 @@ fn energy(z: texture_2d<f32>, p: vec2i) -> f32 {
         }
     }
     return e;
+}
+
+// What a level's detail keeps at p (NoiseReductionPicture.gain): s = energy − 1, kept as
+// sᵖ / (sᵖ + bar²ᵖ), and `amount` of what that takes away goes.
+fn keep(level: texture_2d<f32>, p: vec2i) -> f32 {
+    let e = (energy(level, p) - 0.5 * textureLoad(level, p, 0).y) / 24.5;
+    let s = max(e - 1.0, 0.0);
+    let sp = select(pow(s, params.power), s, params.power == 1.0 || s == 0.0);
+    return 1.0 - params.amount + params.amount * sp / (sp + params.bar);
 }

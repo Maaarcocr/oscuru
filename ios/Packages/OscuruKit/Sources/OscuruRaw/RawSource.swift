@@ -99,9 +99,15 @@ public final class RawSource: SceneSource, @unchecked Sendable {
         let upload = try upload(for: gpu, developer: developer, values: values)
         let work = try RawWork(gpu: gpu, upload: upload, developer: developer, values: values, plan: plan)
         let cores = work.cores(region, k: k, mostPixels: mostWorkPixels)
-        try work.makeTextures(for: cores.map(\.work))
-        for core in cores {
-            try work.record(core, region: region, k: k, into: texture, at: origin, commands: &commands)
+        do {
+            try work.prepare(for: cores, mostPixels: mostWorkPixels, commands: &commands)
+            for core in cores {
+                try work.record(core, region: region, k: k, into: texture, at: origin, commands: &commands)
+            }
+        } catch {
+            // What the upload kept for these settings is made by work that won't run.
+            upload.forgetNoise()
+            throw error
         }
     }
 
@@ -144,8 +150,17 @@ public final class RawSource: SceneSource, @unchecked Sendable {
 
 /// A file's picture on one graphics processor: the sensor's samples linearized with list 2 applied,
 /// which samples clipped (one bit each, found before list 2), the highlight field's coarse sums
-/// (they don't depend on the white balance), and the textures developments take turns with.
+/// (they don't depend on the white balance), the textures developments take turns with, and the
+/// noise reduction's small picture and coarse correction for the last settings.
 final class RawUpload: @unchecked Sendable {
+    /// What the noise reduction's small picture (no `reduction`) or its coarse correction were made
+    /// for.
+    struct NoiseKey: Equatable {
+        var balance: [Float]
+        var knee: Float
+        var reduction: NoiseReduction.Parameters?
+    }
+
     /// r32Float for a Bayer mosaic, rgba32Float (three planes) otherwise, over the active area.
     let sensor: Texture
     let clips: Buffer
@@ -155,6 +170,10 @@ final class RawUpload: @unchecked Sendable {
     private(set) var coarse: Texture?
     private let lock = NSLock()
     private var kept: RawTextures?
+    /// The small picture and the correction for the last settings, made into the commands of the
+    /// development that first needed them (which run before any later development's).
+    private var small: (key: NoiseKey, texture: Texture)?
+    private var correction: (key: NoiseKey, texture: Texture)?
 
     init(gpu: GPU, developer: RawDeveloper, values: RawDeveloper.Values) throws {
         let (samples, clipped) = developer.sensor()
@@ -185,6 +204,28 @@ final class RawUpload: @unchecked Sendable {
         try bits.withUnsafeBytes { try gpu.write($0, to: flags) }
         clips = flags
         if any { coarse = try RawField(developer: developer, values: values).coarse(gpu: gpu, sensor: picture, clips: flags) }
+    }
+
+    /// The small picture (`key.reduction` nil) or the correction kept for `key`.
+    func kept(_ key: NoiseKey) -> Texture? {
+        lock.withLock {
+            let found = key.reduction == nil ? small : correction
+            return found?.key == key ? found?.texture : nil
+        }
+    }
+
+    func keep(_ texture: Texture, for key: NoiseKey) {
+        lock.withLock {
+            if key.reduction == nil { small = (key, texture) } else { correction = (key, texture) }
+        }
+    }
+
+    /// Lets go of the small picture and the correction (the work that makes them won't run).
+    func forgetNoise() {
+        lock.withLock {
+            small = nil
+            correction = nil
+        }
     }
 
     /// Textures for a development that needs `need`: the ones kept, or larger ones made (and kept).

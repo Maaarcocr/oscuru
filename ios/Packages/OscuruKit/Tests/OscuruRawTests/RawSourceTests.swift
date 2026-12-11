@@ -182,23 +182,43 @@ import Testing
     }
 
     @Test func noiseReductionsWorkAreasReachFarEnough() throws {
-        // The graphics processor's own development in small work areas against it in one.
+        // The graphics processor's own development in small work areas against it in one, each
+        // by a source of its own (so that the coarse levels' small picture is made in parts too).
         // The strongest settings, on strong noise.
-        let raw = Self.bayer(width: 900, height: 640, noise: 0.06)
+        let data = Self.bayer(width: 900, height: 640, noise: 0.06).data()
         var settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
         settings.luminanceSmoothing = 100
         settings.luminanceNoiseReductionDetail = 0
         settings.colorNoiseReduction = 100
         settings.colorNoiseReductionDetail = 0
         settings.colorNoiseReductionSmoothness = 100
-        let source = try RawSource(data: raw.data())
+        let source = try RawSource(data: data)
         let region = try source.developedSize(at: 1).size
         let whole = try developOnGPU(source, region, k: 1, settings)
-        source.mostWorkPixels = 1
-        let parts = try developOnGPU(source, region, k: 1, settings)
+        let inParts = try RawSource(data: data)
+        inParts.mostWorkPixels = 1
+        let parts = try developOnGPU(inParts, region, k: 1, settings)
         let w = worst(parts, whole, width: region.width)
         if ProcessInfo.processInfo.environment["OSCURU_RAW_REPORT"] != nil { print("work areas against one: worst \(w.difference) at (\(w.x), \(w.y))") }
         #expect(w.difference < 1e-3, "\(w.difference) at (\(w.x), \(w.y))")
+    }
+
+    @Test func whatASourceKeepsFollowsTheSettings() throws {
+        // A source keeps the coarse levels' small picture for a white balance and their correction
+        // for the noise settings too: changing either develops as a new source does.
+        let data = Self.bayer(width: 300, height: 200, noise: 0.03).data()
+        let source = try RawSource(data: data)
+        let region = try source.developedSize(at: 1).size
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        settings.colorNoiseReduction = 40
+        _ = try developOnGPU(source, region, k: 1, settings)
+        settings.luminanceSmoothing = 30
+        #expect(try developOnGPU(source, region, k: 1, settings) == developOnGPU(RawSource(data: data), region, k: 1, settings), "other noise settings")
+        settings.whiteBalance = .temperature(kelvin: 4200, tint: 12)
+        #expect(try developOnGPU(source, region, k: 1, settings) == developOnGPU(RawSource(data: data), region, k: 1, settings), "another white balance")
+        settings.luminanceSmoothing = 0
+        settings.colorNoiseReduction = 0
+        #expect(try developOnGPU(source, region, k: 1, settings) == developOnGPU(RawSource(data: data), region, k: 1, settings), "none")
     }
 
     @Test func listThreesGainsAndTheLensDevelopAsTheReferenceDoes() throws {

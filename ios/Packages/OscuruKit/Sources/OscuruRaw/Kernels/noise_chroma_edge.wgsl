@@ -17,8 +17,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // a, b, c: the variance of differences between taps of Y, R − G and B − G; d, e: of the colour
     // differences' detail; per unit variance of each colour.
     let sy = params.range / max(dot(params.a.xyz, s), 1e-20);
-    let sa = params.colour_range / max(params.range_factor * dot(params.b.xyz, s), 1e-20);
-    let sb = params.colour_range / max(params.range_factor * dot(params.c.xyz, s), 1e-20);
+    let sa = params.colour_range / max(dot(params.b.xyz, s), 1e-20);
+    let sb = params.colour_range / max(dot(params.c.xyz, s), 1e-20);
     let g0 = textureLoad(guide, p, 0).x;
     let c0 = textureLoad(state, p, 0).xy;
     var acc = vec2f(0.0);
@@ -39,6 +39,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let detail = c0 - next;
     let va = max(dot(params.d.xyz, s), 1e-20);
     let vb = max(dot(params.e.xyz, s), 1e-20);
-    let z = (detail.x * detail.x / va + detail.y * detail.y / vb) / (2.0 * params.detail_factor);
+    let z = (detail.x * detail.x / va + detail.y * detail.y / vb) / 2.0;
     textureStore(output, p, vec4f(next.x, min(z, 60000.0), next.y, 0.0));
 }

@@ -16,9 +16,9 @@ final class NoiseReductionTests: XCTestCase {
             return
         }
         for bayer in [true, false] {
-            let stored = bayer ? NoiseReduction.Tables.bayer : NoiseReduction.Tables.planes
+            let stored = NoiseReduction.Tables.for(bayer: bayer)
             let (detail, difference, site) = NoiseCalibration.plain(bayer: bayer, side: 384, margin: 64)
-            for j in 0..<3 {
+            for j in 0..<NoiseReduction.fineLevels {
                 for k in 0..<3 {
                     for c in 0..<3 where stored.detail[j][k][c] > 0.01 {
                         XCTAssertEqual(detail[j][k][c], stored.detail[j][k][c], accuracy: 0.12 * stored.detail[j][k][c], "detail \(j) \(k) \(c)")
@@ -27,6 +27,17 @@ final class NoiseReductionTests: XCTestCase {
                 }
             }
             for s in 0..<site.count { for c in 0..<3 where stored.site[s][c] > 0.01 { XCTAssertEqual(site[s][c], stored.site[s][c], accuracy: 0.1 * stored.site[s][c]) } }
+            // The coarse levels' first three, on a smaller picture.
+            let (coarseDetail, coarseDifference) = NoiseCalibration.coarse(bayer: bayer, side: 1024, margin: 40)
+            for j in 0..<3 {
+                for k in 0..<3 {
+                    for c in 0..<3 where stored.coarseDetail[j][k][c] > 1e-4 {
+                        XCTAssertEqual(coarseDetail[j][k][c], stored.coarseDetail[j][k][c], accuracy: 0.2 * stored.coarseDetail[j][k][c], "coarse detail \(j) \(k) \(c)")
+                        XCTAssertEqual(
+                            coarseDifference[j][k][c], stored.coarseDifference[j][k][c], accuracy: 0.2 * stored.coarseDifference[j][k][c], "coarse difference \(j) \(k) \(c)")
+                    }
+                }
+            }
         }
     }
 

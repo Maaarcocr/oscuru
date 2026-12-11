@@ -16,7 +16,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let s = variance(textureLoad(means, p, 0).xyz);
     // a: the variance of differences between taps per unit variance of each colour; b: the level's
     // detail's.
-    let range = max(params.range_factor * dot(params.a.xyz, s), 1e-20);
+    let range = max(dot(params.a.xyz, s), 1e-20);
     let detail_variance = max(dot(params.b.xyz, s), 1e-20);
     let k = params.range / range;
     let c0 = textureLoad(state, p, 0).x;
@@ -34,6 +34,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     let next = acc / sum;
     let detail = c0 - next;
-    let z = detail * detail / (params.detail_factor * detail_variance);
+    let z = detail * detail / detail_variance;
     textureStore(output, p, vec4f(next, min(z, 60000.0), 0.0, 0.0));
 }
