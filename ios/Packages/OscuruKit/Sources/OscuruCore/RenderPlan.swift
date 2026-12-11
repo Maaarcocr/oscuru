@@ -348,12 +348,32 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         public var curve: Table
         /// The photo's Whites, Blacks and Contrast, which follow the picture's own levels; nil when all are 0.
         public var levels: Levels?
+        /// Local adjustments' Whites, Blacks and Contrast: fixed curves (measured: the same on
+        /// every picture), each blended by its mask after the curve and before `levels`.
+        public var localTones: [Local<LocalTone>] = []
+        /// No longer made by the plan (empty); kept until the GPU renderer moves to `localTones`.
+        public var localLevels: [Local<Levels>] = []
+        /// No longer made by the plan (empty); kept until the GPU renderer moves to `localTones`.
         public var local: [Local<Table>] = []
 
-        public init(curve: Table, levels: Levels? = nil, local: [Local<Table>] = []) {
+        public init(curve: Table, levels: Levels? = nil, localTones: [Local<LocalTone>] = [], localLevels: [Local<Levels>] = [], local: [Local<Table>] = []) {
             self.curve = curve
             self.levels = levels
+            self.localTones = localTones
+            self.localLevels = localLevels
             self.local = local
+        }
+    }
+
+    /// A local adjustment's Whites and Blacks, one table for each of R, G and B alike
+    /// (`channels`), then its Contrast, hue-preserving (`tone`, as `rgbTone`); nil when 0.
+    public struct LocalTone: Codable, Equatable, Sendable {
+        public var channels: Table?
+        public var tone: Table?
+
+        public init(channels: Table? = nil, tone: Table? = nil) {
+            self.channels = channels
+            self.tone = tone
         }
     }
 
@@ -566,8 +586,9 @@ extension RenderPlan {
         let localGains: [Local<[Double]>] = state.local.enumerated().compactMap { index, adjustment in
             let a = adjustment.develop
             let ev = a["LocalExposure2012"]
+            // Measured: per-channel gains on scene light (FittedModel.localWhiteBalanceGains).
             let balance = a["LocalTemperature"] != 0 || a["LocalTint"] != 0
-                ? ColorPipeline.whiteBalanceGains(temperature: a["LocalTemperature"], tint: a["LocalTint"]) : [1, 1, 1]
+                ? FittedModel.localWhiteBalanceGains(temperature: a["LocalTemperature"] / 100, tint: a["LocalTint"] / 100).map { pow(2, $0) } : [1, 1, 1]
             let gains = balance.map { $0 * pow(2, ev) }
             return gains == [1, 1, 1] ? nil : Local(mask: index, value: gains)
         }
@@ -584,7 +605,9 @@ extension RenderPlan {
             AdaptiveTone.Amounts(
                 highlights: develop["\(prefix)Highlights2012"] / 100, shadows: develop["\(prefix)Shadows2012"] / 100,
                 clarity: develop[prefix.isEmpty ? "Clarity2012" : "LocalClarity2012"] / 100,
-                texture: develop[prefix.isEmpty ? "Texture" : "LocalTexture"] / 100, dehaze: develop[prefix.isEmpty ? "Dehaze" : "LocalDehaze"] / 100)
+                texture: develop[prefix.isEmpty ? "Texture" : "LocalTexture"] / 100,
+                // Measured: local Dehaze is stronger than the photo's own by `localDehazeScale`.
+                dehaze: prefix.isEmpty ? develop["Dehaze"] / 100 : develop["LocalDehaze"] / 100 * FittedModel.localDehazeScale())
         }
         let localTone = state.local.enumerated().compactMap { index, adjustment -> Local<AdaptiveTone.Amounts>? in
             let values = amounts(adjustment.develop, prefix: "Local")
@@ -593,19 +616,22 @@ extension RenderPlan {
         let global = amounts(d, prefix: "")
         if !global.isZero || !localTone.isEmpty { stages.append(.adaptiveTone(AdaptiveTone(amounts: global, local: localTone))) }
 
-        let localCurves = state.local.enumerated().compactMap { index, adjustment -> Local<Table>? in
+        let localLevels = state.local.enumerated().compactMap { index, adjustment -> Local<LocalTone>? in
             let a = adjustment.develop
-            guard a["LocalContrast2012"] != 0 || a["LocalWhites2012"] != 0 || a["LocalBlacks2012"] != 0 else { return nil }
-            var tone = Develop.photo
-            try? tone.set(["Contrast2012": .number(a["LocalContrast2012"]), "Whites2012": .number(a["LocalWhites2012"]), "Blacks2012": .number(a["LocalBlacks2012"])], path: "local")
-            let basic = ColorPipeline.basicTone(tone)
-            return Local(mask: index, value: RenderPlan.table(.sRGB) { ColorPipeline.decode(basic(ColorPipeline.encode($0))) })
+            let (whites, blacks, contrast) = (a["LocalWhites2012"] / 100, a["LocalBlacks2012"] / 100, a["LocalContrast2012"] / 100)
+            guard whites != 0 || blacks != 0 || contrast != 0 else { return nil }
+            func encoded(_ f: @escaping (Double) -> Double) -> Table {
+                RenderPlan.table(.sRGB) { FittedModel.srgbDecode(f(FittedModel.srgbEncode(Swift.min(1, Swift.max(0, $0))))) }
+            }
+            return Local(mask: index, value: LocalTone(
+                channels: whites == 0 && blacks == 0 ? nil : encoded { FittedModel.localTone(FittedModel.localTone($0, .blacks, blacks), .whites, whites) },
+                tone: contrast == 0 ? nil : encoded { FittedModel.localTone($0, .contrast, contrast) }))
         }
         let baseCurve = RenderPlan.baseToneCurve(d, raw: camera != nil)
         let levels = ["Whites2012", "Blacks2012", "Contrast2012"].contains { d[$0] != 0 }
             ? Levels(whites: d["Whites2012"], blacks: d["Blacks2012"], contrast: d["Contrast2012"]) : nil
-        if baseCurve != nil || levels != nil || !localCurves.isEmpty {
-            stages.append(.toneCurve(ToneCurve(curve: baseCurve ?? RenderPlan.table(.sRGB) { $0 }, levels: levels, local: localCurves)))
+        if baseCurve != nil || levels != nil || !localLevels.isEmpty {
+            stages.append(.toneCurve(ToneCurve(curve: baseCurve ?? RenderPlan.table(.sRGB) { $0 }, levels: levels, localTones: localLevels)))
         }
 
         if let profile = state.profile, let cube = ColorPipeline.profileCube(profile, size: 33) {
@@ -813,7 +839,9 @@ extension RenderPlan {
         // Pure: it reads only values it captured, so slices of the table may share it.
         nonisolated(unsafe) let rest = ColorPipeline.localColor(adjustment)
         guard point || rest != nil else { return nil }
-        let settings = fittedSettings(a, rename: ["LocalSaturation": "Saturation"])
+        var settings = fittedSettings(a, rename: ["LocalSaturation": "Saturation"])
+        // Measured: local Saturation renders as the photo's own at another value.
+        settings.numbers["Saturation"] = FittedModel.localSaturation(a["LocalSaturation"] / 100)
         let toP3 = ProfileTables.fromProPhoto(3)
         let fromP3 = ProfileTables.toProPhoto(3)
         let model = point ? FittedModel.PointModel(settings) : nil

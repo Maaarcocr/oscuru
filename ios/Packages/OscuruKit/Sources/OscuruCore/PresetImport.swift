@@ -191,7 +191,9 @@ public enum PresetImport {
                         if !["LocalPointColors", "LocalColorVariance"].contains(member) { notes.append("mask \"\(name)\": \(member)") }
                         continue
                     }
-                    let scaled = member == "LocalToningHue" ? number : number * scale * amount
+                    let scaled = member == "LocalToningHue" ? number
+                        // Measured: ±2 EV at ±0.5, +5 / −5 at ±1 (FittedModel.localExposureEV).
+                        : member == "LocalExposure2012" ? FittedModel.localExposureEV(number * amount) : number * scale * amount
                     settings[member] = .number(min(spec.max, max(spec.min, scaled)))
                 }
                 do {

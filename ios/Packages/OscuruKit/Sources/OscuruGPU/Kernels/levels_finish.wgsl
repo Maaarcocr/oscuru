@@ -1,10 +1,11 @@
 // The picture's levels, last step (FittedModel.imageLevels): the 1st, 50th and 99.9th percentiles
-// of the blocks, linear between ranks, and their mean; then each slider's terms that follow from
-// them (FittedModel.toneLevel), for `render.wgsl`'s `tone_levels`: a Blacks or Whites row's black
-// and white levels, a Contrast row's pivot. One workgroup.
+// of the blocks, linear between ranks, and their mean; then the terms that follow from them for
+// each fitted row (FittedModel.toneLevel), for `render.wgsl`'s `tone_levels`: a Blacks or Whites
+// row's black and white levels, a Contrast row's pivot. One workgroup.
 //
-// `levels` (4 × 1) gets (p1, p50, p99.9, mean), then for Blacks, Whites and Contrast in turn their
-// rows' terms: row a's two, row b's two (a Contrast row's pivot, then 0).
+// `levels` (13 × 1) gets (p1, p50, p99.9, mean), then for Blacks, Whites and Contrast in turn the
+// terms of their four rows (`RenderProgram.levelsModel`), one row to a texel (a Contrast row's
+// pivot, then 0).
 
 //! include "common"
 //! include "color"
@@ -14,8 +15,8 @@ struct Params {
     // The blocks across, and how many there are.
     across: i32,
     count: i32,
-    // The plan's levels block (RenderProgram.levels).
-    block: u32,
+    // The fitted model's offset (RenderProgram.levelsModel).
+    model: u32,
     // Where each percentile lies between the two ranks kept for it.
     fractions: vec4f,
 }
@@ -34,14 +35,9 @@ fn percentile(k: i32) -> f32 {
     return low + params.fractions[k] * (high - low);
 }
 
-// The terms of one fitted row of `slider` (0 Blacks, 1 Whites, 2 Contrast) for levels `l`, or
-// nothing for none. A Blacks or Whites row is its curve's values on the knots, then its black
-// level's on the black knots (of p1), then its white level's on the white knots (of p99.9); a
-// Contrast row its change's values on the contrast knots, then its pivot's constant and weights
-// on the median and the mean.
+// The terms of the fitted row at `row` of `slider` (0 Blacks, 1 Whites, 2 Contrast) for levels `l`.
 fn row_terms(slider: u32, row: u32, l: vec4f) -> vec2f {
-    if (row == NONE) { return vec2f(0.0); }
-    let b = params.block;
+    let b = params.model;
     if (slider == 2u) {
         let pivot = row + data[data[b + 3u]];
         return vec2f(real(pivot) + real(pivot + 1u) * l.y + real(pivot + 2u) * l.w, 0.0);
@@ -70,7 +66,9 @@ fn levels_finish(@builtin(local_invocation_index) local: u32) {
     let l = vec4f(percentile(0), percentile(1), percentile(2), sums[0] / f32(n));
     textureStore(levels, vec2i(0, 0), l);
     for (var s = 0u; s < 3u; s++) {
-        let at = params.block + 4u + 3u * s;
-        textureStore(levels, vec2i(i32(s) + 1, 0), vec4f(row_terms(s, data[at + 1u], l), row_terms(s, data[at + 2u], l)));
+        for (var r = 0u; r < 4u; r++) {
+            let row = data[params.model + 4u + 4u * s + r];
+            textureStore(levels, vec2i(i32(1u + 4u * s + r), 0), vec4f(row_terms(s, row, l), 0.0, 0.0));
+        }
     }
 }

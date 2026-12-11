@@ -177,7 +177,9 @@ import Testing
     @Test func itKeepsWithinItsBudgetAndLetsGoOfWhatGoesUnused() throws {
         let made = try (0..<4).map { _ in try gpu.texture(width: 16, height: 16, format: .rgba32Float, label: "kept") }
         let bytes = made[0].bytes
-        let pool = TexturePool(budget: 3 * bytes, keptFor: 0.2)
+        // Looking at a priority the other tests running at once cannot hold back for long (at
+        // utility priority, a CI Mac busy with them once held it back for over a minute).
+        let pool = TexturePool(budget: 3 * bytes, keptFor: 0.2, looksOn: .global(qos: .userInitiated))
         pool.give([made[0]])
         pool.give([made[1]])
         pool.give([made[2], made[3]])
@@ -188,9 +190,8 @@ import Testing
         #expect(Set(taken.compactMap { $0.map(ObjectIdentifier.init) }) == Set(made[1...].map(ObjectIdentifier.init)))
         #expect(pool.take(Transients.Key(width: 16, height: 16, layers: 1, isArray: false, format: .r32Float)) == nil, "only its own size and format")
 
-        // Unused for too long: gone when more comes, and on its own when nothing does. The look on
-        // its own runs at utility priority, which a machine busy with the other tests can hold back
-        // for seconds, so it gets plenty of time (it takes about 0.2 s when nothing else runs).
+        // Unused for too long: gone when more comes, and on its own when nothing does (in about
+        // 0.2 s when nothing else runs; a busy machine gets plenty of time).
         pool.give([made[1]])
         Thread.sleep(forTimeInterval: 0.3)
         pool.give([made[2]])

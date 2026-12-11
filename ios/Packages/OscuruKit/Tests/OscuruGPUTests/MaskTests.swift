@@ -52,12 +52,15 @@ struct MaskTests {
             coarse = ReferenceRenderer.pass(plan, framed: ReferenceRenderer.resample(scene, geometry: geometry, width: 2 * pw, height: 2 * ph), inputs: inputs, coarse: nil).1
         }
         let framed = ReferenceRenderer.resample(scene, geometry: geometry, width: width, height: height)
+        // The levels Whites, Blacks and Contrast follow, measured as ReferenceRenderer.pass does.
+        let leveled = plan.stages.contains { if case .toneCurve(let tone) = $0 { tone.levels != nil } else { false } }
+        let levels = leveled ? ReferenceRenderer.pictureLevels(plan, coarse?.framed ?? ReferenceRenderer.proxy(framed, edge: plan.proxyEdge)) : nil
         var used: [Int: ReferenceImage] = [:]
         func measured(original: Bool) -> ReferenceImage {
             ReferenceRenderer.toDisplayP3(
                 ReferenceRenderer.run(
                     ReferenceRenderer.measurementStages(plan, original: original), on: framed, weights: [], proxyEdge: plan.proxyEdge,
-                    coarse: original ? coarse?.original : coarse?.current, used: &used))
+                    coarse: original ? coarse?.original : coarse?.current, used: &used, levels: levels))
         }
         let current = measured(original: false)
         let original = measured(original: true)
@@ -256,7 +259,7 @@ struct MaskTests {
             .adaptiveTone(RenderPlan.AdaptiveTone(
                 amounts: .init(shadows: 0.2),
                 local: [RenderPlan.Local(mask: 1, value: .init(clarity: 0.6, texture: 0.4)), RenderPlan.Local(mask: 0, value: .init(dehaze: 0.45))])),
-            .toneCurve(RenderPlan.ToneCurve(curve: RenderPlan.Table(encoding: .log2(minEV: -10, maxEV: 3), values: (0..<128).map { Float(Double($0) / 127) }), local: [RenderPlan.Local(mask: 2, value: curve)])),
+            .toneCurve(RenderPlan.ToneCurve(curve: RenderPlan.Table(encoding: .log2(minEV: -10, maxEV: 3), values: (0..<128).map { Float(Double($0) / 127) }), localTones: [RenderPlan.Local(mask: 2, value: RenderPlan.LocalTone(channels: curve))])),
             .pointColor(RenderPlan.PointColor(cube: nil, local: [RenderPlan.Local(mask: 1, value: cube)])),
             .detail(RenderPlan.Detail(sharpen: 0.2, localSharpen: [RenderPlan.Local(mask: 1, value: 0.5)], localSmooth: [RenderPlan.Local(mask: 0, value: 0.7)])),
         ]

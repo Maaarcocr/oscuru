@@ -47,7 +47,10 @@ struct TileTests {
                 local: [RenderPlan.Local(mask: 1, value: .init(clarity: 0.5, texture: 0.5))])),
             .toneCurve(RenderPlan.ToneCurve(
                 curve: RenderPlan.Table(encoding: .log2(minEV: -10, maxEV: 3), values: (0..<96).map { Float(pow(Double($0) / 95, 1.1)) }),
-                levels: RenderPlan.Levels(whites: 25, blacks: -15, contrast: 30))),
+                levels: RenderPlan.Levels(whites: 25, blacks: -15, contrast: 30),
+                localTones: [RenderPlan.Local(mask: 6, value: RenderPlan.LocalTone(
+                    channels: RenderPlan.Table(encoding: .sRGB, values: (0..<24).map { Float(pow(Double($0) / 23, 0.85)) }),
+                    tone: RenderPlan.Table(encoding: .sRGB, values: (0..<24).map { Float(pow(Double($0) / 23, 1.15)) })))])),
             .detail(RenderPlan.Detail(sharpen: 0.6, radius: 0.008, localSmooth: [RenderPlan.Local(mask: 2, value: 0.8)])),
             .vignette(RenderPlan.Vignette(amount: -0.3)),
             .halation(RenderPlan.Halation(strength: 0.4, radius: 0.03, threshold: 0.6, color: [1, 0.5, 0.3])),
@@ -126,6 +129,37 @@ struct TileTests {
             readback = (commands.read(whole, region), commands.read(part))
         }
         #expect(try #require(readback.0).floats == (try #require(readback.1).floats))
+    }
+
+    /// The footprint places points as `ReferenceRenderer.place` does, through a turn, a shrink, a
+    /// distortion and a lens's warp off centre.
+    @Test func theFootprintPlacesAsTheReference() throws {
+        let turn = 7 * Double.pi / 180
+        let (c, s) = (cos(turn) * 0.85, sin(turn) * 0.85)
+        let geometry = RenderPlan.Geometry(
+            outputAspect: 4.0 / 3, homography: [c, -s * 0.75, 0.5 - 0.5 * c + 0.5 * s * 0.75, s * 4 / 3, c, 0.5 - 0.5 * s * 4 / 3 - 0.5 * c, 0.02, -0.01, 1],
+            distortion: [1, -0.06, 0.01, 0.002], lens: RenderPlan.WarpRectilinear(radial: [1, 0.03, -0.01, 0.001], tangential: [0.001, -0.002], centre: [0.52, 0.47]))
+        let plan = OscuruGPUTests.plan([.geometry(geometry)])
+        for lens in [true, false] {
+            var plan = plan
+            if !lens, case .geometry(var g) = plan.stages[0] {
+                g.lens = nil
+                plan.stages[0] = .geometry(g)
+            }
+            let pass = try RenderPass(
+                renderer: renderer, plan: plan, source: ImageSource(chart(width: 260, height: 190)), width: 200, height: 150, mattes: MaskMattes(),
+                output: .linear, transients: Transients(gpu: gpu))
+            let place = pass.placement()
+            var worst = 0.0
+            for v in stride(from: -0.1, through: 1.1, by: 0.05) {
+                for u in stride(from: -0.1, through: 1.1, by: 0.05) {
+                    let (x, y) = place(u, v)
+                    let (ex, ey) = ReferenceRenderer.place(pass.geometryStage, u, v, sourceWidth: 260, sourceHeight: 190)
+                    worst = Swift.max(worst, abs(x - ex), abs(y - ey))
+                }
+            }
+            #expect(worst < 1e-12, "lens \(lens): off by \(worst)")
+        }
     }
 
     /// A frame small enough to take its coarse tier from itself renders whole only.

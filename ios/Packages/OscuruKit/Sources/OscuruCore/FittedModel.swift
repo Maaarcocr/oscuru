@@ -664,6 +664,58 @@ public enum FittedModel {
         value <= 0 || value >= 1 ? value : clip(value + P.masks.rankShift, 0, 1)
     }
 
+    // MARK: Local adjustments
+    // Fitted on full-frame masks at v = −1, −0.5, 0.5 and 1 (v as stored in XMP, −1…1), linear to
+    // identity at 0.
+
+    /// Rows fitted at v = −1, −0.5, 0.5, 1, with `zero` at 0, linearly interpolated at `v`.
+    static func localRows(_ rows: [[Double]], _ v: Double, zero: [Double]) -> [Double] {
+        let xs = [-1.0, -0.5, 0, 0.5, 1]
+        let ys = [rows[0], rows[1], zero, rows[2], rows[3]]
+        let v = clip(v, -1, 1)
+        var i = 0
+        while i < 3 && v >= xs[i + 1] { i += 1 }
+        return lerp(ys[i], ys[i + 1], (v - xs[i]) / (xs[i + 1] - xs[i]))
+    }
+
+    /// A local Whites, Blacks or Contrast (LocalWhites2012 …, v in −1…1) on an sRGB-encoded value:
+    /// e + D_v(e), clipped to 0…1. These are fixed curves, unlike the global sliders, which follow
+    /// the image's levels. Whites and Blacks act on each channel (R, G, B encoded separately);
+    /// Contrast is hue-preserving (`rgbTone` of the curve). Apply by mask before the global
+    /// Whites/Blacks/Contrast.
+    public static func localTone(_ e: Double, _ slider: ToneSlider, _ v: Double, _ P: Parameters = .fitted) -> Double {
+        if v == 0 { return e }
+        let L = P.locals
+        let rows: [[Double]]
+        switch slider {
+        case .whites: rows = L.whites
+        case .blacks: rows = L.blacks
+        case .contrast: rows = L.contrast
+        }
+        let d = localRows(rows, v, zero: [Double](repeating: 0, count: L.knots.count))
+        return clip(e + interp(e, L.knots, d), 0, 1)
+    }
+
+    /// LocalTemperature and LocalTint (each −1…1) as R, G, B log2 gains on scene-referred linear
+    /// light (where Exposure multiplies); the two add in the log.
+    public static func localWhiteBalanceGains(temperature: Double, tint: Double, _ P: Parameters = .fitted) -> [Double] {
+        let z = [0.0, 0, 0]
+        let a = localRows(P.locals.temperatureLog2Gains, temperature, zero: z)
+        let b = localRows(P.locals.tintLog2Gains, tint, zero: z)
+        return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+    }
+
+    /// LocalExposure2012 (−1…1) in EV of the global Exposure: ±2 at ±0.5, +5 / −5 at ±1.
+    public static func localExposureEV(_ v: Double) -> Double { 4 * v + v * abs(v) }
+
+    /// LocalSaturation (−1…1) as the global Saturation value it renders as.
+    public static func localSaturation(_ v: Double, _ P: Parameters = .fitted) -> Double {
+        localRows(P.locals.saturation.map { [$0] }, v, zero: [0])[0]
+    }
+
+    /// Global Dehaze per unit of local Dehaze (local 0.3 ≈ global Dehaze 0.3 × 100 × this).
+    public static func localDehazeScale(_ P: Parameters = .fitted) -> Double { P.locals.dehazeScale }
+
     /// A CircularGradient's alpha at normalised radius `distance` (√(p·C⁻¹·p), 1 on the ellipse):
     /// measured profiles at Feather 0, 25, 50 and 100 (0 a step at 1), linear in Feather between
     /// them. Midpoint, Roundness and Flipped change nothing in Version 2 masks.

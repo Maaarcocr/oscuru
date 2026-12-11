@@ -395,13 +395,16 @@ extension LocalAdjustmentTests {
         XCTAssertGreaterThan(r, b, "a grey takes on the orange wash")
         XCTAssertEqual(ColorPipeline.luma(r, g, b), 0.5, accuracy: 0.02, "keeping its brightness")
         let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, camera: "")
-        var curve: RenderPlan.Local<RenderPlan.Table>?
+        var curve: RenderPlan.Local<RenderPlan.LocalTone>?
         var cube: RenderPlan.Local<RenderPlan.Cube>?
         for stage in plan.stages {
-            if case .toneCurve(let tone) = stage { curve = tone.local.first }
+            if case .toneCurve(let tone) = stage { curve = tone.localTones.first }
             if case .pointColor(let colour) = stage { cube = colour.local.first }
         }
-        XCTAssertNotNil(curve, "whites and blacks are a local curve")
+        let channels = try XCTUnwrap(curve?.value.channels, "whites and blacks are one curve for each channel")
+        XCTAssertNil(curve?.value.tone, "no contrast")
+        let e = 0.6, x = FittedModel.srgbDecode(e)
+        XCTAssertEqual(FittedModel.srgbEncode(channels.evaluate(x)), FittedModel.localTone(FittedModel.localTone(e, .blacks, -0.5), .whites, 0.5), accuracy: 2e-3)
         XCTAssertNotNil(cube, "the wash is a local cube")
     }
 

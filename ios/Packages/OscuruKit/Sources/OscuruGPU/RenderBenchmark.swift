@@ -101,6 +101,32 @@ extension Benchmark {
         return state
     }
 
+    /// Adds a case for what drawing any picture costs before any work on it, at each of `sizes`:
+    /// a picture of that size already on the graphics processor, 8-bit, read back (the work handed
+    /// over, waited for, its pixels copied out), with `apple` readying the same with Apple's
+    /// library when given (a picture of one colour drawn and read back).
+    public func addRoundTrips(
+        sizes: [(width: Int, height: Int)] = [(1, 1), (1400, 1013)], apple: ((Int, Int) throws -> () throws -> Void)? = nil
+    ) {
+        for (width, height) in sizes {
+            add(
+                Case(
+                    group: "Round trip", name: width * height == 1 ? "One pixel read back" : "A picture of \(width) × \(height) read back (8-bit)",
+                    ours: { [gpu = self.gpu] in
+                        let texture = try gpu.texture(width: width, height: height, format: .rgba8Unorm, label: "round trip")
+                        let pixels = [UInt8](repeating: 160, count: width * height * 4)
+                        try pixels.withUnsafeBytes { try gpu.write($0, rowBytes: width * 4, to: texture) }
+                        return {
+                            var commands = Commands()
+                            let readback = commands.read(texture)
+                            try gpu.run(commands, label: "round trip")
+                            guard readback.data.count == width * height * 4 else { throw GPUError.invalid("the picture read back is the wrong size") }
+                        }
+                    },
+                    apple: apple.map { ready in { try ready(width, height) } }))
+        }
+    }
+
     /// The plan the engine makes for a scene's state: a RAW from the phone's camera.
     public static func plan(_ state: EditingState, width: Int, height: Int, space: RenderPlan.Output.Space = .displayP3) -> RenderPlan {
         RenderPlan(state: state, defaults: defaults, aspect: Double(width) / Double(height), camera: "Apple", output: RenderPlan.Output(space: space))

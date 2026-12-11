@@ -28,10 +28,13 @@ struct FilterTests {
         (0..<width * height * 4).map { Float(12 * wobble($0, seed)) + ($0 % 4 == 3 ? 40 : 0) }
     }
 
+    func channels(_ format: PixelFormat) -> Int { format.bytesPerPixel / 4 }
+
     func upload(_ values: [Float], _ width: Int, _ height: Int, format: PixelFormat) throws -> Texture {
         let texture = try gpu.texture(width: width, height: height, format: format)
-        let channels = format == .r32Float ? 1 : 4
-        let packed = channels == 4 ? values : stride(from: 0, to: values.count, by: 4).map { values[$0] }
+        let channels = channels(format)
+        var packed: [Float] = []
+        for index in stride(from: 0, to: values.count, by: 4) { packed += values[index..<(index + channels)] }
         try packed.withUnsafeBytes { try gpu.write($0, rowBytes: width * channels * 4, to: texture) }
         return texture
     }
@@ -50,7 +53,8 @@ struct FilterTests {
         for (width, height) in sizes {
             let values = noise(width, height, seed: UInt32(width * 31 + height))
             let texture = try upload(values, width, height, format: .rgba32Float)
-            for radius in [1, 4, 16, 31, 250] {
+            // Up to the most a tile holds (128), one past it, and far past it.
+            for radius in [1, 4, 16, 31, 128, 129, 250] {
                 for sliding in [true, false] {
                 var commands = Commands()
                 let mean = try pass.boxMean(texture, radius: radius, sliding: sliding, commands: &commands)
@@ -67,9 +71,9 @@ struct FilterTests {
         }
     }
 
-    @Test(arguments: [PixelFormat.r32Float, .rgba32Float])
+    @Test(arguments: [PixelFormat.r32Float, .rg32Float, .rgba32Float])
     func blursAreTheReferencesBothTiledAndNot(format: PixelFormat) throws {
-        let channels = format == .r32Float ? 1 : 4
+        let channels = channels(format)
         for (width, height) in sizes {
             let values = noise(width, height, seed: UInt32(width + 7 * height))
             let texture = try upload(values, width, height, format: format)

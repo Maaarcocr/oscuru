@@ -1,7 +1,8 @@
-// The picture's levels, which Whites, Blacks and Contrast follow (ReferenceRenderer.imageLevels),
-// first step: the sRGB-encoded ProPhoto luminance of the stage's coarse input through the tone
-// curve, averaged in whole blocks of f × f pixels (FittedModel.imageLevels: about 64 blocks along
-// the long edge). Then `levels_rank` and `levels_finish`.
+// The picture's levels, which Whites, Blacks and Contrast follow (ReferenceRenderer.pictureLevels),
+// first step: the sRGB-encoded ProPhoto luminance, clipped to 0…1, of the framed picture on the
+// coarse tier through exposure's global gain and the base tone curve, averaged in whole blocks of
+// f × f pixels (FittedModel.imageLevels: about 64 blocks along the long edge). Then `levels_rank`
+// and `levels_finish`.
 
 //! include "common"
 //! include "color"
@@ -11,8 +12,10 @@ struct Params {
     // The blocks across and down, and their side in pixels.
     blocks: vec2i,
     side: i32,
-    // The tone curve's table.
+    // The base tone curve's table.
     curve: u32,
+    // Exposure's global gain.
+    gain: f32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -28,8 +31,8 @@ fn levels_blocks(@builtin(global_invocation_id) id: vec3u) {
     var sum = 0.0;
     for (var y = 0; y < f; y++) {
         for (var x = 0; x < f; x++) {
-            let p = textureLoad(proxy, block * f + vec2i(x, y), 0).rgb;
-            sum += srgb_encode(max(0.0, luminance(rgb_tone(p, params.curve))));
+            let p = textureLoad(proxy, block * f + vec2i(x, y), 0).rgb * params.gain;
+            sum += min(1.0, srgb_encode(max(0.0, luminance(rgb_tone(p, params.curve)))));
         }
     }
     textureStore(values, block, vec4f(sum / f32(f * f)));
