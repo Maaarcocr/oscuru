@@ -221,6 +221,35 @@ import Testing
         try compare(raw, settings: settings, mostWorkPixels: 1, tolerance: 3e-3, "in work areas")
     }
 
+    /// The profile's gain table map, laid on the picture the file's warp corrects, with lens
+    /// corrections on and off, turned and cropped, at 1 / 2 and in work areas.
+    @Test func theProfilesGainTableMapDevelopsAsTheReferenceDoes() throws {
+        let w = 120, h = 90
+        var raw = Self.bayer(width: w, height: h)
+        var gains: [Double] = []
+        for row in 0..<3 {
+            for column in 0..<4 {
+                for i in 0..<16 { gains.append(0.7 + (0.5 + 0.2 * Double(row) + 0.1 * Double(column)) * pow(Double(i) / 15, 1.5)) }
+            }
+        }
+        raw.tags[TestGainTables.tag1] = TestGainTables.version1(
+            points: (3, 4), spacing: (0.45, 0.3), origin: (0.05, 0.02), entries: 16, weights: [0.2, 0.5, 0.1, 0.1, 0.1], gains: gains)
+        try compare(raw, tolerance: 2e-3, "the map alone")
+        raw.opcodeList3 = TestOpcodes.list([
+            TestOpcodes.warpRectilinear([([1, 0.03, -0.01, 0], [0.001, -0.002])], centre: (0.5, 0.48))
+        ])
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        for on in [true, false] {
+            settings.lensProfileEnable = on
+            try compare(raw, settings: settings, tolerance: 2e-3, "with the warp, lens corrections \(on ? "on" : "off")")
+        }
+        raw.orientation = 6
+        raw.defaultCrop = (4, 2, 110, 84)
+        try compare(raw, settings: settings, tolerance: 2e-3, "turned and cropped")
+        try compare(raw, k: 2, settings: settings, tolerance: 2e-3, "at 1 / 2")
+        try compare(raw, settings: settings, mostWorkPixels: 1, tolerance: 2e-3, "in work areas")
+    }
+
     @Test func listThreesOtherOpcodesAreDevelopedByTheReference() throws {
         var raw = Self.bayer(width: 64, height: 48)
         // MapPolynomial (8) on every pixel of plane 0: x ↦ 0.01 + 0.95 x.

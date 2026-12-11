@@ -19,8 +19,11 @@ public struct RawFacts: Equatable, Sendable {
     public var lens: RenderPlan.WarpRectilinear?
     /// The sensor's noise, as the file gives it (variance against signal, 0…1 at the sensor's clip).
     public var noise: [NoiseModel]
-    /// The file's own profile (tables, tone curve, gain table map), reported, not applied.
+    /// The file's own profile: its tables, tone curve and DefaultBlackRender reported, not applied;
+    /// its gain table map applied.
     public var profile: EmbeddedProfile
+    /// The file's ShadowScale (1 normally), for the stage that renders black; not applied here.
+    public var shadowScale: Double
     public var capture: CaptureDetails
     public var make: String
     public var model: String
@@ -36,7 +39,7 @@ public struct RawFacts: Equatable, Sendable {
 /// white balance; highlight reconstruction (`Highlights`); demosaic; noise reduction
 /// (`NoiseReduction`); opcode list 3 (the lens's vignetting and colour shading, and its warp as
 /// `LensCorrection` splits it); camera colours to ProPhoto with calibration; baseline exposure; the
-/// crop; the orientation.
+/// profile's gain table map; the crop; the orientation.
 public final class RawDeveloper: Sendable {
     public let negative: RawNegative
     public let facts: RawFacts
@@ -101,7 +104,7 @@ public final class RawDeveloper: Sendable {
             width: quarter ? crop.height : crop.width, height: quarter ? crop.width : crop.height, orientation: n.orientation,
             asShotWhite: color.asShotWhite, asShotTemperature: color.asShotTemperature, baselineExposure: n.baselineExposure,
             lens: identity ? nil : lens?.shared.upright(crop: crop, orientation: n.orientation),
-            noise: n.noiseProfile, profile: n.profile, capture: n.capture, make: n.make, model: n.model)
+            noise: n.noiseProfile, profile: n.profile, shadowScale: n.shadowScale, capture: n.capture, make: n.make, model: n.model)
         return Layout(color: color, crop: crop, lens: lens, facts: facts)
     }
 
@@ -184,8 +187,11 @@ public final class RawDeveloper: Sendable {
         } else {
             apply(n.opcodes3, to: &rgb, bounds: bounds, stage: 3)
         }
-        // Camera colours (balanced) to ProPhoto, with the baseline exposure.
+        // Camera colours (balanced) to ProPhoto, with the baseline exposure; then the profile's
+        // gain table map, which lies on the picture as the file's warp corrects it.
         let m = v.output
+        let map = n.profile.gainTableMap
+        let shared = lens?.shared
         // The crop, then upright.
         let cropped = RawImage(width: crop.width, height: crop.height, planes: 3)
         var out = cropped.samples
@@ -197,10 +203,15 @@ public final class RawDeveloper: Sendable {
                     for x in 0..<crop.width {
                         let i = ((y + crop.y) * w + x + crop.x) * 3
                         let r = s[i], g = s[i + 1], b = s[i + 2]
+                        var p = SIMD3(m[0] * r + m[1] * g + m[2] * b, m[3] * r + m[4] * g + m[5] * b, m[6] * r + m[7] * g + m[8] * b)
+                        if let map {
+                            let at = RawDeveloper.mapPlace(x + crop.x, y + crop.y, shared: shared)
+                            p *= map.gain(p.x, p.y, p.z, u: Float((at.x + 0.5) / Double(area.width)), v: Float((at.y + 0.5) / Double(area.height)))
+                        }
                         let j = (y * crop.width + x) * 3
-                        op[j] = m[0] * r + m[1] * g + m[2] * b
-                        op[j + 1] = m[3] * r + m[4] * g + m[5] * b
-                        op[j + 2] = m[6] * r + m[7] * g + m[8] * b
+                        op[j] = p.x
+                        op[j + 1] = p.y
+                        op[j + 2] = p.z
                     }
                 }
             }
@@ -283,6 +294,14 @@ public final class RawDeveloper: Sendable {
             }
         }
         return flags
+    }
+
+    /// Where pixel (x, y) of the active area lies on the picture the profile's gain table map is laid
+    /// on (pixel indices): the picture after all of list 3, so after the file's warp when it has
+    /// one (DNG 1.6), whether or not the warp is applied. The map follows what the pixel shows.
+    package static func mapPlace(_ x: Int, _ y: Int, shared: LensCorrection.Rectilinear?) -> (x: Double, y: Double) {
+        guard let shared else { return (Double(x), Double(y)) }
+        return shared.place(Double(x), Double(y))
     }
 
     // MARK: Opcodes

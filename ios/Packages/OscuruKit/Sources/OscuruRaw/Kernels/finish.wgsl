@@ -1,7 +1,7 @@
 // Stage 1's last step, over a work area's part of the developed image: list 3's gains (and, with
 // lens corrections on, each colour's own warp, LensCorrection), the camera's colours to ProPhoto with
-// the baseline exposure, the crop, upright, and k × k blocks averaged (ReferenceRenderer.blockAverage),
-// written into the target texture.
+// the baseline exposure, the profile's gain table map, the crop, upright, and k × k blocks averaged
+// (ReferenceRenderer.blockAverage), written into the target texture.
 
 //! raw "raw"
 
@@ -36,6 +36,15 @@ struct Params {
     shared_tangential: vec4f,
     // The file's warp: its centre (pixels), the radius it normalizes by, and 1 / pixel aspect.
     warp: vec4f,
+    // The profile's gain table map (GainTableMap.gain): (on, points down, points across, entries a
+    // table); where its gains start in `values`, and whether a place first goes through the shared
+    // warp (the file has one); spacing down, across, origin down, across; the input weights of R, G,
+    // B and min; then max's, gamma, and the active area's width and height.
+    gtm: vec4i,
+    gtm_at: vec2i,
+    gtm_frame: vec4f,
+    gtm_weights: vec4f,
+    gtm_more: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -226,9 +235,9 @@ fn resampled(p: vec2f, c: i32) -> f32 {
     return sum;
 }
 
-// One pixel of the developed image at scale 1 (upright), in balanced camera colours.
-fn developed(u: vec2i) -> vec3f {
-    let a = stored(u) + params.crop.xy;
+// One pixel of the developed image at scale 1, in balanced camera colours: pixel `a` of the active
+// area, which the shared warp brings to `at` of the corrected picture.
+fn developed(a: vec2i, at: vec2f) -> vec3f {
     let x = f32(a.x);
     let y = f32(a.y);
     var rgb = textureLoad(picture, a - params.work.xy, 0).rgb;
@@ -236,11 +245,44 @@ fn developed(u: vec2i) -> vec3f {
         return rgb * gains(0, params.ops, x, y, true, a);
     }
     rgb *= gains(0, params.before, x, y, true, a);
-    let at = place(vec2f(x, y));
     for (var c = 0; c < 3; c++) {
         if (params.residual[c] != 0) { rgb[c] = resampled(warp_source(at, c), c); }
     }
     return rgb * gains(params.before, params.ops, at.x, at.y, false, a);
+}
+
+// One of the gain table map's tables at grid point (x, y), looked up between entries w0 and w1.
+fn table_entry(y: i32, x: i32, w0: i32, w1: i32, wf: f32) -> f32 {
+    let first = params.gtm_at.x + (y * params.gtm.z + x) * params.gtm.w;
+    let low = values[first + w0];
+    return low + wf * (values[first + w1] - low);
+}
+
+// GainTableMap.gain: the gain for colour rgb (ProPhoto, baseline exposure applied) at place p of the
+// corrected picture (pixel indices of the active area).
+fn table_gain(rgb: vec3f, p: vec2f) -> f32 {
+    let w = params.gtm_weights;
+    var weight = w.x * rgb.r + w.y * rgb.g + w.z * rgb.b + w.w * min(rgb.r, min(rgb.g, rgb.b)) + params.gtm_more.x * max(rgb.r, max(rgb.g, rgb.b));
+    weight = clamp(weight, 0.0, 1.0);
+    if (params.gtm_more.y != 1.0 && weight > 0.0) { weight = pow(weight, params.gtm_more.y); }
+    let n = params.gtm.w;
+    let scaled = weight * f32(n);
+    let w0 = min(i32(scaled), n - 1);
+    let w1 = min(w0 + 1, n - 1);
+    let wf = scaled - f32(w0);
+    let u = (p.x + 0.5) / params.gtm_more.z;
+    let v = (p.y + 0.5) / params.gtm_more.w;
+    let xm = clamp((u - params.gtm_frame.w) / params.gtm_frame.y, 0.0, f32(params.gtm.z - 1));
+    let ym = clamp((v - params.gtm_frame.z) / params.gtm_frame.x, 0.0, f32(params.gtm.y - 1));
+    let x0 = i32(xm);
+    let x1 = min(x0 + 1, params.gtm.z - 1);
+    let y0 = i32(ym);
+    let y1 = min(y0 + 1, params.gtm.y - 1);
+    let xf = xm - f32(x0);
+    let yf = ym - f32(y0);
+    let top = mix(table_entry(y0, x0, w0, w1, wf), table_entry(y0, x1, w0, w1, wf), xf);
+    let bottom = mix(table_entry(y1, x0, w0, w1, wf), table_entry(y1, x1, w0, w1, wf), xf);
+    return mix(top, bottom, yf);
 }
 
 @compute @workgroup_size(16, 16)
@@ -250,10 +292,16 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let block = params.region.xy + local;
     let first = block * params.k;
     let last = min(first + vec2i(params.k), params.upright);
+    let placed = params.lens != 0 || (params.gtm.x != 0 && params.gtm_at.y != 0);
     var sum = vec3f(0.0);
     for (var y = first.y; y < last.y; y++) {
         for (var x = first.x; x < last.x; x++) {
-            sum += params.matrix * developed(vec2i(x, y));
+            let a = stored(vec2i(x, y)) + params.crop.xy;
+            var at = vec2f(a);
+            if (placed) { at = place(at); }
+            var rgb = params.matrix * developed(a, at);
+            if (params.gtm.x != 0) { rgb *= table_gain(rgb, at); }
+            sum += rgb;
         }
     }
     let count = f32((last.x - first.x) * (last.y - first.y));

@@ -30,6 +30,8 @@ package struct TestRaw {
     package var compression = 1
     /// The strip's bytes as they are, in place of the samples: a picture compressed elsewhere.
     package var strip: [UInt8]?
+    /// More tags, written as UNDEFINED bytes (a ProfileGainTableMap, say).
+    package var tags: [Int: [UInt8]] = [:]
 
     package init(
         width: Int, height: Int, samples: [UInt16], planes: Int = 1, cfa: [UInt8] = [0, 1, 1, 2], black: Int = 0, white: Int = 4095,
@@ -135,6 +137,7 @@ package struct TestRaw {
             long(TIFFTag.defaultCropSize, [crop.width, crop.height])
         }
         if let list = opcodeList3 { bytes(51022, 7, list) }
+        for (tag, value) in tags { bytes(tag, 7, value) }
         entries.sort { $0.tag < $1.tag }
         // Header, the directory, its values, then the picture.
         let directorySize = 2 + entries.count * 12 + 4
@@ -232,5 +235,41 @@ package enum TestOpcodes {
     package static func fixVignetteRadial(_ k: [Double], centre: (Double, Double)) -> Opcode {
         precondition(k.count <= 5)
         return Opcode(id: 3, parameters: (k + Array(repeating: 0, count: 5 - k.count) + [centre.0, centre.1]).flatMap(f64))
+    }
+}
+
+/// ProfileGainTableMap and ProfileGainTableMap2 tags as a little-endian file stores them.
+package enum TestGainTables {
+    package static let tag1 = 52525
+    package static let tag2 = 52544
+
+    static func u32(_ v: Int) -> [UInt8] { (0..<4).map { UInt8(v >> (8 * $0) & 0xFF) } }
+    static func f32(_ v: Double) -> [UInt8] { u32(Int(Float(v).bitPattern)) }
+    static func f64(_ v: Double) -> [UInt8] { (0..<8).map { UInt8(v.bitPattern >> (8 * UInt64($0)) & 0xFF) } }
+
+    static func header(points: (v: Int, h: Int), spacing: (v: Double, h: Double), origin: (v: Double, h: Double), entries: Int, weights: [Double]) -> [UInt8] {
+        u32(points.v) + u32(points.h) + f64(spacing.v) + f64(spacing.h) + f64(origin.v) + f64(origin.h) + u32(entries) + weights.flatMap(f32)
+    }
+
+    /// Version 1: `gains` are 32-bit floats, row of tables after row, each table's entries in turn.
+    package static func version1(points: (v: Int, h: Int), spacing: (v: Double, h: Double), origin: (v: Double, h: Double), entries: Int, weights: [Double], gains: [Double]) -> [UInt8] {
+        header(points: points, spacing: spacing, origin: origin, entries: entries, weights: weights) + gains.flatMap(f32)
+    }
+
+    /// Version 2 with 8-bit (`type` 0) or 16-bit (`type` 1) values between `low` and `high`, or
+    /// 32-bit floats (`type` 3); `stored` as the file holds them.
+    package static func version2(
+        points: (v: Int, h: Int), spacing: (v: Double, h: Double), origin: (v: Double, h: Double), entries: Int, weights: [Double], type: Int, gamma: Double,
+        low: Double, high: Double, stored: [Double]
+    ) -> [UInt8] {
+        var bytes = header(points: points, spacing: spacing, origin: origin, entries: entries, weights: weights) + u32(type) + f32(gamma) + f32(low) + f32(high)
+        for v in stored {
+            switch type {
+            case 0: bytes.append(UInt8(v))
+            case 1: bytes += [UInt8(Int(v) & 0xFF), UInt8(Int(v) >> 8 & 0xFF)]
+            default: bytes += f32(v)
+            }
+        }
+        return bytes
     }
 }

@@ -7,7 +7,8 @@ import OscuruGPU
 /// margin wide enough that every step inside it sees what it would see in the whole picture, so
 /// the cores join without seams. The steps, as `RawDeveloper.develop` does them: white balance and
 /// highlight reconstruction, demosaic, noise reduction, list 3's gains (and with lens corrections
-/// on, each colour's own warp), camera colours to ProPhoto, the crop, upright, k × k blocks averaged.
+/// on, each colour's own warp), camera colours to ProPhoto, the profile's gain table map, the crop,
+/// upright, k × k blocks averaged.
 ///
 /// The textures a work area needs are made once, at the largest work area's size, and kept by the
 /// upload for later developments; the work areas of one development, and developments recorded one
@@ -34,6 +35,9 @@ final class RawWork {
         var terms = 4
         /// How far the colours' own warps read beyond the pixels they write, in pixels.
         var reach = 0
+        /// The profile's gain table map, and where its gains start in `numbers`.
+        var map: GainTableMap?
+        var mapFirst = 0
 
         init?(developer: RawDeveloper, values: RawDeveloper.Values) {
             let n = developer.negative
@@ -86,6 +90,11 @@ final class RawWork {
                 default:
                     break
                 }
+            }
+            if let table = n.profile.gainTableMap {
+                map = table
+                mapFirst = numbers.count
+                numbers += table.gains
             }
             guard let lens else { return }
             let warp = lens.warp
@@ -376,7 +385,9 @@ final class RawWork {
         let residual = plan.lens?.residual ?? [false, false, false]
         f.ivec4(residual[0] ? 1 : 0, residual[1] ? 1 : 0, residual[2] ? 1 : 0, 0)
         f.mat3(values.output.map(Double.init))
-        if let lens = plan.lens {
+        // The shared warp whenever the file has one: the gain table map lies on the picture it
+        // corrects, whether or not lens corrections split it here.
+        if let lens = plan.lens ?? developer.lens {
             let shared = lens.shared
             f.vec4([shared.centre.x, shared.centre.y, shared.radius, 0])
             f.vec4(shared.radial)
@@ -388,6 +399,19 @@ final class RawWork {
             f.vec4([1, 0, 0, 0])
             f.vec4([0, 0, 0, 0])
             f.vec4([0, 0, 1, 1])
+        }
+        if let map = plan.map {
+            f.ivec4(1, map.pointsV, map.pointsH, map.pointsN)
+            f.ivec2(plan.mapFirst, developer.lens != nil ? 1 : 0)
+            f.vec4([map.spacingV, map.spacingH, map.originV, map.originH])
+            f.vec4(map.inputWeights[0], map.inputWeights[1], map.inputWeights[2], map.inputWeights[3])
+            f.vec4(map.inputWeights[4], map.gamma, Float(area.width), Float(area.height))
+        } else {
+            f.ivec4(0, 1, 1, 1)
+            f.ivec2(0, 0)
+            f.vec4([1, 1, 0, 0])
+            f.vec4([0, 0, 0, 0])
+            f.vec4([0, 1, 1, 1])
         }
         commands.dispatch(
             try RawKernels.kernel(gpu, "finish"), width: core.region.width, height: core.region.height,

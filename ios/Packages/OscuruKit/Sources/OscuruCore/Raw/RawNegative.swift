@@ -78,11 +78,12 @@ public struct RawNegative: Sendable {
 
     /// How far to move the exposure (EV) for the zero point of an exposure slider.
     public var baselineExposure = 0.0
+    /// ShadowScale: how strongly a renderer's default black (Camera Raw's "Blacks") acts, 1 normally.
+    public var shadowScale = 1.0
     public var baselineNoise = 1.0
     public var baselineSharpness = 1.0
     /// The fraction of the encoding range above which the response may be non-linear.
     public var linearResponseLimit = 1.0
-    public var shadowScale = 1.0
     public var chromaBlurRadius: Double?
     public var antiAliasStrength = 1.0
     /// The noise model: for each plane (or one for all), the variance per unit of signal and at
@@ -270,7 +271,7 @@ public struct EmbeddedProfile: Equatable, Sendable {
     /// 0 auto, 1 none.
     public var defaultBlackRender = 0
     /// ProRAW's local tone map: spatially varying gain tables (ProfileGainTableMap2, else the older
-    /// ProfileGainTableMap).
+    /// ProfileGainTableMap). Stage 1 applies it.
     public var gainTableMap: GainTableMap?
     /// The RGBTables tag's bytes, for the creative profile stage to read as it reads a preset's.
     public var rgbTables: Data?
@@ -493,10 +494,10 @@ extension RawNegative {
 
         // Exposure, noise and detail.
         baselineExposure = number(TIFFTag.baselineExposure) ?? 0
+        shadowScale = number(TIFFTag.shadowScale) ?? 1
         baselineNoise = number(TIFFTag.baselineNoise) ?? 1
         baselineSharpness = number(TIFFTag.baselineSharpness) ?? 1
         linearResponseLimit = number(TIFFTag.linearResponseLimit) ?? 1
-        shadowScale = number(TIFFTag.shadowScale) ?? 1
         chromaBlurRadius = number(TIFFTag.chromaBlurRadius)
         antiAliasStrength = number(TIFFTag.antiAliasStrength) ?? 1
         if let noise = numbers(TIFFTag.noiseProfile), noise.count >= 2, noise.count % 2 == 0 {
@@ -662,6 +663,31 @@ struct ByteReader {
 }
 
 extension GainTableMap {
+    /// The gain for a colour (linear ProPhoto, baseline exposure applied) at place (u, v) of the
+    /// picture the map lies on, 0…1 across and down, as the DNG SDK takes it
+    /// (RefBaselineProfileGainTableMap): the table input is the weighted R, G, B, min and max,
+    /// clamped to 0…1 and raised to gamma, times the entries a table has; the four tables around the
+    /// place are interpolated bilinearly, the edge ones held beyond the grid.
+    public func gain(_ r: Float, _ g: Float, _ b: Float, u: Float, v: Float) -> Float {
+        let w = inputWeights
+        var weight = w[0] * r + w[1] * g + w[2] * b + w[3] * min(r, g, b) + w[4] * max(r, g, b)
+        weight = min(max(weight, 0), 1)
+        if gamma != 1 { weight = pow(weight, gamma) }
+        let scaled = weight * Float(pointsN)
+        let w0 = min(Int(scaled), pointsN - 1), w1 = min(w0 + 1, pointsN - 1)
+        let wf = scaled - Float(w0)
+        let xm = min(max((u - Float(originH)) / Float(spacingH), 0), Float(pointsH - 1))
+        let ym = min(max((v - Float(originV)) / Float(spacingV), 0), Float(pointsV - 1))
+        let x0 = Int(xm), x1 = min(x0 + 1, pointsH - 1), y0 = Int(ym), y1 = min(y0 + 1, pointsV - 1)
+        let xf = xm - Float(x0), yf = ym - Float(y0)
+        func lerp(_ a: Float, _ b: Float, _ t: Float) -> Float { a + t * (b - a) }
+        func table(_ y: Int, _ x: Int) -> Float {
+            let first = (y * pointsH + x) * pointsN
+            return lerp(gains[first + w0], gains[first + w1], wf)
+        }
+        return lerp(lerp(table(y0, x0), table(y0, x1), xf), lerp(table(y1, x0), table(y1, x1), xf), yf)
+    }
+
     /// ProfileGainTableMap (DNG 1.6): 32-bit float gains. Nil when the tag is damaged.
     init?(version1 bytes: [UInt8], bigEndian: Bool) {
         self.init(bytes, bigEndian: bigEndian, version2: false)
