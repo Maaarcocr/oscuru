@@ -56,6 +56,10 @@ public final class GPU: @unchecked Sendable {
     /// One run at a time: WebGPU's error scopes belong to the device, so a run's errors are its own.
     private let lock = NSLock()
     private let state: DeviceState
+    /// What this device's textures and buffers take.
+    let memory = MemoryUse()
+    /// Where the time goes while `profiled` work runs; held with `lock`.
+    var profiling: GPUProfile?
     private let kernelLock = NSLock()
     private var kernels: [String: Kernel] = [:]
 
@@ -183,6 +187,26 @@ public final class GPU: @unchecked Sendable {
     /// Why the device stopped working, or nil while it works.
     public var lostReason: String? { state.lostReason }
 
+    // MARK: Measuring
+
+    /// What the renderer's textures and buffers on this device take now, in bytes.
+    public var memoryInUse: Int { memory.now }
+    /// The most they took at once since `resetMostMemory`.
+    public var mostMemory: Int { memory.most }
+    /// Starts counting `mostMemory` from what is taken now.
+    public func resetMostMemory() { memory.resetMost() }
+
+    /// Runs `work`, profiling every run of work on this device meanwhile (`GPUProfile`): each
+    /// kernel in a pass of its own, timed by the graphics processor where it can take timestamps,
+    /// otherwise (or when asked, `byProcessorClock`) submitted alone and timed by the processor's clock.
+    public func profiled<T>(byProcessorClock: Bool = false, _ work: () throws -> T) rethrows -> (result: T, profile: GPUProfile) {
+        let profile = GPUProfile()
+        if byProcessorClock || !hasTimestamps { profile.clockedByProcessor() }
+        lock.withLock { profiling = profile }
+        defer { lock.withLock { profiling = nil } }
+        return (try work(), profile)
+    }
+
     static func backendName(_ type: WGPUBackendType) -> String {
         switch type {
         case WGPUBackendType_Metal: "Metal"
@@ -260,10 +284,13 @@ public final class GPU: @unchecked Sendable {
                     var wgsl = WGPUShaderSourceWGSL()
                     wgsl.chain.sType = WGPUSType_ShaderSourceWGSL
                     wgsl.code = code
-                    return withUnsafeMutablePointer(to: &wgsl.chain) { chain in
+                    // The whole struct, seen through its first member: WebGPU reads `code` past the
+                    // chain. (A pointer to `wgsl.chain` alone need not have the rest beside it, and
+                    // in an optimised build it does not.)
+                    return withUnsafeMutablePointer(to: &wgsl) { source in
                         withStringView(name) { label in
                             var descriptor = WGPUShaderModuleDescriptor()
-                            descriptor.nextInChain = chain
+                            descriptor.nextInChain = UnsafeMutableRawPointer(source).assumingMemoryBound(to: WGPUChainedStruct.self)
                             descriptor.label = label
                             return wgpuDeviceCreateShaderModule(device, &descriptor)
                         }
@@ -346,7 +373,7 @@ public final class GPU: @unchecked Sendable {
                 }
                 return Texture(
                     texture: texture, view: textureView, width: width, height: height, depth: dimension == WGPUTextureDimension_3D ? depth : 1,
-                    layers: dimension == WGPUTextureDimension_3D ? 1 : depth, isArray: array, format: format)
+                    layers: dimension == WGPUTextureDimension_3D ? 1 : depth, isArray: array, format: format, memory: memory)
             }
         }
     }
@@ -372,7 +399,7 @@ public final class GPU: @unchecked Sendable {
             return wgpuDeviceCreateBuffer(device, &descriptor)
         }
         guard let buffer else { throw GPUError.outOfMemory("no room for a buffer of \(size) bytes") }
-        return Buffer(buffer: buffer, size: size)
+        return Buffer(buffer: buffer, size: size, memory: memory)
     }
 
     /// Writes rows of pixels into a texture: `bytes` holds `region`'s rows, top first, each
@@ -443,11 +470,34 @@ public final class GPU: @unchecked Sendable {
     public func run(_ commands: Commands, label: String = "") throws {
         guard !commands.operations.isEmpty else { return }
         try lock.withLock {
-            let readbacks: [(Readback, Buffer, Int)] = try checked(label.isEmpty ? "running work" : label) {
+            if let profile = profiling, profile.byProcessorClock {
+                try runClocked(commands, label: label, profile: profile)
+                return
+            }
+            let submitted: Submitted = try checked(label.isEmpty ? "running work" : label) {
                 try encodeAndSubmit(commands, label: label)
             }
-            try finish(readbacks)
+            try finish(submitted.readbacks)
+            if let profile = profiling { try record(submitted, in: profile) }
         }
+    }
+
+    /// Profiles work by the processor's clock (on a device that takes no timestamps): each piece of
+    /// it is submitted alone and waited for, and each kernel timed from its submission to its end.
+    /// Holding `lock`.
+    private func runClocked(_ commands: Commands, label: String, profile: GPUProfile) throws {
+        var readbacks: [(Readback, Buffer, Int)] = []
+        for operation in commands.operations {
+            var alone = Commands()
+            alone.operations = [operation]
+            let submitted: Submitted = try checked(label.isEmpty ? "running work" : label) {
+                try encodeAndSubmit(alone, label: label)
+            }
+            readbacks += submitted.readbacks
+            profile.add(recording: submitted.recording, waiting: submitted.waiting)
+            if case .dispatch(let kernel, _, _) = operation { profile.add(kernel: kernel.label, seconds: submitted.waiting) }
+        }
+        try finish(readbacks)
     }
 }
 

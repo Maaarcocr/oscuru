@@ -1,0 +1,72 @@
+import Foundation
+
+/// Where a device's time goes while it is profiled (`GPU.profiled`): each kernel's time on the
+/// graphics processor, from timestamps written around it, and the time spent recording work and
+/// waiting for it. A device that takes no timestamps (a virtual machine's graphics processor)
+/// runs each kernel alone instead, timed by the processor's clock (`byProcessorClock`): each
+/// kernel's time then includes submitting it and hearing that it finished.
+///
+/// Profiled work runs each kernel in a compute pass of its own, so kernels cannot overlap there:
+/// its graphics-processor time is each kernel's own cost, and can add up to a little more than the
+/// same work takes unprofiled.
+public final class GPUProfile: @unchecked Sendable {
+    /// One kernel's share: how many times it ran and its time on the graphics processor.
+    public struct KernelTime: Sendable, Codable, Equatable {
+        public var kernel: String
+        public var runs: Int
+        public var seconds: Double
+    }
+
+    private let lock = NSLock()
+    private var times: [String: (runs: Int, seconds: Double)] = [:]
+    private var recorded = 0.0
+    private var waited = 0.0
+    private var submitted = 0
+    private var timed = true
+    private var clocked = false
+
+    public init() {}
+
+    /// Whether the kernels were timed by the processor's clock, one submission each, rather than by
+    /// the graphics processor's timestamps.
+    public var byProcessorClock: Bool { lock.withLock { clocked } }
+
+    func clockedByProcessor() { lock.withLock { clocked = true } }
+
+    func add(kernel: String, seconds: Double) {
+        lock.withLock {
+            let known = times[kernel] ?? (0, 0)
+            times[kernel] = (known.runs + 1, known.seconds + seconds)
+        }
+    }
+
+    func add(recording: Double, waiting: Double) {
+        lock.withLock {
+            recorded += recording
+            waited += waiting
+            submitted += 1
+        }
+    }
+
+    /// Notes that some work ran without timestamps (the device has none, or it ran too many kernels).
+    func missedTimestamps() { lock.withLock { timed = false } }
+
+    /// Every kernel's time, the longest first.
+    public var kernels: [KernelTime] {
+        lock.withLock {
+            times.map { KernelTime(kernel: $0.key, runs: $0.value.runs, seconds: $0.value.seconds) }
+                .sorted { $0.seconds != $1.seconds ? $0.seconds > $1.seconds : $0.kernel < $1.kernel }
+        }
+    }
+
+    /// The kernels' time on the graphics processor together, or nil when some work ran untimed.
+    public var gpuSeconds: Double? {
+        lock.withLock { timed && !times.isEmpty ? times.values.reduce(0) { $0 + $1.seconds } : (timed && submitted > 0 ? 0 : nil) }
+    }
+
+    /// Time on the processor recording and submitting work, and waiting for it to finish.
+    public var recordingSeconds: Double { lock.withLock { recorded } }
+    public var waitingSeconds: Double { lock.withLock { waited } }
+    /// How many submissions the work took.
+    public var submissions: Int { lock.withLock { submitted } }
+}

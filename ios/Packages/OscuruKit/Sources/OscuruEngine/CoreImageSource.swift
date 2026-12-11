@@ -7,12 +7,8 @@ import OscuruGPU
 /// Pipeline stage 1 through Apple's decoders, until Oscuru's own RAW developer takes over: a RAW
 /// file through `CIRAWFilter` with its looks off, any other picture through Image I/O, each white
 /// balanced, denoised and calibrated as the plan's raw development says (`PhotoSession.developed`),
-/// then brought into linear ProPhoto RGB and uploaded as half floats.
-///
-/// A development of the whole picture at one scale is kept on the graphics processor while it is
-/// small enough, so the renders that follow (every slider but white balance, noise reduction and
-/// calibration) only copy from it; a larger one (a full-size export of a big photo) is developed
-/// region by region instead.
+/// then brought into linear ProPhoto RGB and uploaded as half floats, a region at a time. The
+/// session keeps its whole developments on the graphics processor (`KeptDevelopments`).
 final class CoreImageSource: SceneSource, @unchecked Sendable {
   let width: Int
   let height: Int
@@ -23,13 +19,6 @@ final class CoreImageSource: SceneSource, @unchecked Sendable {
   /// at the origin, in the context's working space (linear Rec. 709).
   private let developed: (RenderPlan.RawDevelopment, Double) throws -> CIImage
   private let context: CIContext
-
-  private let lock = NSLock()
-  /// Whole developments kept on the graphics processor, the last used last.
-  private var kept: [(key: String, gpu: ObjectIdentifier, texture: Texture, bytes: Int)] = []
-  /// What the kept developments may take together, and the most one of them may.
-  static let keptBytes = 256_000_000
-  static let keptOneBytes = 128_000_000
 
   /// Linear Rec. 709 (D65) to linear ProPhoto (D50): the inverse of the plan's way out to sRGB.
   static let toProPhoto: [Double] = invert(RenderPlan.Output.matrix(.sRGB))
@@ -52,45 +41,7 @@ final class CoreImageSource: SceneSource, @unchecked Sendable {
     guard k >= 1, abs(Double(k) * scale - 1) < 1e-9 else { throw GPUError.invalid("a photo develops at scales of 1 / k only, not \(scale)") }
     let size = PixelRect(x: 0, y: 0, width: (width + k - 1) / k, height: (height + k - 1) / k)
     guard !region.isEmpty, region.intersection(size) == region else { throw GPUError.invalid("developing \(region) of a picture of \(size)") }
-    let key = "\(k)|\(settings)"
-    let device = ObjectIdentifier(gpu)
-    if let whole = keptDevelopment(key, device) {
-      commands.copy(whole, region, to: texture, at: origin)
-      return
-    }
-    let image = try picture(settings, k: k, size: size)
-    let bytes = size.width * size.height * 8
-    guard bytes <= CoreImageSource.keptOneBytes else {
-      try upload(image, region, imageHeight: size.height, to: texture, at: origin, gpu: gpu)
-      return
-    }
-    let whole = try gpu.texture(width: size.width, height: size.height, format: .rgba16Float, label: "developed by Core Image")
-    try upload(image, size, imageHeight: size.height, to: whole, at: (0, 0), gpu: gpu)
-    keep(key, device, whole, bytes)
-    commands.copy(whole, region, to: texture, at: origin)
-  }
-
-  /// Lets go of the kept developments.
-  func letGo() {
-    lock.withLock { kept = [] }
-  }
-
-  private func keptDevelopment(_ key: String, _ device: ObjectIdentifier) -> Texture? {
-    lock.withLock {
-      guard let index = kept.firstIndex(where: { $0.key == key && $0.gpu == device }) else { return nil }
-      let found = kept.remove(at: index)
-      kept.append(found)
-      return found.texture
-    }
-  }
-
-  private func keep(_ key: String, _ device: ObjectIdentifier, _ texture: Texture, _ bytes: Int) {
-    lock.withLock {
-      // A device that was lost and opened again leaves nothing usable behind.
-      kept.removeAll { $0.gpu != device }
-      kept.append((key, device, texture, bytes))
-      while kept.count > 1, kept.reduce(0, { $0 + $1.bytes }) > CoreImageSource.keptBytes { kept.removeFirst() }
-    }
+    try upload(try picture(settings, k: k, size: size), region, imageHeight: size.height, to: texture, at: origin, gpu: gpu)
   }
 
   /// The picture at scale 1 / k in linear ProPhoto, exactly `size` (⌈width / k⌉ × ⌈height / k⌉).

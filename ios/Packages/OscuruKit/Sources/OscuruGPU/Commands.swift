@@ -173,10 +173,60 @@ public struct Commands: Sendable {
     }
 }
 
+/// What a finished submission leaves to collect: the pixels it read back, and while profiling, the
+/// timestamps written around its kernels.
+struct Submitted {
+    /// The readbacks with the buffers they were copied into and those buffers' row length.
+    var readbacks: [(Readback, Buffer, Int)] = []
+    /// The timed kernels' labels, in the order of their pairs of timestamps in `timestamps`.
+    var timed: [String] = []
+    /// The timestamps, two per timed kernel (before and after it), in the device's ticks.
+    var timestamps: Buffer?
+    /// Whether kernels ran that were not timed.
+    var untimed = false
+    /// Seconds recording and submitting the work, and waiting for it.
+    var recording = 0.0
+    var waiting = 0.0
+}
+
+/// Timestamps the graphics processor writes, released with the last reference.
+final class QuerySet {
+    let querySet: WGPUQuerySet
+    let count: Int
+
+    init(querySet: WGPUQuerySet, count: Int) {
+        self.querySet = querySet
+        self.count = count
+    }
+
+    deinit { wgpuQuerySetRelease(querySet) }
+}
+
 extension GPU {
+    /// The most kernels one submission times while profiling.
+    static let maxTimedKernels = 2048
+
     /// Encodes `commands`, submits them and waits for them. Called inside `checked`, holding `lock`.
-    /// Returns the readbacks with the buffers they were copied into and those buffers' row length.
-    func encodeAndSubmit(_ commands: Commands, label: String) throws -> [(Readback, Buffer, Int)] {
+    /// While profiling (`profiling`), each kernel gets a pass of its own with timestamps around it.
+    func encodeAndSubmit(_ commands: Commands, label: String) throws -> Submitted {
+        let started = DispatchTime.now().uptimeNanoseconds
+        var submitted = Submitted()
+        var queries: QuerySet?
+        if let profile = profiling, !profile.byProcessorClock {
+            let dispatches = commands.dispatchCount
+            submitted.untimed = !hasTimestamps || dispatches > GPU.maxTimedKernels
+            let count = 2 * min(dispatches, GPU.maxTimedKernels)
+            if hasTimestamps, count > 0 {
+                var descriptor = WGPUQuerySetDescriptor()
+                descriptor.type = WGPUQueryType_Timestamp
+                descriptor.count = UInt32(count)
+                guard let made = withStringView("timestamps", { name -> WGPUQuerySet? in
+                    descriptor.label = name
+                    return wgpuDeviceCreateQuerySet(device, &descriptor)
+                }) else { throw GPUError.outOfMemory("no room for \(count) timestamps") }
+                queries = QuerySet(querySet: made, count: count)
+            }
+        }
         // Every dispatch's parameters in one buffer, each at an offset WebGPU allows.
         let alignment = max(256, limits.minUniformBufferOffsetAlignment)
         var arena = [UInt8]()
@@ -205,7 +255,6 @@ extension GPU {
 
         var bindGroups: [WGPUBindGroup] = []
         defer { bindGroups.forEach { wgpuBindGroupRelease($0) } }
-        var readbacks: [(Readback, Buffer, Int)] = []
         var pass: WGPUComputePassEncoder?
         func endPass() {
             if let open = pass {
@@ -237,7 +286,21 @@ extension GPU {
                     }
                     entries.append(entry)
                 }
-                if pass == nil {
+                let timed = queries.flatMap { $0.count > 2 * submitted.timed.count ? submitted.timed.count : nil }
+                if let timed, let queries {
+                    // A pass of its own, with a timestamp at each end.
+                    endPass()
+                    var writes = WGPUPassTimestampWrites()
+                    writes.querySet = queries.querySet
+                    writes.beginningOfPassWriteIndex = UInt32(2 * timed)
+                    writes.endOfPassWriteIndex = UInt32(2 * timed + 1)
+                    pass = withUnsafePointer(to: &writes) { timestamps in
+                        var descriptor = CWebGPUComputePassDescriptor()
+                        descriptor.timestampWrites = timestamps
+                        return wgpuCommandEncoderBeginComputePass(encoder, &descriptor)
+                    }
+                    submitted.timed.append(kernel.label)
+                } else if pass == nil {
                     var descriptor = CWebGPUComputePassDescriptor()
                     pass = wgpuCommandEncoderBeginComputePass(encoder, &descriptor)
                 }
@@ -259,6 +322,7 @@ extension GPU {
                     wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, nil)
                 }
                 wgpuComputePassEncoderDispatchWorkgroups(pass, UInt32(groups.0), UInt32(groups.1), UInt32(groups.2))
+                if timed != nil { endPass() }
             case .copy(let source, let region, let destination, let origin, let layer):
                 endPass()
                 var from = CWebGPUTexelCopyTextureInfo()
@@ -284,44 +348,79 @@ extension GPU {
                 to.layout.rowsPerImage = UInt32(region.height)
                 var size = CWebGPUExtent3D(UInt32(region.width), UInt32(region.height), 1)
                 wgpuCommandEncoderCopyTextureToBuffer(encoder, &from, &to, &size)
-                readbacks.append((readback, buffer, rowBytes))
+                submitted.readbacks.append((readback, buffer, rowBytes))
             }
         }
         endPass()
+        if let queries, !submitted.timed.isEmpty {
+            let count = 2 * submitted.timed.count
+            let resolved = try makeBuffer(bytes: count * 8, usage: WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc, label: "timestamps")
+            let readable = try makeBuffer(bytes: count * 8, usage: WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, label: "timestamps read")
+            wgpuCommandEncoderResolveQuerySet(encoder, queries.querySet, 0, UInt32(count), resolved.buffer, 0)
+            wgpuCommandEncoderCopyBufferToBuffer(encoder, resolved.buffer, 0, readable.buffer, 0, UInt64(count * 8))
+            submitted.timestamps = readable
+        }
         guard let commandBuffer = wgpuCommandEncoderFinish(encoder, nil) else { throw GPUError.invalid("the commands could not be finished") }
         defer { wgpuCommandBufferRelease(commandBuffer) }
+        let submitting = DispatchTime.now().uptimeNanoseconds
         var submission = withUnsafePointer(to: commandBuffer) { wgpuQueueSubmitForIndex(queue, 1, $0) }
         _ = wgpuDevicePoll(device, 1, &submission)
-        return readbacks
+        let done = DispatchTime.now().uptimeNanoseconds
+        submitted.recording = Double(submitting - started) / 1e9
+        submitted.waiting = Double(done - submitting) / 1e9
+        return submitted
+    }
+
+    /// Adds a finished submission's times to `profile`. Holding `lock`.
+    func record(_ submitted: Submitted, in profile: GPUProfile) throws {
+        profile.add(recording: submitted.recording, waiting: submitted.waiting)
+        if submitted.untimed { profile.missedTimestamps() }
+        guard let timestamps = submitted.timestamps else { return }
+        // Ticks to seconds.
+        let period = Double(wgpuQueueGetTimestampPeriod(queue)) / 1e9
+        try mapped(timestamps) { bytes in
+            let ticks = bytes.bindMemory(to: UInt64.self, capacity: 2 * submitted.timed.count)
+            for (index, kernel) in submitted.timed.enumerated() {
+                let (begin, end) = (ticks[2 * index], ticks[2 * index + 1])
+                profile.add(kernel: kernel, seconds: end > begin ? Double(end - begin) * period : 0)
+            }
+        }
+    }
+
+    /// Maps a readable buffer once the work writing it is done, and hands its bytes to `read`.
+    func mapped(_ buffer: Buffer, _ read: (UnsafeRawPointer) throws -> Void) throws {
+        let status = Box<WGPUMapAsyncStatus?>(nil)
+        var callback = WGPUBufferMapCallbackInfo()
+        callback.mode = WGPUCallbackMode_AllowProcessEvents
+        callback.userdata1 = Unmanaged.passUnretained(status).toOpaque()
+        callback.callback = { result, _, userdata, _ in
+            Unmanaged<Box<WGPUMapAsyncStatus?>>.fromOpaque(userdata!).takeUnretainedValue().value = result
+        }
+        _ = wgpuBufferMapAsync(buffer.buffer, WGPUMapMode_Read, 0, buffer.size, callback)
+        while status.value == nil {
+            _ = wgpuDevicePoll(device, 1, nil)
+            wgpuInstanceProcessEvents(instance)
+            if let lost = lostReason { throw GPUError.lost(lost) }
+        }
+        guard status.value == WGPUMapAsyncStatus_Success, let bytes = wgpuBufferGetConstMappedRange(buffer.buffer, 0, buffer.size) else {
+            throw GPUError.invalid("a buffer read back could not be mapped")
+        }
+        defer { wgpuBufferUnmap(buffer.buffer) }
+        try read(bytes)
     }
 
     /// Maps the readbacks' buffers and copies their pixels out. Holding `lock`.
     func finish(_ readbacks: [(Readback, Buffer, Int)]) throws {
         for (readback, buffer, rowBytes) in readbacks {
-            let status = Box<WGPUMapAsyncStatus?>(nil)
-            var callback = WGPUBufferMapCallbackInfo()
-            callback.mode = WGPUCallbackMode_AllowProcessEvents
-            callback.userdata1 = Unmanaged.passUnretained(status).toOpaque()
-            callback.callback = { result, _, userdata, _ in
-                Unmanaged<Box<WGPUMapAsyncStatus?>>.fromOpaque(userdata!).takeUnretainedValue().value = result
-            }
-            _ = wgpuBufferMapAsync(buffer.buffer, WGPUMapMode_Read, 0, buffer.size, callback)
-            while status.value == nil {
-                _ = wgpuDevicePoll(device, 1, nil)
-                wgpuInstanceProcessEvents(instance)
-                if let lost = lostReason { throw GPUError.lost(lost) }
-            }
-            guard status.value == WGPUMapAsyncStatus_Success, let mapped = wgpuBufferGetConstMappedRange(buffer.buffer, 0, buffer.size) else {
-                throw GPUError.invalid("the pixels read back could not be mapped")
-            }
             let row = readback.region.width * readback.format.bytesPerPixel
             var data = Data(count: row * readback.region.height)
-            data.withUnsafeMutableBytes { out in
-                for y in 0..<readback.region.height {
-                    (out.baseAddress! + y * row).copyMemory(from: mapped + y * rowBytes, byteCount: row)
+            try mapped(buffer) { pixels in
+                data.withUnsafeMutableBytes { out in
+                    for y in 0..<readback.region.height {
+                        (out.baseAddress! + y * row).copyMemory(from: pixels + y * rowBytes, byteCount: row)
+                    }
                 }
             }
-            wgpuBufferUnmap(buffer.buffer)
             readback.data = data
         }
     }

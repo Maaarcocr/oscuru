@@ -2,7 +2,7 @@
 
 ## Project summary
 
-Oscuru is a native iPhone RAW photo editor (Swift, SwiftUI, Core Image, JavaScriptCore; iOS 27+). There are no manual editing controls: the person describes what they want and a remote model edits the photo by writing JavaScript for one tool, `execute_edit_script`. The phone runs the scripts and renders with its own engine. The model is reached through Oscuru's own small server (`server/`: a Cloudflare Worker in front of Cloudflare's AI Gateway), which chooses it, and is paid for with credits the person buys in the app and keeps with their Apple ID.
+Oscuru is a native iPhone RAW photo editor (Swift, SwiftUI, its own renderer on WebGPU, JavaScriptCore; iOS 27+). There are no manual editing controls: the person describes what they want and a remote model edits the photo by writing JavaScript for one tool, `execute_edit_script`. The phone runs the scripts and renders with its own engine. The model is reached through Oscuru's own small server (`server/`: a Cloudflare Worker in front of Cloudflare's AI Gateway), which chooses it, and is paid for with credits the person buys in the app and keeps with their Apple ID.
 
 Status: first prototype (0.1).
 
@@ -44,7 +44,8 @@ Status: first prototype (0.1).
 
 ```sh
 ./scripts/fetch-models.sh                               # the on-device depth model (about 25 MB, not in git); builds call it
-swift test --package-path ios/Packages/OscuruKit        # Linux runs OscuruCore; macOS also the engine and scripting
+./scripts/fetch-webgpu.sh                               # the WebGPU library the renderer runs on (wgpu-native, not in git); builds call it
+swift test --package-path ios/Packages/OscuruKit        # Linux runs OscuruCore and the renderer (on Mesa's Vulkan: mesa-vulkan-drivers); macOS also the engine and scripting
 UPDATE_API_DOCS=1 swift test --package-path ios/Packages/OscuruKit   # after changing the photo API
 python3 scripts/check-strings.py
 (cd ios && xcodegen generate)
@@ -58,7 +59,8 @@ python3 scripts/check-strings.py
 - Change the server (credits, metering, what goes through): `server/test`, and the end-to-end run (`server/test/e2e.mjs`) for anything a request or a purchase touches.
 
 - Change the editing state, the colour pipeline, styles, the transcript or the agent loop: `OscuruCoreTests`.
-- Change what Core Image does: `OscuruEngineTests` (they pin table layouts, colour spaces, directions, RAW decoding).
+- Change the renderer or what a stage does: `OscuruGPUTests`, against the reference renderer (`docs/pipeline.md` is the contract between the stages).
+- Change the engine (opening photos, sizes, colour spaces, directions, masks, exports, RAW decoding): `OscuruEngineTests`.
 - Change the scripting environment or the photo API: `OscuruScriptingTests`.
 - New user-facing flows: extend `OscuruUITests` (it runs against a sample photo and a played-back model, `-ui-testing`), finding elements by accessibility identifier.
 - A change to a screen the App Store shows: run the App Store screenshots workflow (`AppStoreScreenshots`, on the photos in `ios/Tests/Showcase`; words in `scripts/app-store/captions.json`), and see `docs/app-store.md`.
