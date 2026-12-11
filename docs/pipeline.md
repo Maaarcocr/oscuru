@@ -10,7 +10,7 @@ Settings are Camera Raw's own (`Develop.swift`). Each slider sits at the stage w
 
 ## Working space
 
-From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM primaries, D50 white), 32-bit float, not clipped. Values above 1 are kept until the tone curve. This is Camera Raw's working space, so its tables and the fitted models apply without conversion.
+From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM primaries, D50 white), 32-bit float, not clipped. Every intermediate between stages, after the tone curve too, is 32-bit float: with half floats, dehaze beside a hard edge followed by a log curve was measured 1.9 ΔE00 off. Values above 1 are kept until the tone curve. This is Camera Raw's working space, so its tables and the fitted models apply without conversion.
 
 ## Stages
 
@@ -20,8 +20,8 @@ From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM p
    - Unpack: the core's DNG reader, or LibRaw for other makers' raw formats.
    - Linearize: black level, white level, linearization table.
    - DNG opcode lists 1 and 2, among them lens shading gain maps.
-   - Demosaic, or the merge of a shot's kept frames (`frames`).
-   - Lens corrections, when `lensProfileEnable` is on (or always where the file says they must): vignetting and gain maps (FixVignetteRadial, scaled by `lensProfileVignettingScale`) and lateral chromatic aberration (red and blue moved onto green) are applied here. The shared distortion (WarpRectilinear) is only reported, for the geometry stage, so that every photo is resampled once.
+   - Demosaic, or the merge of a shot's kept frames (`frames.way`). Each of the plan's `areas` is another way, developed by its own call the same way and at the same size.
+   - Lens corrections: the file's own opcode vignetting always applies (measured: Lightroom applies an iPhone DNG's FixVignetteRadial with the lens profile on or off); the rest when `lensProfileEnable` is on: vignetting and gain maps (FixVignetteRadial, scaled by `lensProfileVignettingScale`) and lateral chromatic aberration (red and blue moved onto green) are applied here. The shared distortion (WarpRectilinear) is only reported, for the geometry stage, so that every photo is resampled once.
    - White balance: `asShot` uses the file's own neutral exactly; otherwise kelvin and tint give a camera neutral. ColorMatrix and ForwardMatrix are interpolated between the file's two illuminants for that white.
    - Calibration (`redHue`…`blueSaturation`): a 3×3 on white-balanced camera RGB that moves the camera's own primaries in hue and saturation, then puts white back. Its constants are fitted.
    - Highlight reconstruction where channels clip.
@@ -34,8 +34,9 @@ From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM p
 2. **Geometry**: one resampling, from each output pixel to a place in the developed image: crop, quarter turns, flips and straightening, perspective and Upright (one homography), manual distortion, then the file's own WarpRectilinear as stage 1 reports it. The source is block-averaged to within 2× of the output, then sampled with Catmull-Rom weights.
    - It comes first so that every later stage, masks included, works in the output frame: a radius means the same in a preview and an export, and a mask drawn on what the person sees lands where they drew it.
    Lens vignetting (`VignetteAmount`, `VignetteMidpoint`) is a gain taken with the sample, at its radius in the frame before manual distortion.
+   Frame areas (`plan.areas`): each area's developed image goes through the same resampling, and is laid over the framed picture by its mask (`masks[area.mask]`, after the local adjustments' masks), later areas over earlier ones. Masks are measured on the framed picture without the areas.
 3. **Exposure**: `Exposure2012` as a gain of 2^EV in scene light, plus for a RAW the fitted default exposure of its camera's make (`FittedModel.defaultExposure`, from the EXIF Make); local exposure and white balance as gains raised to the mask's weight.
-4. **Profile**: Oscuru's fitted Adobe-Color-like base (`FittedModel`): two hue/saturation maps applied in turn, and `ShadowTint`. Exposure comes before this map, as Lightroom does it.
+4. **Profile**: for a RAW, Oscuru's fitted Adobe-Color-like base (`FittedModel`): two hue/saturation maps applied in turn, and `ShadowTint`. Exposure comes before this map, as Lightroom does it. A file that isn't a RAW is already a picture: like Camera Raw's embedded profile, it gets no maps (only `ShadowTint`) and no base curve in stage 6.
 5. **Adaptive tone**: `Highlights2012`, `Shadows2012`, `Clarity2012`, `Texture`, `Dehaze` and their local counterparts, on a base/detail split of log luminance.
 6. **Tone curve to display**: the fitted base tone curve with its highlight shoulder, together with `Contrast2012`, `Whites2012` and `Blacks2012`, applied hue-preserving as Camera Raw does; local contrast, whites and blacks as curves blended by mask.
    - Contrast and Whites+ adapt to the image's own statistics (measured on a small preview), so they are point curves whose parameters depend on the image.
