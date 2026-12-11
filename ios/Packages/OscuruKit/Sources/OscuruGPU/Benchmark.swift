@@ -33,9 +33,9 @@ public final class Benchmark: @unchecked Sendable {
         /// One run's time on the graphics processor, kernel by kernel (`GPUProfile`); nil when the
         /// device takes no timestamps.
         public var gpuSeconds: Double?
-        /// One run's time recording and submitting work on the processor, and its submissions.
-        public var recordingSeconds: Double?
-        public var submissions: Int?
+        /// Where one run's time went on the processor, call by call to the device, as it runs
+        /// unprofiled (`GPUProfile.Phases`).
+        public var phases: GPUProfile.Phases?
         /// One run's kernels, the longest first.
         public var kernels: [GPUProfile.KernelTime] = []
         /// Whether the kernels were timed by the processor's clock, each submitted alone, as on a
@@ -135,10 +135,9 @@ public final class Benchmark: @unchecked Sendable {
                 result.gpuSeconds = profile.gpuSeconds
                 result.kernels = profile.kernels
                 result.kernelsByProcessorClock = profile.byProcessorClock
-                // Kernels submitted one by one say nothing of how the work is recorded and submitted.
-                let plain = profile.byProcessorClock ? try gpu.profiled(kernels: false) { try work() }.profile : profile
-                result.recordingSeconds = plain.recordingSeconds
-                result.submissions = plain.submissions
+                // Kernels profiled run apart from each other, so where the time goes on the
+                // processor is taken from a run as it goes unprofiled.
+                result.phases = try gpu.profiled(kernels: false) { try work() }.profile.phases
             } catch {
                 failures.append("profiling: \(error)")
             }
@@ -182,6 +181,7 @@ public final class Benchmark: @unchecked Sendable {
                 text += "\n\(group)\n"
             }
             text += "  \(result.name): \(describe(result, apple: apple))\n"
+            if let phases = result.phases { text += "    \(describe(phases, of: result.median))\n" }
             if let failure = result.failure { text += "    failed: \(failure)\n" }
         }
         let profiled = results.filter { !$0.kernels.isEmpty }
@@ -203,14 +203,16 @@ public final class Benchmark: @unchecked Sendable {
 
     /// The results as a Markdown table, for a CI run's summary.
     public static func markdown(_ results: [Result], title: String, apple: String = "Core Image") -> String {
-        var text = "### \(title)\n\n| Case | Oscuru (median, slowest tenth) | \(apple) | Oscuru ÷ \(apple) | GPU time | Most graphics memory |\n|---|---|---|---|---|---|\n"
+        var text = "### \(title)\n\n| Case | Oscuru (median, slowest tenth) | \(apple) | Oscuru ÷ \(apple) | GPU time | Waiting for the GPU | Rest on the processor | Most graphics memory |\n|---|---|---|---|---|---|---|---|\n"
         for result in results {
             let ours = result.median.map { "\(milliseconds($0)) (\(milliseconds(result.p90 ?? $0)))" } ?? "failed"
             let theirs = result.appleMedian.map(milliseconds) ?? "–"
             let ratio = result.ratio.map { String(format: "%.2f×", $0) } ?? "–"
             let gpu = result.gpuSeconds.map(milliseconds) ?? "–"
+            let waiting = result.phases.map { milliseconds($0.waiting) } ?? "–"
+            let rest = result.phases.flatMap { phases in result.median.map { milliseconds(Swift.max(0, $0 - phases.waiting)) } } ?? "–"
             let memory = result.mostMemory.map { String(format: "%.0f MB", Double($0) / 1e6) } ?? "–"
-            text += "| \(result.group): \(result.name) | \(ours) | \(theirs) | \(ratio) | \(gpu) | \(memory) |\n"
+            text += "| \(result.group): \(result.name) | \(ours) | \(theirs) | \(ratio) | \(gpu) | \(waiting) | \(rest) | \(memory) |\n"
         }
         let failed = results.filter { $0.failure != nil }
         if !failed.isEmpty {
@@ -233,9 +235,22 @@ public final class Benchmark: @unchecked Sendable {
             parts.append("\(apple) \(milliseconds(theirs))" + (result.ratio.map { String(format: ", %.2f× its time", $0) } ?? ""))
         }
         if let gpu = result.gpuSeconds { parts.append((result.kernelsByProcessorClock ? "kernels one at a time " : "GPU ") + milliseconds(gpu)) }
-        if let recording = result.recordingSeconds { parts.append("recording \(milliseconds(recording)) in \(result.submissions ?? 0) submissions") }
         if let memory = result.mostMemory { parts.append(String(format: "%.0f MB of graphics memory", Double(memory) / 1e6)) }
         return parts.joined(separator: "; ")
+    }
+
+    /// Where a run's time went on the processor, and what was left of `median` for the caller's own work.
+    static func describe(_ phases: GPUProfile.Phases, of median: Double?) -> String {
+        var parts = [
+            "\(phases.textures) textures and \(phases.buffers) buffers made in \(milliseconds(phases.making))",
+            String(format: "%.1f MB written in ", Double(phases.uploaded) / 1e6) + milliseconds(phases.uploading),
+            "recording \(milliseconds(phases.recording))",
+            "submitting \(milliseconds(phases.submitting))",
+            "waiting for the GPU \(milliseconds(phases.waiting)) (\(phases.submissions) submissions)",
+            "reading back \(milliseconds(phases.readingBack))",
+        ]
+        if let median { parts.append("the rest \(milliseconds(Swift.max(0, median - phases.seconds)))") }
+        return "one run on the processor: " + parts.joined(separator: ", ")
     }
 
     static func milliseconds(_ seconds: Double) -> String {

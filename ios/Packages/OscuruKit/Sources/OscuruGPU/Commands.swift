@@ -184,8 +184,9 @@ struct Submitted {
     var timestamps: Buffer?
     /// Whether kernels ran that were not timed.
     var untimed = false
-    /// Seconds recording and submitting the work, and waiting for it.
+    /// Seconds recording the work, handing it to the device, and waiting for it (`GPUProfile.Phases`).
     var recording = 0.0
+    var submitting = 0.0
     var waiting = 0.0
 }
 
@@ -365,16 +366,18 @@ extension GPU {
         defer { wgpuCommandBufferRelease(commandBuffer) }
         let submitting = DispatchTime.now().uptimeNanoseconds
         var submission = withUnsafePointer(to: commandBuffer) { wgpuQueueSubmitForIndex(queue, 1, $0) }
+        let waiting = DispatchTime.now().uptimeNanoseconds
         _ = wgpuDevicePoll(device, 1, &submission)
         let done = DispatchTime.now().uptimeNanoseconds
         submitted.recording = Double(submitting - started) / 1e9
-        submitted.waiting = Double(done - submitting) / 1e9
+        submitted.submitting = Double(waiting - submitting) / 1e9
+        submitted.waiting = Double(done - waiting) / 1e9
         return submitted
     }
 
     /// Adds a finished submission's times to `profile`. Holding `lock`.
     func record(_ submitted: Submitted, in profile: GPUProfile) throws {
-        profile.add(recording: submitted.recording, waiting: submitted.waiting)
+        profile.add(recording: submitted.recording, submitting: submitted.submitting, waiting: submitted.waiting)
         if submitted.untimed { profile.missedTimestamps() }
         guard let timestamps = submitted.timestamps else { return }
         // Ticks to seconds.
