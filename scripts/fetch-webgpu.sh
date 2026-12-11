@@ -19,9 +19,9 @@ VERSION="29.0.1.1"
 
 # Official release archives (https://github.com/gfx-rs/wgpu-native/releases/tag/v$VERSION).
 APPLE=(
-  "unknown wgpu-ios-aarch64-release.zip"
-  "unknown wgpu-ios-aarch64-simulator-release.zip"
-  "unknown wgpu-macos-aarch64-release.zip"
+  "e36c9913b9e5095a530fa9121c50b16a4e3dd020e1eebf601f2f47ce24d56941 wgpu-ios-aarch64-release.zip"
+  "750e706765bef3744313745194774d095c916fc21d2a0e7d4d7b0bc4d0c92789 wgpu-ios-aarch64-simulator-release.zip"
+  "a5797a37b1adf720bcd5dcffb291edbbd5b7b14be0a3874c28e6393a655a7a3e wgpu-macos-aarch64-release.zip"
 )
 # PyPI's wgpu 0.33.0 wheels carry wgpu-native 29.0.1.1's library (wgpu/resources/).
 WHEEL_VERSION="0.33.0"
