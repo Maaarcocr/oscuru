@@ -233,7 +233,8 @@ public enum PresetImport {
                 }
                 switch range["Type"].flatMap(number) {
                 case 2:
-                    let values = (range["LumRange"]?.stringValue ?? "").split(separator: " ").compactMap { Double($0) }
+                    // Where Camera Raw's values lie in rank (FittedModel.luminanceRangeRank, measured).
+                    let values = (range["LumRange"]?.stringValue ?? "").split(separator: " ").compactMap { Double($0) }.map { FittedModel.luminanceRangeRank($0) }
                     if values.count == 4, var band = band(low: (values[0], values[1]), high: (values[2], values[3])) {
                         // Camera Raw's luminance range is of each pixel's rank among the photo's tones (measured).
                         band.rank = true

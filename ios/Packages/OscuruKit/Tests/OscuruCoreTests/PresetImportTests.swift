@@ -108,7 +108,7 @@ final class PresetImportTests: XCTestCase {
         XCTAssertEqual(sky.mask.subtract.first?.from, [0.5, 0.7])
         XCTAssertEqual(sky.mask.subtract.first?.to, [0.5, 0.4])
         let band = try XCTUnwrap(sky.mask.luminance)
-        XCTAssertEqual(band.from, 0.45, accuracy: 1e-9)
+        XCTAssertEqual(band.from, 0.40, accuracy: 1e-9, "0.4 to 0.5, ranked 0.05 lower")
         XCTAssertEqual(band.to, 1, accuracy: 1e-9)
         XCTAssertEqual(band.feather, 0.05, accuracy: 1e-9)
         XCTAssertEqual(sky.develop["LocalExposure2012"], -0.5)
