@@ -60,11 +60,13 @@ public final class Renderer: @unchecked Sendable {
         noData = try gpu.buffer(bytes: 16, label: "nothing")
     }
 
-    /// Lets go of what is kept for later renders (textures, framed mattes): for when memory runs short.
+    /// Lets go of what is kept for later renders (textures, framed mattes, the buffers pictures
+    /// are read back into): for when memory runs short.
     public func letGo() {
         pool.empty()
         framedMattes.letGo()
         uploadedMattes.letGo()
+        gpu.letGo()
     }
 
     /// What the textures kept for later renders hold, in bytes.

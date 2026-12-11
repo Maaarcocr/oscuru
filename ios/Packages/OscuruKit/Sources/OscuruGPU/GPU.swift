@@ -41,6 +41,10 @@ public final class GPU: @unchecked Sendable {
     public let hasF16: Bool
     /// Whether GPU timestamps can be taken around passes, for profiling.
     public let hasTimestamps: Bool
+    /// Whether a buffer may be both written by kernels and mapped by the processor (wgpu's
+    /// mappable primary buffers, for memory both share): pictures are then packed straight into
+    /// memory the processor reads (`RunWays.Readback.packed`).
+    public let hasMappableStorage: Bool
 
     public struct Limits: Sendable {
         public var maxTextureDimension2D: Int
@@ -75,14 +79,23 @@ public final class GPU: @unchecked Sendable {
     }
     private let kernelLock = NSLock()
     private var kernels: [String: Kernel] = [:]
+    /// The buffers pictures are read back into, kept from run to run.
+    let readables = ReadableBuffers()
 
-    private init(instance: WGPUInstance, adapter: WGPUAdapter, device: WGPUDevice, state: DeviceState, hasF16: Bool, hasTimestamps: Bool) {
+    /// How the work this task runs finishes (`RunWays`): the app's runs take the defaults, and the
+    /// speed test binds others to compare them.
+    @TaskLocal public static var runWays = RunWays()
+
+    private init(
+        instance: WGPUInstance, adapter: WGPUAdapter, device: WGPUDevice, state: DeviceState, hasF16: Bool, hasTimestamps: Bool, hasMappableStorage: Bool
+    ) {
         self.instance = instance
         self.adapter = adapter
         self.device = device
         self.state = state
         self.hasF16 = hasF16
         self.hasTimestamps = hasTimestamps
+        self.hasMappableStorage = hasMappableStorage
         queue = wgpuDeviceGetQueue(device)
         var info = WGPUAdapterInfo()
         wgpuAdapterGetInfo(adapter, &info)
@@ -153,6 +166,9 @@ public final class GPU: @unchecked Sendable {
         if wgpuAdapterHasFeature(adapter, WGPUFeatureName_Float32Filterable) != 0 { features.append(WGPUFeatureName_Float32Filterable) }
         let hasTimestamps = wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery) != 0
         if hasTimestamps { features.append(WGPUFeatureName_TimestampQuery) }
+        let mappableStorage = WGPUFeatureName(rawValue: WGPUNativeFeature_MappablePrimaryBuffers.rawValue)
+        let hasMappableStorage = wgpuAdapterHasFeature(adapter, mappableStorage) != 0
+        if hasMappableStorage { features.append(mappableStorage) }
 
         let state = DeviceState()
         let statePointer = Unmanaged.passRetained(state).toOpaque()
@@ -194,7 +210,9 @@ public final class GPU: @unchecked Sendable {
             wgpuInstanceRelease(instance)
             throw GPUError.unavailable(deviceBox.value.1.isEmpty ? "no device" : deviceBox.value.1)
         }
-        return GPU(instance: instance, adapter: adapter, device: device, state: state, hasF16: hasF16, hasTimestamps: hasTimestamps)
+        return GPU(
+            instance: instance, adapter: adapter, device: device, state: state, hasF16: hasF16, hasTimestamps: hasTimestamps,
+            hasMappableStorage: hasMappableStorage)
     }
 
     /// Why the device stopped working, or nil while it works.
@@ -499,13 +517,21 @@ public final class GPU: @unchecked Sendable {
     public func run(_ commands: Commands, label: String = "") throws {
         guard !commands.operations.isEmpty else { return }
         let profile = profiling
+        let ways = GPU.runWays
+        // The kernel that packs 8-bit pictures read back, when they are and there are any.
+        let packs = ways.readback == .packed && hasMappableStorage && commands.operations.contains {
+            if case .read(let texture, _, let layer) = $0 { return GPU.packs(texture, layer: layer) }
+            return false
+        }
+        let packer = packs ? try kernel(file: "pack", entry: "pack") : nil
         try lock.withLock {
+            let commands = try packer.map { packer in try checked("packing pictures read back") { try packingReads(commands, with: packer) } } ?? commands
             if let profile, profile.byProcessorClock {
-                try runClocked(commands, label: label, profile: profile)
+                try runClocked(commands, label: label, profile: profile, ways: ways)
                 return
             }
             let submitted: Submitted = try checked(label.isEmpty ? "running work" : label) {
-                try encodeAndSubmit(commands, label: label, profile: profile)
+                try encodeAndSubmit(commands, label: label, profile: profile, ways: ways)
             }
             let reading = GPU.clock()
             try finish(submitted.readbacks)
@@ -529,12 +555,12 @@ public final class GPU: @unchecked Sendable {
     /// run, which alone pays for what is done once (WebGPU clearing a texture on its first use).
     /// (Every kernel only reads what it does not write, so running it again changes nothing.)
     /// Holding `lock`.
-    private func runClocked(_ commands: Commands, label: String, profile: GPUProfile) throws {
-        var readbacks: [(Readback, Buffer, Int)] = []
+    private func runClocked(_ commands: Commands, label: String, profile: GPUProfile, ways: RunWays) throws {
+        var readbacks: [Collected] = []
         func submit(_ operations: [Commands.Operation]) throws -> Submitted {
             var commands = Commands()
             commands.operations = operations
-            return try checked(label.isEmpty ? "running work" : label) { try encodeAndSubmit(commands, label: label, profile: nil) }
+            return try checked(label.isEmpty ? "running work" : label) { try encodeAndSubmit(commands, label: label, profile: nil, ways: ways) }
         }
         for operation in commands.operations {
             let submitted = try submit([operation])
