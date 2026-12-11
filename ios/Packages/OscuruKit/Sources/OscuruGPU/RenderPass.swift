@@ -379,8 +379,9 @@ final class RenderPass {
         var record = CoarseRecord()
         let developed = try develop(layout.fetched, commands: &commands)
         let areas = try developAreas(developed.region, commands: &commands)
-        try pictureLevels(region, developed: developed, coarse: coarse, record: &record, commands: &commands)
-        let maskTexture = try maskWeights(layout, developed: developed, coarse: coarse, record: &record, commands: &commands)
+        let framed = try sharedFramed(layout, coarse: coarse, levels: true, developed: developed, commands: &commands)
+        try pictureLevels(region, developed: developed, framed: framed, coarse: coarse, record: &record, commands: &commands)
+        let maskTexture = try maskWeights(layout, developed: developed, framed: framed, coarse: coarse, record: &record, commands: &commands)
         let final: PixelFormat
         switch output {
         case .linear: final = .rgba32Float
@@ -388,9 +389,9 @@ final class RenderPass {
         }
         // A first pass is run for its fields alone: its picture is never drawn.
         let image = try run(
-            main, regions: layout.main, developed: developed, areas: areas, masks: (maskTexture, layout.masks), coarse: coarse?.main, record: &record.main,
-            final: final, picture: !keepsFields, commands: &commands)
-        transients.release(developed.texture, areas)
+            main, regions: layout.main, developed: developed, framed: areas == nil ? framed : nil, areas: areas, masks: (maskTexture, layout.masks),
+            coarse: coarse?.main, record: &record.main, final: final, picture: !keepsFields, commands: &commands)
+        transients.release(developed.texture, areas, framed?.texture)
         return Result(picture: image, record: record, masks: (maskTexture, layout.masks))
     }
 
@@ -399,26 +400,30 @@ final class RenderPass {
         let layout = measurementLayout(masks: region)
         var record = CoarseRecord()
         let developed = try develop(layout.fetched, commands: &commands)
-        if current != nil { try pictureLevels(region, developed: developed, coarse: coarse, record: &record, commands: &commands) }
-        let weights = try maskWeights(layout, developed: developed, coarse: coarse, record: &record, commands: &commands)
-        transients.release(developed.texture)
+        let framed = try sharedFramed(layout, coarse: coarse, levels: current != nil, developed: developed, commands: &commands)
+        if current != nil { try pictureLevels(region, developed: developed, framed: framed, coarse: coarse, record: &record, commands: &commands) }
+        let weights = try maskWeights(layout, developed: developed, framed: framed, coarse: coarse, record: &record, commands: &commands)
+        transients.release(developed.texture, framed?.texture)
         return weights
     }
 
     /// Every mask over the layout's mask region, four to a layer (mask m in layer m / 4, channel
     /// m % 4); a placeholder when the plan has none.
-    func maskWeights(_ layout: Layout, developed: Developed, coarse: CoarseRecord?, record: inout CoarseRecord, commands: inout Commands) throws -> Texture {
+    func maskWeights(
+        _ layout: Layout, developed: Developed, framed: (texture: Texture, region: PixelRect)?, coarse: CoarseRecord?, record: inout CoarseRecord,
+        commands: inout Commands
+    ) throws -> Texture {
         guard !masks.isEmpty else { return renderer.noMasks }
         let none = (renderer.noMasks, PixelRect(x: 0, y: 0, width: 1, height: 1))
         let currentMeasured = try current.map {
             try run(
-                $0, regions: layout.current, developed: developed, masks: none, coarse: coarse?.current, record: &record.current, final: .rgba32Float,
-                commands: &commands)
+                $0, regions: layout.current, developed: developed, framed: framed, masks: none, coarse: coarse?.current, record: &record.current,
+                final: .rgba32Float, commands: &commands)
         }
         let originalMeasured = try original.map {
             try run(
-                $0, regions: layout.original, developed: developed, masks: none, coarse: coarse?.original, record: &record.original, final: .rgba32Float,
-                commands: &commands)
+                $0, regions: layout.original, developed: developed, framed: framed, masks: none, coarse: coarse?.original, record: &record.original,
+                final: .rgba32Float, commands: &commands)
         }
         let measures = try coarseMeasures(current: currentMeasured, original: originalMeasured, coarse: coarse, record: &record, commands: &commands)
         let composed = try compose(layout.masks, current: currentMeasured, original: originalMeasured, coarse: measures, commands: &commands)
@@ -461,14 +466,17 @@ final class RenderPass {
     }
 
     /// Records a run's segments over their regions: each spatial stage's fields, then the fused
-    /// kernel. With `areas` (the main run's), the frame areas are laid over the resampled picture.
-    /// Without `picture`, the last segment works out its fields alone, and the picture returned is
-    /// the one before it.
+    /// kernel. The first reads the framed picture from `framed` (the caller's, holding its region)
+    /// when given, else resamples the developed image itself. With `areas` (the main run's), the
+    /// frame areas are laid over the resampled picture. Without `picture`, the last segment works
+    /// out its fields alone, and the picture returned is the one before it.
     func run(
-        _ run: RenderRun, regions: [PixelRect], developed: Developed, areas: Texture? = nil, masks: (texture: Texture, region: PixelRect),
-        coarse: [Int: StageFields]?, record: inout [Int: StageFields], final: PixelFormat, picture: Bool = true, commands: inout Commands
+        _ run: RenderRun, regions: [PixelRect], developed: Developed, framed: (texture: Texture, region: PixelRect)? = nil, areas: Texture? = nil,
+        masks: (texture: Texture, region: PixelRect), coarse: [Int: StageFields]?, record: inout [Int: StageFields], final: PixelFormat,
+        picture: Bool = true, commands: inout Commands
     ) throws -> Texture {
-        var input: (texture: Texture, region: PixelRect)?
+        precondition(framed == nil || areas == nil, "frame areas are laid over the picture as it is resampled")
+        var input = framed
         let levels = cacheLock.withLock { levelsCache }
         for (index, segment) in run.segments.enumerated() {
             let region = regions[index]
@@ -556,12 +564,13 @@ final class RenderPass {
                     .texture(coarse1), .texture(coarse2), .texture(fine0), .texture(fine1), .storage(out), .texture(laid ?? renderer.noMasks),
                     .texture(levels ?? nothing),
                 ])
-            // The picture this segment read, unless it is the development (the caller's).
-            if let before = input { spent.append(before.texture) }
+            // The picture this segment read, unless it is the caller's (the development or the
+            // framed picture).
+            if let before = input, before.texture !== framed?.texture { spent.append(before.texture) }
             transients.release(spent)
             input = (out, region)
         }
-        if !picture { return input?.texture ?? developed.texture }
+        if !picture { return input?.texture ?? framed?.texture ?? developed.texture }
         guard let input else { throw GPUError.invalid("a run without segments") }
         return input.texture
     }
@@ -705,16 +714,19 @@ final class RenderPass {
     /// tier (a first pass's, `coarse.framed`, or the frame's own: the developed image resampled
     /// through the geometry alone, area-averaged), through exposure's global gain and the base
     /// curve. A first pass hands its coarse picture on in its record.
-    func pictureLevels(_ region: PixelRect, developed: Developed, coarse: CoarseRecord?, record: inout CoarseRecord, commands: inout Commands) throws {
+    func pictureLevels(
+        _ region: PixelRect, developed: Developed, framed shared: (texture: Texture, region: PixelRect)?, coarse: CoarseRecord?, record: inout CoarseRecord,
+        commands: inout Commands
+    ) throws {
         guard let measure = levelsMeasure, cacheLock.withLock({ levelsCache }) == nil else { return }
         let proxy: Texture
         if let given = coarse?.framed {
             proxy = given
         } else {
             guard region == bounds else { throw GPUError.invalid("a part of a frame needs its coarse tier from a first pass") }
-            let framed = try self.framed(developed, commands: &commands)
+            let framed = try shared.flatMap { $0.region == bounds ? $0.texture : nil } ?? self.framed(developed, over: bounds, commands: &commands)
             proxy = try self.proxy(framed, commands: &commands)
-            transients.release(framed)
+            if framed !== shared?.texture { transients.release(framed) }
         }
         let found = try levels(proxy, gain: measure.gain, curve: measure.curve, model: measure.model, commands: &commands)
         if coarse?.framed == nil {
@@ -723,13 +735,31 @@ final class RenderPass {
         cacheLock.withLock { levelsCache = found }
     }
 
-    /// The framed picture over the whole frame: the developed image resampled through the geometry,
-    /// before the frame areas and every stage.
-    func framed(_ developed: Developed, commands: inout Commands) throws -> Texture {
-        let out = try transients.texture(width: frame.width, height: frame.height, format: .rgba32Float, label: "framed")
+    /// The framed picture made once, where more than one thing reads it in rendering: the levels
+    /// (of the whole frame, when they are still to be worked out from it), each measured picture's
+    /// run, and the main run (unless it lays frame areas in, as it resamples). Over the region
+    /// holding what each reads; nil where one thing at most reads it, which then resamples the
+    /// developed image itself.
+    func sharedFramed(_ layout: Layout, coarse: CoarseRecord?, levels: Bool, developed: Developed, commands: inout Commands) throws -> (texture: Texture, region: PixelRect)? {
+        var regions: [PixelRect] = []
+        if levels, levelsMeasure != nil, coarse?.framed == nil, cacheLock.withLock({ levelsCache }) == nil { regions.append(bounds) }
+        if !masks.isEmpty {
+            if let first = layout.current.first { regions.append(first) }
+            if let first = layout.original.first { regions.append(first) }
+        }
+        if plan.areas.isEmpty, let first = layout.main.first { regions.append(first) }
+        guard regions.count > 1 else { return nil }
+        let region = regions.dropFirst().reduce(regions[0]) { $0.union($1) }
+        return (try framed(developed, over: region, commands: &commands), region)
+    }
+
+    /// The framed picture over `region` of the frame: the developed image resampled through the
+    /// geometry, before the frame areas and every stage.
+    func framed(_ developed: Developed, over region: PixelRect, commands: inout Commands) throws -> Texture {
+        let out = try transients.texture(width: region.width, height: region.height, format: .rgba32Float, label: "framed")
         var params = Params()
         params.rect(out.bounds)
-        params.ivec2(0, 0)
+        params.ivec2(region.x, region.y)
         params.ivec2(frame.width, frame.height)
         params.ivec2(developed.region.x, developed.region.y)
         params.ivec2(0, 0)
