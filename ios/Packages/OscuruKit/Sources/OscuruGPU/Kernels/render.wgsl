@@ -1,7 +1,8 @@
 // A run of a plan's per-pixel stages over a rectangle, fused: each pixel is fetched (loaded from the
-// previous segment's picture, or resampled from the developed image through the geometry), goes
-// through the segment's operations in order, and is stored once. A spatial stage's operation comes
-// first in its segment and reads the fields worked out from the segment's input (`coarse*`, `fine*`).
+// previous segment's picture, or resampled from the developed image through the geometry, with the
+// plan's frame areas laid over it by their masks), goes through the segment's operations in order,
+// and is stored once. A spatial stage's operation comes first in its segment and reads the fields
+// worked out from the segment's input (`coarse*`, `fine*`).
 
 //! include "common"
 //! include "color"
@@ -26,6 +27,9 @@ struct Params {
     // 0 loads `input`; 1 resamples it as the block-averaged developed image (geometry at `geometry`).
     fetch: u32,
     geometry: u32,
+    // When resampling, the frame areas to lay over the picture: [count, mask…] at this word, each
+    // area's block image in that layer of `areas` (on the same block grid as `input`); or none.
+    areas: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -38,6 +42,7 @@ struct Params {
 @group(0) @binding(7) var fine0: texture_2d<f32>;
 @group(0) @binding(8) var fine1: texture_2d<f32>;
 @group(0) @binding(9) var output: texture_storage_2d<{{FORMAT}}, write>;
+@group(0) @binding(10) var areas: texture_2d_array<f32>;
 
 const OP_EXPOSURE = 1u;
 const OP_PROFILE = 2u;
@@ -111,9 +116,18 @@ fn catmull_rom_weights(t: f32) -> vec4f {
     return vec4f((-t3 + 2.0 * t2 - t) * 0.5, (3.0 * t3 - 5.0 * t2 + 2.0) * 0.5, (-3.0 * t3 + 4.0 * t2 + t) * 0.5, (t3 - t2) * 0.5);
 }
 
-// ReferenceRenderer.resample for one output pixel: Catmull-Rom on the block-averaged developed
-// image (edges clamped), times the lens vignetting's gain.
-fn resample(position: vec2i) -> vec3f {
+// Where ReferenceRenderer.resample reads one output pixel: the Catmull-Rom taps on the
+// block-averaged developed image (edges clamped, in texels of the block region bound), and the lens
+// vignetting's gain. The same for the photo and each of its frame areas.
+struct Taps {
+    columns: vec4i,
+    rows: vec4i,
+    wx: vec4f,
+    wy: vec4f,
+    gain: f32,
+}
+
+fn taps(position: vec2i) -> Taps {
     let g = params.geometry;
     let u = (f32(position.x) + 0.5) / f32(params.frame.x);
     let v = (f32(position.y) + 0.5) / f32(params.frame.y);
@@ -125,21 +139,43 @@ fn resample(position: vec2i) -> vec3f {
     let sy = clamp(placed.y * real(g + 27u) / k - 0.5, -4.0, f32(size.y + 3));
     let x0 = floor(sx);
     let y0 = floor(sy);
-    let wx = catmull_rom_weights(sx - x0);
-    let wy = catmull_rom_weights(sy - y0);
     let ix = i32(x0);
     let iy = i32(y0);
+    var t: Taps;
+    t.wx = catmull_rom_weights(sx - x0);
+    t.wy = catmull_rom_weights(sy - y0);
+    for (var i = 0; i < 4; i++) {
+        t.columns[i] = clamp(ix - 1 + i, 0, size.x - 1) - params.block_origin.x;
+        t.rows[i] = clamp(iy - 1 + i, 0, size.y - 1) - params.block_origin.y;
+    }
+    t.gain = placed.z;
+    return t;
+}
+
+// The developed image resampled at the taps.
+fn resample(t: Taps) -> vec3f {
     var sum = vec3f(0.0);
     for (var j = 0; j < 4; j++) {
-        let row = clamp(iy - 1 + j, 0, size.y - 1) - params.block_origin.y;
         var across = vec3f(0.0);
         for (var i = 0; i < 4; i++) {
-            let column = clamp(ix - 1 + i, 0, size.x - 1) - params.block_origin.x;
-            across += wx[i] * textureLoad(input, vec2i(column, row), 0).rgb;
+            across += t.wx[i] * textureLoad(input, vec2i(t.columns[i], t.rows[j]), 0).rgb;
         }
-        sum += wy[j] * across;
+        sum += t.wy[j] * across;
     }
-    return sum * placed.z;
+    return sum * t.gain;
+}
+
+// A frame area's developed image resampled at the same taps.
+fn resample_area(t: Taps, layer: i32) -> vec3f {
+    var sum = vec3f(0.0);
+    for (var j = 0; j < 4; j++) {
+        var across = vec3f(0.0);
+        for (var i = 0; i < 4; i++) {
+            across += t.wx[i] * textureLoad(areas, vec2i(t.columns[i], t.rows[j]), layer, 0).rgb;
+        }
+        sum += t.wy[j] * across;
+    }
+    return sum * t.gain;
 }
 
 // MARK: Masks
@@ -396,7 +432,16 @@ fn run(@builtin(global_invocation_id) id: vec3u) {
     let position = params.origin + texel;
     var p: vec3f;
     if (params.fetch == 1u) {
-        p = resample(position);
+        let t = taps(position);
+        p = resample(t);
+        // ReferenceRenderer.pass: each area over the framed picture by its mask, later over earlier.
+        if (params.areas != NONE) {
+            let count = data[params.areas];
+            for (var a = 0u; a < count; a++) {
+                let w = mask_weight(data[params.areas + 1u + a], position);
+                if (w > 0.0) { p += (resample_area(t, i32(a)) - p) * w; }
+            }
+        }
     } else {
         p = textureLoad(input, position - params.input_origin, 0).rgb;
     }

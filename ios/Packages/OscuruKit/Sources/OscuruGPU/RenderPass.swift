@@ -28,6 +28,8 @@ final class RenderPass {
     /// Per layer of the masks texture, the word offset of its masks' offsets.
     let layers: [UInt32]
     let matteTable: UInt32
+    /// The frame areas' masks: [count, mask…], or `RenderProgram.none` when the plan has none.
+    let areaList: UInt32
     let data: Buffer
     let mattes: Buffer
 
@@ -103,6 +105,16 @@ final class RenderPass {
             let at = program.offset
             for entry in entries[first..<Swift.min(first + 4, entries.count)] { program.uint(entry.offset) }
             return at
+        }
+        guard plan.areas.allSatisfy({ (0..<plan.masks.count).contains($0.mask) }) else {
+            throw GPUError.invalid("a frame area's mask is not among the plan's \(plan.masks.count) masks")
+        }
+        if plan.areas.isEmpty {
+            areaList = RenderProgram.none
+        } else {
+            areaList = program.offset
+            program.uint(plan.areas.count)
+            for area in plan.areas { program.uint(area.mask) }
         }
         matteTable = program.offset
         var matteValues: [Float] = []
@@ -258,6 +270,7 @@ final class RenderPass {
         let layout = self.layout(region)
         var record = CoarseRecord()
         let developed = try develop(layout.developed, commands: &commands)
+        let areas = try developAreas(layout.developed, commands: &commands)
         let maskTexture = try maskWeights(layout, developed: developed, coarse: coarse, record: &record, commands: &commands)
         let final: PixelFormat
         switch output {
@@ -265,8 +278,8 @@ final class RenderPass {
         case .encoded(let format): final = format
         }
         let image = try run(
-            main, regions: layout.main, developed: developed, masks: (maskTexture, layout.masks), coarse: coarse?.main, record: &record.main, final: final,
-            commands: &commands)
+            main, regions: layout.main, developed: developed, areas: areas, masks: (maskTexture, layout.masks), coarse: coarse?.main, record: &record.main,
+            final: final, commands: &commands)
         return Result(picture: image, record: record, masks: (maskTexture, layout.masks))
     }
 
@@ -304,10 +317,26 @@ final class RenderPass {
         return (texture, region)
     }
 
-    /// Records a run's segments over their regions: each spatial stage's fields, then the fused kernel.
+    /// Each frame area's developed image over the same `region` of the block image, one to a layer:
+    /// developed like the photo, from the area's own merge of the frames. Nil when the plan has none.
+    func developAreas(_ region: PixelRect, commands: inout Commands) throws -> Texture? {
+        guard !plan.areas.isEmpty else { return nil }
+        let array = try gpu.textureArray(width: region.width, height: region.height, layers: plan.areas.count, format: .rgba16Float, label: "frame areas")
+        for (layer, area) in plan.areas.enumerated() {
+            var settings = plan.raw
+            settings.frames = FrameMerge(way: area.way)
+            let texture = try gpu.texture(width: region.width, height: region.height, format: .rgba16Float, label: "frame area")
+            try source.develop(region, scale: 1 / Double(k), settings: settings, gpu: gpu, into: texture, at: (0, 0), commands: &commands)
+            commands.copy(texture, to: array, layer: layer)
+        }
+        return array
+    }
+
+    /// Records a run's segments over their regions: each spatial stage's fields, then the fused
+    /// kernel. With `areas` (the main run's), the frame areas are laid over the resampled picture.
     func run(
-        _ run: RenderRun, regions: [PixelRect], developed: Developed, masks: (texture: Texture, region: PixelRect), coarse: [Int: StageFields]?,
-        record: inout [Int: StageFields], final: PixelFormat, commands: inout Commands
+        _ run: RenderRun, regions: [PixelRect], developed: Developed, areas: Texture? = nil, masks: (texture: Texture, region: PixelRect),
+        coarse: [Int: StageFields]?, record: inout [Int: StageFields], final: PixelFormat, commands: inout Commands
     ) throws -> Texture {
         var input: (texture: Texture, region: PixelRect)?
         for (index, segment) in run.segments.enumerated() {
@@ -371,11 +400,13 @@ final class RenderPass {
             params.uint(segment.opCount)
             params.uint(input == nil ? 1 : 0)
             params.uint(Int(geometry))
+            let laid = input == nil ? areas : nil
+            params.uint(Int(laid != nil ? areaList : RenderProgram.none))
             commands.dispatch(
                 try renderer.kernel("render", "run", format: out.format), over: out.bounds,
                 [
                     .params(params), .buffer(data), .texture(input?.texture ?? developed.texture), .texture(masks.texture), .texture(coarse0),
-                    .texture(coarse1), .texture(coarse2), .texture(fine0), .texture(fine1), .storage(out),
+                    .texture(coarse1), .texture(coarse2), .texture(fine0), .texture(fine1), .storage(out), .texture(laid ?? renderer.noMasks),
                 ])
             input = (out, region)
         }

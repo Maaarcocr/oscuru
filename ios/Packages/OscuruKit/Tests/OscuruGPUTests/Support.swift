@@ -198,12 +198,48 @@ struct Mattes {
     }
 }
 
+/// A shot whose merges of its frames develop into different pictures: the photo's own way, and
+/// each of a plan's frame areas'.
+final class WaysSource: SceneSource, @unchecked Sendable {
+    let base: ImageSource
+    let ways: [(way: FrameMerge.Way, source: ImageSource)]
+
+    init(_ developed: ReferenceImage, ways: [(FrameMerge.Way, ReferenceImage)]) {
+        base = ImageSource(developed)
+        self.ways = ways.map { ($0.0, ImageSource($0.1)) }
+    }
+
+    /// The photo, and one picture for each of `plan`'s frame areas.
+    convenience init(_ developed: ReferenceImage, plan: RenderPlan, areas: [ReferenceImage]) {
+        self.init(developed, ways: Array(zip(plan.areas.map(\.way), areas)))
+    }
+
+    var width: Int { base.width }
+    var height: Int { base.height }
+    var lens: RenderPlan.WarpRectilinear? { nil }
+
+    func prepare(gpu: GPU) throws {
+        try base.prepare(gpu: gpu)
+        for way in ways { try way.source.prepare(gpu: gpu) }
+    }
+
+    func develop(
+        _ region: PixelRect, scale: Double, settings: RenderPlan.RawDevelopment, gpu: GPU, into texture: Texture, at origin: (x: Int, y: Int),
+        commands: inout Commands
+    ) throws {
+        #expect(settings.frames?.areas.isEmpty ?? true, "a source develops one way at a time")
+        let source = settings.frames.flatMap { frames in ways.first { $0.way == frames.way }?.source } ?? base
+        try source.develop(region, scale: scale, settings: settings, gpu: gpu, into: texture, at: origin, commands: &commands)
+    }
+}
+
 /// Renders on the graphics processor and reads the picture back as RGB.
 func renderOnGPU(
-    _ renderer: Renderer, _ plan: RenderPlan, _ developed: ReferenceImage, width: Int, height: Int, mattes: Mattes = Mattes(), encoded: Bool
+    _ renderer: Renderer, _ plan: RenderPlan, _ developed: ReferenceImage, areas: [ReferenceImage] = [], width: Int, height: Int, mattes: Mattes = Mattes(),
+    encoded: Bool
 ) throws -> [Float] {
-    let texture = try renderer.render(
-        plan, source: ImageSource(developed), width: width, height: height, mattes: mattes.gpu, output: encoded ? .encoded(.rgba32Float) : .linear)
+    let source: SceneSource = areas.isEmpty ? ImageSource(developed) : WaysSource(developed, plan: plan, areas: areas)
+    let texture = try renderer.render(plan, source: source, width: width, height: height, mattes: mattes.gpu, output: encoded ? .encoded(.rgba32Float) : .linear)
     return try rgb(of: texture, gpu: renderer.gpu)
 }
 
@@ -221,13 +257,14 @@ func rgb(of texture: Texture, gpu: GPU, layer: Int = 0) throws -> [Float] {
 /// The plan on both renderers over a `width` × `height` frame, compared: linear ProPhoto
 /// (`ReferenceRenderer.renderLinear`), or encoded in the plan's output space (`render`).
 func compare(
-    _ renderer: Renderer, _ plan: RenderPlan, developed: ReferenceImage, width: Int, height: Int, mattes: Mattes = Mattes(), encoded: Bool = false
+    _ renderer: Renderer, _ plan: RenderPlan, developed: ReferenceImage, areas: [ReferenceImage] = [], width: Int, height: Int, mattes: Mattes = Mattes(),
+    encoded: Bool = false
 ) throws -> Difference {
     let expected =
         encoded
-        ? ReferenceRenderer.render(plan, developed: developed, width: width, height: height, inputs: mattes.reference)
-        : ReferenceRenderer.renderLinear(plan, developed: developed, width: width, height: height, inputs: mattes.reference)
-    let actual = try renderOnGPU(renderer, plan, developed, width: width, height: height, mattes: mattes, encoded: encoded)
+        ? ReferenceRenderer.render(plan, developed: developed, areas: areas, width: width, height: height, inputs: mattes.reference)
+        : ReferenceRenderer.renderLinear(plan, developed: developed, areas: areas, width: width, height: height, inputs: mattes.reference)
+    let actual = try renderOnGPU(renderer, plan, developed, areas: areas, width: width, height: height, mattes: mattes, encoded: encoded)
     let space = plan.output.space
     let difference = Difference(expected.pixels, actual, width: width, lab: encoded ? { Lab(encoded: $0, space: space) } : { Lab(proPhoto: $0) })
     if ProcessInfo.processInfo.environment["RENDERER_REPORT"] != nil {

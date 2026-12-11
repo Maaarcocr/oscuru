@@ -17,7 +17,7 @@ struct TileTests {
     }
 
     /// Every spatial stage reaching across tile edges, local adjustments through masks that
-    /// measure, grow and snap, and a turned, shrunk geometry.
+    /// measure, grow and snap, frame areas laid over by theirs, and a turned, shrunk geometry.
     func plan(proxyEdge: Int) -> RenderPlan {
         var sky = Mask(area: MaskArea(type: "linear"))
         sky.color = HueRange(hue: 210, range: 120)
@@ -41,7 +41,22 @@ struct TileTests {
             .halation(RenderPlan.Halation(strength: 0.4, radius: 0.03, threshold: 0.6, color: [1, 0.5, 0.3])),
             .grain(RenderPlan.Grain(strength: 0.2, size: 0.01, roughness: 0.4)),
         ]
-        return OscuruGPUTests.plan(stages, masks: [sky, subject, dark], proxyEdge: proxyEdge)
+        var still = Mask(area: MaskArea(type: "radial"))
+        still.grow = 0.03
+        var plan = OscuruGPUTests.plan(stages, masks: [sky, subject, dark, still, Mask(area: MaskArea(type: "linear"))], proxyEdge: proxyEdge)
+        plan.raw.frames = FrameMerge(way: .single(1))
+        plan.areas = [RenderPlan.FrameArea(mask: 3, way: .single(2)), RenderPlan.FrameArea(mask: 4, way: .single(3))]
+        return plan
+    }
+
+    /// The shot: the photo's own merge, and one for each frame area.
+    func shot(_ plan: RenderPlan) -> (developed: ReferenceImage, areas: [ReferenceImage], source: SceneSource) {
+        let developed = chart(width: 260, height: 190, seed: 4)
+        let areas = [
+            quantized(ReferenceImage(width: 260, height: 190, pixels: chart(width: 260, height: 190, seed: 8).pixels.map { $0 * 1.8 })),
+            quantized(ReferenceImage(width: 260, height: 190, pixels: chart(width: 260, height: 190, seed: 9).pixels.map { $0 * 0.4 })),
+        ]
+        return (developed, areas, WaysSource(developed, plan: plan, areas: areas))
     }
 
     let mattes: Mattes = {
@@ -54,10 +69,10 @@ struct TileTests {
     }()
 
     @Test func tilesAreTheWholeFramesPixels() throws {
-        let source = chart(width: 260, height: 190, seed: 4)
         let plan = plan(proxyEdge: 64)
+        let shot = shot(plan)
         let (width, height) = (200, 150)
-        let frame = try FrameRender(renderer: renderer, plan: plan, source: ImageSource(source), width: width, height: height, mattes: mattes.gpu, output: .linear)
+        let frame = try FrameRender(renderer: renderer, plan: plan, source: shot.source, width: width, height: height, mattes: mattes.gpu, output: .linear)
         #expect(frame.rendersRegions)
         let whole = try rgb(of: try frame.render(frame.bounds), gpu: gpu)
         var tiled = [Float](repeating: .nan, count: width * height * 3)
@@ -82,15 +97,14 @@ struct TileTests {
         #expect(worst == 0, "tiles differ from the whole frame by up to \(worst) at (\(at % width), \(at / width))")
 
         // And the tiles match the reference.
-        let expected = ReferenceRenderer.renderLinear(plan, developed: source, width: width, height: height, inputs: mattes.reference)
+        let expected = ReferenceRenderer.renderLinear(plan, developed: shot.developed, areas: shot.areas, width: width, height: height, inputs: mattes.reference)
         let difference = Difference(expected.pixels, tiled, width: width) { Lab(proPhoto: $0) }
         #expect(difference.meetsSpatial, "\(difference)")
     }
 
     @Test func aRegionsMasksAreTheWholeFramesMasks() throws {
-        let source = chart(width: 260, height: 190, seed: 4)
         let plan = plan(proxyEdge: 64)
-        let frame = try FrameRender(renderer: renderer, plan: plan, source: ImageSource(source), width: 200, height: 150, mattes: mattes.gpu, output: .linear)
+        let frame = try FrameRender(renderer: renderer, plan: plan, source: shot(plan).source, width: 200, height: 150, mattes: mattes.gpu, output: .linear)
         let whole = try frame.masks(frame.bounds)
         let region = PixelRect(x: 37, y: 61, width: 90, height: 50)
         let part = try frame.masks(region)

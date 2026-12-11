@@ -194,6 +194,48 @@ struct RendererTests {
         ])
     }
 
+    // MARK: Frame areas
+
+    /// Parts of the picture developed from other merges of the shot's frames, laid over it right
+    /// after geometry by their masks (later over earlier), the masks measured on the photo alone:
+    /// with the coarse tier from the frame and from a first pass.
+    @Test func frameAreas() throws {
+        var lower = Mask(area: MaskArea(type: "linear"))
+        lower.area.from = [0.5, 0.9]
+        lower.area.to = [0.5, 0.4]
+        var bright = Mask(area: MaskArea(type: "radial"))
+        bright.luminance = ValueRange(from: 0.4, to: 1, feather: 0.2)
+        var local = Mask(area: MaskArea(type: "frame"))
+        local.color = HueRange(hue: 120, range: 90)
+        let stages: [RenderPlan.Stage] = [
+            .geometry(RenderPlan.Geometry(outputAspect: 1.5, homography: homography(turn: 6, scale: 0.85, output: (96, 64), source: (120, 80)))),
+            .exposure(RenderPlan.Exposure(gain: 1.2, local: [RenderPlan.Local(mask: 0, value: [1.5, 1.4, 1.2])])),
+            .adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.4, shadows: 0.3, clarity: 0.2, texture: 0.3, dehaze: 0.1))),
+        ]
+        var plan = OscuruGPUTests.plan(stages, masks: [local, lower, bright])
+        plan.raw.frames = FrameMerge(way: .single(1))
+        plan.areas = [RenderPlan.FrameArea(mask: 1, way: .single(2)), RenderPlan.FrameArea(mask: 2, way: .single(3))]
+        let developed = chart(width: 120, height: 80, seed: 5)
+        let areas = [
+            quantized(ReferenceImage(width: 120, height: 80, pixels: chart(width: 120, height: 80, seed: 6).pixels.map { $0 * 2.5 })),
+            quantized(ReferenceImage(width: 120, height: 80, pixels: chart(width: 120, height: 80, seed: 7).pixels.enumerated().map { $0.offset % 3 == 2 ? $0.element * 3 : $0.element * 0.5 })),
+        ]
+        for edge in [1024, 40] {
+            plan.proxyEdge = edge
+            let difference = try compare(renderer, plan, developed: developed, areas: areas, width: 96, height: 64)
+            #expect(difference.meetsSpatial, "proxy edge \(edge): \(difference)")
+        }
+
+        // The areas show: without them the picture is another.
+        plan.proxyEdge = 1024
+        let laid = try renderOnGPU(renderer, plan, developed, areas: areas, width: 96, height: 64, encoded: false)
+        var bare = plan
+        bare.areas = []
+        let alone = try renderOnGPU(renderer, bare, developed, width: 96, height: 64, encoded: false)
+        let moved = Difference(alone, laid, width: 96) { Lab(proPhoto: $0) }
+        #expect(moved.mean > 2, "the areas moved the picture by only \(moved)")
+    }
+
     // MARK: End to end
 
     /// A photo's own plan (the fitted base profile and curve, every global setting, a crop with a
