@@ -109,8 +109,11 @@ public enum ReferenceRenderer {
 
     /// Renders `developed` (scene-linear ProPhoto, from the RAW developer) through the plan into a
     /// `width` × `height` picture, encoded in the plan's output space.
-    public static func render(_ plan: RenderPlan, developed: ReferenceImage, width: Int, height: Int, inputs: MaskInputs = MaskInputs()) -> ReferenceImage {
-        output(renderLinear(plan, developed: developed, width: width, height: height, inputs: inputs), space: plan.output.space)
+    /// `areas` holds one developed image per `plan.areas` entry, the same size as `developed`.
+    public static func render(
+        _ plan: RenderPlan, developed: ReferenceImage, areas: [ReferenceImage] = [], width: Int, height: Int, inputs: MaskInputs = MaskInputs()
+    ) -> ReferenceImage {
+        output(renderLinear(plan, developed: developed, areas: areas, width: width, height: height, inputs: inputs), space: plan.output.space)
     }
 
     /// The plan up to output: display-light linear ProPhoto.
@@ -119,7 +122,10 @@ public enum ReferenceRenderer {
     /// whole plan at exactly twice the coarse tier's size (the developed image resampled straight to
     /// it), 2 × 2-averaged to the coarse tier, so tiled exports need no full-size pass for
     /// them. Up to that size the coarse inputs come from the frame itself.
-    public static func renderLinear(_ plan: RenderPlan, developed: ReferenceImage, width: Int, height: Int, inputs: MaskInputs = MaskInputs()) -> ReferenceImage {
+    public static func renderLinear(
+        _ plan: RenderPlan, developed: ReferenceImage, areas: [ReferenceImage] = [], width: Int, height: Int, inputs: MaskInputs = MaskInputs()
+    ) -> ReferenceImage {
+        precondition(areas.count == plan.areas.count, "one developed image for each of the plan's areas")
         let geometry = plan.stages.lazy.compactMap { stage -> RenderPlan.Geometry? in
             if case .geometry(let geometry) = stage { return geometry }
             return nil
@@ -129,9 +135,15 @@ public enum ReferenceRenderer {
         if Swift.max(width, height) > limit {
             // Exactly twice the coarse tier, so its coarse pictures are 2 × 2 averages on the same grid.
             let (pw, ph) = proxySize(width: width, height: height, edge: plan.proxyEdge)
-            coarse = pass(plan, framed: resample(developed, geometry: geometry, width: 2 * pw, height: 2 * ph), inputs: inputs, coarse: nil).1
+            coarse = pass(
+                plan, framed: resample(developed, geometry: geometry, width: 2 * pw, height: 2 * ph),
+                areas: areas.map { resample($0, geometry: geometry, width: 2 * pw, height: 2 * ph) }, inputs: inputs, coarse: nil
+            ).1
         }
-        return pass(plan, framed: resample(developed, geometry: geometry, width: width, height: height), inputs: inputs, coarse: coarse).0
+        return pass(
+            plan, framed: resample(developed, geometry: geometry, width: width, height: height),
+            areas: areas.map { resample($0, geometry: geometry, width: width, height: height) }, inputs: inputs, coarse: coarse
+        ).0
     }
 
     /// Coarse-tier inputs by stage index, for the plan, its "current" measurement and its
@@ -144,8 +156,9 @@ public enum ReferenceRenderer {
         var originalMeasured: ReferenceImage?
     }
 
-    /// Masks, then every stage, on a framed picture; with the coarse-tier inputs it used.
-    static func pass(_ plan: RenderPlan, framed: ReferenceImage, inputs: MaskInputs, coarse: Coarse?) -> (ReferenceImage, Coarse) {
+    /// Masks (measured on `framed` alone), the framed areas laid over it by theirs, then every
+    /// stage; with the coarse-tier inputs it used.
+    static func pass(_ plan: RenderPlan, framed: ReferenceImage, areas: [ReferenceImage] = [], inputs: MaskInputs, coarse: Coarse?) -> (ReferenceImage, Coarse) {
         var used = Coarse()
         var weights: [[Float]] = []
         if !plan.masks.isEmpty {
@@ -167,7 +180,9 @@ public enum ReferenceRenderer {
                     measuredProxy: isOriginal ? used.originalMeasured : used.currentMeasured)
             }
         }
-        let image = run(plan.stages, on: framed, weights: weights, proxyEdge: plan.proxyEdge, coarse: coarse?.main, used: &used.main)
+        var composed = framed
+        for (area, picture) in zip(plan.areas, areas) { mix(&composed, picture, by: weights[area.mask]) }
+        let image = run(plan.stages, on: composed, weights: weights, proxyEdge: plan.proxyEdge, coarse: coarse?.main, used: &used.main)
         return (image, used)
     }
 
