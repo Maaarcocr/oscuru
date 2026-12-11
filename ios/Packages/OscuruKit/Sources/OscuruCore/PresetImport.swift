@@ -273,6 +273,18 @@ public enum PresetImport {
         switch item["What"]?.stringValue {
         case "Mask/Gradient":
             guard let zeroX = value("ZeroX"), let zeroY = value("ZeroY"), let fullX = value("FullX"), let fullY = value("FullY") else { return nil }
+            // A gradient whose ramp lies wholly outside the frame (as Lightroom stores a range
+            // mask over the whole photo) covers the frame fully, or not at all.
+            let dx = fullX - zeroX, dy = fullY - zeroY, length = dx * dx + dy * dy
+            if length > 0 {
+                let ramp = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map { ((($0.0 - zeroX) * dx + ($0.1 - zeroY) * dy) / length) }
+                if ramp.allSatisfy({ $0 >= 1 }) { return MaskArea(type: "frame") }
+                if ramp.allSatisfy({ $0 <= 0 }) {
+                    var none = MaskArea(type: "frame")
+                    none.invert = true
+                    return none
+                }
+            }
             var area = MaskArea(type: "linear")
             area.from = [position(fullX), position(fullY)]
             area.to = [position(zeroX), position(zeroY)]

@@ -226,6 +226,26 @@ final class PresetImportTests: XCTestCase {
         let text = xmp.replacingOccurrences(of: "Soft Teal", with: " ")
         XCTAssertEqual(try PresetImport.read(Data(text.utf8), fileName: "My Look.xmp").name, "My Look")
     }
+
+    func testARangeOverAGradientOutsideTheFrameCoversTheWholePhoto() throws {
+        func gradient(_ zero: (Double, Double), _ full: (Double, Double)) -> JSONValue {
+            .object(["What": .string("Mask/Gradient"), "ZeroX": .number(zero.0), "ZeroY": .number(zero.1), "FullX": .number(full.0), "FullY": .number(full.1)])
+        }
+        let range: JSONValue = .object([
+            "What": .string("Mask/RangeMask"), "MaskBlendMode": .number(1), "MaskInverted": .bool(true),
+            "CorrectionRangeMask": .object(["Type": .number(2), "LumRange": .string("0.4 0.5 1 1")]),
+        ])
+        let (mask, notes) = PresetImport.mask([gradient((-3, -3), (-2, -2)), range])
+        XCTAssertEqual(notes, [])
+        let whole = try XCTUnwrap(mask)
+        XCTAssertEqual(whole.area.type, "frame")
+        XCTAssertFalse(whole.area.invert)
+        XCTAssertNotNil(whole.luminance)
+        // Past its zero end everywhere, it covers nothing.
+        let none = try XCTUnwrap(PresetImport.area(gradient((-2, -2), (-3, -3))))
+        XCTAssertEqual(none.type, "frame")
+        XCTAssertTrue(none.invert)
+    }
 }
 
 final class PresetIntentTests: XCTestCase {
