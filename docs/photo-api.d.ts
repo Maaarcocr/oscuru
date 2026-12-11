@@ -170,7 +170,7 @@ interface PhotoDocument {
   revert(): void;
 }
 
-type ResetSection = "all" | "light" | "whiteBalance" | "presence" | "curves" | "hsl" | "grayscale" | "grading" | "calibration" | "detail" | "effects" | "local" | "crop" | "frames" | "profile";
+type ResetSection = "all" | "light" | "whiteBalance" | "presence" | "curves" | "hsl" | "grayscale" | "grading" | "calibration" | "detail" | "lens" | "effects" | "local" | "crop" | "frames" | "profile";
 /** [input, output], both 0 to 255, as in Camera Raw. */
 type CurvePoint = [number, number];
 /** Part of the frame, as fractions from its top-left corner. */
@@ -344,6 +344,40 @@ interface DevelopSettings {
   LuminanceSmoothing: number;
   /** Colour noise reduction (RAW files only). Range 0 to 100. Starts at the RAW decoder's own value. */
   ColorNoiseReduction: number;
+  /** 1 applies the lens corrections the file carries (distortion, vignetting, colour fringes at the edges); 0 shows the lens as it drew. Range 0 to 1. Default 1. */
+  LensProfileEnable: number;
+  /** Distortion: positive straightens barrel distortion (lines bowing out), negative pincushion. Range -100 to 100. Default 0. */
+  LensManualDistortionAmount: number;
+  /** Lens vignetting, on the whole frame before the crop: positive brightens the corners, negative darkens them. Range -100 to 100. Default 0. */
+  VignetteAmount: number;
+  /** Lens vignetting: how far from the centre it starts. Range 0 to 100. Default 50. */
+  VignetteMidpoint: number;
+  /** Removes purple fringes along high-contrast edges. Range 0 to 20. Default 0. */
+  DefringePurpleAmount: number;
+  /** Purple fringe removal: the lower end of the hues treated as fringe. Range 0 to 100. Default 30. */
+  DefringePurpleHueLo: number;
+  /** Purple fringe removal: the upper end of the hues treated as fringe. Range 0 to 100. Default 70. */
+  DefringePurpleHueHi: number;
+  /** Removes green fringes along high-contrast edges. Range 0 to 20. Default 0. */
+  DefringeGreenAmount: number;
+  /** Green fringe removal: the lower end of the hues treated as fringe. Range 0 to 100. Default 40. */
+  DefringeGreenHueLo: number;
+  /** Green fringe removal: the upper end of the hues treated as fringe. Range 0 to 100. Default 60. */
+  DefringeGreenHueHi: number;
+  /** Perspective: positive tilts the top away (straightens buildings shot from below), negative the bottom. Range -100 to 100. Default 0. */
+  PerspectiveVertical: number;
+  /** Perspective: positive turns the right side away, negative the left. Range -100 to 100. Default 0. */
+  PerspectiveHorizontal: number;
+  /** Perspective: turns the frame, clockwise positive. Range -10 to 10 degrees. Default 0. */
+  PerspectiveRotate: number;
+  /** Perspective: scales the corrected frame, to bring back what the correction pushed out or to trim empty corners. Range 50 to 150 %. Default 100. */
+  PerspectiveScale: number;
+  /** Perspective: positive stretches the frame vertically, negative horizontally. Range -100 to 100. Default 0. */
+  PerspectiveAspect: number;
+  /** Perspective: moves the corrected frame sideways. Range -100 to 100. Default 0. */
+  PerspectiveX: number;
+  /** Perspective: moves the corrected frame up or down. Range -100 to 100. Default 0. */
+  PerspectiveY: number;
   /** Vignette: negative darkens the corners of the cropped frame, positive lightens them. Range -100 to 100. Default 0. */
   PostCropVignetteAmount: number;
   /** Film grain strength. 0 is off; 10 to 30 is subtle, 40 and above is strong. Range 0 to 100. Default 0. */

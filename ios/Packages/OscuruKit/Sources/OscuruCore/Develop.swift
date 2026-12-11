@@ -94,6 +94,27 @@ public enum DevelopSpecs {
         spec("ColorNoiseReduction", 0, 100, "Colour noise reduction (RAW files only)."),
     ]
 
+    /// Lens corrections and perspective, on the whole frame before the crop.
+    public static let lens: [ParamSpec] = [
+        spec("LensProfileEnable", 0, 1, start: 1, "1 applies the lens corrections the file carries (distortion, vignetting, colour fringes at the edges); 0 shows the lens as it drew."),
+        spec("LensManualDistortionAmount", -100, 100, "Distortion: positive straightens barrel distortion (lines bowing out), negative pincushion."),
+        spec("VignetteAmount", -100, 100, "Lens vignetting, on the whole frame before the crop: positive brightens the corners, negative darkens them."),
+        spec("VignetteMidpoint", 0, 100, start: 50, "Lens vignetting: how far from the centre it starts."),
+        spec("DefringePurpleAmount", 0, 20, "Removes purple fringes along high-contrast edges."),
+        spec("DefringePurpleHueLo", 0, 100, start: 30, "Purple fringe removal: the lower end of the hues treated as fringe."),
+        spec("DefringePurpleHueHi", 0, 100, start: 70, "Purple fringe removal: the upper end of the hues treated as fringe."),
+        spec("DefringeGreenAmount", 0, 20, "Removes green fringes along high-contrast edges."),
+        spec("DefringeGreenHueLo", 0, 100, start: 40, "Green fringe removal: the lower end of the hues treated as fringe."),
+        spec("DefringeGreenHueHi", 0, 100, start: 60, "Green fringe removal: the upper end of the hues treated as fringe."),
+        spec("PerspectiveVertical", -100, 100, "Perspective: positive tilts the top away (straightens buildings shot from below), negative the bottom."),
+        spec("PerspectiveHorizontal", -100, 100, "Perspective: positive turns the right side away, negative the left."),
+        spec("PerspectiveRotate", -10, 10, unit: "degrees", "Perspective: turns the frame, clockwise positive."),
+        spec("PerspectiveScale", 50, 150, start: 100, unit: "%", "Perspective: scales the corrected frame, to bring back what the correction pushed out or to trim empty corners."),
+        spec("PerspectiveAspect", -100, 100, "Perspective: positive stretches the frame vertically, negative horizontally."),
+        spec("PerspectiveX", -100, 100, "Perspective: moves the corrected frame sideways."),
+        spec("PerspectiveY", -100, 100, "Perspective: moves the corrected frame up or down."),
+    ]
+
     public static let effects: [ParamSpec] = [
         spec("PostCropVignetteAmount", -100, 100, "Vignette: negative darkens the corners of the cropped frame, positive lightens them."),
         spec("GrainAmount", 0, 100, "Film grain strength. 0 is off; 10 to 30 is subtle, 40 and above is strong."),
@@ -105,7 +126,7 @@ public enum DevelopSpecs {
     ]
 
     /// Every numeric photo setting.
-    public static let global: [ParamSpec] = light + whiteBalance + presence + parametric + hsl + grayMixer + grading + calibration + detail + effects
+    public static let global: [ParamSpec] = light + whiteBalance + presence + parametric + hsl + grayMixer + grading + calibration + detail + lens + effects
 
     /// The point tone curves: master, then red, green and blue. Points are [input, output], 0 to 255.
     public static let curves = ["ToneCurvePV2012", "ToneCurvePV2012Red", "ToneCurvePV2012Green", "ToneCurvePV2012Blue"]
@@ -150,9 +171,10 @@ public enum DevelopSpecs {
         "grading": grading.map(\.name),
         "calibration": calibration.map(\.name),
         "detail": detail.map(\.name),
+        "lens": lens.map(\.name),
         "effects": effects.map(\.name),
     ]
-    public static let resetSections = ["all", "light", "whiteBalance", "presence", "curves", "hsl", "grayscale", "grading", "calibration", "detail", "effects", "local", "crop", "frames", "profile"]
+    public static let resetSections = ["all", "light", "whiteBalance", "presence", "curves", "hsl", "grayscale", "grading", "calibration", "detail", "lens", "effects", "local", "crop", "frames", "profile"]
 
     static let byName: [String: ParamSpec] = Dictionary(uniqueKeysWithValues: (global + localAdjustments).map { ($0.name, $0) })
 

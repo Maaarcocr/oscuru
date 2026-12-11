@@ -219,6 +219,7 @@ public enum PhotoAPI {
         \(fields(DevelopSpecs.grading))
         \(fields(DevelopSpecs.calibration))
         \(fields(DevelopSpecs.detail) { _ in "Starts at the RAW decoder's own value." })
+        \(fields(DevelopSpecs.lens))
         \(fields(DevelopSpecs.effects))
         }
 
