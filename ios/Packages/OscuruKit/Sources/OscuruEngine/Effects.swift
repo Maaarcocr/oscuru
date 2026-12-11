@@ -153,6 +153,32 @@ enum Effects {
       clarity.intensity = Float(pass.clarity)
       adjusted = (clarity.outputImage ?? adjusted).cropped(to: extent)
     }
+    if pass.texture != 0 {
+      let texture = CIFilter.unsharpMask()
+      texture.inputImage = adjusted.clampedToExtent()
+      texture.radius = Float(RenderRecipe.textureRadius * Double(edge))
+      texture.intensity = Float(pass.texture)
+      adjusted = (texture.outputImage ?? adjusted).cropped(to: extent)
+    }
+    if pass.noiseReduction > 0 {
+      let denoise = CIFilter.noiseReduction()
+      denoise.inputImage = adjusted.clampedToExtent()
+      denoise.noiseLevel = Float(0.02 * pass.noiseReduction)
+      denoise.sharpness = 0.4
+      adjusted = (denoise.outputImage ?? adjusted).cropped(to: extent)
+    }
+    if pass.sharpness > 0 {
+      let sharpen = CIFilter.sharpenLuminance()
+      sharpen.inputImage = adjusted.clampedToExtent()
+      sharpen.sharpness = Float(pass.sharpness)
+      sharpen.radius = Float(max(1, 0.0008 * Double(edge)))
+      adjusted = (sharpen.outputImage ?? adjusted).cropped(to: extent)
+    } else if pass.sharpness < 0 {
+      let soften = CIFilter.gaussianBlur()
+      soften.inputImage = adjusted.clampedToExtent()
+      soften.radius = Float(-pass.sharpness * 0.0015 * Double(edge))
+      adjusted = (soften.outputImage ?? adjusted).cropped(to: extent)
+    }
     let blend = CIFilter.blendWithMask()
     blend.inputImage = adjusted
     blend.backgroundImage = image

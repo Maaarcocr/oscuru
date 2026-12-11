@@ -223,7 +223,11 @@ public enum ColorPipeline {
         let ev = local["LocalExposure2012"]
         let gain = pow(2, ev)
         var tone = Develop.photo
-        try! tone.set(["Contrast2012": .number(local["LocalContrast2012"]), "Dehaze": .number(local["LocalDehaze"])], path: "local")
+        try! tone.set(
+            [
+                "Contrast2012": .number(local["LocalContrast2012"]), "Dehaze": .number(local["LocalDehaze"]),
+                "Whites2012": .number(local["LocalWhites2012"]), "Blacks2012": .number(local["LocalBlacks2012"]),
+            ], path: "local")
         let basic = basicTone(tone)
         let highlights = local["LocalHighlights2012"] / 100 * 0.12
         let shadows = local["LocalShadows2012"] / 100 * 0.12
@@ -240,7 +244,7 @@ public enum ColorPipeline {
     /// `localTone` followed by a local adjustment's curves (master, then each channel), as a table
     /// like the tone stage's (red, green, blue interleaved), or nil when it changes nothing.
     public static func localToneTable(_ local: Develop, size: Int = toneTableSize) -> [Float]? {
-        let keys = ["LocalExposure2012", "LocalContrast2012", "LocalHighlights2012", "LocalShadows2012", "LocalDehaze"]
+        let keys = ["LocalExposure2012", "LocalContrast2012", "LocalHighlights2012", "LocalShadows2012", "LocalDehaze", "LocalWhites2012", "LocalBlacks2012"]
         if keys.allSatisfy({ local[$0] == 0 }) && DevelopSpecs.curves.allSatisfy(local.isIdentityCurve) { return nil }
         let tone = localTone(local)
         let master = curve(unitCurve(local.curve("ToneCurvePV2012")))
@@ -255,13 +259,23 @@ public enum ColorPipeline {
 
     /// The colour part of a local adjustment, on encoded Display P3: every hue turned by `hue`
     /// degrees, hues pulled toward the centre of the mask's colour range by `uniformity`, then its
-    /// colour ranges and grade as the photo's own colour stage does them. Each keeps luma.
+    /// colour ranges and grade as the photo's own colour stage does them, then a wash of the toning
+    /// colour. Each keeps luma.
     public static func localColor(_ adjustment: LocalAdjustment) -> ((inout Double, inout Double, inout Double) -> Void)? {
         let turn = adjustment.develop["LocalHue"]
         let uniformity = adjustment.develop["LocalUniformity"] / 100
         let centre = uniformity > 0 ? adjustment.mask.color?.hue : nil
         let stage = adjustment.colorIsIdentity ? nil : ColorStage(adjustment.develop)
-        if turn == 0 && centre == nil && stage == nil { return nil }
+        let wash = adjustment.develop["LocalToningSaturation"] / 100
+        // The toning colour at unit luma: what a pixel is pulled toward, scaled to its own luma.
+        var toning = [1.0, 0.0, 0.0]
+        if wash > 0 {
+            var (tr, tg, tb) = (1.0, 0.0, 0.0)
+            setHue(&tr, &tg, &tb, adjustment.develop["LocalToningHue"])
+            let unit = luma(tr, tg, tb)
+            toning = [tr / unit, tg / unit, tb / unit]
+        }
+        if turn == 0 && centre == nil && stage == nil && wash == 0 { return nil }
         return { r, g, b in
             let high = Swift.max(r, g, b)
             let chroma = high - Swift.min(r, g, b)
@@ -276,6 +290,12 @@ public enum ColorPipeline {
                 setHue(&r, &g, &b, hue)
             }
             stage?.apply(&r, &g, &b)
+            if wash > 0 {
+                let y = luma(r, g, b)
+                r += (toning[0] * y - r) * wash
+                g += (toning[1] * y - g) * wash
+                b += (toning[2] * y - b) * wash
+            }
             r = clamp01(r)
             g = clamp01(g)
             b = clamp01(b)

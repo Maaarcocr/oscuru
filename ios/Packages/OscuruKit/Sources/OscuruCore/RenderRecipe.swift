@@ -66,6 +66,12 @@ public struct RenderRecipe: Equatable, Sendable {
         public var saturation: Double = 1
         /// Unsharp-mask intensity at the clarity radius; 0 for none.
         public var clarity: Double = 0
+        /// Unsharp-mask intensity at the texture radius; negative smooths. 0 for none.
+        public var texture: Double = 0
+        /// -1 to 1: positive sharpens, negative softens.
+        public var sharpness: Double = 0
+        /// 0 to 1: noise reduction inside the area.
+        public var noiseReduction: Double = 0
 
         public init(mask: Mask) {
             self.mask = mask
@@ -112,6 +118,8 @@ public struct RenderRecipe: Equatable, Sendable {
 
     /// The radius of the clarity pass, as a fraction of the photo's long edge.
     public static let clarityRadius = 0.02
+    /// The radius of the texture pass, as a fraction of the photo's long edge.
+    public static let textureRadius = 0.003
 
     public init() {}
 
@@ -127,7 +135,7 @@ public struct RenderRecipe: Equatable, Sendable {
         shadowAmount = d["Shadows2012"] > 0 ? d["Shadows2012"] / 100 * 0.8 : 0
         highlightAmount = d["Highlights2012"] < 0 ? 1 + d["Highlights2012"] / 100 * 0.7 : 1
         if d["Clarity2012"] != 0 { localContrast.append(.init(radius: RenderRecipe.clarityRadius, intensity: d["Clarity2012"] / 100 * 0.7)) }
-        if d["Texture"] != 0 { localContrast.append(.init(radius: 0.003, intensity: d["Texture"] / 100 * 0.6)) }
+        if d["Texture"] != 0 { localContrast.append(.init(radius: RenderRecipe.textureRadius, intensity: d["Texture"] / 100 * 0.6)) }
         func unlessDefault(_ key: String) -> Double? {
             d[key] == base[key] ? nil : Swift.min(1, d[key] / 100)
         }
@@ -175,6 +183,9 @@ public struct RenderRecipe: Equatable, Sendable {
             if temperature != 0 || tint != 0 { pass.gains = ColorPipeline.whiteBalanceGains(temperature: temperature, tint: tint) }
             pass.saturation = 1 + settings["LocalSaturation"] / 100
             pass.clarity = settings["LocalClarity2012"] / 100 * 0.7
+            pass.texture = settings["LocalTexture"] / 100 * 0.6
+            pass.sharpness = settings["LocalSharpness"] / 100
+            pass.noiseReduction = Swift.max(0, settings["LocalLuminanceNoise"]) / 100
             local.append(pass)
         }
         let grainAmount = d["GrainAmount"]

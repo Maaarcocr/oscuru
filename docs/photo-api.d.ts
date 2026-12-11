@@ -370,6 +370,10 @@ interface LocalSettings {
   LocalHighlights2012: number;
   /** Positive opens the area's dark tones, negative deepens them. Range -100 to 100. Default 0. */
   LocalShadows2012: number;
+  /** Moves the area's white point: positive brightens its brightest tones, negative pulls them down. Range -100 to 100. Default 0. */
+  LocalWhites2012: number;
+  /** Moves the area's black point: negative deepens its darkest tones, positive lifts them. Range -100 to 100. Default 0. */
+  LocalBlacks2012: number;
   /** Positive is warmer than the rest of the photo, negative cooler. Range -100 to 100. Default 0. */
   LocalTemperature: number;
   /** Positive is more magenta than the rest of the photo, negative greener. Range -100 to 100. Default 0. */
@@ -384,6 +388,16 @@ interface LocalSettings {
   LocalClarity2012: number;
   /** Positive removes a veil inside the area, negative adds one. Range -100 to 100. Default 0. */
   LocalDehaze: number;
+  /** Fine detail inside the area (skin pores, foliage). Negative smooths it. Range -100 to 100. Default 0. */
+  LocalTexture: number;
+  /** Sharpens the area; negative softens it. Range -100 to 100. Default 0. */
+  LocalSharpness: number;
+  /** Positive smooths grainy noise inside the area; negative takes away noise reduction. Range -100 to 100. Default 0. */
+  LocalLuminanceNoise: number;
+  /** The hue of a colour wash over the area (with LocalToningSaturation): 0 red, 60 yellow, 120 green, 240 blue. Range 0 to 360 °. Default 0. */
+  LocalToningHue: number;
+  /** How strongly the area is washed with LocalToningHue's colour, keeping its brightness. Range 0 to 100. Default 0. */
+  LocalToningSaturation: number;
 }
 
 /** What a local adjustment changes: its own settings, and the photo's curves, HSL and colour grading, inside its mask. */

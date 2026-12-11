@@ -277,6 +277,24 @@ final class LocalAdjustmentTests: XCTestCase {
 
     // MARK: Pipeline
 
+    func testLocalWhitesBlacksAndAColourWash() throws {
+        var state = EditingState()
+        try state.setLocal(name: "wash", settings: ["mask": radial, "settings": ["LocalWhites2012": 50, "LocalBlacks2012": -50, "LocalToningHue": 30, "LocalToningSaturation": 60]])
+        let adjustment = state.local[0]
+        let tone = ColorPipeline.localTone(adjustment.develop)
+        XCTAssertGreaterThan(tone(0.85), 0.85, "whites brighten the bright tones")
+        XCTAssertLessThan(tone(0.1), 0.1, "blacks deepen the dark ones")
+        XCTAssertNotNil(ColorPipeline.localToneTable(adjustment.develop))
+        let color = try XCTUnwrap(ColorPipeline.localColor(adjustment))
+        var (r, g, b) = (0.5, 0.5, 0.5)
+        color(&r, &g, &b)
+        XCTAssertGreaterThan(r, b, "a grey takes on the orange wash")
+        XCTAssertEqual(ColorPipeline.luma(r, g, b), 0.5, accuracy: 0.02, "keeping its brightness")
+        let pass = try XCTUnwrap(RenderRecipe(state: state, defaults: PhotoDefaults()).local.first)
+        XCTAssertFalse(pass.cube.isEmpty)
+    }
+
+
     func testLocalToneChangesNothingAtZeroAndNeverReversesTones() throws {
         let none = ColorPipeline.localTone(.local)
         for step in 0...100 {

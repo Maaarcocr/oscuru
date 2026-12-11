@@ -118,6 +118,8 @@ public enum DevelopSpecs {
         spec("LocalContrast2012", -100, 100, "Contrast inside the area."),
         spec("LocalHighlights2012", -100, 100, "Negative darkens the area's bright tones, positive brightens them."),
         spec("LocalShadows2012", -100, 100, "Positive opens the area's dark tones, negative deepens them."),
+        spec("LocalWhites2012", -100, 100, "Moves the area's white point: positive brightens its brightest tones, negative pulls them down."),
+        spec("LocalBlacks2012", -100, 100, "Moves the area's black point: negative deepens its darkest tones, positive lifts them."),
         spec("LocalTemperature", -100, 100, "Positive is warmer than the rest of the photo, negative cooler."),
         spec("LocalTint", -100, 100, "Positive is more magenta than the rest of the photo, negative greener."),
         spec("LocalSaturation", -100, 100, "Saturation inside the area. -100 removes its colour."),
@@ -127,6 +129,11 @@ public enum DevelopSpecs {
             "Oscuru's own: evens out colour inside the area, pulling each hue toward the centre of the mask's colour range (`mask.color.hue`), so blotches of red and yellow on skin become one tone. 100 makes them all that hue. Needs a mask with a colour range."),
         spec("LocalClarity2012", -100, 100, "Mid-size local contrast inside the area. Negative softens."),
         spec("LocalDehaze", -100, 100, "Positive removes a veil inside the area, negative adds one."),
+        spec("LocalTexture", -100, 100, "Fine detail inside the area (skin pores, foliage). Negative smooths it."),
+        spec("LocalSharpness", -100, 100, "Sharpens the area; negative softens it."),
+        spec("LocalLuminanceNoise", -100, 100, "Positive smooths grainy noise inside the area; negative takes away noise reduction."),
+        spec("LocalToningHue", 0, 360, unit: "°", "The hue of a colour wash over the area (with LocalToningSaturation): 0 red, 60 yellow, 120 green, 240 blue."),
+        spec("LocalToningSaturation", 0, 100, "How strongly the area is washed with LocalToningHue's colour, keeping its brightness."),
     ]
 
     /// Everything a local adjustment can set: its own settings, and the photo's colour tools.
