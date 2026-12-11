@@ -125,7 +125,10 @@ public enum PresetImport {
         let profile = raw.lookName ?? raw.settings["CameraProfile"]?.stringValue
         var look = Look(settings: settings)
         look.local = local
-        if let lookName = raw.lookName {
+        if let lookName = raw.lookName, CreativeProfile.isFittedMonochrome(lookName), settings[DevelopSpecs.grayscale] == .bool(true) {
+            // Rendered from Oscuru's own fit of the profile, by name.
+            look.profile = CreativeProfile(name: lookName, amount: min(2, max(0, raw.lookAmount)), tables: nil)
+        } else if let lookName = raw.lookName {
             func table(_ key: String) -> String? { raw.lookTables[key].flatMap { raw.tables["Table_\($0)"] } }
             let (rgb, lookTable) = (table("RGBTable"), table("LookTable"))
             if rgb.flatMap(ProfileTables.rgbTable) != nil || lookTable.flatMap(ProfileTables.lookTable) != nil {
