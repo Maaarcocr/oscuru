@@ -197,7 +197,7 @@ public enum ReferenceRenderer {
     static func pass(_ plan: RenderPlan, framed: ReferenceImage, areas: [ReferenceImage] = [], inputs: MaskInputs, coarse: Coarse?) -> (ReferenceImage, Coarse) {
         var used = Coarse()
         var levels: FittedModel.ImageLevels?
-        if plan.stages.contains(where: { if case .toneCurve(let tone) = $0 { return tone.levels != nil || !tone.localLevels.isEmpty } else { return false } }) {
+        if plan.stages.contains(where: { if case .toneCurve(let tone) = $0 { return tone.levels != nil } else { return false } }) {
             let picture = coarse?.framed ?? proxy(framed, edge: plan.proxyEdge)
             used.framed = picture
             levels = pictureLevels(plan, picture)
@@ -887,21 +887,15 @@ public enum ReferenceRenderer {
         for index in 0..<(image.width * image.height) {
             let x = index % image.width
             let y = index / image.width
-            let curved = rgbTone(image[x, y], tone.curve.evaluate)
-            var p = curved
-            if let settings = tone.levels, let levels { p = toneLevels(curved, settings, levels) }
-            if let levels {
-                for local in tone.localLevels {
-                    guard let w = weight(local.mask)?[index], w > 0 else { continue }
-                    let adjusted = toneLevels(curved, local.value, levels)
-                    for c in 0..<3 { p[c] += (adjusted[c] - p[c]) * Double(w) }
-                }
-            }
-            for local in tone.local {
+            var p = rgbTone(image[x, y], tone.curve.evaluate)
+            for local in tone.localTones {
                 guard let w = weight(local.mask)?[index], w > 0 else { continue }
-                let adjusted = rgbTone(p, local.value.evaluate)
+                var adjusted = p
+                if let channels = local.value.channels { adjusted = adjusted.map(channels.evaluate) }
+                if let curve = local.value.tone { adjusted = rgbTone(adjusted, curve.evaluate) }
                 for c in 0..<3 { p[c] += (adjusted[c] - p[c]) * Double(w) }
             }
+            if let settings = tone.levels, let levels { p = toneLevels(p, settings, levels) }
             image[x, y] = p
         }
     }

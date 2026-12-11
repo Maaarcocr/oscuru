@@ -43,26 +43,31 @@ final class ToneLevelsPlanTests: XCTestCase {
 }
 
 extension ToneLevelsPlanTests {
-    func testLevelsAreOfThePictureBeforeAnySliderAndLocalsShareThem() throws {
+    func testLevelsAreOfThePictureBeforeAnySliderAndLocalsComeFirst() throws {
         var state = EditingState()
         try state.set(["Blacks2012": -40])
         let frame: JSONValue = ["area": ["type": "frame"]]
-        try state.setLocal(name: "all", settings: ["mask": frame, "settings": ["LocalWhites2012": 30]])
+        try state.setLocal(name: "all", settings: ["mask": frame, "settings": ["LocalContrast2012": 30]])
         let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1)
         let tone = try XCTUnwrap(plan.stages.lazy.compactMap { stage -> RenderPlan.ToneCurve? in
             if case .toneCurve(let tone) = stage { return tone }
             return nil
         }.first)
-        XCTAssertEqual(tone.localLevels.first?.value, RenderPlan.Levels(whites: 30, blacks: -40, contrast: 0), "the local value adds to the photo's own")
-        // Over the whole frame, the local adjustment is the photo's own at the summed values.
+        XCTAssertNotNil(tone.localTones.first?.value.tone, "local contrast is its own fixed curve")
+        // The levels are the picture's before any slider: a local adjustment doesn't move them.
         let picture = ReferenceImage(width: 32, height: 32) { x, y in
             let v = 0.01 + 0.7 * Double(x + 32 * y) / 1023
             return [v, v * 0.9, v * 0.8]
         }
-        let local = ReferenceRenderer.renderLinear(plan, developed: picture, width: 32, height: 32)
-        var global = EditingState()
-        try global.set(["Blacks2012": -40, "Whites2012": 30])
-        let whole = ReferenceRenderer.renderLinear(RenderPlan(state: global, defaults: PhotoDefaults(), aspect: 1), developed: picture, width: 32, height: 32)
-        for index in stride(from: 0, to: local.pixels.count, by: 37) { XCTAssertEqual(local.pixels[index], whole.pixels[index], accuracy: 1e-5) }
+        var plain = EditingState()
+        try plain.set(["Blacks2012": -40])
+        let levels = ReferenceRenderer.pictureLevels(plan, picture)
+        XCTAssertEqual(levels, ReferenceRenderer.pictureLevels(RenderPlan(state: plain, defaults: PhotoDefaults(), aspect: 1), picture))
+        // Over the whole frame: the local curve, then the photo's Blacks.
+        let rendered = ReferenceRenderer.renderLinear(plan, developed: picture, width: 32, height: 32)
+        let p = picture[20, 20]
+        let curve = try XCTUnwrap(tone.localTones.first?.value.tone)
+        let wanted = ReferenceRenderer.toneLevels(ReferenceRenderer.rgbTone(p, curve.evaluate), try XCTUnwrap(tone.levels), levels)
+        for c in 0..<3 { XCTAssertEqual(Double(rendered[20, 20][c]), wanted[c], accuracy: 1e-4) }
     }
 }
