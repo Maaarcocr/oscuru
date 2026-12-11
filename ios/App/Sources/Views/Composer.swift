@@ -1,10 +1,11 @@
 import OscuruCore
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Where the person says what they want. Beside the words: their styles, to try on this photo or
 /// to save its look as one, or, in a conversation that makes a style (`attaching`), pictures with
-/// the look they want; and Stop while the assistant works.
+/// the look they want or a Lightroom preset to start from; and Stop while the assistant works.
 struct Composer: View {
     @Environment(AppModel.self) private var model
     let editor: PhotoEditor
@@ -14,6 +15,10 @@ struct Composer: View {
     /// Pictures to send with the words: chosen in the system's picker, made small.
     @State private var items: [PhotosPickerItem] = []
     @State private var attached: [Picked] = []
+    @State private var choosingPictures = false
+    @State private var choosingPreset = false
+    /// The name of a file chosen as a preset that Oscuru could not read.
+    @State private var unreadablePreset: String?
     @State private var showingStyles = false
     @State private var showingCredits = false
     @State private var showingConsent = false
@@ -129,10 +134,16 @@ struct Composer: View {
         }
     }
 
-    /// Pictures from the person's library to go with the words.
+    /// What a style starts from: pictures from the person's library to go with the words, or a
+    /// Lightroom preset from Files, which becomes the style at once.
     private var attachButton: some View {
-        PhotosPicker(selection: $items, maxSelectionCount: Composer.maxPictures, matching: .images, preferredItemEncoding: .current) {
-            Image(systemName: "photo.badge.plus")
+        Menu {
+            Button { choosingPictures = true } label: { Label { Text(.composerAttachPictures) } icon: { Image(systemName: "photo.on.rectangle") } }
+                .accessibilityIdentifier("composer.attach.pictures")
+            Button { choosingPreset = true } label: { Label { Text(.composerAttachPreset) } icon: { Image(systemName: "slider.horizontal.3") } }
+                .accessibilityIdentifier("composer.attach.preset")
+        } label: {
+            Image(systemName: "plus")
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(.white)
                 .frame(width: 42, height: 42)
@@ -142,6 +153,22 @@ struct Composer: View {
         .disabled(editor.isWorking)
         .accessibilityLabel(.composerAttach)
         .accessibilityIdentifier("composer.attach")
+        .photosPicker(isPresented: $choosingPictures, selection: $items, maxSelectionCount: Composer.maxPictures, matching: .images, preferredItemEncoding: .current)
+        .fileImporter(isPresented: $choosingPreset, allowedContentTypes: PresetImport.contentTypes) { result in
+            guard case .success(let url) = result else { return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url), let preset = try? PresetImport.read(data, fileName: url.lastPathComponent) else {
+                unreadablePreset = url.lastPathComponent
+                return
+            }
+            Task { await model.put(preset, on: editor) }
+        }
+        .alert(.stylePresetUnreadable, isPresented: Binding(get: { unreadablePreset != nil }, set: { if !$0 { unreadablePreset = nil } })) {
+            Button(.commonOk, role: .cancel) {}
+        } message: {
+            Text(.stylePresetUnreadableMessage(unreadablePreset ?? ""))
+        }
     }
 
     /// The pictures as chosen in the picker: those already here stay, new ones are made small.

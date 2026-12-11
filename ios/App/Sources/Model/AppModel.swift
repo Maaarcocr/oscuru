@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import UniformTypeIdentifiers
 import Observation
 import OscuruCore
 import OscuruEngine
@@ -334,16 +335,22 @@ final class AppModel {
             welcome = String(localized: source.info.isRaw ? .styleWelcomeRaw : .styleWelcomePhoto)
         }
         let canvas = try await openCanvas(of: source, in: folder, opening: welcome)
-        canvas.intent = preset.map(Agent.presetIntent) ?? "[New style]"
+        canvas.intent = "[New style]"
         let session = StyleSession(model: self, canvas: canvas, folder: folder)
-        if let preset {
-            let style = Style(id: UUID().uuidString, name: preset.name, createdAt: Date(), look: preset.look)
-            await canvas.apply(style)
-            let renderer = canvas.renderer
-            let shown = canvas.state
-            _ = await Rendering.value(for: renderer.id) { renderer.saveStyle(name: preset.name, look: preset.look, shownOn: shown) }
-        }
+        if let preset { await put(preset, on: canvas) }
         return session
+    }
+
+    /// Makes a style of a Lightroom preset, in the conversation that makes styles: its settings go
+    /// on the working copy and are saved as a style under its name, and the assistant's next
+    /// instruction says what did not carry over.
+    func put(_ preset: ImportedPreset, on canvas: PhotoEditor) async {
+        let style = Style(id: UUID().uuidString, name: preset.name, createdAt: Date(), look: preset.look)
+        await canvas.apply(style)
+        let renderer = canvas.renderer
+        let shown = canvas.state
+        _ = await Rendering.value(for: renderer.id) { renderer.saveStyle(name: preset.name, look: preset.look, shownOn: shown) }
+        canvas.intent = Agent.presetIntent(preset)
     }
 
     /// A working copy of a photo for the assistant to make a style on: the photo's file opened
@@ -389,3 +396,8 @@ final class AppModel {
 
 /// The person has not let Oscuru add to their photo library.
 struct PhotosAccessDenied: Error {}
+
+extension PresetImport {
+    /// The presets' file types, as Info.plist declares them.
+    static let contentTypes: [UTType] = [UTType(importedAs: "com.adobe.xmp"), UTType(importedAs: "com.adobe.lightroom.lrtemplate")]
+}

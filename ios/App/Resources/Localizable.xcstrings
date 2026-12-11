@@ -1038,6 +1038,40 @@
       },
       "extractionState": "manual"
     },
+    "composer.attachPictures": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pictures"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Immagini"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "composer.attachPreset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lightroom Preset"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preset di Lightroom"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "composer.buyCredits": {
       "localizations": {
         "en": {
@@ -3381,13 +3415,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Let’s make a style. Show me the look you want: attach pictures that have it, from anywhere, or describe it in a few words, like “warm faded film, deep blacks”, or both.\n\nI’ll make it on the photo above, a copy of your latest photo: a style is a set of settings, and I need a real photo to see what they do. Your photo stays as it is. When the look is right, I’ll name it and save it with your styles, ready for any photo. After that, ask me for any changes. It costs a few credits."
+            "value": "Let’s make a style. Show me the look you want: attach pictures that have it, from anywhere, or describe it in a few words, like “warm faded film, deep blacks”, or both. You can also start from a Lightroom preset: tap + and choose one from Files.\n\nI’ll make it on the photo above, a copy of your latest photo: a style is a set of settings, and I need a real photo to see what they do. Your photo stays as it is. When the look is right, I’ll name it and save it with your styles, ready for any photo. After that, ask me for any changes. It costs a few credits."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Creiamo uno stile. Mostrami il look che vuoi: allega immagini che ce l’hanno, da dove vuoi, o descrivilo in poche parole, come “pellicola calda e sbiadita, neri profondi”, o entrambe le cose.\n\nLo creo sulla foto qui sopra, una copia della tua ultima foto: uno stile è un insieme di regolazioni, e mi serve una foto vera per vedere cosa fanno. La tua foto resta com’è. Quando il look è giusto, gli do un nome e lo salvo tra i tuoi stili, pronto per qualsiasi foto. Dopo, chiedimi le modifiche che vuoi. Costa qualche credito."
+            "value": "Creiamo uno stile. Mostrami il look che vuoi: allega immagini che ce l’hanno, da dove vuoi, o descrivilo in poche parole, come “pellicola calda e sbiadita, neri profondi”, o entrambe le cose. Puoi anche partire da un preset di Lightroom: tocca + e sceglilo da File.\n\nLo creo sulla foto qui sopra, una copia della tua ultima foto: uno stile è un insieme di regolazioni, e mi serve una foto vera per vedere cosa fanno. La tua foto resta com’è. Quando il look è giusto, gli do un nome e lo salvo tra i tuoi stili, pronto per qualsiasi foto. Dopo, chiedimi le modifiche che vuoi. Costa qualche credito."
           }
         }
       },
@@ -3415,13 +3449,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Let’s make a style. Show me the look you want: attach pictures that have it, from anywhere, or describe it in a few words, like “warm faded film, deep blacks”, or both.\n\nI’ll make it on the photo above, a copy of your latest RAW photo: a style is a set of settings, and I need a real photo to see what they do. Your photo stays as it is. When the look is right, I’ll name it and save it with your styles, ready for any photo. After that, ask me for any changes. It costs a few credits."
+            "value": "Let’s make a style. Show me the look you want: attach pictures that have it, from anywhere, or describe it in a few words, like “warm faded film, deep blacks”, or both. You can also start from a Lightroom preset: tap + and choose one from Files.\n\nI’ll make it on the photo above, a copy of your latest RAW photo: a style is a set of settings, and I need a real photo to see what they do. Your photo stays as it is. When the look is right, I’ll name it and save it with your styles, ready for any photo. After that, ask me for any changes. It costs a few credits."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Creiamo uno stile. Mostrami il look che vuoi: allega immagini che ce l’hanno, da dove vuoi, o descrivilo in poche parole, come “pellicola calda e sbiadita, neri profondi”, o entrambe le cose.\n\nLo creo sulla foto qui sopra, una copia della tua ultima foto RAW: uno stile è un insieme di regolazioni, e mi serve una foto vera per vedere cosa fanno. La tua foto resta com’è. Quando il look è giusto, gli do un nome e lo salvo tra i tuoi stili, pronto per qualsiasi foto. Dopo, chiedimi le modifiche che vuoi. Costa qualche credito."
+            "value": "Creiamo uno stile. Mostrami il look che vuoi: allega immagini che ce l’hanno, da dove vuoi, o descrivilo in poche parole, come “pellicola calda e sbiadita, neri profondi”, o entrambe le cose. Puoi anche partire da un preset di Lightroom: tocca + e sceglilo da File.\n\nLo creo sulla foto qui sopra, una copia della tua ultima foto RAW: uno stile è un insieme di regolazioni, e mi serve una foto vera per vedere cosa fanno. La tua foto resta com’è. Quando il look è giusto, gli do un nome e lo salvo tra i tuoi stili, pronto per qualsiasi foto. Dopo, chiedimi le modifiche che vuoi. Costa qualche credito."
           }
         }
       },

@@ -232,8 +232,8 @@ final class PhotoEditor {
 
     // MARK: The assistant
 
-    /// What the first instruction says to the model before its words, such as "[New style]" in a
-    /// conversation that makes a style.
+    /// What the next instruction says to the model before its words, once: "[New style]" in a
+    /// conversation that makes a style, or the Lightroom preset just put on the photo.
     var intent: String?
 
     /// Gives the assistant an instruction, with any `references` (pictures the person attached,
@@ -247,7 +247,9 @@ final class PhotoEditor {
             return
         }
         sending = text
-        let intent = hasInstructions ? nil : self.intent
+        // Said once, with the next instruction.
+        let intent = self.intent
+        self.intent = nil
         let port = EditorPort(editor: self)
         let transcript = transcript
         start {
