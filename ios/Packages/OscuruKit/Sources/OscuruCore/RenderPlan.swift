@@ -346,11 +346,28 @@ public struct RenderPlan: Codable, Equatable, Sendable {
     /// (display light to display light) follow, each blended in by its mask.
     public struct ToneCurve: Codable, Equatable, Sendable {
         public var curve: Table
+        /// The photo's Whites, Blacks and Contrast, which follow the picture's own levels; nil when all are 0.
+        public var levels: Levels?
         public var local: [Local<Table>] = []
 
-        public init(curve: Table, local: [Local<Table>] = []) {
+        public init(curve: Table, levels: Levels? = nil, local: [Local<Table>] = []) {
             self.curve = curve
+            self.levels = levels
             self.local = local
+        }
+    }
+
+    /// Whites2012, Blacks2012 and Contrast2012 (−100…100), applied after the curve relative to the
+    /// levels of the picture the curve makes (`FittedModel.imageLevels`, `toneLevel`).
+    public struct Levels: Codable, Equatable, Sendable {
+        public var whites: Double
+        public var blacks: Double
+        public var contrast: Double
+
+        public init(whites: Double, blacks: Double, contrast: Double) {
+            self.whites = whites
+            self.blacks = blacks
+            self.contrast = contrast
         }
     }
 
@@ -585,8 +602,10 @@ extension RenderPlan {
             return Local(mask: index, value: RenderPlan.table(.sRGB) { ColorPipeline.decode(basic(ColorPipeline.encode($0))) })
         }
         let baseCurve = RenderPlan.baseToneCurve(d, raw: camera != nil)
-        if let baseCurve { stages.append(.toneCurve(ToneCurve(curve: baseCurve, local: localCurves))) } else if !localCurves.isEmpty {
-            stages.append(.toneCurve(ToneCurve(curve: RenderPlan.table(.sRGB) { $0 }, local: localCurves)))
+        let levels = ["Whites2012", "Blacks2012", "Contrast2012"].contains { d[$0] != 0 }
+            ? Levels(whites: d["Whites2012"], blacks: d["Blacks2012"], contrast: d["Contrast2012"]) : nil
+        if baseCurve != nil || levels != nil || !localCurves.isEmpty {
+            stages.append(.toneCurve(ToneCurve(curve: baseCurve ?? RenderPlan.table(.sRGB) { $0 }, levels: levels, local: localCurves)))
         }
 
         if let profile = state.profile, let cube = ColorPipeline.profileCube(profile, size: 33) {
@@ -716,17 +735,11 @@ extension RenderPlan {
     }
 
     /// Scene light to display light: for a RAW the fitted base curve (`FittedModel`, its colour
-    /// look), for any other file none; then the photo's Contrast, Whites and Blacks (provisional
-    /// until their fit lands). Nil when it changes nothing.
+    /// look), for any other file none (nil).
     static func baseToneCurve(_ d: Develop, raw: Bool = true) -> Table? {
+        guard raw else { return nil }
         let profile = FittedModelParameters.fitted.profile
-        let basic = ColorPipeline.basicTone(d)
-        let contrastLike = ["Contrast2012", "Whites2012", "Blacks2012"].contains { d[$0] != 0 }
-        guard raw || contrastLike else { return nil }
-        return table(raw ? .log2(minEV: -16, maxEV: 8) : .sRGB) { x in
-            let display = raw ? FittedModel.interp(x, profile.curveKnots, profile.colorLook.curve) : x
-            return contrastLike ? ColorPipeline.decode(basic(ColorPipeline.encode(Swift.max(0, display)))) : display
-        }
+        return table(.log2(minEV: -16, maxEV: 8)) { x in FittedModel.interp(x, profile.curveKnots, profile.colorLook.curve) }
     }
 
     static func table(_ encoding: TableEncoding, count: Int = 4096, _ f: (Double) -> Double) -> Table {

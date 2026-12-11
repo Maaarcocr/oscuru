@@ -267,7 +267,10 @@ public enum ReferenceRenderer {
             case .adaptiveTone(let tone):
                 let input = coarseInput(index)
                 adaptiveTone(&image, tone, weight: weight, coarse: input)
-            case .toneCurve(let curve): toneCurve(&image, curve, weight: weight)
+            case .toneCurve(let curve):
+                // The levels Whites, Blacks and Contrast follow: of the coarse input through the curve.
+                let levels = curve.levels.map { _ in imageLevels(coarseInput(index), curve: curve.curve) }
+                toneCurve(&image, curve, levels: levels, weight: weight)
             case .creativeProfile(let cube): apply(cube, to: &image)
             case .pointColor(let colour):
                 if let cube = colour.cube { apply(cube, to: &image) }
@@ -825,11 +828,38 @@ public enum ReferenceRenderer {
     }
 
     /// The curve as `rgbTone`, then each local curve the same way, blended in by its mask.
-    static func toneCurve(_ image: inout ReferenceImage, _ tone: RenderPlan.ToneCurve, weight: (Int) -> [Float]?) {
+    /// `FittedModel.imageLevels` of `coarse` through `curve` (hue-preserving), from the sRGB
+    /// encoding of its ProPhoto luminance.
+    static func imageLevels(_ coarse: ReferenceImage, curve: RenderPlan.Table) -> FittedModel.ImageLevels {
+        var encoded = [Double](repeating: 0, count: coarse.width * coarse.height)
+        for index in encoded.indices {
+            let p = rgbTone(coarse[index % coarse.width, index / coarse.width], curve.evaluate)
+            encoded[index] = FittedModel.srgbEncode(Swift.max(0, prophotoLuminance(p)))
+        }
+        return FittedModel.imageLevels(encodedLuminance: encoded, width: coarse.width, height: coarse.height)
+    }
+
+    static func prophotoLuminance(_ p: [Double]) -> Double { 0.2880402 * p[0] + 0.7118741 * p[1] + 0.0000857 * p[2] }
+
+    /// Blacks, then Whites, then Contrast on the sRGB-encoded luminance (`FittedModel.toneLevel`),
+    /// colour carried by the luminance's ratio (a black pixel becomes a grey of the new luminance).
+    static func toneLevels(_ p: [Double], _ levels: RenderPlan.Levels, _ image: FittedModel.ImageLevels) -> [Double] {
+        let luminance = Swift.max(0, prophotoLuminance(p))
+        var e = FittedModel.srgbEncode(luminance)
+        e = FittedModel.toneLevel(e, .blacks, levels.blacks, levels: image)
+        e = FittedModel.toneLevel(e, .whites, levels.whites, levels: image)
+        e = FittedModel.toneLevel(e, .contrast, levels.contrast, levels: image)
+        let target = FittedModel.srgbDecode(e)
+        guard luminance > 1e-9 else { return [target, target, target] }
+        return p.map { $0 * target / luminance }
+    }
+
+    static func toneCurve(_ image: inout ReferenceImage, _ tone: RenderPlan.ToneCurve, levels: FittedModel.ImageLevels? = nil, weight: (Int) -> [Float]?) {
         for index in 0..<(image.width * image.height) {
             let x = index % image.width
             let y = index / image.width
             var p = rgbTone(image[x, y], tone.curve.evaluate)
+            if let settings = tone.levels, let levels { p = toneLevels(p, settings, levels) }
             for local in tone.local {
                 guard let w = weight(local.mask)?[index], w > 0 else { continue }
                 let adjusted = rgbTone(p, local.value.evaluate)
