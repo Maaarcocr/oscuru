@@ -23,6 +23,8 @@ struct RendererTests {
             ("blur", "blur_rows", .rgba32Float), ("blur", "blur_columns", .rgba32Float), ("blur", "blur_rows_tiled", .r32Float),
             ("blur", "blur_columns_tiled", .r32Float), ("blur", "blur_rows_tiled", .rgba32Float), ("blur", "blur_columns_tiled", .rgba32Float),
             ("blur", "blur_rows_single", .r32Float), ("blur", "blur_columns_single", .r32Float), ("box", "box_rows_tiled", nil), ("box", "box_columns_tiled", nil),
+            ("blur", "blur_rows_pair", .rg32Float), ("blur", "blur_columns_pair", .rg32Float), ("blur", "blur_rows", .rg32Float),
+            ("blur", "blur_columns", .rg32Float), ("extract", "extract", .rg32Float),
             ("box", "box_rows", nil), ("box", "box_columns", nil),
             ("guided", "guided_terms", nil), ("coefficients", "guided_coefficients", nil), ("extract", "extract", .r32Float),
             ("extract", "extract", .rgba32Float), ("morph_init", "morph_init", nil), ("morph_level", "morph_level", nil),
@@ -199,8 +201,9 @@ struct RendererTests {
 
     /// Whites, Blacks and Contrast after the tone curve, following the levels of the framed
     /// picture through exposure's gain and the curve: each at its fitted values, between them and
-    /// together, both ways, over Camera Raw's curve and none, after spatial work, with a local
-    /// adjustment's own through a mask and before local curves.
+    /// together, both ways, over Camera Raw's curve and none, after spatial work, with local
+    /// adjustments' own (fixed curves: one for R, G and B alike, then a hue-keeping one) blended
+    /// in by their masks before them; and local adjustments' alone.
     @Test func toneLevels() throws {
         let settings: [RenderPlan.Levels] = [
             .init(whites: 100, blacks: 0, contrast: 0), .init(whites: -100, blacks: 0, contrast: 0), .init(whites: 0, blacks: 100, contrast: 0),
@@ -215,28 +218,35 @@ struct RendererTests {
         var corner = Mask(area: MaskArea(type: "linear"))
         corner.area.from = [0.2, 0.1]
         corner.area.to = [0.6, 0.7]
-        let local = RenderPlan.Table(encoding: .sRGB, values: (0..<32).map { Float(pow(Double($0) / 31, 0.8)) })
-        func held(_ value: Double) -> Double { Swift.min(100, Swift.max(-100, value)) }
+        func table(_ shape: (Double) -> Double) -> RenderPlan.Table {
+            RenderPlan.Table(encoding: .sRGB, values: (0..<32).map { Float(shape(Double($0) / 31)) })
+        }
+        // Whites and Blacks: a lift of the darks and a pull of the lights, past 1 at the top.
+        let channels = table { 0.04 + 1.02 * pow($0, 0.8) }
+        // Contrast: an S around the middle, and its flat opposite.
+        let more = table { $0 - 0.12 * sin(2 * .pi * $0) }
+        let less = table { $0 + 0.08 * sin(2 * .pi * $0) }
+        let tones = [
+            RenderPlan.Local(mask: 0, value: RenderPlan.LocalTone(channels: channels, tone: more)),
+            RenderPlan.Local(mask: 1, value: RenderPlan.LocalTone(tone: less)),
+        ]
         for curve in curves {
             for levels in settings {
-                // A local adjustment's own, summed with the photo's (as the plan makes them).
-                let own = RenderPlan.Levels(whites: held(levels.whites + 35), blacks: held(levels.blacks - 40), contrast: held(levels.contrast + 30))
                 let stages: [RenderPlan.Stage] = [
                     .exposure(RenderPlan.Exposure(gain: 1.4)),
                     .adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.3, shadows: 0.2, clarity: 0.2))),
-                    .toneCurve(RenderPlan.ToneCurve(
-                        curve: curve, levels: levels, localLevels: [RenderPlan.Local(mask: 1, value: own)], local: [RenderPlan.Local(mask: 0, value: local)])),
+                    .toneCurve(RenderPlan.ToneCurve(curve: curve, levels: levels, localTones: tones)),
                 ]
                 let difference = try compare(renderer, plan(stages, masks: [ring, corner]), developed: developed, width: 96, height: 64)
                 #expect(difference.meetsPerPixel, "\(levels): \(difference)")
             }
-            // Only a local adjustment's: the photo's own at 0.
+            // Only local adjustments': the photo's own at 0. The later one over the earlier.
             let stages: [RenderPlan.Stage] = [
                 .exposure(RenderPlan.Exposure(gain: 0.8)),
                 .toneCurve(RenderPlan.ToneCurve(
-                    curve: curve, localLevels: [
-                        RenderPlan.Local(mask: 0, value: .init(whites: -60, blacks: 45, contrast: 70)),
-                        RenderPlan.Local(mask: 1, value: .init(whites: 20, blacks: 0, contrast: -55)),
+                    curve: curve, localTones: [
+                        RenderPlan.Local(mask: 1, value: RenderPlan.LocalTone(channels: channels)),
+                        RenderPlan.Local(mask: 0, value: RenderPlan.LocalTone(channels: table { pow($0, 1.3) }, tone: more)),
                     ])),
             ]
             let difference = try compare(renderer, plan(stages, masks: [ring, corner]), developed: developed, width: 96, height: 64)

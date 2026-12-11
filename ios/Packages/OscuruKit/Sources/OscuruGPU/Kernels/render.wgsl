@@ -267,33 +267,29 @@ fn tone_levels(c: vec3f, setting: u32) -> vec3f {
 }
 
 // ReferenceRenderer.toneCurve: [curve table, the photo's Whites, Blacks and Contrast (or NONE),
-// count, (mask, a local adjustment's)…, count, (mask, table)…]. Each local adjustment's Whites,
-// Blacks and Contrast work from the curve's output too, blended in by its mask in place of the
-// photo's own; then each local curve, the same way.
+// count, (mask, Whites and Blacks table or NONE, Contrast table or NONE)…]. After the curve, each
+// local adjustment's Whites and Blacks (one table on each channel alike) and then its Contrast
+// (hue-preserving), blended in by its mask in turn; then the photo's own Whites, Blacks and
+// Contrast, which follow the picture's levels.
 fn tone_curve(p: vec3f, o: u32, position: vec2i) -> vec3f {
-    let curved = rgb_tone(p, data[o]);
-    var c = curved;
-    let global = data[o + 1u];
-    if (global != NONE) { c = tone_levels(curved, global); }
-    let settings = data[o + 2u];
-    for (var l = 0u; l < settings; l++) {
-        let at = o + 3u + 2u * l;
-        let w = mask_weight(data[at], position);
-        if (w > 0.0) {
-            let adjusted = tone_levels(curved, data[at + 1u]);
-            c += (adjusted - c) * w;
-        }
-    }
-    let curves = o + 3u + 2u * settings;
-    let count = data[curves];
+    var c = rgb_tone(p, data[o]);
+    let count = data[o + 2u];
     for (var l = 0u; l < count; l++) {
-        let at = curves + 1u + 2u * l;
+        let at = o + 3u + 3u * l;
         let w = mask_weight(data[at], position);
         if (w > 0.0) {
-            let adjusted = rgb_tone(c, data[at + 1u]);
+            var adjusted = c;
+            let channels = data[at + 1u];
+            if (channels != NONE) {
+                adjusted = vec3f(table_eval(channels, adjusted.r), table_eval(channels, adjusted.g), table_eval(channels, adjusted.b));
+            }
+            let toned = data[at + 2u];
+            if (toned != NONE) { adjusted = rgb_tone(adjusted, toned); }
             c += (adjusted - c) * w;
         }
     }
+    let global = data[o + 1u];
+    if (global != NONE) { c = tone_levels(c, global); }
     return c;
 }
 

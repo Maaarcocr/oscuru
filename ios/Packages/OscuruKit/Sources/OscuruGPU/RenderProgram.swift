@@ -429,20 +429,17 @@ extension RenderProgram {
                 // whole render (`RenderPass.pictureLevels`): no segment of their own.
                 let curve = table(tone.curve)
                 let global = tone.levels.map { levels($0) } ?? Self.none
-                let settings = kept(tone.localLevels).map { ($0.mask, levels($0.value)) }
-                let list = kept(tone.local).map { ($0.mask, table($0.value)) }
+                let list = kept(tone.localTones).map { local in
+                    (local.mask, local.value.channels.map { table($0) } ?? Self.none, local.value.tone.map { table($0) } ?? Self.none)
+                }
                 let at = offset
                 uint(curve)
                 uint(global)
-                uint(settings.count)
-                for (mask, setting) in settings {
-                    uint(mask)
-                    uint(setting)
-                }
                 uint(list.count)
-                for (mask, table) in list {
+                for (mask, channels, toned) in list {
                     uint(mask)
-                    uint(table)
+                    uint(channels)
+                    uint(toned)
                 }
                 ops.append((Op.toneCurve, at))
             case .creativeProfile(let creative):

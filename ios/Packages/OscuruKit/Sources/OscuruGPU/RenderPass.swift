@@ -199,7 +199,7 @@ final class RenderPass {
             default: break
             }
         }
-        if let baseCurve, plan.stages.contains(where: { if case .toneCurve(let tone) = $0 { tone.levels != nil || !tone.localLevels.isEmpty } else { false } }) {
+        if let baseCurve, plan.stages.contains(where: { if case .toneCurve(let tone) = $0 { tone.levels != nil } else { false } }) {
             levelsMeasure = (gain, program.table(baseCurve), program.levelsModel())
         } else {
             levelsMeasure = nil
@@ -223,8 +223,8 @@ final class RenderPass {
         var original: [PixelRect] = []
         /// Where the masks are worked out.
         var masks: PixelRect
-        /// The block image's pixels the first segments resample from.
-        var developed: PixelRect
+        /// The frame's pixels the first segments resample from the block image (`footprint`).
+        var fetched: PixelRect
     }
 
     /// The layout for rendering `region`.
@@ -240,7 +240,7 @@ final class RenderPass {
         var fetched = main.first ?? region
         if let first = current.first { fetched = fetched.union(first) }
         if let first = original.first { fetched = fetched.union(first) }
-        return Layout(main: main, current: current, original: original, masks: region, developed: footprint(fetched))
+        return Layout(main: main, current: current, original: original, masks: region, fetched: fetched)
     }
 
     /// Each segment's region for a run that leaves `final`: wider, going back, by the reach of
@@ -272,6 +272,53 @@ final class RenderPass {
 
     func guidedRadius(_ detail: RenderPlan.Detail) -> Int { Swift.max(1, Int((3 * detail.radius * longEdge).rounded())) }
 
+    /// `ReferenceRenderer.place` without the vignetting's gain, the geometry's numbers taken out
+    /// once: the footprint places thousands of points, and the reference's own way of doing it
+    /// builds arrays on every one.
+    func placement() -> (Double, Double) -> (Double, Double) {
+        let g = geometryStage
+        let h = g.homography
+        let (h0, h1, h2, h3, h4, h5, h6, h7, h8) = (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8])
+        let width = Double(source.width)
+        let height = Double(source.height)
+        let (c0, c1) = (g.centre[0], g.centre[1])
+        let corner = hypot(width / 2, height / 2)
+        let corner2 = corner * corner
+        let d = g.distortion
+        let distorts = d != [1, 0, 0, 0]
+        let (d0, d1, d2, d3) = (d[0], d[1], d[2], d[3])
+        let lens: (cx: Double, cy: Double, m: Double, k: (Double, Double, Double, Double), t: (Double, Double))? = g.lens.map { lens in
+            let cx = lens.centre[0] * width
+            let cy = lens.centre[1] * height
+            let m = [hypot(cx, cy), hypot(width - cx, cy), hypot(cx, height - cy), hypot(width - cx, height - cy)].max()!
+            return (cx, cy, m, (lens.radial[0], lens.radial[1], lens.radial[2], lens.radial[3]), (lens.tangential[0], lens.tangential[1]))
+        }
+        return { u, v in
+            let w = h6 * u + h7 * v + h8
+            var x = (h0 * u + h1 * v + h2) / w
+            var y = (h3 * u + h4 * v + h5) / w
+            if distorts {
+                let dx = (x - c0) * width
+                let dy = (y - c1) * height
+                let r2 = (dx * dx + dy * dy) / corner2
+                let factor = d0 + d1 * r2 + d2 * r2 * r2 + d3 * r2 * r2 * r2
+                x = c0 + (x - c0) * factor
+                y = c1 + (y - c1) * factor
+            }
+            if let lens {
+                let xn = (x * width - lens.cx) / lens.m
+                let yn = (y * height - lens.cy) / lens.m
+                let r2 = xn * xn + yn * yn
+                let radial = lens.k.0 + lens.k.1 * r2 + lens.k.2 * r2 * r2 + lens.k.3 * r2 * r2 * r2
+                let xs = xn * radial + 2 * lens.t.0 * xn * yn + lens.t.1 * (r2 + 2 * xn * xn)
+                let ys = yn * radial + 2 * lens.t.1 * xn * yn + lens.t.0 * (r2 + 2 * yn * yn)
+                x = (lens.cx + xs * lens.m) / width
+                y = (lens.cy + ys * lens.m) / height
+            }
+            return (x, y)
+        }
+    }
+
     /// The block image's pixels resampling `region` of the frame reads: where its pixels' centres
     /// land, with Catmull-Rom's reach. The mapping is continuous, so the box of where the region's
     /// border lands holds the rest; a grid inside catches folds of extreme distortion.
@@ -279,10 +326,9 @@ final class RenderPass {
         var low = (x: Double.infinity, y: Double.infinity)
         var high = (x: -Double.infinity, y: -Double.infinity)
         let scale = (x: Double(source.width) / Double(k), y: Double(source.height) / Double(k))
+        let place = placement()
         func visit(_ x: Int, _ y: Int) {
-            let (sx, sy) = ReferenceRenderer.place(
-                geometryStage, (Double(x) + 0.5) / Double(frame.width), (Double(y) + 0.5) / Double(frame.height), sourceWidth: source.width,
-                sourceHeight: source.height)
+            let (sx, sy) = place((Double(x) + 0.5) / Double(frame.width), (Double(y) + 0.5) / Double(frame.height))
             // As render.wgsl's `resample`: block coordinates, held near the image.
             let bx = Swift.min(Swift.max(sx * scale.x - 0.5, -4), Double(blocks.width + 3))
             let by = Swift.min(Swift.max(sy * scale.y - 0.5, -4), Double(blocks.height + 3))
@@ -331,8 +377,8 @@ final class RenderPass {
         guard coarse != nil || region == bounds else { throw GPUError.invalid("a part of a frame needs its coarse tier from a first pass") }
         let layout = self.layout(region)
         var record = CoarseRecord()
-        let developed = try develop(layout.developed, commands: &commands)
-        let areas = try developAreas(layout.developed, commands: &commands)
+        let developed = try develop(layout.fetched, commands: &commands)
+        let areas = try developAreas(developed.region, commands: &commands)
         try pictureLevels(region, developed: developed, coarse: coarse, record: &record, commands: &commands)
         let maskTexture = try maskWeights(layout, developed: developed, coarse: coarse, record: &record, commands: &commands)
         let final: PixelFormat
@@ -352,7 +398,7 @@ final class RenderPass {
     func masks(_ region: PixelRect, coarse: CoarseRecord?, commands: inout Commands) throws -> Texture {
         let layout = measurementLayout(masks: region)
         var record = CoarseRecord()
-        let developed = try develop(layout.developed, commands: &commands)
+        let developed = try develop(layout.fetched, commands: &commands)
         if current != nil { try pictureLevels(region, developed: developed, coarse: coarse, record: &record, commands: &commands) }
         let weights = try maskWeights(layout, developed: developed, coarse: coarse, record: &record, commands: &commands)
         transients.release(developed.texture)
@@ -380,17 +426,18 @@ final class RenderPass {
         return composed
     }
 
-    /// The developed image's `region` of the block image: the source's whole development read in
-    /// place where it keeps one (unless frame areas are laid in, which are developed over the same
-    /// region), otherwise developed into a texture of its own (a source may upload into it, ahead of
-    /// the recorded work).
-    func develop(_ region: PixelRect, commands: inout Commands) throws -> Developed {
+    /// The block image's pixels that resampling `fetched` of the frame reads: the source's whole
+    /// development read in place where it keeps one (unless frame areas are laid in, which are
+    /// developed over the same region), otherwise their `footprint` developed into a texture of its
+    /// own (a source may upload into it, ahead of the recorded work).
+    func develop(_ fetched: PixelRect, commands: inout Commands) throws -> Developed {
         if plan.areas.isEmpty, let whole = try source.whole(scale: 1 / Double(k), settings: plan.raw, gpu: gpu, commands: &commands) {
             guard whole.width == blocks.width, whole.height == blocks.height else {
                 throw GPUError.invalid("a development of \(whole.width) × \(whole.height), not \(blocks.width) × \(blocks.height)")
             }
             return (whole, blocks)
         }
+        let region = footprint(fetched)
         let texture = try transients.fresh(width: region.width, height: region.height, format: .rgba16Float, label: "developed")
         try source.develop(region, scale: 1 / Double(k), settings: plan.raw, gpu: gpu, into: texture, at: (0, 0), commands: &commands)
         return (texture, region)
@@ -527,8 +574,9 @@ final class RenderPass {
         let blurred = clarity ? try blur(l, sigma: tone.clarityRadius * edge, format: .r32Float, commands: &commands) : nil
         var veil: Texture?
         if dehaze {
-            let extremes = try extract(proxy, .extremes, format: .rgba32Float, commands: &commands)
-            veil = try blur(extremes, sigma: tone.veilRadius * edge, format: .rgba32Float, commands: &commands)
+            // The least and greatest channels: two.
+            let extremes = try extract(proxy, .extremes, format: .rg32Float, commands: &commands)
+            veil = try blur(extremes, sigma: tone.veilRadius * edge, format: .rg32Float, commands: &commands)
             if veil !== extremes { transients.release(extremes) }
         }
         if blurred !== l { transients.release(l) }
@@ -798,8 +846,13 @@ final class RenderPass {
         let out = try transients.texture(width: source.width, height: source.height, format: format, label: "blur")
         if reach <= Self.mostTiledReach {
             let spans = (x: (source.width + Self.tiledSpan - 1) / Self.tiledSpan, y: (source.height + Self.tiledSpan - 1) / Self.tiledSpan)
-            // One channel sums one channel, not four.
-            let (across, down) = format == .r32Float ? ("blur_rows_single", "blur_columns_single") : ("blur_rows_tiled", "blur_columns_tiled")
+            // One or two channels sum only those, not four.
+            let (across, down) =
+                switch format {
+                case .r32Float: ("blur_rows_single", "blur_columns_single")
+                case .rg32Float: ("blur_rows_pair", "blur_columns_pair")
+                default: ("blur_rows_tiled", "blur_columns_tiled")
+                }
             commands.dispatch(
                 try renderer.kernel("blur", across, format: format), width: spans.x * Self.tiledSpan, height: source.height,
                 [.params(params), .texture(source), .buffer(buffer), .storage(rows)])

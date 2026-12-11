@@ -5,8 +5,8 @@
 // at most `most_reach`, have a workgroup write `span` pixels of a row (or column) and read the
 // pixels those taps reach once, into workgroup memory, where each invocation then reads its
 // taps: the same sums, in the same order, with a pixel read about three times instead of
-// 2 · reach + 1. The `_single` ones do the same for a picture of one channel (r32float) with a
-// quarter of the sums and of the workgroup memory read: the first channel of the same sums.
+// 2 · reach + 1. The `_single` and `_pair` ones do the same for a picture of one channel
+// (r32float) or two (rg32float), summing only those: the first channels of the same sums.
 
 //! include "common"
 
@@ -130,4 +130,46 @@ fn blur_columns_single(@builtin(workgroup_id) group: vec3u, @builtin(local_invoc
     let y = start + local;
     if (y >= size.y) { return; }
     textureStore(output, vec2i(i32(group.x), y), vec4f(tiled_line(local)));
+}
+
+// Two channels: the same as `tile`, `fill` and `tiled`, for the first two alone.
+var<workgroup> pairs: array<vec2f, 384>;
+
+fn fill_pairs(first: i32, at: i32, local: i32, rows: bool, extent: i32) {
+    for (var i = local; i < span + 2 * params.reach; i += span) {
+        let along = clamp(first + i, 0, extent - 1);
+        pairs[i] = textureLoad(source, select(vec2i(at, along), vec2i(along, at), rows), 0).xy;
+    }
+}
+
+fn tiled_pairs(local: i32) -> vec2f {
+    var sum = vec2f(0.0);
+    for (var k = 0; k <= 2 * params.reach; k++) {
+        sum += weights[k] * pairs[local + k];
+    }
+    return sum;
+}
+
+@compute @workgroup_size(128, 1)
+fn blur_rows_pair(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) index: u32) {
+    let size = vec2i(textureDimensions(source));
+    let local = i32(index);
+    let start = i32(group.x) * span;
+    fill_pairs(start - params.reach, i32(group.y), local, true, size.x);
+    workgroupBarrier();
+    let x = start + local;
+    if (x >= size.x) { return; }
+    textureStore(output, vec2i(x, i32(group.y)), vec4f(tiled_pairs(local), 0.0, 0.0));
+}
+
+@compute @workgroup_size(1, 128)
+fn blur_columns_pair(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) index: u32) {
+    let size = vec2i(textureDimensions(source));
+    let local = i32(index);
+    let start = i32(group.y) * span;
+    fill_pairs(start - params.reach, i32(group.x), local, false, size.y);
+    workgroupBarrier();
+    let y = start + local;
+    if (y >= size.y) { return; }
+    textureStore(output, vec2i(i32(group.x), y), vec4f(tiled_pairs(local), 0.0, 0.0));
 }
