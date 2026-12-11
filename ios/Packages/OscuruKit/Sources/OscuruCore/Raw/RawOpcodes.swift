@@ -245,6 +245,11 @@ public struct GainMap: Equatable, Sendable {
     /// The gain at pixel (x, y) of an image `width` × `height`, for `plane` (the last plane serves
     /// for any beyond it). Pixel centres are at half-pixel positions, as the SDK samples them.
     func gain(_ x: Int, _ y: Int, plane: Int, width: Int, height: Int) -> Float {
+        gain(at: Double(x), Double(y), plane: plane, width: width, height: height)
+    }
+
+    /// The gain at a place between pixels: (x, y) in pixel indices, pixel i at i.
+    func gain(at x: Double, _ y: Double, plane: Int, width: Int, height: Int) -> Float {
         let mapPlane = min(plane, planes - 1)
         func index(_ position: Double, origin: Double, spacing: Double, points: Int) -> (Int, Int, Double) {
             let f = spacing > 0 ? (position - origin) / spacing : 0
@@ -254,8 +259,8 @@ public struct GainMap: Equatable, Sendable {
             let low = Int(f)
             return (low, low + 1, f - Double(low))
         }
-        let (r0, r1, fr) = index((Double(y) + 0.5) / Double(height), origin: originV, spacing: spacingV, points: pointsV)
-        let (c0, c1, fc) = index((Double(x) + 0.5) / Double(width), origin: originH, spacing: spacingH, points: pointsH)
+        let (r0, r1, fr) = index((y + 0.5) / Double(height), origin: originV, spacing: spacingV, points: pointsV)
+        let (c0, c1, fc) = index((x + 0.5) / Double(width), origin: originH, spacing: spacingH, points: pointsH)
         func at(_ row: Int, _ column: Int) -> Double { Double(gains[(row * pointsH + column) * planes + mapPlane]) }
         let top = at(r0, c0) * (1 - fc) + at(r0, c1) * fc
         let bottom = at(r1, c0) * (1 - fc) + at(r1, c1) * fc
@@ -365,6 +370,14 @@ struct RawImage: Sendable {
 }
 
 extension RawOpcode {
+    /// The lens warp, for a warp opcode.
+    var warp: LensWarp? {
+        switch operation {
+        case .warpRectilinear(let warp), .warpFisheye(let warp): return warp
+        default: return nil
+        }
+    }
+
     /// Applies a pointwise or local opcode to `image`, part of a stage image `bounds` big. `cfa`
     /// is the mosaic's pattern from the stage image's origin (for the bad-pixel fixes); `stage` is
     /// 1 for the stored samples (logical range 0…65535) or 2 and 3 after linearization (0…1, but
@@ -444,7 +457,7 @@ extension RawOpcode {
             let gains = RawOpcode.vignetteGains(k, centre: centre, bounds: bounds, pixelAspect: pixelAspect, strength: vignetting)
             for y in 0..<image.height {
                 for x in 0..<image.width {
-                    let gain = Float(gains(x + image.origin.x, y + image.origin.y))
+                    let gain = Float(gains(Double(x + image.origin.x), Double(y + image.origin.y)))
                     for plane in 0..<image.planes { image[x, y, plane] = min(image[x, y, plane] * gain, top) }
                 }
             }
@@ -460,18 +473,18 @@ extension RawOpcode {
         }
     }
 
-    /// FixVignetteRadial's gain at each pixel of a stage image `bounds` big, as the DNG SDK takes
-    /// it: pixel centres at half-pixel positions, the optical centre at `centre` × size, the radius
-    /// normalized by the largest distance from it to the image's corners.
+    /// FixVignetteRadial's gain at each place of a stage image `bounds` big (in pixel indices, pixel
+    /// i at i), as the DNG SDK takes it: pixel centres at half-pixel positions, the optical centre at
+    /// `centre` × size, the radius normalized by the largest distance from it to the image's corners.
     static func vignetteGains(_ k: [Double], centre: (x: Double, y: Double), bounds: (width: Int, height: Int), pixelAspect: Double = 1, strength: Double = 1)
-        -> (Int, Int) -> Double
+        -> (Double, Double) -> Double
     {
         let w = Double(bounds.width), h = Double(bounds.height)
         let cx = centre.x * w, cy = centre.y * h
         let scaleV = 1 / pixelAspect
         let radius = hypot(max(abs(cy), abs(cy - h)) * scaleV, max(abs(cx), abs(cx - w)))
         return { x, y in
-            let dx = (Double(x) + 0.5 - cx) / radius, dy = (Double(y) + 0.5 - cy) * scaleV / radius
+            let dx = (x + 0.5 - cx) / radius, dy = (y + 0.5 - cy) * scaleV / radius
             let r2 = min(dx * dx + dy * dy, 1)
             var sum = 0.0
             for c in k.reversed() { sum = r2 * (c + sum) }

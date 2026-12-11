@@ -15,7 +15,7 @@ public struct RawFacts: Equatable, Sendable {
     /// 2^baselineExposure in the developed image.
     public var baselineExposure: Double
     /// The file's own lens distortion in the upright developed image, for the geometry stage to
-    /// compose into its one resampling; nil when it has none (or lens corrections are off).
+    /// compose into its one resampling when lens corrections are on; nil when it has none.
     public var lens: RenderPlan.WarpRectilinear?
     /// The sensor's noise, as the file gives it (variance against signal, 0…1 at the sensor's clip).
     public var noise: [NoiseModel]
@@ -34,9 +34,9 @@ public struct RawFacts: Equatable, Sendable {
 /// The steps, in order: the stored samples (opcode list 1 applied), linearized (linearization
 /// table, black, white) with every photosite that reached the sensor's clip marked; opcode list 2;
 /// white balance; highlight reconstruction (`Highlights`); demosaic; noise reduction
-/// (`NoiseReduction`); opcode list 3 (the lens's
-/// vignetting and colour shading); camera colours to ProPhoto with calibration; baseline exposure;
-/// the crop; the orientation.
+/// (`NoiseReduction`); opcode list 3 (the lens's vignetting and colour shading, and its warp as
+/// `LensCorrection` splits it); camera colours to ProPhoto with calibration; baseline exposure; the
+/// crop; the orientation.
 public final class RawDeveloper: Sendable {
     public let negative: RawNegative
     public let facts: RawFacts
@@ -49,6 +49,9 @@ public final class RawDeveloper: Sendable {
     let noise: NoiseReduction.Model
     /// The file's crop, in pixels of the active area.
     let crop: RawRect
+    /// The file's own lens warp, split between this stage and the geometry stage; nil when it has
+    /// none.
+    let lens: LensCorrection?
 
     public convenience init(data: Data, codecs: RawCodecs = RawCodecs()) throws {
         try self.init(file: RawFile(data: data), codecs: codecs)
@@ -67,11 +70,18 @@ public final class RawDeveloper: Sendable {
         let sensor = RawDeveloper.linearized(n, stored)
         clipLevels = Highlights.clipLevels(sensor, cfa: n.cfa, isFloat: stored.isFloat)
         noise = NoiseReduction.estimate(sensor, cfa: n.cfa, profile: n.noiseProfile)
-        crop = RawDeveloper.crop(n)
+        let crop = RawDeveloper.crop(n)
+        self.crop = crop
+        let lens = n.opcodes3.lazy.compactMap(\.warp).first.flatMap {
+            LensCorrection($0, bounds: (n.activeArea.width, n.activeArea.height), crop: crop, pixelAspect: n.defaultScale.h / n.defaultScale.v)
+        }
+        self.lens = lens
         let quarter = [5, 6, 7, 8].contains(n.orientation)
+        let identity = lens?.shared.isIdentity ?? true
         facts = RawFacts(
             width: quarter ? crop.height : crop.width, height: quarter ? crop.width : crop.height, orientation: n.orientation,
-            asShotWhite: color.asShotWhite, asShotTemperature: color.asShotTemperature, baselineExposure: n.baselineExposure, lens: nil,
+            asShotWhite: color.asShotWhite, asShotTemperature: color.asShotTemperature, baselineExposure: n.baselineExposure,
+            lens: identity ? nil : lens?.shared.upright(crop: crop, orientation: n.orientation),
             noise: n.noiseProfile, profile: n.profile, capture: n.capture, make: n.make, model: n.model)
     }
 
@@ -110,8 +120,21 @@ public final class RawDeveloper: Sendable {
         }
         // Noise reduction, on the white-balanced camera colours.
         NoiseReduction.apply(&rgb.samples, width: rgb.width, height: rgb.height, cfa: n.cfa, model: balanced, settings: settings)
-        // Opcode list 3, on the demosaiced picture (per-plane gains commute with the balance).
-        apply(n.opcodes3, to: &rgb, bounds: bounds, stage: 3, settings)
+        // Opcode list 3, on the demosaiced picture (per-plane gains commute with the balance). With
+        // lens corrections on, the colours' own warps and what comes after the warp are the lens
+        // correction's; the shared warp is the geometry stage's.
+        if let lens, settings.lensProfileEnable, let w = n.opcodes3.firstIndex(where: { $0.warp != nil }) {
+            apply(Array(n.opcodes3[..<w]), to: &rgb, bounds: bounds, stage: 3, settings)
+            let after = n.opcodes3[(w + 1)...].filter { opcode in
+                switch opcode.operation {
+                case .warpRectilinear, .warpFisheye, .trimBounds: return false
+                default: return true
+                }
+            }
+            lens.apply(to: &rgb, crop: crop, after: after, vignetting: after.map { vignetting($0, settings) }, cfa: n.cfa)
+        } else {
+            apply(n.opcodes3, to: &rgb, bounds: bounds, stage: 3, settings)
+        }
         // Camera colours (balanced) to ProPhoto, with the baseline exposure.
         let exposure = pow(2, n.baselineExposure)
         var m = [Float](repeating: 0, count: 9)
@@ -198,16 +221,26 @@ public final class RawDeveloper: Sendable {
     /// Warps and trims are skipped: the lens corrections stage handles them.
     func apply(_ list: [RawOpcode], to image: inout RawImage, bounds: (width: Int, height: Int), stage: Int, _ settings: RenderPlan.RawDevelopment) {
         for opcode in list {
-            var vignetting = 1.0
             switch opcode.operation {
-            case .gainMap, .fixVignetteRadial:
-                if opcode.optional, settings.lensProfileEnable { vignetting = settings.lensProfileVignettingScale / 100 }
             case .warpRectilinear, .warpFisheye, .trimBounds:
                 continue
             default:
                 break
             }
-            opcode.apply(to: &image, bounds: bounds, cfa: negative.cfa, stage: stage, pixelAspect: negative.defaultScale.h / negative.defaultScale.v, vignetting: vignetting)
+            opcode.apply(
+                to: &image, bounds: bounds, cfa: negative.cfa, stage: stage, pixelAspect: negative.defaultScale.h / negative.defaultScale.v,
+                vignetting: vignetting(opcode, settings))
+        }
+    }
+
+    /// How strongly a vignetting opcode applies: as the file says, or for an optional one with lens
+    /// corrections on, scaled by `lensProfileVignettingScale`.
+    func vignetting(_ opcode: RawOpcode, _ settings: RenderPlan.RawDevelopment) -> Double {
+        switch opcode.operation {
+        case .gainMap, .fixVignetteRadial:
+            return opcode.optional && settings.lensProfileEnable ? settings.lensProfileVignettingScale / 100 : 1
+        default:
+            return 1
         }
     }
 

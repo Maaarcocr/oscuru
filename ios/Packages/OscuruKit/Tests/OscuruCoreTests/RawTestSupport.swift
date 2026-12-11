@@ -115,3 +115,67 @@ struct TestRaw {
         return Data(file)
     }
 }
+
+extension TestRaw {
+    /// Samples of a three-plane (linear) raw whose pixels see `light(x, y)` (white-balanced camera
+    /// light, 1 = the clip of a channel whose neutral is 1).
+    static func planes(width: Int, height: Int, neutral: [Double] = [0.5, 1, 0.6], white: Int = 65535, light: (Int, Int) -> SIMD3<Double>) -> [UInt16] {
+        var out = [UInt16](repeating: 0, count: width * height * 3)
+        for y in 0..<height {
+            for x in 0..<width {
+                let v = light(x, y)
+                for c in 0..<3 { out[(y * width + x) * 3 + c] = UInt16(clamping: Int((min(max(v[c] * neutral[c], 0), 1) * Double(white)).rounded())) }
+            }
+        }
+        return out
+    }
+}
+
+/// DNG opcode lists, as files store them (big-endian).
+enum TestOpcodes {
+    struct Opcode {
+        var id: Int
+        var optional = false
+        var parameters: [UInt8]
+    }
+
+    static func u32(_ v: Int) -> [UInt8] { [UInt8(v >> 24 & 0xFF), UInt8(v >> 16 & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v & 0xFF)] }
+    static func f64(_ v: Double) -> [UInt8] { (0..<8).map { UInt8(v.bitPattern >> (56 - 8 * UInt64($0)) & 0xFF) } }
+
+    static func list(_ opcodes: [Opcode]) -> [UInt8] {
+        var out = u32(opcodes.count)
+        for o in opcodes { out += u32(o.id) + u32(0x0103_0000) + u32(o.optional ? 1 : 0) + u32(o.parameters.count) + o.parameters }
+        return out
+    }
+
+    /// WarpRectilinear: one (kr0…kr3, kt0, kt1) per plane.
+    static func warpRectilinear(_ planes: [(radial: [Double], tangential: [Double])], centre: (Double, Double)) -> Opcode {
+        var p = u32(planes.count)
+        for plane in planes { p += (plane.radial + plane.tangential).flatMap(f64) }
+        p += f64(centre.0) + f64(centre.1)
+        return Opcode(id: 1, parameters: p)
+    }
+
+    /// WarpRectilinear2: one (kr0…kr14, kt0, kt1, valid radius) per plane.
+    static func warpRectilinear2(_ planes: [(radial: [Double], tangential: [Double], valid: (Double, Double))], centre: (Double, Double), reciprocal: Bool) -> Opcode {
+        var p = u32(planes.count)
+        for plane in planes {
+            let radial = plane.radial + [Double](repeating: 0, count: 15 - plane.radial.count)
+            p += (radial + plane.tangential + [plane.valid.0, plane.valid.1]).flatMap(f64)
+        }
+        p += f64(centre.0) + f64(centre.1) + u32(reciprocal ? 1 : 0)
+        return Opcode(id: 14, parameters: p)
+    }
+
+    /// WarpFisheye: one (kr0…kr3) per plane.
+    static func warpFisheye(_ planes: [[Double]], centre: (Double, Double)) -> Opcode {
+        var p = u32(planes.count)
+        for plane in planes { p += plane.flatMap(f64) }
+        p += f64(centre.0) + f64(centre.1)
+        return Opcode(id: 2, parameters: p)
+    }
+
+    static func fixVignetteRadial(_ k: [Double], centre: (Double, Double)) -> Opcode {
+        Opcode(id: 3, parameters: (k + [centre.0, centre.1]).flatMap(f64))
+    }
+}
