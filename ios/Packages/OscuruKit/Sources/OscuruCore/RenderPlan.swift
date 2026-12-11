@@ -485,19 +485,40 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         }
     }
 
-    /// Post-crop vignette: −1 darkens the corners, 1 lightens them. `midpoint` 0…1 is where it
-    /// starts, `roundness` −1…1, `feather` 0…1.
+    /// Post-crop vignette, Camera Raw's highlight priority style, on display light over the output
+    /// frame. Each pixel's radius d = hypot(2u, 2v) / √2 (u, v its place from the centre as
+    /// fractions of the frame: an ellipse that follows the frame, 1 at the corners) picks a value
+    /// from `byRadius`. Darkening (measured: a change of rendered exposure) takes the pixel to scene
+    /// light through `toScene` (as `rgbTone`), times 2^value, and back through `toDisplay`
+    /// (`FittedModel.exposure`'s form); lightening (`lighten`) moves each channel the value's
+    /// share of the way to white.
     public struct Vignette: Codable, Equatable, Sendable {
+        public var lighten: Bool
+        /// Over d, 0…1: EV when darkening, the share to white when lightening.
+        public var byRadius: Table
+        public var toScene: Table
+        public var toDisplay: Table
+        /// The sliders it was made from (amount −1…1, the rest as `init(amount:…)` takes them).
         public var amount: Double
-        public var midpoint = 0.5
-        public var roundness = 0.0
-        public var feather = 0.5
+        public var midpoint: Double
+        public var roundness: Double
+        public var feather: Double
 
+        /// The fitted vignette (`FittedModel.postCropVignette`): `amount` −1…1, `midpoint` and
+        /// `feather` 0…1, `roundness` −1…1, as Camera Raw's sliders over 100.
         public init(amount: Double, midpoint: Double = 0.5, roundness: Double = 0, feather: Double = 0.5) {
-            self.amount = amount
-            self.midpoint = midpoint
-            self.roundness = roundness
-            self.feather = feather
+            let (a, m, f, r) = (amount * 100, midpoint * 100, feather * 100, roundness * 100)
+            (self.amount, self.midpoint, self.roundness, self.feather) = (amount, midpoint, roundness, feather)
+            lighten = amount > 0
+            // Along the diagonal u = v = d / 2, where the radius is d.
+            byRadius = RenderPlan.table(.linear(min: 0, max: 1), count: 1024) { d in
+                amount > 0
+                    ? FittedModel.postCropVignetteWhiteBlend(u: d / 2, v: d / 2, amount: a, midpoint: m, feather: f, roundness: r)
+                    : FittedModel.postCropVignette(u: d / 2, v: d / 2, amount: a, midpoint: m, feather: f, roundness: r)
+            }
+            let balance = Balance.fitted([])
+            toScene = balance.toScene
+            toDisplay = balance.toDisplay
         }
     }
 
@@ -689,7 +710,11 @@ extension RenderPlan {
             stages.append(.detail(Detail(sharpen: sharpen, localSharpen: localSharpen, localSmooth: localSmooth)))
         }
 
-        if d["PostCropVignetteAmount"] != 0 { stages.append(.vignette(Vignette(amount: d["PostCropVignetteAmount"] / 100))) }
+        if d["PostCropVignetteAmount"] != 0 {
+            stages.append(.vignette(Vignette(
+                amount: d["PostCropVignetteAmount"] / 100, midpoint: d["PostCropVignetteMidpoint"] / 100,
+                roundness: d["PostCropVignetteRoundness"] / 100, feather: d["PostCropVignetteFeather"] / 100)))
+        }
         if d["HalationAmount"] > 0 {
             stages.append(
                 .halation(

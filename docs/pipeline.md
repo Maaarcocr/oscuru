@@ -53,7 +53,7 @@ From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM p
 
    Each local adjustment's curves, HSL, grading and toning are a cube of their own, blended by its mask.
 9. **Detail**: `Sharpness` and `LocalSharpness`, local luminance smoothing, on display-light luminance.
-10. **Effects**: `PostCropVignetteAmount` with midpoint, feather and roundness; Oscuru's halation; `GrainAmount`, `GrainSize`, `GrainFrequency` as deterministic grain every renderer draws the same.
+10. **Effects**: the post-crop vignette (`PostCropVignetteAmount`, `Midpoint`, `Feather`, `Roundness`), Camera Raw's highlight priority style (the only one; its own presets all use it), fitted (`FittedModel.postCropVignette`): over the output frame, each pixel's radius d = hypot(2u, 2v) / √2 (an ellipse that follows the frame, 1 at the corners) picks a value from `Vignette.byRadius`; darkening is a change of rendered exposure (measured), T(2^value · U(x)) through `toScene` and `toDisplay` hue-preserving like local white balance; lightening moves each channel that share of the way to white; Oscuru's halation; `GrainAmount`, `GrainSize`, `GrainFrequency` as deterministic grain every renderer draws the same.
 11. **Output**: ProPhoto to the destination (Display P3 for screen and HEIC, sRGB for JPEG when asked), fitted into range toward each pixel's own luminance, and encoded.
 
 ## Masks

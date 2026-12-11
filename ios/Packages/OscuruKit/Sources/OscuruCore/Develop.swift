@@ -121,6 +121,9 @@ public enum DevelopSpecs {
 
     public static let effects: [ParamSpec] = [
         spec("PostCropVignetteAmount", -100, 100, "Vignette: negative darkens the corners of the cropped frame, positive lightens them."),
+        spec("PostCropVignetteMidpoint", 0, 100, start: 50, "Vignette: how far from the centre it starts. Lower reaches further in."),
+        spec("PostCropVignetteFeather", 0, 100, start: 50, "Vignette: how soft its edge is. 0 is a hard edge."),
+        spec("PostCropVignetteRoundness", -100, 100, "Vignette: negative keeps it to the corners, like a rounded rectangle; 0 follows the frame's shape."),
         spec("GrainAmount", 0, 100, "Film grain strength. 0 is off; 10 to 30 is subtle, 40 and above is strong."),
         spec("GrainSize", 0, 100, start: 25, "Grain size: 0 is very fine, like slow film; 100 is coarse, like pushed fast film."),
         spec("GrainFrequency", 0, 100, start: 50, "Grain roughness: 0 is even and smooth, 100 is clumpy."),

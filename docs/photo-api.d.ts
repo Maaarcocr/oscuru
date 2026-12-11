@@ -388,6 +388,12 @@ interface DevelopSettings {
   PerspectiveY: number;
   /** Vignette: negative darkens the corners of the cropped frame, positive lightens them. Range -100 to 100. Default 0. */
   PostCropVignetteAmount: number;
+  /** Vignette: how far from the centre it starts. Lower reaches further in. Range 0 to 100. Default 50. */
+  PostCropVignetteMidpoint: number;
+  /** Vignette: how soft its edge is. 0 is a hard edge. Range 0 to 100. Default 50. */
+  PostCropVignetteFeather: number;
+  /** Vignette: negative keeps it to the corners, like a rounded rectangle; 0 follows the frame's shape. Range -100 to 100. Default 0. */
+  PostCropVignetteRoundness: number;
   /** Film grain strength. 0 is off; 10 to 30 is subtle, 40 and above is strong. Range 0 to 100. Default 0. */
   GrainAmount: number;
   /** Grain size: 0 is very fine, like slow film; 100 is coarse, like pushed fast film. Range 0 to 100. Default 25. */

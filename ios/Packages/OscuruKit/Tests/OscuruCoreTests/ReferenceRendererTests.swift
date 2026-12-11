@@ -215,7 +215,7 @@ final class ReferenceRendererTests: XCTestCase {
     func testAVignetteDarkensCornersNotTheMiddle() {
         var image = grey(0.5, width: 30, height: 20)
         ReferenceRenderer.vignette(&image, RenderPlan.Vignette(amount: -1))
-        XCTAssertEqual(image[15, 10][0], 0.5, accuracy: 1e-6)
+        XCTAssertEqual(image[15, 10][0], 0.5, accuracy: 5e-3)
         XCTAssertLessThan(image[0, 0][0], 0.1)
     }
 

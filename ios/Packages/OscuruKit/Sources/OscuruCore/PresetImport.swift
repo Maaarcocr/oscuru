@@ -93,6 +93,9 @@ public enum PresetImport {
         let customWhiteBalance = raw.settings["WhiteBalance"].map { $0.stringValue.map { ["custom"].contains($0.lowercased()) } ?? false } ?? true
         for (key, value) in raw.settings where !metadata.contains(key) && !localKeys.contains(key) && !key.hasPrefix("Table_") {
             if (key == "Temperature" || key == "Tint") && !customWhiteBalance { continue }
+            // Oscuru's vignette is Camera Raw's highlight priority style (its own presets all use it).
+            if key == "PostCropVignetteStyle", number(value) == 1 { continue }
+            if key == "PostCropVignetteHighlightContrast", number(value) == 0 { continue }
             if let spec = DevelopSpecs.spec(named: key), DevelopSpecs.global.contains(where: { $0.name == key }) {
                 guard let number = number(value) else {
                     unsupported.append(key)
