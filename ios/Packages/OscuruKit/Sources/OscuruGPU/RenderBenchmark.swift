@@ -101,6 +101,38 @@ extension Benchmark {
         return state
     }
 
+    /// Adds a case for what drawing any picture costs before any work on it, at each of `sizes`
+    /// and in each of `ways`: a picture of that size already on the graphics processor, 8-bit,
+    /// read back (the work handed over, waited for, its pixels copied out), with `apple` readying
+    /// the same with Apple's library when given (a picture of one colour drawn and read back).
+    public func addRoundTrips(
+        sizes: [(width: Int, height: Int)] = [(1, 1), (1400, 1013)], ways: [RoundTripWay] = RoundTripWay.compared,
+        apple: ((Int, Int) throws -> () throws -> Void)? = nil
+    ) {
+        for (width, height) in sizes {
+            let named = width * height == 1 ? "One pixel read back" : "A picture of \(width) × \(height) read back (8-bit)"
+            for way in ways {
+                add(
+                    Case(
+                        group: "Round trip", name: way.name.isEmpty ? named : "\(named), \(way.name)",
+                        ours: { [gpu = self.gpu] in
+                            let texture = try gpu.texture(width: width, height: height, format: .rgba8Unorm, label: "round trip")
+                            let pixels = [UInt8](repeating: 160, count: width * height * 4)
+                            try pixels.withUnsafeBytes { try gpu.write($0, rowBytes: width * 4, to: texture) }
+                            return {
+                                try GPU.$runWays.withValue(way.ways) {
+                                    var commands = Commands()
+                                    let readback = commands.read(texture)
+                                    try gpu.run(commands, label: "round trip")
+                                    guard readback.data.count == width * height * 4 else { throw GPUError.invalid("the picture read back is the wrong size") }
+                                }
+                            }
+                        },
+                        apple: way.withApple ? apple.map { ready in { try ready(width, height) } } : nil))
+            }
+        }
+    }
+
     /// The plan the engine makes for a scene's state: a RAW from the phone's camera.
     public static func plan(_ state: EditingState, width: Int, height: Int, space: RenderPlan.Output.Space = .displayP3) -> RenderPlan {
         RenderPlan(state: state, defaults: defaults, aspect: Double(width) / Double(height), camera: "Apple", output: RenderPlan.Output(space: space))
@@ -171,4 +203,28 @@ private final class PlanCache: @unchecked Sendable {
         lock.withLock { made[key] = plan }
         return plan
     }
+}
+
+/// A way of finishing runs that the round trips compare (`RunWays`), named after the case's name,
+/// with Apple's library taking turns with it, or alone (nothing else run between its runs).
+public struct RoundTripWay: Sendable {
+    public var name: String
+    public var ways: RunWays
+    public var withApple: Bool
+
+    public init(name: String, ways: RunWays, withApple: Bool) {
+        self.name = name
+        self.ways = ways
+        self.withApple = withApple
+    }
+
+    /// The app's own ways (no name), beside Apple's library and alone; then the others before them.
+    public static let compared: [RoundTripWay] = [
+        RoundTripWay(name: "", ways: RunWays(), withApple: true),
+        RoundTripWay(name: "alone", ways: RunWays(), withApple: false),
+        RoundTripWay(name: "copied into a new buffer, WebGPU's wait", ways: RunWays(readback: .newBuffer, pollsFinely: false), withApple: true),
+        RoundTripWay(name: "copied into a new buffer, WebGPU's wait, alone", ways: RunWays(readback: .newBuffer, pollsFinely: false), withApple: false),
+        RoundTripWay(name: "copied into a kept buffer, WebGPU's wait", ways: RunWays(readback: .keptBuffer, pollsFinely: false), withApple: true),
+        RoundTripWay(name: "copied into a kept buffer, asked finely", ways: RunWays(readback: .keptBuffer, pollsFinely: true), withApple: true),
+    ]
 }

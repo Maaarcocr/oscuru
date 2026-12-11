@@ -15,6 +15,7 @@ public enum SpeedTest {
     let gpu = try GPU.shared()
     let benchmark = Benchmark(gpu: gpu)
     let coreImage = try CoreImageScenes(gpu: gpu)
+    benchmark.addRoundTrips(apple: { try coreImage.roundTrip(width: $0, height: $1) })
     benchmark.addRenderer(try Renderer(gpu: gpu), scenes: scenes, apple: coreImage.ready)
     return benchmark
   }
@@ -106,6 +107,26 @@ final class CoreImageScenes: @unchecked Sendable {
         return runs
       }
       try draw(prepared, exposure: 0.001 * Double(run % 100))
+    }
+  }
+
+  /// A picture of one colour, `width` × `height`, drawn and read back: what drawing any picture
+  /// costs (`Benchmark.addRoundTrips`).
+  func roundTrip(width: Int, height: Int) throws -> () throws -> Void {
+    let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+    return { [self] in
+      let run = lock.withLock { () -> Int in
+        runs += 1
+        return runs
+      }
+      // A colour of its own each time, so Core Image cannot keep the last picture.
+      let grey = CGFloat(0.3 + 0.001 * Double(run % 100))
+      let image = CIImage(color: CIColor(red: grey, green: grey, blue: grey)).cropped(to: bounds)
+      var canvas = Data(count: width * height * 4)
+      try canvas.withUnsafeMutableBytes { (memory: UnsafeMutableRawBufferPointer) -> Void in
+        guard let base = memory.baseAddress else { throw EngineError.renderFailed("there is no room for the picture") }
+        try context.draw(image, into: base, rowBytes: width * 4, bounds: bounds, format: .RGBA8, colorSpace: displayP3)
+      }
     }
   }
 

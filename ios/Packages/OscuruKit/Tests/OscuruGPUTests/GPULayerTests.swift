@@ -136,6 +136,92 @@ struct GPULayerTests {
         #expect(reds == [35, 36, 43, 44])
     }
 
+    /// Every way of reading pictures back gives the same pixels: 8-bit pictures whole, in
+    /// regions and one pixel, several in one run, and other formats (always copied).
+    @Test(arguments: [
+        RunWays(readback: .newBuffer, pollsFinely: false), RunWays(readback: .keptBuffer, pollsFinely: false), RunWays(readback: .keptBuffer),
+        RunWays(readback: .packed),
+    ])
+    func readsBackTheSameEveryWay(ways: RunWays) throws {
+        let (width, height) = (37, 23)
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        for index in bytes.indices { bytes[index] = UInt8((index * 7919 + index / 5) % 251) }
+        let picture = try gpu.texture(width: width, height: height, format: .rgba8Unorm)
+        try bytes.withUnsafeBytes { try gpu.write($0, rowBytes: width * 4, to: picture) }
+        let floats = try gpu.texture(width: 5, height: 3, format: .rgba16Float)
+        let halves = (0..<60).map { Half.bits(Float($0) / 8) }
+        try halves.withUnsafeBytes { try gpu.write($0, rowBytes: 5 * 8, to: floats) }
+        func expected(_ rect: PixelRect) -> [UInt8] {
+            (rect.y..<rect.y + rect.height).flatMap { y in bytes[(y * width + rect.x) * 4..<(y * width + rect.x + rect.width) * 4] }
+        }
+        let regions = [
+            PixelRect(x: 0, y: 0, width: width, height: height), PixelRect(x: 5, y: 3, width: 17, height: 11), PixelRect(x: 36, y: 22, width: 1, height: 1),
+        ]
+        for _ in 0..<2 {
+            var readbacks: [Readback] = []
+            var floatsBack: Readback?
+            try GPU.$runWays.withValue(ways) {
+                try gpu.run { commands in
+                    readbacks = regions.map { commands.read(picture, $0) }
+                    floatsBack = commands.read(floats)
+                }
+            }
+            for (region, readback) in zip(regions, readbacks) {
+                #expect([UInt8](readback.data) == expected(region), "\(region)")
+            }
+            #expect(try #require(floatsBack).floats.map { $0 * 8 } == (0..<60).map(Float.init))
+        }
+    }
+
+    /// The buffers pictures come back in are kept for the runs after, unless runs make their own,
+    /// and let go of with the rest of what is kept.
+    @Test func keepsTheBuffersPicturesComeBackIn() throws {
+        let gpu = try GPU.open()
+        let picture = try gpu.texture(width: 16, height: 8, format: .rgba8Unorm)
+        let floats = try gpu.texture(width: 4, height: 4, format: .rgba32Float)
+        func readBoth(_ ways: RunWays) throws {
+            try GPU.$runWays.withValue(ways) {
+                try gpu.run { commands in
+                    _ = commands.read(picture)
+                    _ = commands.read(floats)
+                }
+            }
+        }
+        try readBoth(RunWays(readback: .newBuffer))
+        #expect(gpu.readables.count == 0)
+        try readBoth(RunWays(readback: .keptBuffer))
+        #expect(gpu.readables.count == 2)
+        // Taken again, not made: still two.
+        try readBoth(RunWays(readback: .keptBuffer))
+        #expect(gpu.readables.count == 2)
+        try readBoth(RunWays(readback: .packed))
+        #expect(gpu.readables.count == (gpu.hasMappableStorage ? 3 : 2))
+        gpu.letGo()
+        #expect(gpu.readables.count == 0 && gpu.readables.bytes == 0)
+    }
+
+    /// Kept buffers go past their number or bytes, the longest unused first, and when unused too long.
+    @Test func keptBuffersStayWithinBounds() throws {
+        let readables = ReadableBuffers(most: 2, budget: 4096, keptFor: 0.2)
+        func buffer(_ bytes: Int) throws -> Buffer { try gpu.buffer(bytes: bytes) }
+        let first = try buffer(1024)
+        readables.give(first, kind: .copied)
+        readables.give(try buffer(1024), kind: .copied)
+        readables.give(try buffer(1024), kind: .packed)
+        #expect(readables.count == 2)
+        #expect(readables.take(bytes: 1024, kind: .copied) !== first, "the longest unused went first")
+        #expect(readables.take(bytes: 1024, kind: .copied) == nil)
+        readables.give(try buffer(4000), kind: .copied)
+        #expect(readables.count == 1 && readables.bytes == 4000, "the budget let the packed one go")
+        // Only one at most twice the size asked for fits.
+        #expect(readables.take(bytes: 1000, kind: .copied) == nil)
+        #expect(readables.take(bytes: 2500, kind: .copied)?.size == 4000)
+        readables.give(try buffer(512), kind: .packed)
+        Thread.sleep(forTimeInterval: 0.3)
+        #expect(readables.take(bytes: 512, kind: .packed) == nil, "unused too long")
+        #expect(readables.count == 0)
+    }
+
     /// A 3D table written from floats, red fastest, reads back by (r, g, b) index.
     @Test func writesThreeDimensionalTables() throws {
         let size = 5

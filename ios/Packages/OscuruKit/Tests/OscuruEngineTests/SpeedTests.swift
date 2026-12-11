@@ -17,15 +17,19 @@ final class SpeedTests: XCTestCase {
     benchmark.minimumRuns = 1
     benchmark.warmUps = 0
     let results = benchmark.run()
-    XCTAssertEqual(results.count, Benchmark.scenes().count + 1)
+    // The round trips (two sizes, each way), the scenes, and making the plan.
+    XCTAssertEqual(results.count, 2 * RoundTripWay.compared.count + Benchmark.scenes().count + 1)
     for result in results {
       XCTAssertNil(result.failure, "\(result.name): \(result.failure ?? "")")
       XCTAssertEqual(result.seconds.count, 1, result.name)
     }
-    for result in results.dropLast() {
+    for (result, benchmarkCase) in zip(results, benchmark.cases) where benchmarkCase.apple != nil {
       XCTAssertEqual(result.apple?.count, 1, "\(result.name): Core Image drew it too")
       XCTAssertNotNil(result.ratio, result.name)
     }
+    // Core Image takes turns in every case but those that run alone and making the plan.
+    let alone = 2 * RoundTripWay.compared.filter { !$0.withApple }.count + 1
+    XCTAssertEqual(benchmark.cases.filter { $0.apple == nil }.count, alone)
     let report = Benchmark.report(results, title: SpeedTest.title(gpu: try GPU.shared()))
     XCTAssertTrue(report.contains("Core Image"), report)
   }
@@ -36,11 +40,12 @@ final class SpeedTests: XCTestCase {
     let engine = Engine()
     var steps: [Int] = []
     let scene = Benchmark.Scene(name: "a small card", width: 480, height: 360, edited: true, maxEdge: 200)
-    let report = try engine.speedTest(scenes: [scene]) { step, count, _ in
+    let count = 2 * RoundTripWay.compared.count + 2
+    let report = try engine.speedTest(scenes: [scene]) { step, total, _ in
       steps.append(step)
-      XCTAssertEqual(count, 2, "the scene and making its plan")
+      XCTAssertEqual(total, count, "the round trips, the scene and making its plan")
     }
-    XCTAssertEqual(steps, [1, 2])
+    XCTAssertEqual(steps, Array(1...count))
     XCTAssertTrue(report.contains("a small card") && report.contains("Core Image"), report)
     let activity = try XCTUnwrap(engine.recentActivity.first)
     XCTAssertEqual(activity.what, "speed test")

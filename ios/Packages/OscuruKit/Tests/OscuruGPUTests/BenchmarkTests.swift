@@ -51,6 +51,34 @@ import Testing
         #expect(worst < 0.01)
     }
 
+    /// The round trips read back a picture of their size in each way, taking turns with the other
+    /// side or alone.
+    @Test func roundTripsReadBackTheirPictures() throws {
+        let benchmark = Benchmark(gpu: gpu)
+        benchmark.runs = 2
+        benchmark.minimumRuns = 2
+        benchmark.warmUps = 1
+        var asked: [String] = []
+        benchmark.addRoundTrips(sizes: [(1, 1), (64, 48)]) { width, height in
+            { asked.append("\(width) × \(height)") }
+        }
+        let results = benchmark.run()
+        let ways = RoundTripWay.compared
+        #expect(results.map(\.name).prefix(2) == ["One pixel read back", "One pixel read back, alone"])
+        #expect(results.count == 2 * ways.count)
+        for (index, result) in results.enumerated() {
+            let way = ways[index % ways.count]
+            #expect(result.failure == nil, "\(result.name): \(result.failure ?? "")")
+            #expect(result.seconds.count == 2 && result.apple?.count == (way.withApple ? 2 : nil), "\(result.name)")
+            // Packed by a kernel where the device allows it, otherwise copied: no other kernel.
+            let packed = way.ways.readback == .packed && gpu.hasMappableStorage
+            #expect(result.kernels.map(\.kernel) == (packed ? ["pack.pack"] : []), "\(result.name)")
+            #expect(result.phases?.submissions == 1, "\(result.name): one submission")
+        }
+        let turns = ways.filter(\.withApple).count
+        #expect(asked == Array(repeating: "1 × 1", count: 3 * turns) + Array(repeating: "64 × 48", count: 3 * turns), "warmed up once, then each run")
+    }
+
     @Test func everyCaseRunsAndIsProfiled() throws {
         let benchmark = Benchmark(gpu: gpu)
         benchmark.runs = 1
