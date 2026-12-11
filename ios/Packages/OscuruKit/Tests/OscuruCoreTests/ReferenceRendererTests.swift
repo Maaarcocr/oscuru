@@ -143,6 +143,14 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertEqual(weights[9 * 10 + 5], 0, accuracy: 1e-6)
         // Without a depth estimate a depth band is empty.
         XCTAssertEqual(ReferenceRenderer.mask(near, width: 10, height: 10, measured: nil, inputs: .init()).max(), 0)
+        // Measured: with no subject found, the background (the subject inverted) is empty too.
+        var background = MaskArea(type: "subject")
+        background.invert = true
+        let nothing = ReferenceRenderer.MaskInputs(matte: { _ in ReferenceMatte(width: 2, height: 1, values: [0.1, 0]) })
+        for found in [ReferenceRenderer.MaskInputs(), nothing] {
+            XCTAssertEqual(ReferenceRenderer.mask(Mask(area: background), width: 10, height: 10, measured: nil, inputs: found).max(), 0)
+        }
+        XCTAssertEqual(ReferenceRenderer.mask(Mask(area: background), width: 10, height: 10, measured: nil, inputs: inputs)[5 * 10 + 9], 1)
     }
 
     func testToneCurvesKeepHues() {
