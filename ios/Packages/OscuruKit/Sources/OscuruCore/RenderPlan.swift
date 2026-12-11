@@ -732,18 +732,22 @@ extension RenderPlan {
     }
 
     /// A cube over display-light ProPhoto, sRGB-encoded in and out.
-    static func displayCube(size: Int = pointColorSize, _ apply: (FittedModel.RGB) -> FittedModel.RGB) -> Cube {
+    static func displayCube(size: Int = pointColorSize, _ apply: @Sendable (FittedModel.RGB) -> FittedModel.RGB) -> Cube {
         var values = [Float](repeating: 0, count: size * size * size * 3)
-        var offset = 0
-        for blue in 0..<size {
-            for green in 0..<size {
-                for red in 0..<size {
-                    let linear = FittedModel.RGB(
-                        ColorPipeline.decode(Double(red) / Double(size - 1)), ColorPipeline.decode(Double(green) / Double(size - 1)),
-                        ColorPipeline.decode(Double(blue) / Double(size - 1)))
-                    let out = apply(linear)
-                    for channel in 0..<3 { values[offset + channel] = Float(ColorPipeline.encode(Swift.max(0, out[channel]))) }
-                    offset += 3
+        let axis = (0..<size).map { ColorPipeline.decode(Double($0) / Double(size - 1)) }
+        // One blue slice per task; each writes only its own part of the table.
+        values.withUnsafeMutableBufferPointer { buffer in
+            nonisolated(unsafe) let base = buffer.baseAddress!
+            withoutActuallyEscaping(apply) { apply in
+                DispatchQueue.concurrentPerform(iterations: size) { blue in
+                    var offset = blue * size * size * 3
+                    for green in 0..<size {
+                        for red in 0..<size {
+                            let out = apply(FittedModel.RGB(axis[red], axis[green], axis[blue]))
+                            for channel in 0..<3 { base[offset + channel] = Float(ColorPipeline.encode(Swift.max(0, out[channel]))) }
+                            offset += 3
+                        }
+                    }
                 }
             }
         }
@@ -760,7 +764,8 @@ extension RenderPlan {
         colourState.develop.restore(["ShadowTint", "Dehaze"], from: Develop.photo)
         guard curves || !ColorPipeline.colorIsIdentity(colourState) || (raw && look != nil && d.convertToGrayscale) else { return nil }
         let settings = fittedSettings(d)
-        return displayCube { FittedModel.point(settings, $0, raw: raw, look: look?.name, lookAmount: look?.amount ?? 1) }
+        let model = FittedModel.PointModel(settings, raw: raw, look: look?.name, lookAmount: look?.amount ?? 1)
+        return displayCube { model.apply($0) }
     }
 
     /// A local adjustment's curves, HSL, grading and saturation (`FittedModel.point`, as the
@@ -768,13 +773,15 @@ extension RenderPlan {
     static func localColorCube(_ adjustment: LocalAdjustment) -> Cube? {
         let a = adjustment.develop
         let point = !adjustment.colorIsIdentity || a["LocalSaturation"] != 0
-        let rest = ColorPipeline.localColor(adjustment, withStage: false)
+        // Pure: it reads only values it captured, so slices of the table may share it.
+        nonisolated(unsafe) let rest = ColorPipeline.localColor(adjustment, withStage: false)
         guard point || rest != nil else { return nil }
         let settings = fittedSettings(a, rename: ["LocalSaturation": "Saturation"])
         let toP3 = ProfileTables.fromProPhoto(3)
         let fromP3 = ProfileTables.toProPhoto(3)
+        let model = point ? FittedModel.PointModel(settings) : nil
         return displayCube { linear in
-            var out = point ? FittedModel.point(settings, linear) : linear
+            var out = model?.apply(linear) ?? linear
             if let rest {
                 let p3 = ProfileTables.times(toP3, [out.x, out.y, out.z]).map { ColorPipeline.encode(Swift.max(0, $0)) }
                 var (r, g, b) = (p3[0], p3[1], p3[2])

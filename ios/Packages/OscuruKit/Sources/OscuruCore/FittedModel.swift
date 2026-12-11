@@ -118,16 +118,21 @@ public enum FittedModel {
 
     /// `f` applied hue-preserving: on the largest and smallest channel, the middle one kept at its
     /// fraction between them.
-    static func rgbTone(_ x: RGB, _ f: (Double) -> Double) -> RGB {
-        var order = [0, 1, 2]
-        order.sort { x[$0] < x[$1] }
-        let lo = x[order[0]], mid = x[order[1]], hi = x[order[2]]
+    @inline(__always) static func rgbTone(_ x: RGB, _ f: (Double) -> Double) -> RGB {
+        // The channels sorted ascending, ties kept in channel order (a stable sort of three).
+        var i0 = 0, i1 = 1, i2 = 2
+        if x[i1] < x[i0] { swap(&i0, &i1) }
+        if x[i2] < x[i1] {
+            swap(&i1, &i2)
+            if x[i1] < x[i0] { swap(&i0, &i1) }
+        }
+        let lo = x[i0], mid = x[i1], hi = x[i2]
         let tl = f(lo), th = f(hi)
         let fr = hi > lo ? (mid - lo) / (hi - lo) : 0
         var out = RGB()
-        out[order[0]] = tl
-        out[order[1]] = tl + fr * (th - tl)
-        out[order[2]] = th
+        out[i0] = tl
+        out[i1] = tl + fr * (th - tl)
+        out[i2] = th
         return out
     }
 
@@ -136,7 +141,12 @@ public enum FittedModel {
         let n = values.count
         let step = 1.0 / Double(n - 1)
         var s = 0.0
-        for j in 0..<n {
+        // Only knots within one step of x weigh anything; the same sum, in the same order.
+        let near = x * Double(n - 1)
+        guard near.isFinite, near > -2 else { return s }
+        let first = Swift.max(0, Int(Swift.min(near, Double(n)).rounded(.down)) - 1)
+        guard first < n else { return s }
+        for j in first..<Swift.min(n, first + 4) {
             let k = Double(j) / Double(n - 1)
             let w = 1 - abs(x - k) / step
             if w > 0 { s += w * values[j] }
@@ -560,6 +570,11 @@ public enum FittedModel {
     /// All point colour controls in `settings` on one linear ProPhoto RGB colour. `raw`: the photo
     /// is a RAW, whose black and white uses the fitted monochrome treatment (`monochrome`).
     public static func point(_ st: Settings, _ input: RGB, raw: Bool = false, look: String? = nil, lookAmount: Double = 1, _ P: Parameters = .fitted) -> RGB {
+        PointModel(st, raw: raw, look: look, lookAmount: lookAmount, P).apply(input)
+    }
+
+    /// `point` stage by stage, as fitted: the definition `PointModel` is checked against.
+    static func pointByStage(_ st: Settings, _ input: RGB, raw: Bool = false, look: String? = nil, lookAmount: Double = 1, _ P: Parameters = .fitted) -> RGB {
         var lin = input
         let grey = st["ConvertToGrayscale"] != 0
         for stage in order {
