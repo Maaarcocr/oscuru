@@ -15,6 +15,8 @@ public enum PhotoAPI {
         }.joined(separator: "\n")
     }
 
+    static var localColorNames: String { union((DevelopSpecs.hsl + DevelopSpecs.grading).map { $0.name }) }
+
     public static let declarations: String = """
         /**
          * Oscuru edit-script API.
@@ -69,9 +71,10 @@ public enum PhotoAPI {
           guide(topic?: string): string;
 
           /**
-           * The person's saved styles: looks they can put on any photo. A style carries calibration,
-           * tone, colour, grain and halation, and white balance as a shift from as shot; each photo keeps its own
-           * exposure, crop, detail and local adjustments.
+           * The person's saved styles: looks they can put on any photo, as Camera Raw settings. A
+           * style made here carries every setting but the photo's own (exposure, sharpening, noise
+           * reduction), with white balance as a shift from as shot; crop and local adjustments stay
+           * with each photo.
            */
           readonly styles: {
             /** Names of the saved styles. */
@@ -82,9 +85,9 @@ public enum PhotoAPI {
              * on the photo, then `save` under a new name).
              */
             get(name: string): SavedStyle;
-            /** Applies a saved style to this photo: its look replaces the current tone and colour settings. Exposure, crop and detail stay. */
+            /** Applies a saved style to this photo: the settings it has replace the photo's. Exposure, sharpening, noise reduction, crop and local adjustments stay. */
             apply(name: string): void;
-            /** Saves the photo's current look (everything but its exposure, crop, detail and local adjustments) as a style. Saving under an existing name replaces it. */
+            /** Saves the photo's current look (every setting but its exposure, sharpening and noise reduction; no crop or local adjustments) as a style. Saving under an existing name replaces it. */
             save(name: string): void;
             delete(name: string): void;
           };
@@ -101,91 +104,42 @@ public enum PhotoAPI {
           getStatistics(): ImageStatistics;
 
           /**
-           * Sets global adjustments to absolute values. Settings left out keep their current value, so to
-           * nudge a setting read it first: `adjust({ exposureEV: getState().global.exposureEV + 0.3 })`.
+           * Sets develop settings to absolute values. They are Camera Raw's own settings, with the
+           * names, ranges and units of Lightroom Classic and of an XMP preset (`DevelopSettings`),
+           * so whatever you know about Lightroom applies here. Settings left out keep their current
+           * value, so to nudge one read it first:
+           * `set({ Exposure2012: getState().develop.Exposure2012 + 0.3 })`. Tone curves are point lists
+           * from 0 to 255; ConvertToGrayscale turns the photo black and white, with the GrayMixer
+           * settings deciding how bright each colour range becomes.
+           *
+           * In the RAW engine they apply in Lightroom's order: white balance and exposure on linear
+           * light, calibration, the basic tone controls (Highlights, Shadows and the presence
+           * controls Texture, Clarity and Dehaze are local, adaptive to the photo), the parametric
+           * curve, the point curves, then HSL, black and white, vibrance, saturation and colour
+           * grading, then vignette, halation and grain on the finished frame.
            */
-          adjust(settings: Partial<GlobalAdjustments>): void;
+          set(settings: Partial<DevelopSettings>): void;
 
           /**
-           * Calibration: the hue and saturation of the three primaries every colour is mixed from, and a
-           * tint in the shadows. A primary moved moves every colour with some of it in it, smoothly and
-           * together, so it changes the character of all the colour at once where HSL changes one range:
-           * richer, cleaner colour from blueSaturation up, skin moved from redHue. It works on linear
-           * light before tone and colour; greys stay grey. Values left out keep their current value.
-           */
-          readonly calibration: {
-            set(settings: Partial<Calibration>): void;
-            get(): Calibration;
-            /** All back to 0. */
-            reset(): void;
-          };
-
-          readonly curves: {
-            /**
-             * Replaces one tone curve. Points are [input, output] pairs from 0 (black) to 1 (white) on
-             * display-referred (gamma-encoded) values; 2 or more points with distinct inputs, in any order.
-             * The curve is a smooth spline through the points that never overshoots; it is flat before the
-             * first point and after the last. "rgb" is the master curve; the channel curves apply after it.
-             */
-            set(channel: CurveChannel, points: CurvePoint[]): void;
-            get(channel: CurveChannel): CurvePoint[];
-            /** Back to a straight line: one channel, or all four when called without an argument. */
-            reset(channel?: CurveChannel): void;
-          };
-
-          readonly hsl: {
-            /** Adjusts one colour range. Values left out keep their current value. */
-            adjust(color: ColorRange, adjustments: Partial<HSLAdjustments>): void;
-            get(color: ColorRange): HSLAdjustments;
-            /** Back to zero: one colour, or all of them when called without an argument. */
-            reset(color?: ColorRange): void;
-          };
-
-          readonly grading: {
-            /** Tints one tonal range. Values left out keep their current value. */
-            set(range: GradingRange, settings: Partial<ColorGrading>): void;
-            get(range: GradingRange): ColorGrading;
-            /** How the three ranges share the tonal scale. */
-            configure(settings: Partial<GradingMix>): void;
-            reset(): void;
-          };
-
-          readonly detail: {
-            set(settings: Partial<DetailSettings>): void;
-            get(): DetailSettings;
-          };
-
-          /** Film grain, laid over the finished frame. Values left out keep their current value. */
-          readonly grain: {
-            set(settings: Partial<GrainSettings>): void;
-            get(): GrainSettings;
-          };
-
-          /** The warm glow film shows around bright highlights. Values left out keep their current value. */
-          readonly halation: {
-            set(settings: Partial<HalationSettings>): void;
-            get(): HalationSettings;
-          };
-
-          /**
+           * Local adjustments: changes to part of the photo.          /**
            * Local adjustments: changes to part of the photo. Each has a name you choose, a mask that says
            * where it applies, and what it changes there, relative to the rest of the photo. They apply in
            * order, after the global tone and colour, to the frame as cropped. Check a mask with
            * `photo.show("mask", { mask: name })` before relying on it.
            *
-           * Inside its mask an adjustment has the photo's colour tools too: tone curves, HSL per colour
-           * range and a colour grade, which work as the global ones do but only there. With a mask's
-           * `color` range, `adjust.hue`, `saturation`, `exposureEV` and `uniformity` change one colour in
-           * one place (a jacket, a sky, skin). Inside the mask, in this order: white balance, tone
-           * (exposure, dehaze, contrast, highlights, shadows), curves, hue and uniformity, HSL, grading,
-           * saturation, clarity.
+           * Its settings are Camera Raw's local ones (LocalExposure2012, LocalTemperature…), and inside its
+           * mask it has the photo's colour tools too: tone curves, HSL per colour range and colour
+           * grading, with the same names as the photo's, working as they do but only there. With a
+           * mask's `color` range, LocalHue, LocalSaturation, LocalExposure2012 and LocalUniformity change
+           * one colour in one place (a jacket, a sky, skin). Inside the mask, in this order: white
+           * balance, tone (exposure, dehaze, contrast, highlights, shadows), curves, hue and uniformity,
+           * HSL, grading, saturation, clarity.
            */
           readonly local: {
             /**
              * Creates the local adjustment `name`, or changes it if it exists. A new one needs a mask.
-             * A mask given replaces the old one; adjust values left out keep their value (0 for a new
-             * one). A curve given replaces that channel's curve; hsl and grading values left out keep
-             * theirs, as in `curves.set`, `hsl.adjust` and `grading.set`.
+             * A mask given replaces the old one; settings left out keep their value (no change, for a
+             * new one), as in `set`.
              */
             set(name: string, settings: LocalChanges): void;
             get(name: string): LocalAdjustment;
@@ -224,80 +178,68 @@ public enum PhotoAPI {
             reset(): void;
           };
 
-          /** Puts a section back to how the photo was opened. Default "all". */
-          reset(section?: ResetSection): void;
+          /**
+           * Puts settings back to how the photo was opened: a panel of them (default "all"), or the
+           * settings named in a list, such as `["Clarity2012", "Dehaze"]`.
+           */
+          reset(what?: ResetSection | string[]): void;
 
           /** Discards the changes this script has made so far. */
           revert(): void;
         }
 
-        type CurveChannel = \(union(Specs.curveChannels));
-        type ColorRange = \(union(Specs.colorRanges));
-        type GradingRange = \(union(Specs.gradingRanges));
-        type ResetSection = \(union(Specs.resetSections));
-        /** [input, output], both 0 to 1. */
+        type ResetSection = \(union(DevelopSpecs.resetSections));
+        /** [input, output], both 0 to 255, as in Camera Raw. */
         type CurvePoint = [number, number];
         /** Part of the frame, as fractions from its top-left corner. */
         interface Region { x: number; y: number; width: number; height: number; }
 
-        interface GlobalAdjustments {
-        \(fields(Specs.global) { $0.name == "temperature" || $0.name == "tint" ? "Starts at the as-shot value (getMetadata().asShot)." : nil })
-        }
-
-        interface Calibration {
-        \(fields(Specs.calibration))
-        }
-
-        interface HSLAdjustments {
-        \(fields(Specs.hsl))
-        }
-
-        interface ColorGrading {
-        \(fields(Specs.grading))
-        }
-
-        interface GradingMix {
-        \(fields(Specs.gradingMix))
-        }
-
-        interface DetailSettings {
-        \(fields(Specs.detail) { _ in "Starts at 0: nothing is added until you add it." })
-        }
-
-        interface GrainSettings {
-        \(fields(Specs.grain))
-        }
-
-        interface HalationSettings {
-        \(fields(Specs.halation))
+        /**
+         * Camera Raw's develop settings, by their XMP (crs:) names. Every one is a number but the
+         * tone curves (point lists, 0 to 255) and ConvertToGrayscale. The Halation settings are
+         * Oscuru's own.
+         */
+        interface DevelopSettings {
+        \(fields(DevelopSpecs.light))
+        \(fields(DevelopSpecs.whiteBalance) { _ in "Starts at the as-shot value (getMetadata().asShot)." })
+        \(fields(DevelopSpecs.presence))
+          /** Master point curve, applied after the parametric curve. Default [[0, 0], [255, 255]]. */
+          ToneCurvePV2012: CurvePoint[];
+          /** Red channel point curve, after the master. */
+          ToneCurvePV2012Red: CurvePoint[];
+          /** Green channel point curve, after the master. */
+          ToneCurvePV2012Green: CurvePoint[];
+          /** Blue channel point curve, after the master. */
+          ToneCurvePV2012Blue: CurvePoint[];
+        \(fields(DevelopSpecs.parametric))
+        \(fields(DevelopSpecs.hsl))
+          /** Black and white: the photo turned to grey, after HSL, with the GrayMixer settings. Default false. */
+          ConvertToGrayscale: boolean;
+        \(fields(DevelopSpecs.grayMixer))
+        \(fields(DevelopSpecs.grading))
+        \(fields(DevelopSpecs.calibration))
+        \(fields(DevelopSpecs.detail) { _ in "Starts at the RAW decoder's own value." })
+        \(fields(DevelopSpecs.effects))
         }
 
         /** Relative to the rest of the photo; 0 is no change. Texture, sharpening, noise reduction and grain are not here: they apply to the whole photo. */
         interface LocalSettings {
-        \(fields(Specs.localAdjustments))
+        \(fields(DevelopSpecs.localAdjustments))
         }
+
+        /** What a local adjustment changes: its own settings, and the photo's curves, HSL and colour grading, inside its mask. */
+        type LocalDevelopSettings = LocalSettings & Pick<DevelopSettings, "ToneCurvePV2012" | "ToneCurvePV2012Red" | "ToneCurvePV2012Green" | "ToneCurvePV2012Blue" | \(localColorNames)>;
 
         interface LocalChanges {
           mask?: Mask;
-          adjust?: Partial<LocalSettings>;
-          /** Tone curves inside the mask, as `curves.set` (a straight line [[0, 0], [1, 1]] undoes one). */
-          curves?: Partial<Record<CurveChannel, CurvePoint[]>>;
-          /** Colour ranges inside the mask, as `hsl.adjust`. */
-          hsl?: Partial<Record<ColorRange, Partial<HSLAdjustments>>>;
-          /** A colour grade inside the mask, as `grading.set` and `grading.configure`. */
-          grading?: Partial<Record<GradingRange, Partial<ColorGrading>> & GradingMix>;
+          settings?: Partial<LocalDevelopSettings>;
         }
 
         interface LocalAdjustment {
           name: string;
           mask: Mask;
-          adjust: LocalSettings;
-          /** Only the channels that are not a straight line; left out when none is. */
-          curves?: Partial<Record<CurveChannel, CurvePoint[]>>;
-          /** Only the colour ranges that are changed; left out when none is. */
-          hsl?: Partial<Record<ColorRange, HSLAdjustments>>;
-          /** Left out when there is no grade. */
-          grading?: Record<GradingRange, ColorGrading> & GradingMix;
+          /** Only the settings it changes. */
+          settings: Partial<LocalDevelopSettings>;
         }
 
         /**
@@ -417,14 +359,7 @@ public enum PhotoAPI {
         }
 
         interface EditingState {
-          global: GlobalAdjustments;
-          calibration: Calibration;
-          curves: Record<CurveChannel, CurvePoint[]>;
-          hsl: Record<ColorRange, HSLAdjustments>;
-          grading: Record<GradingRange, ColorGrading> & GradingMix;
-          detail: DetailSettings;
-          grain: GrainSettings;
-          halation: HalationSettings;
+          develop: DevelopSettings;
           local: LocalAdjustment[];
           crop: CropSettings;
           /** Only on a photo whose frames were kept. */
@@ -432,23 +367,16 @@ public enum PhotoAPI {
         }
 
         /**
-         * A saved style: a look saved from a photo edited in Oscuru. `look` holds the global settings
-         * but exposure (each photo keeps its own), white balance as a shift from each photo's own
-         * as-shot value, calibration, curves, hsl, grading, grain and halation. Applying it sets exactly
-         * these.
+         * A saved style. `settings` are the Camera Raw settings it sets (all but the photo's own
+         * exposure, white balance, sharpening and noise reduction); white balance travels as a shift
+         * from each photo's own as-shot value. Applying it sets exactly these.
          */
         interface SavedStyle {
           name: string;
           look: {
-            global: Partial<GlobalAdjustments>;
+            settings: Partial<DevelopSettings>;
             temperatureShift: number;
             tintShift: number;
-            curves: Record<CurveChannel, CurvePoint[]>;
-            hsl: Record<ColorRange, HSLAdjustments>;
-            grading: Record<GradingRange, ColorGrading> & GradingMix;
-            grain: GrainSettings;
-            halation: HalationSettings;
-            calibration: Calibration;
           };
         }
 
@@ -646,7 +574,7 @@ public enum PhotoAPI {
 
         /**
          * Errors. Invalid settings throw a RangeError whose message names the setting and its valid range,
-         * e.g. "adjust.exposureEV must be between -5 and 5, got 9". Unknown setting names throw too.
+         * e.g. "set.Exposure2012 must be between -5 and 5, got 9". Unknown setting names throw too.
          * An uncaught error discards everything the script changed.
          *
          * Rendering order. Exposure, white balance, noise reduction and sharpening act on linear scene

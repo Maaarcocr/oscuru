@@ -696,20 +696,20 @@ final class EngineTests: XCTestCase {
     let skyURL = try makePNG("sky.png", width: 16, height: 16) { _, _ in (0.25, 0.4, 0.75) }
     _ = try engine.open(id: "grey", url: greyURL)
     _ = try engine.open(id: "sky", url: skyURL)
-    let calibrated = try recipe { try $0.setCalibration(["blueSaturation": 80, "blueHue": 40, "redHue": 30]) }
+    let calibrated = try recipe { try $0.set(["BlueSaturation": 80, "BlueHue": 40, "RedHue": 30]) }
     XCTAssertNotNil(calibrated.colorMatrix)
     let grey = try render("grey", calibrated).1.mean
     XCTAssertEqual(grey.r, grey.g, accuracy: 1.5)
     XCTAssertEqual(grey.g, grey.b, accuracy: 1.5)
     let plain = try render("sky").1.mean
-    let sky = try render("sky", try recipe { try $0.setCalibration(["blueSaturation": 80]) }).1.mean
+    let sky = try render("sky", try recipe { try $0.set(["BlueSaturation": 80]) }).1.mean
     XCTAssertGreaterThan(sky.b - sky.r, plain.b - plain.r + 5, "more blue saturation should make a sky more colourful")
   }
 
   func testGrainAddsTextureWithoutChangingBrightnessTheSameEveryTime() throws {
     _ = try engine.open(id: "g", url: try makePNG("grey.png", width: 400, height: 300, paint: grey(0.5)))
     let (_, plain) = try render("g")
-    let grainy = try recipe { try $0.setGrain(["amount": 60, "size": 100]) }
+    let grainy = try recipe { try $0.set(["GrainAmount": 60, "GrainSize": 100]) }
     let (_, first) = try render("g", grainy)
     XCTAssertLessThan(spread(plain), 1)
     XCTAssertGreaterThan(spread(first), 3, "grain shows")
@@ -723,7 +723,7 @@ final class EngineTests: XCTestCase {
     }
     _ = try engine.open(id: "h", url: url)
     let (_, plain) = try render("h")
-    let (_, glowing) = try render("h", try recipe { try $0.setHalation(["amount": 80, "radius": 60]) })
+    let (_, glowing) = try render("h", try recipe { try $0.set(["HalationAmount": 80, "HalationRadius": 60]) })
     let near = (before: plain.at(140, 150), after: glowing.at(140, 150))
     XCTAssertGreaterThan(near.after.r, near.before.r + 8, "light spreads just outside the bright area")
     XCTAssertGreaterThan(near.after.r - near.after.b, near.before.r - near.before.b + 5, "and it is red")
@@ -735,7 +735,7 @@ final class EngineTests: XCTestCase {
     let (_, plain) = try render("r")
     let lit = try recipe {
       try $0.setLocal(
-        name: "middle", settings: ["mask": ["area": ["type": "radial", "x": 0.5, "y": 0.5, "width": 0.5, "height": 0.5, "feather": 0.2]], "adjust": ["exposureEV": 1]])
+        name: "middle", settings: ["mask": ["area": ["type": "radial", "x": 0.5, "y": 0.5, "width": 0.5, "height": 0.5, "feather": 0.2]], "settings": ["LocalExposure2012": 1]])
     }
     let (_, result) = try render("r", lit)
     XCTAssertGreaterThan(result.at(200, 150).g, plain.at(200, 150).g + 25)
@@ -746,7 +746,7 @@ final class EngineTests: XCTestCase {
   func testALinearGradientFadesFromItsStartToItsEnd() throws {
     _ = try engine.open(id: "s", url: try makePNG("sky.png", width: 400, height: 300, paint: grey(0.6)))
     let (_, plain) = try render("s")
-    let sky = try recipe { try $0.setLocal(name: "sky", settings: ["mask": ["area": ["type": "linear", "from": [0.5, 0], "to": [0.5, 0.5]]], "adjust": ["exposureEV": -1]]) }
+    let sky = try recipe { try $0.setLocal(name: "sky", settings: ["mask": ["area": ["type": "linear", "from": [0.5, 0], "to": [0.5, 0.5]]], "settings": ["LocalExposure2012": -1]]) }
     let (_, result) = try render("s", sky)
     XCTAssertLessThan(result.at(200, 2).g, plain.at(200, 2).g - 20, "full strength at the top")
     XCTAssertLessThan(result.at(200, 75).g, plain.at(200, 75).g - 5, "fading")
@@ -760,12 +760,12 @@ final class EngineTests: XCTestCase {
     }
     _ = try engine.open(id: "q", url: url)
     let (_, plain) = try render("q")
-    let bright = try recipe { try $0.setLocal(name: "bright", settings: ["mask": ["area": ["type": "frame"], "luminance": ["from": 0.6, "to": 1]], "adjust": ["exposureEV": -1]]) }
+    let bright = try recipe { try $0.setLocal(name: "bright", settings: ["mask": ["area": ["type": "frame"], "luminance": ["from": 0.6, "to": 1]], "settings": ["LocalExposure2012": -1]]) }
     let (_, toned) = try render("q", bright)
     XCTAssertLessThan(toned.at(300, 50).g, plain.at(300, 50).g - 20, "bright tones change")
     XCTAssertEqual(Double(toned.at(100, 50).g), Double(plain.at(100, 50).g), accuracy: 2, "dark tones do not")
 
-    let reds = try recipe { try $0.setLocal(name: "reds", settings: ["mask": ["area": ["type": "frame"], "color": ["hue": 0, "range": 60]], "adjust": ["saturation": -100]]) }
+    let reds = try recipe { try $0.setLocal(name: "reds", settings: ["mask": ["area": ["type": "frame"], "color": ["hue": 0, "range": 60]], "settings": ["LocalSaturation": -100]]) }
     let (_, muted) = try render("q", reds)
     let red = muted.at(100, 220)
     XCTAssertLessThan(red.r - red.b, (plain.at(100, 220).r - plain.at(100, 220).b) / 3, "red loses its colour")
@@ -778,13 +778,13 @@ final class EngineTests: XCTestCase {
     _ = try engine.open(id: "c", url: try makePNG("red.png", width: 400, height: 300) { _, _ in (0.7, 0.2, 0.2) })
     let (_, plain) = try render("c")
     let left: JSONValue = ["area": ["type": "linear", "from": [0.3, 0.5], "to": [0.4, 0.5]]]
-    let (_, turned) = try render("c", try recipe { try $0.setLocal(name: "turn", settings: ["mask": left, "adjust": ["hue": 120]]) })
+    let (_, turned) = try render("c", try recipe { try $0.setLocal(name: "turn", settings: ["mask": left, "settings": ["LocalHue": 120]]) })
     let inside = turned.at(20, 150)
     XCTAssertGreaterThan(inside.g, inside.r + 40, "red turned 120° is green")
     XCTAssertEqual(Double(turned.at(380, 150).r), Double(plain.at(380, 150).r), accuracy: 1, "outside the mask nothing changes")
 
     let (_, graded) = try render("c", try recipe {
-      try $0.setLocal(name: "grade", settings: ["mask": left, "hsl": ["red": ["saturation": -100]], "curves": ["rgb": [[0, 0.2], [1, 1]]]])
+      try $0.setLocal(name: "grade", settings: ["mask": left, "settings": ["SaturationAdjustmentRed": -100, "ToneCurvePV2012": [[0, 51], [255, 255]]]])
     })
     let grey = graded.at(20, 150)
     XCTAssertLessThan(abs(grey.r - grey.b), (plain.at(20, 150).r - plain.at(20, 150).b) / 3, "red loses its colour")
@@ -823,7 +823,7 @@ final class EngineTests: XCTestCase {
     XCTAssertEqual(try coverage("j", ["area": left, "intersect": right]), 0.2, accuracy: 0.02)
 
     // Where two joined areas overlap, the change is the same as where only one is.
-    let joined = try recipe { try $0.setLocal(name: "both", settings: ["mask": ["area": [left, right]], "adjust": ["exposureEV": 1]]) }
+    let joined = try recipe { try $0.setLocal(name: "both", settings: ["mask": ["area": [left, right]], "settings": ["LocalExposure2012": 1]]) }
     let (_, result) = try render("j", joined)
     XCTAssertEqual(Double(result.at(200, 150).g), Double(result.at(40, 150).g), accuracy: 2)
   }
@@ -832,7 +832,7 @@ final class EngineTests: XCTestCase {
     _ = try engine.open(id: "d", url: try makePNG("grey.png", width: 400, height: 300, paint: grey(0.4)))
     let square: JSONValue = ["type": "outline", "points": [[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]], "feather": 0]
     XCTAssertEqual(try coverage("d", ["area": square]), 0.25, accuracy: 0.02)
-    let lit = try recipe { try $0.setLocal(name: "square", settings: ["mask": ["area": square], "adjust": ["exposureEV": 1]]) }
+    let lit = try recipe { try $0.setLocal(name: "square", settings: ["mask": ["area": square], "settings": ["LocalExposure2012": 1]]) }
     let (_, plain) = try render("d")
     let (_, result) = try render("d", lit)
     XCTAssertGreaterThan(result.at(200, 150).g, plain.at(200, 150).g + 25, "inside")
@@ -856,7 +856,7 @@ final class EngineTests: XCTestCase {
     let url = try makePNG("leaves.png", width: 400, height: 300) { x, _ in x < 200 ? (0.8, 0.15, 0.1) : (0.15, 0.7, 0.2) }
     _ = try engine.open(id: "o", url: url)
     // A style that turns everything grey: on the photo as it is now, nothing is red any more.
-    let grey = try recipe { try $0.adjust(["saturation": -100]) }
+    let grey = try recipe { try $0.set(["Saturation": -100]) }
     XCTAssertLessThan(try coverage("o", ["area": ["type": "frame"], "color": ["hue": 0, "range": 60]], recipe: grey), 0.05)
     XCTAssertEqual(try coverage("o", ["area": ["type": "frame"], "color": ["hue": 0, "range": 60], "measure": "original"], recipe: grey), 0.5, accuracy: 0.05)
   }
@@ -924,7 +924,7 @@ final class EngineTests: XCTestCase {
     let share = try coverage("d", far, engine: measuring)
     XCTAssertGreaterThan(share, 0.45)
     XCTAssertLessThan(share, 0.8)
-    let lit = try recipe { try $0.setLocal(name: "far", settings: ["mask": far, "adjust": ["exposureEV": 1]]) }
+    let lit = try recipe { try $0.setLocal(name: "far", settings: ["mask": far, "settings": ["LocalExposure2012": 1]]) }
     let plain = try measuring.bitmap(id: "d", recipe: RenderRecipe(), options: RenderOptions(maxEdge: 512), longEdge: 512)
     let result = try measuring.bitmap(id: "d", recipe: lit, options: RenderOptions(maxEdge: 512), longEdge: 512)
     let before = Pixels(data: plain.pixels, width: plain.width, height: plain.height)
@@ -961,7 +961,7 @@ final class EngineTests: XCTestCase {
     XCTAssertEqual(square, squareArea / picture, accuracy: 0.025, "about the square")
 
     // Through a local adjustment: the disc changes, the square and the background do not.
-    let lit = try recipe { try $0.setLocal(name: "disc", settings: ["mask": ["area": ["type": "object", "points": [[0.3, 0.5]]]], "adjust": ["exposureEV": 1]]) }
+    let lit = try recipe { try $0.setLocal(name: "disc", settings: ["mask": ["area": ["type": "object", "points": [[0.3, 0.5]]]], "settings": ["LocalExposure2012": 1]]) }
     let plain = try tapping.bitmap(id: "t", recipe: RenderRecipe(), options: RenderOptions(maxEdge: 512), longEdge: 512)
     let result = try tapping.bitmap(id: "t", recipe: lit, options: RenderOptions(maxEdge: 512), longEdge: 512)
     let before = Pixels(data: plain.pixels, width: plain.width, height: plain.height)

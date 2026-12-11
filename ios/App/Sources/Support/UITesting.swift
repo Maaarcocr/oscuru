@@ -178,10 +178,9 @@ struct ScriptedModel: ModelClient {
             if callsSoFar == 0 {
                 return call(
                     """
-                    photo.current.adjust({ contrast: 12, vibrance: -8 });
-                    photo.current.grading.set("highlights", { hue: 42, saturation: 0.22 });
-                    photo.current.grading.set("midtones", { hue: 36, saturation: 0.08 });
-                    photo.current.grading.set("shadows", { hue: 28, saturation: 0.06 });
+                    photo.current.set({ Contrast2012: 12, Vibrance: -8 });
+                    photo.current.set({ SplitToningHighlightHue: 42, SplitToningHighlightSaturation: 22, ColorGradeMidtoneHue: 36, ColorGradeMidtoneSat: 8 });
+                    photo.current.set({ SplitToningShadowHue: 28, SplitToningShadowSaturation: 6 });
                     photo.styles.save("\(name)");
                     """, saying: say("Warming the light and holding the colour back.", "Scaldo la luce e trattengo un po’ il colore."))
             }
@@ -199,26 +198,24 @@ struct ScriptedModel: ModelClient {
             return call(
                 """
                 const image = photo.current;
-                const { global } = image.getState();
+                const { develop } = image.getState();
                 const before = image.getStatistics();
-                image.adjust({
-                  exposureEV: before.highlightClipping > 0.02 ? global.exposureEV - 0.25 : global.exposureEV,
-                  highlights: -45,
-                  shadows: 28,
-                  contrast: 8,
-                  vibrance: -6,
+                image.set({
+                  Exposure2012: before.highlightClipping > 0.02 ? develop.Exposure2012 - 0.25 : develop.Exposure2012,
+                  Highlights2012: -45,
+                  Shadows2012: 28,
+                  Contrast2012: 8,
+                  Vibrance: -6,
                 });
-                image.curves.set("rgb", [[0, 0.03], [0.25, 0.21], [0.5, 0.5], [0.75, 0.8], [1, 0.98]]);
-                image.grading.set("shadows", { hue: 215, saturation: 0.14 });
-                image.grading.set("highlights", { hue: 40, saturation: 0.1 });
+                image.set({ ToneCurvePV2012: [[0, 8], [64, 54], [128, 128], [192, 204], [255, 250]] });
+                image.set({ SplitToningShadowHue: 215, SplitToningShadowSaturation: 14, SplitToningHighlightHue: 40, SplitToningHighlightSaturation: 10 });
                 const after = image.getStatistics();
                 ({ clippingBefore: before.highlightClipping, clippingAfter: after.highlightClipping });
                 """, saying: say("Starting with a restrained cinematic grade.", "Comincio con un look cinematografico misurato."))
         case 1:
             return call(
                 """
-                photo.current.hsl.adjust("blue", { saturation: -10, luminance: -6 });
-                photo.current.adjust({ vignette: -18 });
+                photo.current.set({ SaturationAdjustmentBlue: -10, LuminanceAdjustmentBlue: -6, PostCropVignetteAmount: -18 });
                 photo.show("current", { region: { x: 0.5, y: 0.2, width: 0.4, height: 0.4 } });
                 """,
                 saying: say(

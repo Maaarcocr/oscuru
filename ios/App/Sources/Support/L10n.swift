@@ -51,7 +51,6 @@ enum L10n {
 
     /// A change a script made, in words: "Highlights −45", "Blues saturation −10", "Tone curve".
     static func describe(_ change: StepChange) -> String {
-        let parts = change.path.split(separator: ".").map(String.init)
         func signed(_ value: JSONValue) -> String {
             guard let number = value.doubleValue else { return value.described }
             let text = formatNumber(number).replacingOccurrences(of: "-", with: "−")
@@ -60,9 +59,8 @@ enum L10n {
         func plain(_ value: JSONValue) -> String {
             value.doubleValue.map { formatNumber($0) } ?? value.described
         }
-        func percent(_ value: JSONValue) -> String {
-            value.doubleValue.map { "\(Int(($0 * 100).rounded()))%" } ?? value.described
-        }
+        var parts = change.path.split(separator: ".").map(String.init)
+        if parts.count == 2, parts[0] == "develop" { parts = words(forSetting: parts[1]) }
         switch (parts.first ?? "", parts.count) {
         case ("global", 2):
             let name = parameter(parts[1])
@@ -78,10 +76,10 @@ enum L10n {
         case ("hsl", 3):
             return "\(color(parts[1])) \(property(parts[2])) \(signed(change.to))"
         case ("grading", 3):
-            let value = parts[2] == "hue" ? "\(plain(change.to))°" : percent(change.to)
+            let value = parts[2] == "hue" ? "\(plain(change.to))°" : signed(change.to)
             return "\(String(localized: .changeGrading)) \(range(parts[1])) \(property(parts[2])) \(value)"
         case ("grading", 2):
-            return "\(String(localized: .changeGrading)) \(property(parts[1])) \(percent(change.to))"
+            return "\(String(localized: .changeGrading)) \(property(parts[1])) \(plain(change.to))"
         case ("grain", 2):
             return "\(String(localized: .changeGrain)) \(effectProperty(parts[1])) \(plain(change.to))"
         case ("halation", 2):
@@ -93,9 +91,45 @@ enum L10n {
             return String(localized: .changeCrop)
         case ("frames", _):
             return String(localized: .changeFrames)
+        case (let name, 1) where change.path.hasPrefix("develop."):
+            // A Camera Raw setting with no words of its own: its name, as in Lightroom's presets.
+            return change.to.boolValue.map { "\(name) \($0)" } ?? "\(name) \(signed(change.to))"
         default:
             return change.path
         }
+    }
+
+    /// A Camera Raw setting's name as the parts the descriptions above are made of:
+    /// "HueAdjustmentBlue" is the hue of the blues, "ToneCurvePV2012Red" the red curve.
+    private static func words(forSetting name: String) -> [String] {
+        let global = [
+            "Exposure2012": "exposureEV", "Contrast2012": "contrast", "Highlights2012": "highlights", "Shadows2012": "shadows", "Whites2012": "whites",
+            "Blacks2012": "blacks", "Temperature": "temperature", "Tint": "tint", "Texture": "texture", "Clarity2012": "clarity", "Dehaze": "dehaze",
+            "Vibrance": "vibrance", "Saturation": "saturation", "PostCropVignetteAmount": "vignette",
+        ]
+        if let old = global[name] { return ["global", old] }
+        let detail = ["Sharpness": "sharpening", "LuminanceSmoothing": "noiseReduction", "ColorNoiseReduction": "colorNoiseReduction"]
+        if let old = detail[name] { return ["detail", old] }
+        let effects = [
+            "GrainAmount": ["grain", "amount"], "GrainSize": ["grain", "size"], "GrainFrequency": ["grain", "roughness"],
+            "HalationAmount": ["halation", "amount"], "HalationRadius": ["halation", "radius"], "HalationThreshold": ["halation", "threshold"],
+        ]
+        if let parts = effects[name] { return parts }
+        let curves = ["ToneCurvePV2012": "rgb", "ToneCurvePV2012Red": "red", "ToneCurvePV2012Green": "green", "ToneCurvePV2012Blue": "blue"]
+        if let channel = curves[name] { return ["curves", channel] }
+        for (prefix, property) in [("HueAdjustment", "hue"), ("SaturationAdjustment", "saturation"), ("LuminanceAdjustment", "luminance")] where name.hasPrefix(prefix) {
+            return ["hsl", name.dropFirst(prefix.count).lowercased(), property]
+        }
+        let grading = [
+            "SplitToningShadowHue": ["shadows", "hue"], "SplitToningShadowSaturation": ["shadows", "saturation"], "ColorGradeShadowLum": ["shadows", "luminance"],
+            "ColorGradeMidtoneHue": ["midtones", "hue"], "ColorGradeMidtoneSat": ["midtones", "saturation"], "ColorGradeMidtoneLum": ["midtones", "luminance"],
+            "SplitToningHighlightHue": ["highlights", "hue"], "SplitToningHighlightSaturation": ["highlights", "saturation"],
+            "ColorGradeHighlightLum": ["highlights", "luminance"],
+        ]
+        if let parts = grading[name] { return ["grading"] + parts }
+        if name == "ColorGradeBlending" { return ["grading", "blending"] }
+        if name == "SplitToningBalance" { return ["grading", "balance"] }
+        return [name]
     }
 
     private static func parameter(_ name: String) -> String {

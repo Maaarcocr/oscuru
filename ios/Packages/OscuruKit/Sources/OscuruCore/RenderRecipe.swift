@@ -116,24 +116,25 @@ public struct RenderRecipe: Equatable, Sendable {
     public init() {}
 
     public init(state: EditingState, defaults: PhotoDefaults) {
-        let base = EditingState(defaults: defaults)
-        exposureEV = state.value("exposureEV")
-        colorMatrix = ColorPipeline.calibrationMatrix(state.calibration)
-        if state.value("temperature") != base.value("temperature") || state.value("tint") != base.value("tint") {
-            temperature = state.value("temperature")
-            tint = state.value("tint")
+        let base = EditingState(defaults: defaults).develop
+        let d = state.develop
+        exposureEV = d["Exposure2012"]
+        colorMatrix = ColorPipeline.calibrationMatrix(d)
+        if d["Temperature"] != base["Temperature"] || d["Tint"] != base["Tint"] {
+            temperature = d["Temperature"]
+            tint = d["Tint"]
         }
-        shadowAmount = state.value("shadows") > 0 ? state.value("shadows") / 100 * 0.8 : 0
-        highlightAmount = state.value("highlights") < 0 ? 1 + state.value("highlights") / 100 * 0.7 : 1
-        if state.value("clarity") != 0 { localContrast.append(.init(radius: RenderRecipe.clarityRadius, intensity: state.value("clarity") / 100 * 0.7)) }
-        if state.value("texture") != 0 { localContrast.append(.init(radius: 0.003, intensity: state.value("texture") / 100 * 0.6)) }
+        shadowAmount = d["Shadows2012"] > 0 ? d["Shadows2012"] / 100 * 0.8 : 0
+        highlightAmount = d["Highlights2012"] < 0 ? 1 + d["Highlights2012"] / 100 * 0.7 : 1
+        if d["Clarity2012"] != 0 { localContrast.append(.init(radius: RenderRecipe.clarityRadius, intensity: d["Clarity2012"] / 100 * 0.7)) }
+        if d["Texture"] != 0 { localContrast.append(.init(radius: 0.003, intensity: d["Texture"] / 100 * 0.6)) }
         func unlessDefault(_ key: String) -> Double? {
-            state.detail[key] == base.detail[key] ? nil : (state.detail[key] ?? 0) / 100
+            d[key] == base[key] ? nil : Swift.min(1, d[key] / 100)
         }
-        sharpening = unlessDefault("sharpening")
-        noiseReduction = unlessDefault("noiseReduction")
-        colorNoiseReduction = unlessDefault("colorNoiseReduction")
-        vignette = state.value("vignette") == 0 ? 0 : -state.value("vignette") / 100
+        sharpening = unlessDefault("Sharpness")
+        noiseReduction = unlessDefault("LuminanceSmoothing")
+        colorNoiseReduction = unlessDefault("ColorNoiseReduction")
+        vignette = d["PostCropVignetteAmount"] == 0 ? 0 : -d["PostCropVignetteAmount"] / 100
         rotation = state.crop.rotation
         flipHorizontal = state.crop.flipHorizontal
         flipVertical = state.crop.flipVertical
@@ -151,17 +152,17 @@ public struct RenderRecipe: Equatable, Sendable {
             cubeSize = ColorPipeline.cubeSize
             cube = table.withUnsafeBufferPointer { Data(buffer: $0) }
         }
-        let halationAmount = state.halation["amount"] ?? 0
+        let halationAmount = d["HalationAmount"]
         if halationAmount > 0 {
-            let threshold = 0.5 + (state.halation["threshold"] ?? 70) / 100 * 0.45
+            let threshold = 0.5 + d["HalationThreshold"] / 100 * 0.45
             halation = Halation(
-                strength: halationAmount / 100 * 0.8, radius: 0.003 + (state.halation["radius"] ?? 30) / 100 * 0.03,
+                strength: halationAmount / 100 * 0.8, radius: 0.003 + d["HalationRadius"] / 100 * 0.03,
                 threshold: ColorPipeline.decode(threshold), color: [1, 0.22, 0.06])
         }
         for adjustment in state.local where !adjustment.isIdentity {
-            let adjust = adjustment.adjust
+            let settings = adjustment.develop
             var pass = LocalPass(mask: adjustment.mask)
-            if let table = ColorPipeline.localToneTable(adjust, curves: adjustment.curves) {
+            if let table = ColorPipeline.localToneTable(settings) {
                 pass.toneTableSize = ColorPipeline.toneTableSize
                 pass.toneTable = table.withUnsafeBufferPointer { Data(buffer: $0) }
             }
@@ -169,17 +170,17 @@ public struct RenderRecipe: Equatable, Sendable {
                 pass.cubeSize = ColorPipeline.cubeSize
                 pass.cube = table.withUnsafeBufferPointer { Data(buffer: $0) }
             }
-            let temperature = adjust["temperature"] ?? 0
-            let tint = adjust["tint"] ?? 0
+            let temperature = settings["LocalTemperature"]
+            let tint = settings["LocalTint"]
             if temperature != 0 || tint != 0 { pass.gains = ColorPipeline.whiteBalanceGains(temperature: temperature, tint: tint) }
-            pass.saturation = 1 + (adjust["saturation"] ?? 0) / 100
-            pass.clarity = (adjust["clarity"] ?? 0) / 100 * 0.7
+            pass.saturation = 1 + settings["LocalSaturation"] / 100
+            pass.clarity = settings["LocalClarity2012"] / 100 * 0.7
             local.append(pass)
         }
-        let grainAmount = state.grain["amount"] ?? 0
+        let grainAmount = d["GrainAmount"]
         if grainAmount > 0 {
-            let size = (state.grain["size"] ?? 25) / 100
-            grain = Grain(strength: grainAmount / 100 * 0.12, size: 0.00025 + pow(size, 1.5) * 0.0025, roughness: (state.grain["roughness"] ?? 50) / 100)
+            let size = d["GrainSize"] / 100
+            grain = Grain(strength: grainAmount / 100 * 0.12, size: 0.00025 + pow(size, 1.5) * 0.0025, roughness: d["GrainFrequency"] / 100)
         }
     }
 }

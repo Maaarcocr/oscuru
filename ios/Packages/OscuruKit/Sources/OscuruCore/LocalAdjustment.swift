@@ -256,69 +256,43 @@ public struct Mask: Codable, Equatable, Sendable {
     }
 }
 
-/// An adjustment to part of the photo: a mask and what to change inside it. Inside the mask it
-/// has its own tone curves, colour ranges and colour grade, which work as the photo's own do.
+/// An adjustment to part of the photo: a mask and what to change inside it, in Camera Raw's terms
+/// (`DevelopSpecs.local`): its own Local settings, and tone curves, colour ranges and a colour
+/// grade that work as the photo's own do, only inside the mask.
 public struct LocalAdjustment: Codable, Equatable, Sendable {
     public var name: String
     public var mask: Mask
-    /// Every key of `Specs.localAdjustments`; 0 is no change.
-    public var adjust: [String: Double]
-    /// Tone curves inside the mask, after its tone settings: every channel of `Specs.curveChannels`.
-    public var curves: [String: [[Double]]]
-    /// Colour ranges inside the mask: every range of `Specs.colorRanges`.
-    public var hsl: [String: [String: Double]]
-    /// A colour grade inside the mask.
-    public var grading: Grading
+    /// What it changes; a fresh one changes nothing.
+    public internal(set) var develop: Develop
 
     public init(name: String, mask: Mask) {
         self.name = name
         self.mask = mask
-        adjust = EditingState.defaults(Specs.localAdjustments)
-        curves = EditingState.identityCurves
-        hsl = EditingState.neutralHSL
-        grading = EditingState.neutralGrading
+        develop = .local
     }
 
-    enum CodingKeys: String, CodingKey { case name, mask, adjust, curves, hsl, grading }
-
-    /// Reads a saved one; what was saved before a setting existed starts at no change.
+    /// Reads a saved one through the state's own checks (`EditingState.init(json:)`).
     public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(name: try container.decode(String.self, forKey: .name), mask: try container.decode(Mask.self, forKey: .mask))
-        adjust.merge(try container.decode([String: Double].self, forKey: .adjust)) { $1 }
-        if let saved = try container.decodeIfPresent([String: [[Double]]].self, forKey: .curves) { curves.merge(saved) { $1 } }
-        if let saved = try container.decodeIfPresent([String: [String: Double]].self, forKey: .hsl) { hsl.merge(saved) { $1 } }
-        if let saved = try container.decodeIfPresent(Grading.self, forKey: .grading) { grading = saved }
+        let json = try JSONValue(from: decoder)
+        var state = EditingState()
+        try state.setLocal(name: json["name"] ?? .null, settings: .object(["mask": json["mask"] ?? .null, "settings": json["settings"] ?? .null]))
+        self = state.local[0]
     }
 
-    /// Curves, colour ranges and grading appear only once something in them is changed, to keep
-    /// the state short; each colour range and curve only when it is.
+    public func encode(to encoder: Encoder) throws { try json.encode(to: encoder) }
+
+    /// Only the settings it changes, to keep the state short.
     public var json: JSONValue {
-        func numbers(_ values: [String: Double]) -> JSONValue { .object(values.mapValues { .number($0) }) }
-        var members: [String: JSONValue] = ["name": .string(name), "mask": mask.json, "adjust": numbers(adjust)]
-        let changedCurves = curves.filter { !LocalAdjustment.isIdentity(curve: $0.value) }
-        if !changedCurves.isEmpty { members["curves"] = .object(changedCurves.mapValues { .array($0.map { .array($0.map { .number($0) }) }) }) }
-        let changedColors = hsl.filter { $0.value.values.contains { $0 != 0 } }
-        if !changedColors.isEmpty { members["hsl"] = .object(changedColors.mapValues(numbers)) }
-        if grading != EditingState.neutralGrading {
-            members["grading"] = [
-                "shadows": numbers(grading.shadows), "midtones": numbers(grading.midtones), "highlights": numbers(grading.highlights),
-                "blending": .number(grading.blending), "balance": .number(grading.balance),
-            ]
-        }
-        return .object(members)
+        ["name": .string(name), "mask": mask.json, "settings": develop.changedJSON]
     }
-
-    static func isIdentity(curve: [[Double]]) -> Bool { curve.allSatisfy { abs($0[0] - $0[1]) < 1e-6 } }
 
     /// True when its curves, colour ranges and grade change nothing.
     public var colorIsIdentity: Bool {
-        curves.values.allSatisfy(LocalAdjustment.isIdentity(curve:)) && hsl.values.allSatisfy { $0.values.allSatisfy { $0 == 0 } }
-            && ColorPipeline.gradeIsOff(grading.shadows) && ColorPipeline.gradeIsOff(grading.midtones) && ColorPipeline.gradeIsOff(grading.highlights)
+        DevelopSpecs.curves.allSatisfy(develop.isIdentityCurve) && (DevelopSpecs.hsl + DevelopSpecs.grading).allSatisfy { develop[$0.name] == $0.defaultValue }
     }
 
     /// True when it changes nothing, wherever its mask is.
-    public var isIdentity: Bool { adjust.values.allSatisfy { $0 == 0 } && colorIsIdentity }
+    public var isIdentity: Bool { develop.isNeutral }
 
     public static func cleanName(_ name: String) -> String {
         String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))

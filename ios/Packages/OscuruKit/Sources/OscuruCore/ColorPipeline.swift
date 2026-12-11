@@ -78,14 +78,14 @@ public enum ColorPipeline {
     }
 
     /// The basic tone controls as one function of a channel value, before any curves.
-    public static func basicTone(_ state: EditingState) -> @Sendable (Double) -> Double {
-        let veil = state.value("dehaze") / 100
-        let black = state.value("blacks") / 100 * 0.2
-        let white = state.value("whites") / 100 * 0.2
-        let contrast = state.value("contrast") / 100
+    public static func basicTone(_ develop: Develop) -> @Sendable (Double) -> Double {
+        let veil = develop["Dehaze"] / 100
+        let black = develop["Blacks2012"] / 100 * 0.2
+        let white = develop["Whites2012"] / 100 * 0.2
+        let contrast = develop["Contrast2012"] / 100
         // Only the directions that do not recover detail are point operations; the others are local.
-        let brighten = state.value("highlights") > 0 ? state.value("highlights") / 100 * 0.12 : 0
-        let deepen = state.value("shadows") < 0 ? state.value("shadows") / 100 * 0.12 : 0
+        let brighten = develop["Highlights2012"] > 0 ? develop["Highlights2012"] / 100 * 0.12 : 0
+        let deepen = develop["Shadows2012"] < 0 ? develop["Shadows2012"] / 100 * 0.12 : 0
         return { input in
             var x = input
             if veil > 0 {
@@ -111,8 +111,32 @@ public enum ColorPipeline {
     }
 
     static func toneIsIdentity(_ state: EditingState) -> Bool {
-        state.value("blacks") == 0 && state.value("whites") == 0 && state.value("contrast") == 0 && state.value("highlights") <= 0
-            && state.value("shadows") >= 0 && state.value("dehaze") == 0 && Specs.curveChannels.allSatisfy(state.isIdentityCurve)
+        let d = state.develop
+        return d["Blacks2012"] == 0 && d["Whites2012"] == 0 && d["Contrast2012"] == 0 && d["Highlights2012"] <= 0 && d["Shadows2012"] >= 0
+            && d["Dehaze"] == 0 && parametricIsIdentity(d) && DevelopSpecs.curves.allSatisfy(d.isIdentityCurve)
+    }
+
+    static func parametricIsIdentity(_ develop: Develop) -> Bool {
+        ["ParametricShadows", "ParametricDarks", "ParametricLights", "ParametricHighlights"].allSatisfy { develop[$0] == 0 }
+    }
+
+    /// The parametric curve: each of its four regions, between the splits, raised or lowered by
+    /// a smooth bump that is zero at black and white.
+    public static func parametricCurve(_ develop: Develop) -> @Sendable (Double) -> Double {
+        let splits = [0, develop["ParametricShadowSplit"] / 100, develop["ParametricMidtoneSplit"] / 100, develop["ParametricHighlightSplit"] / 100, 1]
+        let amounts = ["ParametricShadows", "ParametricDarks", "ParametricLights", "ParametricHighlights"].map { develop[$0] / 100 * 0.25 }
+        return { x in
+            var y = x
+            for region in 0..<4 where amounts[region] != 0 {
+                // Each bump spans its region and half of each neighbour.
+                let low = region == 0 ? 0 : (splits[region - 1] + splits[region]) / 2
+                let high = region == 3 ? 1 : (splits[region + 1] + splits[region + 2]) / 2
+                guard x > low, x < high else { continue }
+                let t = (x - low) / (high - low)
+                y += amounts[region] * sin(.pi * t) * sin(.pi * t) * Swift.min(1, x * 8) * Swift.min(1, (1 - x) * 8)
+            }
+            return clamp01(y)
+        }
     }
 
     /// The whole tone stage as three 1D tables (red, green, blue interleaved), or nil when it
@@ -130,14 +154,18 @@ public enum ColorPipeline {
 
     /// The whole tone stage: one input value to red, green and blue.
     static func toneStage(_ state: EditingState) -> @Sendable (Double) -> [Double] {
-        let basic = basicTone(state)
-        let master = curve(state.curves["rgb"]!)
-        let channels = [curve(state.curves["red"]!), curve(state.curves["green"]!), curve(state.curves["blue"]!)]
+        let basic = basicTone(state.develop)
+        let parametric = parametricCurve(state.develop)
+        let master = curve(unitCurve(state.develop.curve("ToneCurvePV2012")))
+        let channels = ["ToneCurvePV2012Red", "ToneCurvePV2012Green", "ToneCurvePV2012Blue"].map { curve(unitCurve(state.develop.curve($0))) }
         return { input in
-            let shared = master(basic(input))
+            let shared = master(parametric(basic(input)))
             return channels.map { $0(shared) }
         }
     }
+
+    /// A Camera Raw curve (0–255) on the 0–1 scale the tables use.
+    static func unitCurve(_ points: [[Double]]) -> [[Double]] { points.map { [$0[0] / 255, $0[1] / 255] } }
 
     // MARK: Base curve
 
@@ -191,15 +219,14 @@ public enum ColorPipeline {
     /// The tone part of a local adjustment as one function of an encoded (display) channel value:
     /// exposure in linear light (brightening keeps white at white, so it never clips hard), then
     /// dehaze and contrast as in the global tone stage, then highlights and shadows as gentle bends.
-    public static func localTone(_ adjust: [String: Double]) -> @Sendable (Double) -> Double {
-        let ev = adjust["exposureEV"] ?? 0
+    public static func localTone(_ local: Develop) -> @Sendable (Double) -> Double {
+        let ev = local["LocalExposure2012"]
         let gain = pow(2, ev)
-        var toneState = EditingState()
-        toneState.global["contrast"] = adjust["contrast"] ?? 0
-        toneState.global["dehaze"] = adjust["dehaze"] ?? 0
-        let basic = basicTone(toneState)
-        let highlights = (adjust["highlights"] ?? 0) / 100 * 0.12
-        let shadows = (adjust["shadows"] ?? 0) / 100 * 0.12
+        var tone = Develop.photo
+        try! tone.set(["Contrast2012": .number(local["LocalContrast2012"]), "Dehaze": .number(local["LocalDehaze"])], path: "local")
+        let basic = basicTone(tone)
+        let highlights = local["LocalHighlights2012"] / 100 * 0.12
+        let shadows = local["LocalShadows2012"] / 100 * 0.12
         return { input in
             var x = decode(clamp01(input))
             x = ev > 0 ? 1 - pow(1 - x, gain) : x * gain
@@ -212,12 +239,12 @@ public enum ColorPipeline {
 
     /// `localTone` followed by a local adjustment's curves (master, then each channel), as a table
     /// like the tone stage's (red, green, blue interleaved), or nil when it changes nothing.
-    public static func localToneTable(_ adjust: [String: Double], curves: [String: [[Double]]] = [:], size: Int = toneTableSize) -> [Float]? {
-        let keys = ["exposureEV", "contrast", "highlights", "shadows", "dehaze"]
-        if keys.allSatisfy({ (adjust[$0] ?? 0) == 0 }) && curves.values.allSatisfy(LocalAdjustment.isIdentity(curve:)) { return nil }
-        let tone = localTone(adjust)
-        let master = curve(curves["rgb"] ?? EditingState.identityCurve)
-        let channels = ["red", "green", "blue"].map { curve(curves[$0] ?? EditingState.identityCurve) }
+    public static func localToneTable(_ local: Develop, size: Int = toneTableSize) -> [Float]? {
+        let keys = ["LocalExposure2012", "LocalContrast2012", "LocalHighlights2012", "LocalShadows2012", "LocalDehaze"]
+        if keys.allSatisfy({ local[$0] == 0 }) && DevelopSpecs.curves.allSatisfy(local.isIdentityCurve) { return nil }
+        let tone = localTone(local)
+        let master = curve(unitCurve(local.curve("ToneCurvePV2012")))
+        let channels = ["ToneCurvePV2012Red", "ToneCurvePV2012Green", "ToneCurvePV2012Blue"].map { curve(unitCurve(local.curve($0))) }
         var table = [Float](repeating: 0, count: size * 3)
         for i in 0..<size {
             let shared = master(tone(Double(i) / Double(size - 1)))
@@ -230,13 +257,10 @@ public enum ColorPipeline {
     /// degrees, hues pulled toward the centre of the mask's colour range by `uniformity`, then its
     /// colour ranges and grade as the photo's own colour stage does them. Each keeps luma.
     public static func localColor(_ adjustment: LocalAdjustment) -> ((inout Double, inout Double, inout Double) -> Void)? {
-        let turn = adjustment.adjust["hue"] ?? 0
-        let uniformity = (adjustment.adjust["uniformity"] ?? 0) / 100
+        let turn = adjustment.develop["LocalHue"]
+        let uniformity = adjustment.develop["LocalUniformity"] / 100
         let centre = uniformity > 0 ? adjustment.mask.color?.hue : nil
-        var colorState = EditingState()
-        colorState.hsl = adjustment.hsl
-        colorState.grading = adjustment.grading
-        let stage = colorIsIdentity(colorState) ? nil : ColorStage(colorState)
+        let stage = adjustment.colorIsIdentity ? nil : ColorStage(adjustment.develop)
         if turn == 0 && centre == nil && stage == nil { return nil }
         return { r, g, b in
             let high = Swift.max(r, g, b)
@@ -402,12 +426,23 @@ public enum ColorPipeline {
         b = clamp01(y + (b - y) * scale)
     }
 
-    static func gradeIsOff(_ grade: [String: Double]) -> Bool { (grade["saturation"] ?? 0) == 0 && (grade["luminance"] ?? 0) == 0 }
+    /// The four colour grades, shadows, midtones, highlights and global: (hue, saturation 0–1, luminance −1–1).
+    static func grades(_ develop: Develop) -> [(hue: Double, saturation: Double, luminance: Double)] {
+        [
+            ("SplitToningShadowHue", "SplitToningShadowSaturation", "ColorGradeShadowLum"),
+            ("ColorGradeMidtoneHue", "ColorGradeMidtoneSat", "ColorGradeMidtoneLum"),
+            ("SplitToningHighlightHue", "SplitToningHighlightSaturation", "ColorGradeHighlightLum"),
+            ("ColorGradeGlobalHue", "ColorGradeGlobalSat", "ColorGradeGlobalLum"),
+        ].map { (develop[$0.0], develop[$0.1] / 100, develop[$0.2] / 100) }
+    }
+
+    static func gradingIsOff(_ develop: Develop) -> Bool { grades(develop).allSatisfy { $0.saturation == 0 && $0.luminance == 0 } }
+
+    static func hslIsOff(_ develop: Develop) -> Bool { DevelopSpecs.hsl.allSatisfy { develop[$0.name] == 0 } }
 
     static func colorIsIdentity(_ state: EditingState) -> Bool {
-        state.calibration["shadowTint"] == 0 && state.value("vibrance") == 0 && state.value("saturation") == 0 && state.value("dehaze") == 0
-            && state.hsl.values.allSatisfy { $0.values.allSatisfy { $0 == 0 } }
-            && gradeIsOff(state.grading.shadows) && gradeIsOff(state.grading.midtones) && gradeIsOff(state.grading.highlights)
+        let d = state.develop
+        return d["ShadowTint"] == 0 && d["Vibrance"] == 0 && d["Saturation"] == 0 && d["Dehaze"] == 0 && !d.convertToGrayscale && hslIsOff(d) && gradingIsOff(d)
     }
 
     /// The colour stage for one state, ready to apply to any number of colours.
@@ -423,9 +458,11 @@ public enum ColorPipeline {
         let tints: [(Double, Double, Double)]
         let balancePower: Double
         let rangePower: Double
+        /// Black and white, with how bright each colour range turns; nil for colour.
+        let grayMix: [Double]?
 
-        init(_ state: EditingState) {
-            let tint = state.calibration["shadowTint"] ?? 0
+        init(_ develop: Develop) {
+            let tint = develop["ShadowTint"]
             if tint == 0 {
                 shadowTint = nil
             } else {
@@ -434,23 +471,23 @@ public enum ColorPipeline {
                 let strength = abs(tint) / 100 * 0.08
                 shadowTint = (direction.0 * strength, direction.1 * strength, direction.2 * strength)
             }
-            hslHue = Specs.colorRanges.map { (state.hsl[$0]?["hue"] ?? 0) / 100 }
-            hslSaturation = Specs.colorRanges.map { (state.hsl[$0]?["saturation"] ?? 0) / 100 }
-            hslLuminance = Specs.colorRanges.map { (state.hsl[$0]?["luminance"] ?? 0) / 100 }
-            hslActive = !state.hsl.values.allSatisfy { $0.values.allSatisfy { $0 == 0 } }
-            vibrance = state.value("vibrance") / 100
+            hslHue = DevelopSpecs.colorRanges.map { develop["HueAdjustment\($0)"] / 100 }
+            hslSaturation = DevelopSpecs.colorRanges.map { develop["SaturationAdjustment\($0)"] / 100 }
+            hslLuminance = DevelopSpecs.colorRanges.map { develop["LuminanceAdjustment\($0)"] / 100 }
+            hslActive = !hslIsOff(develop)
+            vibrance = develop["Vibrance"] / 100
             // Dehaze also restores (or washes out) some colour.
-            saturation = (1 + state.value("saturation") / 100) * (1 + 0.2 * (state.value("dehaze") / 100))
-            let grading = state.grading
-            gradingActive = !gradeIsOff(grading.shadows) || !gradeIsOff(grading.midtones) || !gradeIsOff(grading.highlights)
-            tints = [grading.shadows, grading.midtones, grading.highlights].map { grade in
-                let direction = tintDirection(grade["hue"] ?? 0)
-                let strength = (grade["saturation"] ?? 0) * 0.5
-                let lift = (grade["luminance"] ?? 0) * 0.3
+            saturation = (1 + develop["Saturation"] / 100) * (1 + 0.2 * (develop["Dehaze"] / 100))
+            gradingActive = !gradingIsOff(develop)
+            tints = grades(develop).map { grade in
+                let direction = tintDirection(grade.hue)
+                let strength = grade.saturation * 0.5
+                let lift = grade.luminance * 0.3
                 return (direction.0 * strength + lift, direction.1 * strength + lift, direction.2 * strength + lift)
             }
-            balancePower = pow(2, -grading.balance)
-            rangePower = 2 + 3 * (1 - grading.blending)
+            balancePower = pow(2, -develop["SplitToningBalance"] / 100)
+            rangePower = 2 + 3 * (1 - develop["ColorGradeBlending"] / 100)
+            grayMix = develop.convertToGrayscale ? DevelopSpecs.colorRanges.map { develop["GrayMixer\($0)"] / 100 } : nil
         }
 
         static func shiftRanges(_ r: inout Double, _ g: inout Double, _ b: inout Double, hue hslHue: [Double], saturation hslSaturation: [Double], luminance hslLuminance: [Double]) {
@@ -515,6 +552,15 @@ public enum ColorPipeline {
             if hslActive {
                 ColorStage.shiftRanges(&r, &g, &b, hue: hslHue, saturation: hslSaturation, luminance: hslLuminance)
             }
+            if let grayMix {
+                // Each colour range made brighter or darker by its mix, then all colour taken out.
+                let zero = [Double](repeating: 0, count: 8)
+                ColorStage.shiftRanges(&r, &g, &b, hue: zero, saturation: zero, luminance: grayMix)
+                let y = clamp01(luma(r, g, b))
+                r = y
+                g = y
+                b = y
+            }
             let maxValue = Swift.max(r, g, b)
             let chroma = maxValue - Swift.min(r, g, b)
 
@@ -542,9 +588,9 @@ public enum ColorPipeline {
                 let shadows = pow(1 - y, rangePower)
                 let highlights = pow(y, rangePower)
                 let midtones = 1 - shadows - highlights
-                r += shadows * tints[0].0 + midtones * tints[1].0 + highlights * tints[2].0
-                g += shadows * tints[0].1 + midtones * tints[1].1 + highlights * tints[2].1
-                b += shadows * tints[0].2 + midtones * tints[1].2 + highlights * tints[2].2
+                r += shadows * tints[0].0 + midtones * tints[1].0 + highlights * tints[2].0 + tints[3].0
+                g += shadows * tints[0].1 + midtones * tints[1].1 + highlights * tints[2].1 + tints[3].1
+                b += shadows * tints[0].2 + midtones * tints[1].2 + highlights * tints[2].2 + tints[3].2
             }
 
             r = clamp01(r)
@@ -557,7 +603,7 @@ public enum ColorPipeline {
     /// Image expects), or nil when it changes nothing.
     public static func colorCube(_ state: EditingState, size: Int = cubeSize) -> [Float]? {
         if colorIsIdentity(state) { return nil }
-        let stage = ColorStage(state)
+        let stage = ColorStage(state.develop)
         var cube = [Float](repeating: 1, count: size * size * size * 4)
         let step = 1 / Double(size - 1)
         var offset = 0
@@ -590,7 +636,7 @@ public enum ColorPipeline {
             g = tone(g)[1]
             b = tone(b)[2]
         }
-        if !colorIsIdentity(state) { ColorStage(state).apply(&r, &g, &b) }
+        if !colorIsIdentity(state) { ColorStage(state.develop).apply(&r, &g, &b) }
         return (r, g, b)
     }
 }

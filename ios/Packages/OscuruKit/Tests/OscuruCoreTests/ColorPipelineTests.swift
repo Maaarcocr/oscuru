@@ -99,35 +99,35 @@ final class ColorPipelineTests: XCTestCase {
 
     func testToneStageIsSkippedForAnUntouchedPhotoAndForSettingsHandledElsewhere() throws {
         XCTAssertNil(ColorPipeline.toneTables(base))
-        let elsewhere = try global(["exposureEV": 1, "temperature": 5000, "tint": 10, "highlights": -50, "shadows": 40, "saturation": 20, "vibrance": 20, "clarity": 10, "texture": 10, "vignette": -20])
+        let elsewhere = try develop(["Exposure2012": 1, "Temperature": 5000, "Tint": 10, "Highlights2012": -50, "Shadows2012": 40, "Saturation": 20, "Vibrance": 20, "Clarity2012": 10, "Texture": 10, "PostCropVignetteAmount": -20])
         XCTAssertNil(ColorPipeline.toneTables(elsewhere))
         assertColor(ColorPipeline.apply(base, to: (0.3, 0.6, 0.9)), (0.3, 0.6, 0.9))
     }
 
     func testToneStageIsSkippedForCurvesThatLieOnTheDiagonal() throws {
-        let state = try edited { try $0.setCurve(channel: "rgb", points: [[0, 0], [0.25, 0.25], [0.5, 0.5], [1, 1]]) }
+        let state = try edited { try $0.set(["ToneCurvePV2012": [[0, 0], [63.75, 63.75], [127.5, 127.5], [255, 255]]]) }
         XCTAssertNil(ColorPipeline.toneTables(state))
     }
 
     func testEveryToneSettingAndEveryCurveSwitchesTheToneStageOn() throws {
-        for (key, value) in [("contrast", 10.0), ("whites", -10), ("blacks", 10), ("dehaze", 10), ("dehaze", -10), ("highlights", 10), ("shadows", -10)] {
-            XCTAssertNotNil(ColorPipeline.toneTables(try global(.object([key: .number(value)]))), "\(key) \(value)")
+        for (key, value) in [("Contrast2012", 10.0), ("Whites2012", -10), ("Blacks2012", 10), ("Dehaze", 10), ("Dehaze", -10), ("Highlights2012", 10), ("Shadows2012", -10), ("ParametricDarks", 20), ("ParametricHighlights", -20)] {
+            XCTAssertNotNil(ColorPipeline.toneTables(try develop(.object([key: .number(value)]))), "\(key) \(value)")
         }
-        for channel in Specs.curveChannels {
-            let state = try edited { try $0.setCurve(channel: .string(channel), points: [[0, 0.05], [1, 1]]) }
+        for channel in DevelopSpecs.curves {
+            let state = try edited { try $0.set([channel: [[0, 13], [255, 255]]]) }
             XCTAssertNotNil(ColorPipeline.toneTables(state), channel)
         }
     }
 
     func testBasicToneLeavesValuesAloneForAnUntouchedPhoto() {
-        let tone = ColorPipeline.basicTone(base)
+        let tone = ColorPipeline.basicTone((base).develop)
         for step in 0...20 { XCTAssertEqual(tone(Double(step) / 20), Double(step) / 20) }
     }
 
     func testToneSettingsNeverReverseTonesAtEitherExtreme() throws {
-        for key in ["contrast", "whites", "blacks", "dehaze", "highlights", "shadows"] {
+        for key in ["Contrast2012", "Whites2012", "Blacks2012", "Dehaze", "Highlights2012", "Shadows2012", "ParametricShadows", "ParametricDarks", "ParametricLights", "ParametricHighlights"] {
             for value in [-100.0, 100] {
-                let tone = ColorPipeline.basicTone(try global(.object([key: .number(value)])))
+                let tone = ColorPipeline.basicTone(try develop(.object([key: .number(value)])).develop)
                 assertNeverReversesTones(tone, "\(key) \(value)")
             }
         }
@@ -135,21 +135,21 @@ final class ColorPipelineTests: XCTestCase {
 
     func testToneSettingsNeverReverseTonesWhenCombinedAtTheirExtremes() throws {
         for sign in [-100.0, 100] {
-            let state = try global([
-                "contrast": .number(sign), "whites": .number(sign), "blacks": .number(-sign), "dehaze": .number(sign), "highlights": 100, "shadows": -100,
+            let state = try develop([
+                "Contrast2012": .number(sign), "Whites2012": .number(sign), "Blacks2012": .number(-sign), "Dehaze": .number(sign), "Highlights2012": 100, "Shadows2012": -100,
             ])
-            assertNeverReversesTones(ColorPipeline.basicTone(state), "everything at \(sign)")
+            assertNeverReversesTones(ColorPipeline.basicTone((state).develop), "everything at \(sign)")
         }
     }
 
     func testContrastPivotsOnMidGrey() throws {
-        let more = ColorPipeline.basicTone(try global(["contrast": 50]))
+        let more = ColorPipeline.basicTone((try develop(["Contrast2012": 50])).develop)
         XCTAssertEqual(more(0.5), 0.5, accuracy: 5e-7)
         XCTAssertLessThan(more(0.25), 0.25)
         XCTAssertGreaterThan(more(0.75), 0.75)
         XCTAssertEqual(more(0), 0)
         XCTAssertEqual(more(1), 1)
-        let less = ColorPipeline.basicTone(try global(["contrast": -50]))
+        let less = ColorPipeline.basicTone((try develop(["Contrast2012": -50])).develop)
         XCTAssertEqual(less(0.5), 0.5, accuracy: 5e-7)
         XCTAssertGreaterThan(less(0.25), 0.25)
         XCTAssertLessThan(less(0.75), 0.75)
@@ -158,38 +158,38 @@ final class ColorPipelineTests: XCTestCase {
     }
 
     func testBlacksAndWhitesMoveTheirOwnEndOfTheRange() throws {
-        let crushed = ColorPipeline.basicTone(try global(["blacks": -60]))
+        let crushed = ColorPipeline.basicTone((try develop(["Blacks2012": -60])).develop)
         XCTAssertLessThan(crushed(0.1), 0.05)
         XCTAssertEqual(crushed(0.9), 0.9, accuracy: 0.005)
-        let lifted = ColorPipeline.basicTone(try global(["blacks": 60]))
+        let lifted = ColorPipeline.basicTone((try develop(["Blacks2012": 60])).develop)
         XCTAssertEqual(lifted(0), 0.12, accuracy: 5e-7)
-        let bright = ColorPipeline.basicTone(try global(["whites": 60]))
+        let bright = ColorPipeline.basicTone((try develop(["Whites2012": 60])).develop)
         XCTAssertGreaterThan(bright(0.9), 0.95)
         XCTAssertEqual(bright(0.1), 0.1, accuracy: 0.005)
-        XCTAssertEqual(ColorPipeline.basicTone(try global(["whites": -60]))(1), 0.88, accuracy: 5e-7)
+        XCTAssertEqual(ColorPipeline.basicTone((try develop(["Whites2012": -60])).develop)(1), 0.88, accuracy: 5e-7)
     }
 
     func testDehazeDeepensBlacksWhenPositiveAndAddsAVeilWhenNegative() throws {
-        let clearer = ColorPipeline.basicTone(try global(["dehaze": 50]))
+        let clearer = ColorPipeline.basicTone((try develop(["Dehaze": 50])).develop)
         XCTAssertEqual(clearer(0.06), 0, accuracy: 1e-9)
         XCTAssertLessThan(clearer(0.3), 0.3)
         XCTAssertEqual(clearer(1), 1, accuracy: 1e-9)
-        let hazier = ColorPipeline.basicTone(try global(["dehaze": -50]))
+        let hazier = ColorPipeline.basicTone((try develop(["Dehaze": -50])).develop)
         XCTAssertGreaterThan(hazier(0), 0.1)
         XCTAssertGreaterThan(hazier(0.3), 0.3)
     }
 
     func testOnlyTheNonRecoveringDirectionsOfHighlightsAndShadowsArePointOperations() throws {
-        XCTAssertGreaterThan(ColorPipeline.basicTone(try global(["highlights": 60]))(0.7), 0.7)
-        XCTAssertEqual(ColorPipeline.basicTone(try global(["highlights": -60]))(0.7), 0.7)
-        XCTAssertLessThan(ColorPipeline.basicTone(try global(["shadows": -60]))(0.3), 0.3)
-        XCTAssertEqual(ColorPipeline.basicTone(try global(["shadows": 60]))(0.3), 0.3)
+        XCTAssertGreaterThan(ColorPipeline.basicTone((try develop(["Highlights2012": 60])).develop)(0.7), 0.7)
+        XCTAssertEqual(ColorPipeline.basicTone((try develop(["Highlights2012": -60])).develop)(0.7), 0.7)
+        XCTAssertLessThan(ColorPipeline.basicTone((try develop(["Shadows2012": -60])).develop)(0.3), 0.3)
+        XCTAssertEqual(ColorPipeline.basicTone((try develop(["Shadows2012": 60])).develop)(0.3), 0.3)
     }
 
     func testToneTablesAreInterleavedBasicToneThenMasterCurveThenEachChannel() throws {
-        let state = try edited(try global(["contrast": 30])) { state in
-            try state.setCurve(channel: "rgb", points: [[0, 0.1], [1, 0.9]])
-            try state.setCurve(channel: "blue", points: [[0, 0], [1, 0.5]])
+        let state = try edited(try develop(["Contrast2012": 30])) { state in
+            try state.set(["ToneCurvePV2012": [[0, 25.5], [255, 229.5]]])
+            try state.set(["ToneCurvePV2012Blue": [[0, 0], [255, 127.5]]])
         }
         let table = try XCTUnwrap(ColorPipeline.toneTables(state))
         XCTAssertEqual(table.count, ColorPipeline.toneTableSize * 3)
@@ -206,21 +206,21 @@ final class ColorPipelineTests: XCTestCase {
     }
 
     func testToneTablesHonourTheRequestedSize() throws {
-        let table = try XCTUnwrap(ColorPipeline.toneTables(try global(["contrast": 30]), size: 16))
+        let table = try XCTUnwrap(ColorPipeline.toneTables(try develop(["Contrast2012": 30]), size: 16))
         XCTAssertEqual(table.count, 48)
         XCTAssertEqual(table[0], 0)
         XCTAssertEqual(table[45], 1)
     }
 
     func testToneTableEntriesAreTheExactCalculationAtTheirInput() throws {
-        let state = try edited(try global(["contrast": 25, "blacks": -20, "whites": 15, "dehaze": 10])) { state in
-            try state.setCurve(channel: "rgb", points: [[0, 0.02], [0.5, 0.55], [1, 0.97]])
-            try state.setCurve(channel: "red", points: [[0, 0], [0.4, 0.5], [1, 1]])
-            try state.setCurve(channel: "green", points: [[0, 0.05], [1, 0.95]])
+        let state = try edited(try develop(["Contrast2012": 25, "Blacks2012": -20, "Whites2012": 15, "Dehaze": 10])) { state in
+            try state.set(["ToneCurvePV2012": [[0, 5.1], [127.5, 140.25], [255, 247.35]]])
+            try state.set(["ToneCurvePV2012Red": [[0, 0], [102, 127.5], [255, 255]]])
+            try state.set(["ToneCurvePV2012Green": [[0, 12.75], [255, 242.25]]])
         }
-        let basic = ColorPipeline.basicTone(state)
-        let master = ColorPipeline.curve(state.curves["rgb"]!)
-        let channels = ["red", "green", "blue"].map { ColorPipeline.curve(state.curves[$0]!) }
+        let basic = ColorPipeline.basicTone((state).develop)
+        let master = ColorPipeline.curve(ColorPipeline.unitCurve(state.develop.curve("ToneCurvePV2012")))
+        let channels = ["Red", "Green", "Blue"].map { ColorPipeline.curve(ColorPipeline.unitCurve(state.develop.curve("ToneCurvePV2012\($0)"))) }
         let table = try XCTUnwrap(ColorPipeline.toneTables(state))
         for index in stride(from: 0, to: ColorPipeline.toneTableSize, by: 31) {
             let input = Double(index) / Double(ColorPipeline.toneTableSize - 1)
@@ -240,30 +240,30 @@ final class ColorPipelineTests: XCTestCase {
 
     func testColourStageIsSkippedForAnUntouchedPhotoAndForToneOnlySettings() throws {
         XCTAssertNil(ColorPipeline.colorCube(base))
-        XCTAssertNil(ColorPipeline.colorCube(try global(["contrast": 50, "exposureEV": 1, "temperature": 5000, "blacks": 10])))
+        XCTAssertNil(ColorPipeline.colorCube(try develop(["Contrast2012": 50, "Exposure2012": 1, "Temperature": 5000, "Blacks2012": 10])))
         // A grading hue alone tints nothing: its strength is zero.
-        XCTAssertNil(ColorPipeline.colorCube(try edited { try $0.setGrading(range: "shadows", settings: ["hue": 200]) }))
-        XCTAssertNil(ColorPipeline.colorCube(try edited { try $0.configureGrading(["blending": 1, "balance": 0.5]) }))
+        XCTAssertNil(ColorPipeline.colorCube(try edited { try $0.set(["SplitToningShadowHue": 200]) }))
+        XCTAssertNil(ColorPipeline.colorCube(try edited { try $0.set(["ColorGradeBlending": 100, "SplitToningBalance": 50]) }))
     }
 
     func testEveryColourSettingSwitchesTheColourStageOn() throws {
-        XCTAssertNotNil(ColorPipeline.colorCube(try global(["saturation": 1]), size: 3))
-        XCTAssertNotNil(ColorPipeline.colorCube(try global(["vibrance": -1]), size: 3))
-        XCTAssertNotNil(ColorPipeline.colorCube(try global(["dehaze": 5]), size: 3), "dehaze also restores colour")
-        for color in Specs.colorRanges {
-            for key in ["hue", "saturation", "luminance"] {
-                let state = try edited { try $0.adjustHSL(color: .string(color), adjustments: .object([key: 5])) }
+        XCTAssertNotNil(ColorPipeline.colorCube(try develop(["Saturation": 1]), size: 3))
+        XCTAssertNotNil(ColorPipeline.colorCube(try develop(["Vibrance": -1]), size: 3))
+        XCTAssertNotNil(ColorPipeline.colorCube(try develop(["Dehaze": 5]), size: 3), "dehaze also restores colour")
+        for color in DevelopSpecs.colorRanges {
+            for key in ["HueAdjustment", "SaturationAdjustment", "LuminanceAdjustment"] {
+                let state = try edited { try $0.set(.object([key + color: 5])) }
                 XCTAssertNotNil(ColorPipeline.colorCube(state, size: 3), "\(color) \(key)")
             }
         }
-        for range in Specs.gradingRanges {
-            XCTAssertNotNil(ColorPipeline.colorCube(try edited { try $0.setGrading(range: .string(range), settings: ["saturation": 0.1]) }, size: 3), range)
-            XCTAssertNotNil(ColorPipeline.colorCube(try edited { try $0.setGrading(range: .string(range), settings: ["luminance": -0.1]) }, size: 3), range)
+        for (saturation, luminance) in [("SplitToningShadowSaturation", "ColorGradeShadowLum"), ("ColorGradeMidtoneSat", "ColorGradeMidtoneLum"), ("SplitToningHighlightSaturation", "ColorGradeHighlightLum"), ("ColorGradeGlobalSat", "ColorGradeGlobalLum")] {
+            XCTAssertNotNil(ColorPipeline.colorCube(try edited { try $0.set(.object([saturation: 10])) }, size: 3), saturation)
+            XCTAssertNotNil(ColorPipeline.colorCube(try edited { try $0.set(.object([luminance: -10])) }, size: 3), luminance)
         }
     }
 
     func testColourCubeIsRGBAWithRedVaryingFastest() throws {
-        let cube = try XCTUnwrap(ColorPipeline.colorCube(try global(["saturation": -100])))
+        let cube = try XCTUnwrap(ColorPipeline.colorCube(try develop(["Saturation": -100])))
         let size = ColorPipeline.cubeSize
         XCTAssertEqual(cube.count, size * size * size * 4)
         XCTAssertEqual(cube.count, 143_748)
@@ -294,14 +294,14 @@ final class ColorPipelineTests: XCTestCase {
 
     func testColourCubeKeepsEveryValueInsideZeroToOneUnderExtremeSettings() throws {
         for sign in [1.0, -1] {
-            let state = try edited(try global(["saturation": 100, "vibrance": .number(100 * sign), "dehaze": .number(100 * sign)])) { state in
-                for color in Specs.colorRanges {
-                    try state.adjustHSL(color: .string(color), adjustments: ["hue": .number(100 * sign), "saturation": 100, "luminance": .number(100 * sign)])
+            let state = try edited(try develop(["Saturation": 100, "Vibrance": .number(100 * sign), "Dehaze": .number(100 * sign)])) { state in
+                for color in DevelopSpecs.colorRanges {
+                    try state.set(.object(["HueAdjustment" + color: .number(100 * sign), "SaturationAdjustment" + color: 100, "LuminanceAdjustment" + color: .number(100 * sign)]))
                 }
-                try state.setGrading(range: "shadows", settings: ["hue": 220, "saturation": 1, "luminance": -1])
-                try state.setGrading(range: "midtones", settings: ["hue": 120, "saturation": 1, "luminance": .number(sign)])
-                try state.setGrading(range: "highlights", settings: ["hue": 40, "saturation": 1, "luminance": 1])
-                try state.configureGrading(["blending": .number(sign > 0 ? 1 : 0), "balance": .number(sign)])
+                try state.set(["SplitToningShadowHue": 220, "SplitToningShadowSaturation": 100, "ColorGradeShadowLum": -100])
+                try state.set(["ColorGradeMidtoneHue": 120, "ColorGradeMidtoneSat": 100])
+                try state.set(["SplitToningHighlightHue": 40, "SplitToningHighlightSaturation": 100, "ColorGradeHighlightLum": 100])
+                try state.set(["ColorGradeBlending": .number(sign > 0 ? 100 : 0), "SplitToningBalance": .number(100 * sign)])
             }
             let cube = try XCTUnwrap(ColorPipeline.colorCube(state, size: 9))
             XCTAssertEqual(cube.count, 9 * 9 * 9 * 4)
@@ -315,7 +315,7 @@ final class ColorPipelineTests: XCTestCase {
 
     func testSaturationMinus100IsBlackAndWhiteAndKeepsBrightness() throws {
         let input: RGB = (0.8, 0.3, 0.2)
-        let out = ColorPipeline.apply(try global(["saturation": -100]), to: input)
+        let out = ColorPipeline.apply(try develop(["Saturation": -100]), to: input)
         XCTAssertEqual(out.0, out.1, accuracy: 5e-7)
         XCTAssertEqual(out.1, out.2, accuracy: 5e-7)
         XCTAssertEqual(out.0, luma(input), accuracy: 5e-7)
@@ -323,21 +323,21 @@ final class ColorPipelineTests: XCTestCase {
 
     func testSaturationPlus100DoublesColourfulnessAndKeepsBrightness() throws {
         let input: RGB = (0.5, 0.4, 0.45)
-        let out = ColorPipeline.apply(try global(["saturation": 100]), to: input)
+        let out = ColorPipeline.apply(try develop(["Saturation": 100]), to: input)
         XCTAssertEqual(saturation(of: out), 2 * saturation(of: input), accuracy: 1e-9)
         XCTAssertEqual(luma(out), luma(input), accuracy: 1e-9)
     }
 
     func testSaturationAndVibranceNeverTouchGreys() throws {
-        let state = try global(["saturation": 100, "vibrance": 100])
+        let state = try develop(["Saturation": 100, "Vibrance": 100])
         assertColor(ColorPipeline.apply(state, to: (0.4, 0.4, 0.4)), (0.4, 0.4, 0.4))
         assertColor(ColorPipeline.apply(state, to: (0, 0, 0)), (0, 0, 0))
         assertColor(ColorPipeline.apply(state, to: (1, 1, 1)), (1, 1, 1), accuracy: 1e-12)
-        assertColor(ColorPipeline.apply(try global(["saturation": -100, "vibrance": -100]), to: (0.4, 0.4, 0.4)), (0.4, 0.4, 0.4), accuracy: 1e-12)
+        assertColor(ColorPipeline.apply(try develop(["Saturation": -100, "Vibrance": -100]), to: (0.4, 0.4, 0.4)), (0.4, 0.4, 0.4), accuracy: 1e-12)
     }
 
     func testVibranceLiftsMutedColoursMoreThanVividOnesAndGoesEasyOnSkin() throws {
-        let state = try global(["vibrance": 60])
+        let state = try develop(["Vibrance": 60])
         func gain(_ input: RGB) -> Double { saturation(of: ColorPipeline.apply(state, to: input)) / saturation(of: input) }
         let muted: RGB = (0.45, 0.5, 0.6)
         let vivid: RGB = (0.1, 0.3, 0.9)
@@ -351,14 +351,14 @@ final class ColorPipelineTests: XCTestCase {
 
     func testNegativeVibranceMutesColoursWithoutRemovingThem() throws {
         let input: RGB = (0.45, 0.5, 0.6)
-        let out = ColorPipeline.apply(try global(["vibrance": -100]), to: input)
+        let out = ColorPipeline.apply(try develop(["Vibrance": -100]), to: input)
         XCTAssertLessThan(saturation(of: out), saturation(of: input))
         XCTAssertGreaterThan(saturation(of: out), 0)
         XCTAssertEqual(luma(out), luma(input), accuracy: 1e-9)
     }
 
     func testHSLChangesItsOwnColourRangeAndLeavesTheOthersAlone() throws {
-        let state = try edited { try $0.adjustHSL(color: "blue", adjustments: ["saturation": -100]) }
+        let state = try edited { try $0.set(["SaturationAdjustmentBlue": -100]) }
         let blue = ColorPipeline.apply(state, to: (0.15, 0.15, 0.9))
         XCTAssertLessThan(saturation(of: blue), 0.02)
         let red: RGB = (0.9, 0.15, 0.1)
@@ -370,8 +370,8 @@ final class ColorPipelineTests: XCTestCase {
     func testEachHSLRangeActsOnTheColourAtItsCentre() throws {
         // One fully saturated colour at the centre of each range, in the order of Specs.colorRanges.
         let centres: [RGB] = [(0.9, 0.1, 0.1), (0.9, 0.5, 0.1), (0.9, 0.9, 0.1), (0.1, 0.9, 0.1), (0.1, 0.9, 0.9), (0.1, 0.1, 0.9), (0.5, 0.1, 0.9), (0.9, 0.1, 0.9)]
-        for (index, color) in Specs.colorRanges.enumerated() {
-            let state = try edited { try $0.adjustHSL(color: .string(color), adjustments: ["saturation": -100]) }
+        for (index, color) in DevelopSpecs.colorRanges.enumerated() {
+            let state = try edited { try $0.set(.object(["SaturationAdjustment" + color: -100])) }
             for (other, input) in centres.enumerated() {
                 let remaining = saturation(of: ColorPipeline.apply(state, to: input)) / saturation(of: input)
                 if other == index {
@@ -384,7 +384,7 @@ final class ColorPipelineTests: XCTestCase {
     }
 
     func testHSLFadesBetweenNeighbouringRanges() throws {
-        let state = try edited { try $0.adjustHSL(color: "blue", adjustments: ["saturation": -100]) }
+        let state = try edited { try $0.set(["SaturationAdjustmentBlue": -100]) }
         // Hue 210 is half way between aqua (180) and blue (240).
         let between: RGB = (0.1, 0.5, 0.9)
         let remaining = saturation(of: ColorPipeline.apply(state, to: between)) / saturation(of: between)
@@ -393,33 +393,33 @@ final class ColorPipelineTests: XCTestCase {
     }
 
     func testHSLFadesOutForColoursThatAreNearlyGrey() throws {
-        let state = try edited { try $0.adjustHSL(color: "blue", adjustments: ["saturation": -100]) }
+        let state = try edited { try $0.set(["SaturationAdjustmentBlue": -100]) }
         let nearlyGrey: RGB = (0.5, 0.5, 0.51)
         assertColor(ColorPipeline.apply(state, to: nearlyGrey), nearlyGrey, accuracy: 1e-9)
     }
 
     func testHSLHueTurnsColoursTheExpectedWayAndKeepsTheirBrightness() throws {
         let red: RGB = (0.8, 0.2, 0.2)
-        let towardsOrange = ColorPipeline.apply(try edited { try $0.adjustHSL(color: "red", adjustments: ["hue": 100]) }, to: red)
+        let towardsOrange = ColorPipeline.apply(try edited { try $0.set(["HueAdjustmentRed": 100]) }, to: red)
         XCTAssertGreaterThan(towardsOrange.1, towardsOrange.2 + 0.1)
         XCTAssertEqual(luma(towardsOrange), luma(red), accuracy: 0.0005)
-        let towardsMagenta = ColorPipeline.apply(try edited { try $0.adjustHSL(color: "red", adjustments: ["hue": -100]) }, to: red)
+        let towardsMagenta = ColorPipeline.apply(try edited { try $0.set(["HueAdjustmentRed": -100]) }, to: red)
         XCTAssertGreaterThan(towardsMagenta.2, towardsMagenta.1 + 0.1)
         XCTAssertEqual(luma(towardsMagenta), luma(red), accuracy: 0.0005)
     }
 
     func testHSLLuminanceDarkensAndBrightensAColour() throws {
         let blue: RGB = (0.2, 0.3, 0.8)
-        let darker = ColorPipeline.apply(try edited { try $0.adjustHSL(color: "blue", adjustments: ["luminance": -50]) }, to: blue)
+        let darker = ColorPipeline.apply(try edited { try $0.set(["LuminanceAdjustmentBlue": -50]) }, to: blue)
         XCTAssertLessThan(luma(darker), luma(blue) - 0.05)
-        let brighter = ColorPipeline.apply(try edited { try $0.adjustHSL(color: "blue", adjustments: ["luminance": 50]) }, to: blue)
+        let brighter = ColorPipeline.apply(try edited { try $0.set(["LuminanceAdjustmentBlue": 50]) }, to: blue)
         XCTAssertGreaterThan(luma(brighter), luma(blue) + 0.03)
     }
 
     func testGradingTintsEachTonalRangeWithItsOwnHue() throws {
         let state = try edited { state in
-            try state.setGrading(range: "shadows", settings: ["hue": 240, "saturation": 0.3])
-            try state.setGrading(range: "highlights", settings: ["hue": 40, "saturation": 0.3])
+            try state.set(["SplitToningShadowHue": 240, "SplitToningShadowSaturation": 30])
+            try state.set(["SplitToningHighlightHue": 40, "SplitToningHighlightSaturation": 30])
         }
         let dark = ColorPipeline.apply(state, to: (0.1, 0.1, 0.1))
         XCTAssertGreaterThan(dark.2, dark.0)
@@ -431,7 +431,7 @@ final class ColorPipelineTests: XCTestCase {
     }
 
     func testGradingMidtonesTintTheMiddleMoreThanTheEnds() throws {
-        let state = try edited { try $0.setGrading(range: "midtones", settings: ["hue": 120, "saturation": 0.4]) }
+        let state = try edited { try $0.set(["ColorGradeMidtoneHue": 120, "ColorGradeMidtoneSat": 40]) }
         func greenness(_ level: Double) -> Double {
             let out = ColorPipeline.apply(state, to: (level, level, level))
             return out.1 - out.0
@@ -442,22 +442,22 @@ final class ColorPipelineTests: XCTestCase {
     }
 
     func testGradingBalanceAndBlendingMoveTheSplitBetweenRanges() throws {
-        let tinted = try edited { try $0.setGrading(range: "shadows", settings: ["hue": 240, "saturation": 0.5]) }
+        let tinted = try edited { try $0.set(["SplitToningShadowHue": 240, "SplitToningShadowSaturation": 50]) }
         func blueness(_ state: EditingState) -> Double {
             let out = ColorPipeline.apply(state, to: (0.5, 0.5, 0.5))
             return out.2 - out.0
         }
-        func mixed(_ settings: JSONValue) throws -> EditingState { try edited(tinted) { try $0.configureGrading(settings) } }
-        XCTAssertGreaterThan(blueness(try mixed(["balance": -0.8])), blueness(tinted))
-        XCTAssertLessThan(blueness(try mixed(["balance": 0.8])), blueness(tinted))
-        XCTAssertGreaterThan(blueness(try mixed(["blending": 1])), blueness(try mixed(["blending": 0])))
+        func mixed(_ settings: JSONValue) throws -> EditingState { try edited(tinted) { try $0.set(settings) } }
+        XCTAssertGreaterThan(blueness(try mixed(["SplitToningBalance": -80])), blueness(tinted))
+        XCTAssertLessThan(blueness(try mixed(["SplitToningBalance": 80])), blueness(tinted))
+        XCTAssertGreaterThan(blueness(try mixed(["ColorGradeBlending": 100])), blueness(try mixed(["ColorGradeBlending": 0])))
     }
 
     func testGradingLuminanceAloneLiftsOrLowersItsRange() throws {
-        let lifted = try edited { try $0.setGrading(range: "shadows", settings: ["luminance": 0.5]) }
+        let lifted = try edited { try $0.set(["ColorGradeShadowLum": 50]) }
         XCTAssertGreaterThan(ColorPipeline.apply(lifted, to: (0.1, 0.1, 0.1)).0, 0.15)
         XCTAssertEqual(ColorPipeline.apply(lifted, to: (0.95, 0.95, 0.95)).0, 0.95, accuracy: 0.005)
-        let lowered = try edited { try $0.setGrading(range: "highlights", settings: ["luminance": -0.5]) }
+        let lowered = try edited { try $0.set(["ColorGradeHighlightLum": -50]) }
         XCTAssertLessThan(ColorPipeline.apply(lowered, to: (0.9, 0.9, 0.9)).0, 0.85)
         XCTAssertEqual(ColorPipeline.apply(lowered, to: (0.05, 0.05, 0.05)).0, 0.05, accuracy: 0.005)
         // Lifting adds no colour.
@@ -467,9 +467,9 @@ final class ColorPipelineTests: XCTestCase {
     }
 
     func testTheCubeAgreesWithTheExactCalculationAtItsGridPoints() throws {
-        let state = try edited(try global(["saturation": 20, "vibrance": 30])) { state in
-            try state.adjustHSL(color: "green", adjustments: ["hue": 40, "saturation": -30, "luminance": 10])
-            try state.setGrading(range: "midtones", settings: ["hue": 100, "saturation": 0.2])
+        let state = try edited(try develop(["Saturation": 20, "Vibrance": 30])) { state in
+            try state.set(["HueAdjustmentGreen": 40, "SaturationAdjustmentGreen": -30, "LuminanceAdjustmentGreen": 10])
+            try state.set(["ColorGradeMidtoneHue": 100, "ColorGradeMidtoneSat": 20])
         }
         let size = 5
         let cube = try XCTUnwrap(ColorPipeline.colorCube(state, size: size))
@@ -488,16 +488,16 @@ final class ColorPipelineTests: XCTestCase {
 
     func testApplyRunsTheToneStageBeforeTheColourStage() throws {
         // Contrast pushes this colour's channels apart; desaturating afterwards must use the toned values.
-        let state = try global(["contrast": 40, "saturation": -100])
+        let state = try develop(["Contrast2012": 40, "Saturation": -100])
         let input: RGB = (0.7, 0.4, 0.2)
-        let tone = ColorPipeline.basicTone(state)
+        let tone = ColorPipeline.basicTone((state).develop)
         let expected = ColorPipeline.luma(tone(input.0), tone(input.1), tone(input.2))
         let out = ColorPipeline.apply(state, to: input)
         assertColor(out, (expected, expected, expected), accuracy: 1e-9)
     }
 
     func testApplyClampsItsInput() throws {
-        let state = try global(["saturation": -100])
+        let state = try develop(["Saturation": -100])
         assertColor(ColorPipeline.apply(state, to: (2, 2, 2)), (1, 1, 1), accuracy: 1e-12)
         assertColor(ColorPipeline.apply(state, to: (-1, -1, -1)), (0, 0, 0), accuracy: 1e-12)
         assertColor(ColorPipeline.apply(base, to: (1.5, -0.5, 0.5)), (1, 0, 0.5))

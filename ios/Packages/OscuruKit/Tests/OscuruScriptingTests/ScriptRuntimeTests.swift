@@ -17,7 +17,7 @@ private final class FakeHost: ScriptHost, @unchecked Sendable {
     func analysis(of state: EditingState) -> ImageAnalysis? {
         if failRendering { return nil }
         analysisCount += 1
-        let level = UInt8(max(0, min(255, (100 * pow(2, state.value("exposureEV"))).rounded())))
+        let level = UInt8(max(0, min(255, (100 * pow(2, state.value("Exposure2012"))).rounded())))
         var pixels = Data()
         for _ in 0..<16 { pixels.append(contentsOf: [level, level, level, 255]) }
         return ImageAnalysis(pixels: pixels, width: 4, height: 4)
@@ -94,53 +94,60 @@ final class ScriptRuntimeTests: XCTestCase {
         let outcome = await run(
             """
             const image = photo.current;
-            image.adjust({ exposureEV: 0.35, highlights: -40 });
-            image.curves.set("rgb", [[0, 0.03], [0.5, 0.5], [1, 0.98]]);
-            image.hsl.adjust("blue", { saturation: -15, luminance: -10 });
-            image.grading.set("shadows", { hue: 215, saturation: 0.12 });
+            image.set({ Exposure2012: 0.35, Highlights2012: -40 });
+            image.set({ ToneCurvePV2012: [[0, 8], [128, 128], [255, 250]] });
+            image.set({ SaturationAdjustmentBlue: -15, LuminanceAdjustmentBlue: -10 });
+            image.set({ SplitToningShadowHue: 215, SplitToningShadowSaturation: 12 });
             """)
         XCTAssertNil(outcome.error)
-        XCTAssertEqual(outcome.state.value("exposureEV"), 0.35)
-        XCTAssertEqual(outcome.state.hsl["blue"], ["hue": 0, "saturation": -15, "luminance": -10])
+        XCTAssertEqual(outcome.state.value("Exposure2012"), 0.35)
+        XCTAssertEqual(outcome.state.value("SaturationAdjustmentBlue"), -15)
         XCTAssertEqual(
             outcome.changes.map(\.path),
-            ["global.exposureEV", "global.highlights", "curves.rgb", "hsl.blue.luminance", "hsl.blue.saturation", "grading.shadows.hue", "grading.shadows.saturation"])
+            [
+                "develop.Exposure2012", "develop.Highlights2012", "develop.LuminanceAdjustmentBlue", "develop.SaturationAdjustmentBlue",
+                "develop.SplitToningShadowHue", "develop.SplitToningShadowSaturation", "develop.ToneCurvePV2012",
+            ])
     }
 
     func testAScriptCalibrates() async {
         let outcome = await run(
             """
             const doc = photo.current;
-            doc.calibration.set({ redHue: 8, blueSaturation: 25 });
-            [doc.calibration.get().blueSaturation, doc.getState().calibration.redHue];
+            doc.set({ RedHue: 8, BlueSaturation: 25 });
+            [doc.getState().develop.BlueSaturation, doc.getState().develop.RedHue];
             """)
         XCTAssertNil(outcome.error)
         XCTAssertEqual(outcome.returnValue, "[25,8]")
-        XCTAssertEqual(outcome.changes.map(\.path), ["calibration.blueSaturation", "calibration.redHue"])
+        XCTAssertEqual(outcome.changes.map(\.path), ["develop.BlueSaturation", "develop.RedHue"])
 
-        let reset = await run("photo.current.calibration.reset(); photo.current.calibration.get().redHue", state: outcome.state)
+        let reset = await run("photo.current.reset('calibration'); photo.current.getState().develop.RedHue", state: outcome.state)
         XCTAssertEqual(reset.returnValue, "0")
-        XCTAssertEqual(reset.state.calibration, EditingState().calibration)
-        let wrong = await run("photo.current.calibration.set({ redHue: 150 })")
+        let named = await run("photo.current.reset(['BlueSaturation']); photo.current.getState().develop.RedHue", state: outcome.state)
+        XCTAssertEqual(named.returnValue, "8")
+        XCTAssertEqual(named.state.value("BlueSaturation"), 0)
+        let wrong = await run("photo.current.set({ RedHue: 150 })")
         XCTAssertEqual(wrong.error?.name, "RangeError")
+        let notASetting = await run("photo.current.reset(['Bogus'])")
+        XCTAssertNotNil(notASetting.error)
     }
 
     func testChangesAreRelativeToTheStateAndStartFromAsShotWhiteBalance() async {
         let outcome = await run(
             """
-            const { global } = photo.current.getState();
-            photo.current.adjust({ temperature: global.temperature + 400, exposureEV: global.exposureEV + 0.25 });
+            const { develop } = photo.current.getState();
+            photo.current.set({ Temperature: develop.Temperature + 400, Exposure2012: develop.Exposure2012 + 0.25 });
             """)
-        XCTAssertEqual(outcome.state.value("temperature"), 5600)
-        XCTAssertEqual(outcome.state.value("exposureEV"), 0.25)
+        XCTAssertEqual(outcome.state.value("Temperature"), 5600)
+        XCTAssertEqual(outcome.state.value("Exposure2012"), 0.25)
     }
 
     func testAnErrorDiscardsEverythingAndReportsWhere() async {
-        let outcome = await run("photo.current.adjust({ contrast: 30 });\nconsole.log('about to fail');\nphoto.current.adjust({ exposureEV: 99 });")
+        let outcome = await run("photo.current.set({ Contrast2012: 30 });\nconsole.log('about to fail');\nphoto.current.set({ Exposure2012: 99 });")
         XCTAssertEqual(outcome.error?.name, "RangeError")
-        XCTAssertEqual(outcome.error?.message, "adjust.exposureEV must be between -5 and 5, got 99")
+        XCTAssertEqual(outcome.error?.message, "set.Exposure2012 must be between -5 and 5, got 99")
         XCTAssertEqual(outcome.error?.line, 3)
-        XCTAssertEqual(outcome.state.value("contrast"), 0)
+        XCTAssertEqual(outcome.state.value("Contrast2012"), 0)
         XCTAssertTrue(outcome.changes.isEmpty)
         XCTAssertEqual(outcome.logs, ["about to fail"])
     }
@@ -148,16 +155,16 @@ final class ScriptRuntimeTests: XCTestCase {
     func testAScriptCanCatchAValidationErrorAndCarryOn() async {
         let outcome = await run(
             """
-            try { photo.current.adjust({ saturation: 500 }); } catch (error) { console.log(error.name, error.message); }
-            photo.current.adjust({ saturation: 20 });
+            try { photo.current.set({ Saturation: 500 }); } catch (error) { console.log(error.name, error.message); }
+            photo.current.set({ Saturation: 20 });
             """)
         XCTAssertNil(outcome.error)
-        XCTAssertEqual(outcome.state.value("saturation"), 20)
-        XCTAssertEqual(outcome.logs, ["RangeError adjust.saturation must be between -100 and 100, got 500"])
+        XCTAssertEqual(outcome.state.value("Saturation"), 20)
+        XCTAssertEqual(outcome.logs, ["RangeError set.Saturation must be between -100 and 100, got 500"])
     }
 
     func testSyntaxErrorsAndUnknownNamesAreReported() async {
-        let syntax = await run("photo.current.adjust({")
+        let syntax = await run("photo.current.set({")
         XCTAssertEqual(syntax.error?.name, "SyntaxError")
         let unknown = await run("fetch('https://example.com')")
         XCTAssertEqual(unknown.error?.name, "ReferenceError")
@@ -169,30 +176,27 @@ final class ScriptRuntimeTests: XCTestCase {
         let outcome = await run(
             """
             const image = photo.current;
-            image.adjust({ contrast: 20, temperature: 7000 });
-            image.curves.set("red", [[0, 0.1], [1, 1]]);
-            image.hsl.adjust("green", { hue: 10 });
-            image.grading.set("highlights", { hue: 40, saturation: 0.1 });
-            image.grading.configure({ balance: 0.3 });
-            image.detail.set({ sharpening: 60 });
+            image.set({ Contrast2012: 20, Temperature: 7000, ToneCurvePV2012Red: [[0, 25], [255, 255]], HueAdjustmentGreen: 10 });
+            image.set({ SplitToningHighlightHue: 40, SplitToningHighlightSaturation: 10, SplitToningBalance: 30, Sharpness: 60 });
             image.crop({ x: 0.1, width: 0.8, angle: 1.5, rotation: 90 });
-            const seen = [image.curves.get("red")[0][1], image.hsl.get("green").hue, image.grading.get("highlights").hue, image.detail.get().sharpening];
-            image.curves.reset("red");
-            image.hsl.reset();
-            image.reset("color");
+            const d = image.getState().develop;
+            const seen = [d.ToneCurvePV2012Red[0][1], d.HueAdjustmentGreen, d.SplitToningHighlightHue, d.Sharpness];
+            image.reset(["ToneCurvePV2012Red"]);
+            image.reset("hsl");
+            image.reset("whiteBalance");
             seen;
             """)
         XCTAssertNil(outcome.error)
-        XCTAssertEqual(outcome.returnValue, "[0.1,10,40,60]")
-        XCTAssertEqual(outcome.state.curves["red"], [[0, 0], [1, 1]])
-        XCTAssertEqual(outcome.state.hsl["green"]?["hue"], 0)
-        XCTAssertEqual(outcome.state.value("temperature"), 5200)
-        XCTAssertEqual(outcome.state.value("contrast"), 20)
-        XCTAssertEqual(outcome.state.grading.balance, 0.3)
-        XCTAssertEqual(outcome.state.detail["sharpening"], 60)
+        XCTAssertEqual(outcome.returnValue, "[25,10,40,60]")
+        XCTAssertEqual(outcome.state.develop.curve("ToneCurvePV2012Red"), [[0, 0], [255, 255]])
+        XCTAssertEqual(outcome.state.value("HueAdjustmentGreen"), 0)
+        XCTAssertEqual(outcome.state.value("Temperature"), 5200)
+        XCTAssertEqual(outcome.state.value("Contrast2012"), 20)
+        XCTAssertEqual(outcome.state.value("SplitToningBalance"), 30)
+        XCTAssertEqual(outcome.state.value("Sharpness"), 60)
         XCTAssertEqual(outcome.state.crop.rotation, 90)
 
-        let reverted = await run("photo.current.adjust({ contrast: 50 }); photo.current.revert(); photo.current.getState().global.contrast")
+        let reverted = await run("photo.current.set({ Contrast2012: 50 }); photo.current.revert(); photo.current.getState().develop.Contrast2012")
         XCTAssertEqual(reverted.returnValue, "0")
         XCTAssertTrue(reverted.changes.isEmpty)
     }
@@ -208,7 +212,7 @@ final class ScriptRuntimeTests: XCTestCase {
         let outcome = await run(
             """
             const before = photo.current.getStatistics().meanLuminance;
-            photo.current.adjust({ exposureEV: 1 });
+            photo.current.set({ Exposure2012: 1 });
             const after = photo.current.getStatistics().meanLuminance;
             const again = photo.current.getHistogram().highlightClipping;
             [before < 0.45, after > 0.7, again];
@@ -221,20 +225,20 @@ final class ScriptRuntimeTests: XCTestCase {
 
     func testShowQueuesPicturesOfTheCurrentBeforeAndOriginalPhoto() async {
         var before = EditingState(defaults: info.defaults)
-        try! before.adjust(["contrast": 11])
+        try! before.set(["Contrast2012": 11])
         var start = before
-        try! start.adjust(["contrast": 22])
+        try! start.set(["Contrast2012": 22])
         try! start.setCrop(["rotation": 90])
         let outcome = await run(
             """
-            photo.current.adjust({ contrast: 33 });
+            photo.current.set({ Contrast2012: 33 });
             photo.show();
             photo.show("before");
             photo.show("original", { region: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 }, maxEdge: 5000 });
             """, state: start, before: before)
         XCTAssertNil(outcome.error)
         XCTAssertEqual(outcome.shown.count, 3)
-        XCTAssertEqual(host.imageRequests.map { $0.state.value("contrast") }, [33, 11, 0])
+        XCTAssertEqual(host.imageRequests.map { $0.state.value("Contrast2012") }, [33, 11, 0])
         // The original keeps the framing, so it lines up with the edited photo.
         XCTAssertEqual(host.imageRequests[2].state.crop.rotation, 90)
         XCTAssertEqual(host.imageRequests[2].region, ScriptRegion(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
@@ -250,24 +254,23 @@ final class ScriptRuntimeTests: XCTestCase {
         let outcome = await run(
             """
             const image = photo.current;
-            image.grain.set({ amount: 20, size: 15 });
-            image.halation.set({ amount: 12 });
-            image.local.set("pagoda", { mask: { area: { type: "radial", x: 0.55, y: 0.4, width: 0.3, height: 0.6 } }, adjust: { exposureEV: 0.4, clarity: 15 } });
-            image.local.set("sky", { mask: { area: { type: "linear", from: [0.5, 0], to: [0.5, 0.4] }, luminance: { from: 0.5, to: 1 } }, adjust: { exposureEV: -0.3 } });
-            image.local.set("pagoda", { adjust: { dehaze: 10 } });
+            image.set({ GrainAmount: 20, GrainSize: 15, HalationAmount: 12 });
+            image.local.set("pagoda", { mask: { area: { type: "radial", x: 0.55, y: 0.4, width: 0.3, height: 0.6 } }, settings: { LocalExposure2012: 0.4, LocalClarity2012: 15 } });
+            image.local.set("sky", { mask: { area: { type: "linear", from: [0.5, 0], to: [0.5, 0.4] }, luminance: { from: 0.5, to: 1 } }, settings: { LocalExposure2012: -0.3 } });
+            image.local.set("pagoda", { settings: { LocalDehaze: 10 } });
             image.local.remove("sky");
-            ({ grain: image.grain.get().amount, names: image.local.list().map((l) => l.name), pagoda: image.local.get("PAGODA").adjust });
+            ({ grain: image.getState().develop.GrainAmount, names: image.local.list().map((l) => l.name), pagoda: image.local.get("PAGODA").settings });
             """)
         XCTAssertNil(outcome.error)
-        XCTAssertEqual(outcome.state.grain["amount"], 20)
-        XCTAssertEqual(outcome.state.halation["amount"], 12)
+        XCTAssertEqual(outcome.state.value("GrainAmount"), 20)
+        XCTAssertEqual(outcome.state.value("HalationAmount"), 12)
         XCTAssertEqual(outcome.state.local.map(\.name), ["pagoda"])
-        XCTAssertEqual(outcome.state.local.first?.adjust["dehaze"], 10)
-        XCTAssertEqual(outcome.state.local.first?.adjust["exposureEV"], 0.4)
+        XCTAssertEqual(outcome.state.local.first?.develop["LocalDehaze"], 10)
+        XCTAssertEqual(outcome.state.local.first?.develop["LocalExposure2012"], 0.4)
         XCTAssertTrue(outcome.returnValue?.contains("\"names\":[\"pagoda\"]") ?? false)
-        XCTAssertEqual(outcome.changes.map(\.path), ["grain.amount", "grain.size", "halation.amount", "local"])
+        XCTAssertEqual(outcome.changes.map(\.path), ["develop.GrainAmount", "develop.GrainSize", "develop.HalationAmount", "local"])
 
-        let mistake = await run("photo.current.local.set('face', { adjust: { exposureEV: 0.2 } })")
+        let mistake = await run("photo.current.local.set('face', { settings: { LocalExposure2012: 0.2 } })")
         XCTAssertEqual(mistake.error?.name, "RangeError")
         XCTAssertTrue(mistake.error?.message.contains("needs a mask") ?? false)
     }
@@ -278,24 +281,26 @@ final class ScriptRuntimeTests: XCTestCase {
             const image = photo.current;
             image.local.set("skin", {
               mask: { area: { type: "people" }, color: { hue: 25, range: 50 } },
-              adjust: { hue: 4, uniformity: 30 },
-              hsl: { red: { hue: 10 } },
-              grading: { shadows: { hue: 200, saturation: 0.1 }, balance: 0.2 },
-              curves: { rgb: [[0, 0.05], [1, 0.95]] },
+              settings: {
+                LocalHue: 4, LocalUniformity: 30, HueAdjustmentRed: 10,
+                SplitToningShadowHue: 200, SplitToningShadowSaturation: 10, SplitToningBalance: 20,
+                ToneCurvePV2012: [[0, 13], [255, 242]],
+              },
             });
-            image.local.set("skin", { hsl: { red: { saturation: -10 } } });
+            image.local.set("skin", { settings: { SaturationAdjustmentRed: -10 } });
             image.local.get("skin");
             """)
         XCTAssertNil(outcome.error)
         let skin = outcome.state.local.first
-        XCTAssertEqual(skin?.adjust["uniformity"], 30)
-        XCTAssertEqual(skin?.hsl["red"], ["hue": 10, "saturation": -10, "luminance": 0], "hsl values left out keep theirs")
-        XCTAssertEqual(skin?.grading.shadows["hue"], 200)
-        XCTAssertEqual(skin?.grading.balance, 0.2)
-        XCTAssertEqual(skin?.curves["rgb"], [[0, 0.05], [1, 0.95]])
-        XCTAssertTrue(outcome.returnValue?.contains("\"hsl\":{\"red\"") ?? false)
+        XCTAssertEqual(skin?.develop["LocalUniformity"], 30)
+        XCTAssertEqual(skin?.develop["HueAdjustmentRed"], 10, "values left out keep theirs")
+        XCTAssertEqual(skin?.develop["SaturationAdjustmentRed"], -10)
+        XCTAssertEqual(skin?.develop["SplitToningShadowHue"], 200)
+        XCTAssertEqual(skin?.develop["SplitToningBalance"], 20)
+        XCTAssertEqual(skin?.develop.curve("ToneCurvePV2012"), [[0, 13], [255, 242]])
+        XCTAssertTrue(outcome.returnValue?.contains("\"HueAdjustmentRed\":10") ?? false)
 
-        let mistake = await run("photo.current.local.set('jacket', { mask: { area: { type: 'subject' } }, adjust: { uniformity: 40 } })")
+        let mistake = await run("photo.current.local.set('jacket', { mask: { area: { type: 'subject' } }, settings: { LocalUniformity: 40 } })")
         XCTAssertEqual(mistake.error?.name, "RangeError")
         XCTAssertTrue(mistake.error?.message.contains("needs one: mask.color") ?? false)
     }
@@ -384,7 +389,7 @@ final class ScriptRuntimeTests: XCTestCase {
         let outcome = await run(
             """
             photo.show("depth");
-            photo.current.local.set("haze", { mask: { area: { type: "frame" }, depth: { from: 0.6, to: 1 } }, adjust: { dehaze: 20 } });
+            photo.current.local.set("haze", { mask: { area: { type: "frame" }, depth: { from: 0.6, to: 1 } }, settings: { LocalDehaze: 20 } });
             """)
         XCTAssertNil(outcome.error)
         XCTAssertEqual(outcome.shown.map(\.jpeg), [Data("depth-1".utf8)])
@@ -413,8 +418,7 @@ final class ScriptRuntimeTests: XCTestCase {
     func testStylesCanBeSavedListedAppliedAndDeleted() async {
         let saved = await run(
             """
-            photo.current.adjust({ contrast: 25, temperature: 5700 });
-            photo.current.grading.set("shadows", { hue: 220, saturation: 0.1 });
+            photo.current.set({ Contrast2012: 25, Temperature: 5700, SplitToningShadowHue: 220, SplitToningShadowSaturation: 10 });
             photo.styles.save("Warm film");
             photo.styles.list();
             """)
@@ -423,15 +427,15 @@ final class ScriptRuntimeTests: XCTestCase {
 
         var other = EditingState(defaults: info.defaults)
         try! other.setCrop(["rotation": 180])
-        let applied = await run("photo.styles.apply('warm FILM'); photo.current.getState().global.contrast", state: other)
+        let applied = await run("photo.styles.apply('warm FILM'); photo.current.getState().develop.Contrast2012", state: other)
         XCTAssertEqual(applied.returnValue, "25")
-        XCTAssertEqual(applied.state.value("temperature"), 5700)
-        XCTAssertEqual(applied.state.grading.shadows["hue"], 220)
+        XCTAssertEqual(applied.state.value("Temperature"), 5700)
+        XCTAssertEqual(applied.state.value("SplitToningShadowHue"), 220)
         XCTAssertEqual(applied.state.crop.rotation, 180)
 
         // What it is made of, without putting it on the photo.
         let read = await run(
-            "const style = photo.styles.get('warm film'); [style.look.global.contrast, style.look.temperatureShift, 'exposureEV' in style.look.global, photo.current.getState().global.contrast]",
+            "const style = photo.styles.get('warm film'); [style.look.settings.Contrast2012, style.look.temperatureShift, 'Exposure2012' in style.look.settings, photo.current.getState().develop.Contrast2012]",
             state: other)
         XCTAssertNil(read.error)
         XCTAssertEqual(read.returnValue, "[25,\(Int(5700 - info.defaults.temperature)),false,0]", "a style keeps no exposure: each photo has its own")
@@ -481,10 +485,10 @@ final class ScriptRuntimeTests: XCTestCase {
     }
 
     func testAScriptWrittenAsAFunctionBodyStillRuns() async {
-        let outcome = await run("photo.current.adjust({ contrast: 5 });\nreturn { ok: true };")
+        let outcome = await run("photo.current.set({ Contrast2012: 5 });\nreturn { ok: true };")
         XCTAssertNil(outcome.error)
         XCTAssertEqual(outcome.returnValue, "{\"ok\":true}")
-        XCTAssertEqual(outcome.state.value("contrast"), 5)
+        XCTAssertEqual(outcome.state.value("Contrast2012"), 5)
     }
 
     func testThereIsNothingToReachBesidesPhotoAndConsole() async {
@@ -493,9 +497,9 @@ final class ScriptRuntimeTests: XCTestCase {
             [typeof fetch, typeof XMLHttpRequest, typeof require, typeof process, typeof setTimeout, typeof __oscuruNative, typeof importScripts]
             """)
         XCTAssertEqual(outcome.returnValue, "[\"undefined\",\"undefined\",\"undefined\",\"undefined\",\"undefined\",\"undefined\",\"undefined\"]")
-        let frozen = await run("photo.current.adjust = 1; photo.styles.list = 2; [typeof photo.current.adjust, typeof photo.styles.list]")
+        let frozen = await run("photo.current.set = 1; photo.styles.list = 2; [typeof photo.current.set, typeof photo.styles.list]")
         XCTAssertEqual(frozen.returnValue, "[\"function\",\"function\"]")
-        let rebound = await run("photo = null; typeof photo.current.adjust")
+        let rebound = await run("photo = null; typeof photo.current.set")
         XCTAssertEqual(rebound.returnValue, "\"function\"")
     }
 
@@ -503,7 +507,7 @@ final class ScriptRuntimeTests: XCTestCase {
         let outcome = await run("console.log('iso', photo.current.getMetadata().iso, { a: [1, 2] }, null); console.warn(new Error('careful')); 'done'")
         XCTAssertEqual(outcome.logs, ["iso 64 {\"a\":[1,2]} null", "Error: careful"])
         XCTAssertEqual(outcome.returnValue, "\"done\"")
-        let nothing = await run("photo.current.adjust({ contrast: 1 });")
+        let nothing = await run("photo.current.set({ Contrast2012: 1 });")
         XCTAssertNil(nothing.returnValue)
     }
 
@@ -512,13 +516,13 @@ final class ScriptRuntimeTests: XCTestCase {
     func testACancelledScriptStopsAtItsNextAPICallAndChangesNothing() async {
         let flag = Flag()
         let outcome = await run(
-            "photo.current.adjust({ contrast: 10 }); for (;;) { photo.current.getState(); }",
+            "photo.current.set({ Contrast2012: 10 }); for (;;) { photo.current.getState(); }",
             cancelled: {
                 flag.tick()
                 return flag.count > 20
             })
         XCTAssertEqual(outcome.error?.name, "Cancelled")
-        XCTAssertEqual(outcome.state.value("contrast"), 0)
+        XCTAssertEqual(outcome.state.value("Contrast2012"), 0)
     }
 
     func testAnEndlessLoopIsAbandonedAndTheNextScriptGetsAFreshContext() async {

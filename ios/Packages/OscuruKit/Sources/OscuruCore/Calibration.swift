@@ -28,18 +28,18 @@ extension ColorPipeline {
     /// its saturation, keeping its luma; every colour is a mix of the three, so it moves with them.
     /// Then the matrix is corrected so that white (and every grey) stays exactly where it was:
     /// calibration changes colours, never the white balance.
-    public static func calibrationMatrix(_ calibration: [String: Double]) -> [Double]? {
-        let primaries = ["red", "green", "blue"]
-        if primaries.allSatisfy({ (calibration["\($0)Hue"] ?? 0) == 0 && (calibration["\($0)Saturation"] ?? 0) == 0 }) { return nil }
+    public static func calibrationMatrix(_ develop: Develop) -> [Double]? {
+        let primaries = ["Red", "Green", "Blue"]
+        if primaries.allSatisfy({ develop["\($0)Hue"] == 0 && develop["\($0)Saturation"] == 0 }) { return nil }
         var columns: [[Double]] = []
         for (index, primary) in primaries.enumerated() {
             let y = linearLuma[index]
             var chroma = [-y, -y, -y]
             chroma[index] += 1
-            var turned = rotateHue(chroma, degrees: (calibration["\(primary)Hue"] ?? 0) / 100 * calibrationHueDegrees)
+            var turned = rotateHue(chroma, degrees: develop["\(primary)Hue"] / 100 * calibrationHueDegrees)
             let drift = zip(turned, linearLuma).map { $0 * $1 }.reduce(0, +)
             turned = turned.map { $0 - drift }
-            let factor = max(0, 1 + (calibration["\(primary)Saturation"] ?? 0) / 100)
+            let factor = max(0, 1 + develop["\(primary)Saturation"] / 100)
             columns.append(turned.map { y + factor * $0 })
         }
         // Where white goes now; take the difference back out of each primary in proportion to its

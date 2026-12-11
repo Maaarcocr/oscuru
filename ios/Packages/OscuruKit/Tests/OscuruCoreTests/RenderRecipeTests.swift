@@ -41,11 +41,11 @@ final class RenderRecipeTests: XCTestCase {
     func testMapsSettingsToFilterAmounts() throws {
         let defaults = PhotoDefaults(temperature: 5200, tint: 10)
         let state = try edited(EditingState(defaults: defaults)) { state in
-            try state.adjust([
-                "exposureEV": 0.5, "temperature": 6000, "highlights": -100, "shadows": 50, "clarity": 50, "texture": -50, "vignette": -40,
-                "contrast": 10, "saturation": 10,
+            try state.set([
+                "Exposure2012": 0.5, "Temperature": 6000, "Highlights2012": -100, "Shadows2012": 50, "Clarity2012": 50, "Texture": -50, "PostCropVignetteAmount": -40,
+                "Contrast2012": 10, "Saturation": 10,
             ])
-            try state.setDetail(["sharpening": 30, "noiseReduction": 20])
+            try state.set(["Sharpness": 30, "LuminanceSmoothing": 20])
             try state.setCrop(["x": 0.1, "y": 0.2, "width": 0.5, "height": 0.6, "angle": 3, "rotation": 270, "flipVertical": true])
         }
         let recipe = RenderRecipe(state: state, defaults: defaults)
@@ -75,13 +75,13 @@ final class RenderRecipeTests: XCTestCase {
 
     func testWhiteBalanceIsSentWhenEitherPartLeavesTheAsShotValue() throws {
         let defaults = PhotoDefaults(temperature: 5200, tint: 10)
-        let tinted = RenderRecipe(state: try edited(EditingState(defaults: defaults)) { try $0.adjust(["tint": 14]) }, defaults: defaults)
+        let tinted = RenderRecipe(state: try edited(EditingState(defaults: defaults)) { try $0.set(["Tint": 14]) }, defaults: defaults)
         XCTAssertEqual(tinted.temperature, 5200)
         XCTAssertEqual(tinted.tint, 14)
 
         let restored = try edited(EditingState(defaults: defaults)) {
-            try $0.adjust(["temperature": 6000])
-            try $0.adjust(["temperature": 5200])
+            try $0.set(["Temperature": 6000])
+            try $0.set(["Temperature": 5200])
         }
         XCTAssertNil(RenderRecipe(state: restored, defaults: defaults).temperature)
         XCTAssertNil(RenderRecipe(state: restored, defaults: defaults).tint)
@@ -97,28 +97,28 @@ final class RenderRecipeTests: XCTestCase {
     }
 
     func testHighlightsAndShadowsOnlyGoToTheLocalFiltersInTheirRecoveringDirection() throws {
-        let recovering = RenderRecipe(state: try global(["highlights": -50, "shadows": 100]), defaults: PhotoDefaults())
+        let recovering = RenderRecipe(state: try develop(["Highlights2012": -50, "Shadows2012": 100]), defaults: PhotoDefaults())
         XCTAssertEqual(recovering.highlightAmount, 0.65, accuracy: 1e-12)
         XCTAssertEqual(recovering.shadowAmount, 0.8, accuracy: 1e-12)
         XCTAssertTrue(recovering.toneTable.isEmpty, "the recovering directions need no tone table")
 
-        let other = RenderRecipe(state: try global(["highlights": 50, "shadows": -100]), defaults: PhotoDefaults())
+        let other = RenderRecipe(state: try develop(["Highlights2012": 50, "Shadows2012": -100]), defaults: PhotoDefaults())
         XCTAssertEqual(other.highlightAmount, 1)
         XCTAssertEqual(other.shadowAmount, 0)
         XCTAssertFalse(other.toneTable.isEmpty, "the other directions are point operations")
     }
 
     func testClarityAndTextureBecomeLocalContrastPassesClarityFirst() throws {
-        let clarity = RenderRecipe(state: try global(["clarity": -100]), defaults: PhotoDefaults())
+        let clarity = RenderRecipe(state: try develop(["Clarity2012": -100]), defaults: PhotoDefaults())
         XCTAssertEqual(clarity.localContrast, [.init(radius: 0.02, intensity: -0.7)])
-        let texture = RenderRecipe(state: try global(["texture": 100]), defaults: PhotoDefaults())
+        let texture = RenderRecipe(state: try develop(["Texture": 100]), defaults: PhotoDefaults())
         XCTAssertEqual(texture.localContrast, [.init(radius: 0.003, intensity: 0.6)])
-        let both = RenderRecipe(state: try global(["texture": 100, "clarity": 100]), defaults: PhotoDefaults())
+        let both = RenderRecipe(state: try develop(["Texture": 100, "Clarity2012": 100]), defaults: PhotoDefaults())
         XCTAssertEqual(both.localContrast.map(\.radius), [0.02, 0.003])
     }
 
     func testDetailIsSentOnlyWhereItDiffersFromTheDecoderDefault() throws {
-        let state = try edited(EditingState(defaults: rawDefaults)) { try $0.setDetail(["sharpening": 0, "colorNoiseReduction": 100, "noiseReduction": 50]) }
+        let state = try edited(EditingState(defaults: rawDefaults)) { try $0.set(["Sharpness": 0, "ColorNoiseReduction": 100, "LuminanceSmoothing": 50]) }
         let recipe = RenderRecipe(state: state, defaults: rawDefaults)
         XCTAssertEqual(recipe.sharpening, 0)
         XCTAssertNil(recipe.noiseReduction)
@@ -126,12 +126,12 @@ final class RenderRecipeTests: XCTestCase {
     }
 
     func testAPositiveVignetteLightensTheCorners() throws {
-        XCTAssertEqual(RenderRecipe(state: try global(["vignette": 100]), defaults: PhotoDefaults()).vignette, -1)
-        XCTAssertEqual(RenderRecipe(state: try global(["vignette": -100]), defaults: PhotoDefaults()).vignette, 1)
+        XCTAssertEqual(RenderRecipe(state: try develop(["PostCropVignetteAmount": 100]), defaults: PhotoDefaults()).vignette, -1)
+        XCTAssertEqual(RenderRecipe(state: try develop(["PostCropVignetteAmount": -100]), defaults: PhotoDefaults()).vignette, 1)
     }
 
     func testTablesAreTheFloatsAsBytes() throws {
-        let state = try edited(try global(["contrast": 10, "saturation": 10])) { try $0.setCurve(channel: "red", points: [[0, 0], [0.5, 0.6], [1, 1]]) }
+        let state = try edited(try develop(["Contrast2012": 10, "Saturation": 10])) { try $0.set(["ToneCurvePV2012Red": [[0, 0], [127.5, 153], [255, 255]]]) }
         let recipe = RenderRecipe(state: state, defaults: PhotoDefaults())
         XCTAssertEqual(recipe.toneTableSize, 1024)
         XCTAssertEqual(recipe.cubeSize, 33)
@@ -148,13 +148,13 @@ final class RenderRecipeTests: XCTestCase {
     }
 
     func testOnlyTheStageThatIsNeededIsSent() throws {
-        let toneOnly = RenderRecipe(state: try global(["contrast": 10]), defaults: PhotoDefaults())
+        let toneOnly = RenderRecipe(state: try develop(["Contrast2012": 10]), defaults: PhotoDefaults())
         XCTAssertEqual(toneOnly.toneTableSize, 1024)
         XCTAssertFalse(toneOnly.toneTable.isEmpty)
         XCTAssertEqual(toneOnly.cubeSize, 0)
         XCTAssertTrue(toneOnly.cube.isEmpty)
 
-        let colourOnly = RenderRecipe(state: try global(["vibrance": 10]), defaults: PhotoDefaults())
+        let colourOnly = RenderRecipe(state: try develop(["Vibrance": 10]), defaults: PhotoDefaults())
         XCTAssertEqual(colourOnly.toneTableSize, 0)
         XCTAssertTrue(colourOnly.toneTable.isEmpty)
         XCTAssertEqual(colourOnly.cubeSize, 33)
@@ -162,8 +162,8 @@ final class RenderRecipeTests: XCTestCase {
     }
 
     func testEqualStatesGiveEqualRecipes() throws {
-        let state = try global(["contrast": 10, "saturation": 10, "clarity": 5])
+        let state = try develop(["Contrast2012": 10, "Saturation": 10, "Clarity2012": 5])
         XCTAssertEqual(RenderRecipe(state: state, defaults: PhotoDefaults()), RenderRecipe(state: state, defaults: PhotoDefaults()))
-        XCTAssertNotEqual(RenderRecipe(state: state, defaults: PhotoDefaults()), RenderRecipe(state: try global(["contrast": 11, "saturation": 10, "clarity": 5]), defaults: PhotoDefaults()))
+        XCTAssertNotEqual(RenderRecipe(state: state, defaults: PhotoDefaults()), RenderRecipe(state: try develop(["Contrast2012": 11, "Saturation": 10, "Clarity2012": 5]), defaults: PhotoDefaults()))
     }
 }

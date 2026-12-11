@@ -132,7 +132,7 @@ final class JSONValueTests: XCTestCase {
     }
 
     func testInitFromTextParsesObjectsArraysAndBareValues() {
-        XCTAssertEqual(JSONValue(text: #"{"code":"photo.current.adjust({})","baseRevision":3}"#), ["code": "photo.current.adjust({})", "baseRevision": 3])
+        XCTAssertEqual(JSONValue(text: #"{"code":"photo.current.set({})","baseRevision":3}"#), ["code": "photo.current.set({})", "baseRevision": 3])
         XCTAssertEqual(JSONValue(text: " [1, 2,\n 3] "), [1, 2, 3])
         XCTAssertEqual(JSONValue(text: "12"), .number(12))
         XCTAssertEqual(JSONValue(text: "\"aqua\""), .string("aqua"))

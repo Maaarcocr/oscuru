@@ -22,16 +22,16 @@ final class LocalAdjustmentTests: XCTestCase {
 
     func testGrainAndHalationStartOffAndAreValidated() throws {
         var state = EditingState()
-        XCTAssertEqual(state.grain, ["amount": 0, "size": 25, "roughness": 50])
-        XCTAssertEqual(state.halation, ["amount": 0, "radius": 30, "threshold": 70])
-        try state.setGrain(["amount": 30, "size": 60])
-        try state.setHalation(["amount": 20])
-        XCTAssertEqual(state.grain["amount"], 30)
-        XCTAssertEqual(state.grain["roughness"], 50, "values left out keep theirs")
-        XCTAssertEqual(state.halation["amount"], 20)
-        assertError(try state.setGrain(["amount": 120]), contains: "grain.amount must be between 0 and 100")
-        assertError(try state.setHalation(["glow": 1]), contains: "halation has no setting \"glow\"")
-        XCTAssertEqual(state.changes(from: EditingState()).map(\.path), ["grain.amount", "grain.size", "halation.amount"])
+        XCTAssertEqual(["GrainAmount", "GrainSize", "GrainFrequency"].map(state.value), [0, 25, 50])
+        XCTAssertEqual(["HalationAmount", "HalationRadius", "HalationThreshold"].map(state.value), [0, 30, 70])
+        try state.set(["GrainAmount": 30, "GrainSize": 60])
+        try state.set(["HalationAmount": 20])
+        XCTAssertEqual(state.value("GrainAmount"), 30)
+        XCTAssertEqual(state.value("GrainFrequency"), 50, "values left out keep theirs")
+        XCTAssertEqual(state.value("HalationAmount"), 20)
+        assertError(try state.set(["GrainAmount": 120]), contains: "set.GrainAmount must be between 0 and 100")
+        assertError(try state.set(["glow": 1]), contains: "set has no setting \"glow\"")
+        XCTAssertEqual(state.changes(from: EditingState()).map(\.path), ["develop.GrainAmount", "develop.GrainSize", "develop.HalationAmount"])
         try state.reset(section: "effects", defaults: PhotoDefaults())
         XCTAssertEqual(state, EditingState())
     }
@@ -40,26 +40,26 @@ final class LocalAdjustmentTests: XCTestCase {
 
     func testALocalAdjustmentIsCreatedWithAMaskThenChangedByName() throws {
         var state = EditingState()
-        try state.setLocal(name: "pagoda", settings: ["mask": radial, "adjust": ["exposureEV": 0.5, "clarity": 20]])
+        try state.setLocal(name: "pagoda", settings: ["mask": radial, "settings": ["LocalExposure2012": 0.5, "LocalClarity2012": 20]])
         XCTAssertEqual(state.local.count, 1)
-        XCTAssertEqual(state.local[0].adjust["exposureEV"], 0.5)
-        XCTAssertEqual(state.local[0].adjust["contrast"], 0, "values not given start at 0")
+        XCTAssertEqual(state.local[0].develop["LocalExposure2012"], 0.5)
+        XCTAssertEqual(state.local[0].develop["LocalContrast2012"], 0, "values not given start at 0")
         XCTAssertEqual(state.local[0].mask.area.type, "radial")
         XCTAssertEqual(state.local[0].mask.area.feather, 0.5, "feather defaults to soft")
 
         // The same name, in any case, changes it: values given replace theirs, the rest stay.
-        try state.setLocal(name: "Pagoda ", settings: ["adjust": ["exposureEV": 0.3, "dehaze": 15]])
+        try state.setLocal(name: "Pagoda ", settings: ["settings": ["LocalExposure2012": 0.3, "LocalDehaze": 15]])
         XCTAssertEqual(state.local.count, 1)
-        XCTAssertEqual(state.local[0].adjust["exposureEV"], 0.3)
-        XCTAssertEqual(state.local[0].adjust["clarity"], 20)
-        XCTAssertEqual(state.local[0].adjust["dehaze"], 15)
+        XCTAssertEqual(state.local[0].develop["LocalExposure2012"], 0.3)
+        XCTAssertEqual(state.local[0].develop["LocalClarity2012"], 20)
+        XCTAssertEqual(state.local[0].develop["LocalDehaze"], 15)
         XCTAssertEqual(state.local[0].name, "pagoda")
 
         // A new mask replaces the old one.
         try state.setLocal(name: "pagoda", settings: ["mask": ["area": ["type": "subject"], "luminance": ["from": 0.2, "to": 0.8]]])
         XCTAssertEqual(state.local[0].mask.area.type, "subject")
         XCTAssertEqual(state.local[0].mask.luminance, ValueRange(from: 0.2, to: 0.8, feather: 0.1))
-        XCTAssertEqual(state.local[0].adjust["clarity"], 20)
+        XCTAssertEqual(state.local[0].develop["LocalClarity2012"], 20)
 
         XCTAssertEqual(try state.localAdjustment(named: "PAGODA").name, "pagoda")
         try state.removeLocal(name: "pagoda")
@@ -68,9 +68,9 @@ final class LocalAdjustmentTests: XCTestCase {
 
     func testLocalAdjustmentMistakesAreExplained() throws {
         var state = EditingState()
-        assertError(try state.setLocal(name: "sky", settings: ["adjust": ["exposureEV": -0.5]]), contains: "does not exist yet, so it needs a mask")
+        assertError(try state.setLocal(name: "sky", settings: ["settings": ["LocalExposure2012": -0.5]]), contains: "does not exist yet, so it needs a mask")
         assertError(try state.setLocal(name: "", settings: ["mask": radial]), contains: "needs a name")
-        assertError(try state.setLocal(name: "sky", settings: ["mask": radial, "adjust": ["exposureEV": 9]]), contains: "adjust.exposureEV must be between -4 and 4")
+        assertError(try state.setLocal(name: "sky", settings: ["mask": radial, "settings": ["LocalExposure2012": 9]]), contains: "settings.LocalExposure2012 must be between -4 and 4")
         assertError(try state.setLocal(name: "sky", settings: ["mask": radial, "brush": 1]), contains: "has no setting \"brush\"")
         assertError(try state.setLocal(name: "sky", settings: ["mask": ["area": ["type": "sky"]]]), contains: "area.type must be one of", "\"radial\"", "got \"sky\"")
         assertError(try state.setLocal(name: "sky", settings: ["mask": ["area": ["type": "radial", "x": 0.5]]]), contains: "needs x, y, width and height")
@@ -94,7 +94,7 @@ final class LocalAdjustmentTests: XCTestCase {
             name: "sky",
             settings: [
                 "mask": ["area": ["type": "linear", "from": [0.5, 0], "to": [0.5, 0.45]], "color": ["hue": 215, "range": 80], "invert": false],
-                "adjust": ["exposureEV": -0.4, "saturation": 10],
+                "settings": ["LocalExposure2012": -0.4, "LocalSaturation": 10],
             ])
         try state.setLocal(name: "edges", settings: ["mask": ["area": ["type": "radial", "x": 0.5, "y": 0.5, "width": 0.9, "height": 0.9, "angle": 10, "feather": 0.8], "invert": true]])
         let json = state.json["local"]?.arrayValue ?? []
@@ -121,58 +121,60 @@ final class LocalAdjustmentTests: XCTestCase {
         try state.setLocal(name: "skin", settings: ["mask": skin])
         XCTAssertTrue(state.local[0].colorIsIdentity)
         let plain = state.local[0].json
-        XCTAssertNil(plain["curves"], "untouched colour tools are left out")
-        XCTAssertNil(plain["hsl"])
-        XCTAssertNil(plain["grading"])
+        XCTAssertEqual(plain["settings"], [:], "only what changes is shown")
 
         try state.setLocal(
             name: "skin",
             settings: [
-                "adjust": ["hue": -5, "uniformity": 40],
-                "curves": ["rgb": [[0, 0.04], [0.5, 0.52], [1, 1]], "blue": [[1, 0.9], [0, 0]]],
-                "hsl": ["orange": ["saturation": -10], "red": ["hue": 12]],
-                "grading": ["highlights": ["hue": 45, "saturation": 0.08], "blending": 0.7],
+                "settings": [
+                    "LocalHue": -5, "LocalUniformity": 40,
+                    "ToneCurvePV2012": [[0, 10], [128, 133], [255, 255]], "ToneCurvePV2012Blue": [[255, 230], [0, 0]],
+                    "SaturationAdjustmentOrange": -10, "HueAdjustmentRed": 12,
+                    "SplitToningHighlightHue": 45, "SplitToningHighlightSaturation": 8, "ColorGradeBlending": 70,
+                ],
             ])
-        try state.setLocal(name: "skin", settings: ["hsl": ["orange": ["luminance": 6]], "grading": ["highlights": ["saturation": 0.05]]])
+        try state.setLocal(name: "skin", settings: ["settings": ["LuminanceAdjustmentOrange": 6, "SplitToningHighlightSaturation": 5]])
         let local = state.local[0]
-        XCTAssertEqual(local.adjust["uniformity"], 40)
-        XCTAssertEqual(local.curves["blue"], [[0, 0], [1, 0.9]], "points are sorted")
-        XCTAssertEqual(local.curves["red"], EditingState.identityCurve)
-        XCTAssertEqual(local.hsl["orange"], ["hue": 0, "saturation": -10, "luminance": 6], "values left out keep theirs")
-        XCTAssertEqual(local.grading.highlights, ["hue": 45, "saturation": 0.05, "luminance": 0])
-        XCTAssertEqual(local.grading.blending, 0.7)
+        XCTAssertEqual(local.develop["LocalUniformity"], 40)
+        XCTAssertEqual(local.develop.curve("ToneCurvePV2012Blue"), [[0, 0], [255, 230]], "points are sorted")
+        XCTAssertEqual(local.develop.curve("ToneCurvePV2012Red"), DevelopSpecs.identityCurve)
+        XCTAssertEqual(local.develop["SaturationAdjustmentOrange"], -10, "values left out keep theirs")
+        XCTAssertEqual(local.develop["LuminanceAdjustmentOrange"], 6)
+        XCTAssertEqual(local.develop["SplitToningHighlightSaturation"], 5)
+        XCTAssertEqual(local.develop["ColorGradeBlending"], 70)
         XCTAssertFalse(local.colorIsIdentity)
 
         let json = local.json
-        XCTAssertEqual(json["curves"]?.objectValue?.keys.sorted(), ["blue", "rgb"], "only the curves that bend")
-        XCTAssertEqual(json["hsl"]?.objectValue?.keys.sorted(), ["orange", "red"], "only the colours that change")
-        XCTAssertEqual(json["grading"]?["blending"], 0.7)
+        XCTAssertEqual(
+            json["settings"]?.objectValue?.keys.sorted(),
+            ["ColorGradeBlending", "HueAdjustmentRed", "LocalHue", "LocalUniformity", "LuminanceAdjustmentOrange", "SaturationAdjustmentOrange", "SplitToningHighlightHue", "SplitToningHighlightSaturation", "ToneCurvePV2012", "ToneCurvePV2012Blue"],
+            "only what changes")
         XCTAssertEqual(try EditingState(json: state.json), state)
         XCTAssertEqual(try JSONDecoder().decode(EditingState.self, from: JSONEncoder().encode(state)), state)
 
-        // A photo saved before these existed opens with them at no change.
-        var expected = LocalAdjustment(name: "sky", mask: try Mask.parse("mask", ["area": ["type": "frame"]]))
-        expected.adjust["exposureEV"] = -0.5
-        var record = try XCTUnwrap(JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(expected)).objectValue)
-        for key in ["curves", "hsl", "grading"] { record[key] = nil }
-        record["adjust"] = .object(Dictionary(uniqueKeysWithValues: ["exposureEV", "contrast", "highlights", "shadows", "temperature", "tint", "saturation", "clarity", "dehaze"].map { ($0, $0 == "exposureEV" ? -0.5 : 0) }))
-        let saved = try JSONDecoder().decode(LocalAdjustment.self, from: JSONEncoder().encode(JSONValue.object(record)))
-        XCTAssertEqual(saved, expected)
+        // A photo saved before Oscuru used Camera Raw's names opens with them.
+        let old: JSONValue = [
+            "local": [["name": "sky", "mask": ["area": ["type": "frame"]], "adjust": ["exposureEV": -0.5, "contrast": 0], "hsl": ["blue": ["saturation": -20]], "curves": ["rgb": [[0, 0.1], [1, 1]]]]],
+        ]
+        let reopened = try EditingState(json: old).local[0]
+        XCTAssertEqual(reopened.develop["LocalExposure2012"], -0.5)
+        XCTAssertEqual(reopened.develop["SaturationAdjustmentBlue"], -20)
+        XCTAssertEqual(reopened.develop.curve("ToneCurvePV2012"), [[0, 25.5], [255, 255]])
     }
 
     func testLocalColourMistakesAreExplained() throws {
         var state = EditingState()
         let frame: JSONValue = ["area": ["type": "frame"]]
-        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "hsl": ["pink": ["hue": 10]]]), contains: "hsl has no setting \"pink\"")
-        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "hsl": ["red": ["hue": 200]]]), contains: "hsl.red.hue must be between -100 and 100")
-        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "curves": ["rgb": [[0, 0]]]]), contains: "curves.rgb needs at least 2 points")
-        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "grading": ["shadows": ["saturation": 2]]]), contains: "grading.shadows.saturation must be between 0 and 1")
-        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "grading": ["tint": 1]]), contains: "grading has no setting \"tint\"")
-        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "adjust": ["hue": 200]]), contains: "adjust.hue must be between -180 and 180")
-        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "adjust": ["uniformity": 30]]), contains: "needs one: mask.color")
+        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "settings": ["HueAdjustmentPink": 10]]), contains: "settings has no setting \"HueAdjustmentPink\"")
+        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "settings": ["HueAdjustmentRed": 200]]), contains: "settings.HueAdjustmentRed must be between -100 and 100")
+        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "settings": ["ToneCurvePV2012": [[0, 0]]]]), contains: "ToneCurvePV2012 needs at least 2 points")
+        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "settings": ["SplitToningShadowSaturation": 200]]), contains: "SplitToningShadowSaturation must be between 0 and 100")
+        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "settings": ["Exposure2012": 1]]), contains: "settings has no setting \"Exposure2012\"")
+        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "settings": ["LocalHue": 200]]), contains: "settings.LocalHue must be between -180 and 180")
+        assertError(try state.setLocal(name: "a", settings: ["mask": frame, "settings": ["LocalUniformity": 30]]), contains: "needs one: mask.color")
         XCTAssertTrue(state.local.isEmpty, "nothing half-made is left behind")
         // A colour range given later makes uniformity possible; taking it away again is refused.
-        try state.setLocal(name: "a", settings: ["mask": ["area": ["type": "frame"], "color": ["hue": 25]], "adjust": ["uniformity": 30]])
+        try state.setLocal(name: "a", settings: ["mask": ["area": ["type": "frame"], "color": ["hue": 25]], "settings": ["LocalUniformity": 30]])
         assertError(try state.setLocal(name: "a", settings: ["mask": frame]), contains: "needs one: mask.color")
         XCTAssertNotNil(state.local[0].mask.color)
     }
@@ -192,7 +194,7 @@ final class LocalAdjustmentTests: XCTestCase {
                     "intersect": [["type": "frame"]],
                     "luminance": ["from": 0, "to": 0.6], "measure": "original", "grow": 0.002, "refine": 0.5,
                 ],
-                "adjust": ["dehaze": 20],
+                "settings": ["LocalDehaze": 20],
             ])
         let mask = try state.localAdjustment(named: "tower").mask
         XCTAssertEqual(mask.areas.map(\.type), ["object", "outline"])
@@ -249,33 +251,33 @@ final class LocalAdjustmentTests: XCTestCase {
 
     func testALookCarriesGrainAndHalationButNotLocalAdjustments() throws {
         var state = EditingState()
-        try state.setGrain(["amount": 25])
-        try state.setHalation(["amount": 15])
-        try state.setLocal(name: "pagoda", settings: ["mask": radial, "adjust": ["exposureEV": 0.5]])
+        try state.set(["GrainAmount": 25])
+        try state.set(["HalationAmount": 15])
+        try state.setLocal(name: "pagoda", settings: ["mask": radial, "settings": ["LocalExposure2012": 0.5]])
         let look = Look(state: state, defaults: PhotoDefaults())
         let applied = look.applied(to: EditingState(), defaults: PhotoDefaults())
-        XCTAssertEqual(applied.grain["amount"], 25)
-        XCTAssertEqual(applied.halation["amount"], 15)
+        XCTAssertEqual(applied.value("GrainAmount"), 25)
+        XCTAssertEqual(applied.value("HalationAmount"), 15)
         XCTAssertTrue(applied.local.isEmpty, "local adjustments belong to the photo they were made on")
     }
 
     // MARK: Pipeline
 
-    func testLocalToneChangesNothingAtZeroAndNeverReversesTones() {
-        let none = ColorPipeline.localTone(EditingState.defaults(Specs.localAdjustments))
+    func testLocalToneChangesNothingAtZeroAndNeverReversesTones() throws {
+        let none = ColorPipeline.localTone(.local)
         for step in 0...100 {
             let x = Double(step) / 100
             XCTAssertEqual(none(x), x, accuracy: 1e-9)
         }
-        XCTAssertNil(ColorPipeline.localToneTable(["saturation": 30, "clarity": 20]), "no tone change, no table")
+        XCTAssertNil(ColorPipeline.localToneTable(try localSettings(["LocalSaturation": 30, "LocalClarity2012": 20])), "no tone change, no table")
 
-        let extremes: [[String: Double]] = [
-            ["exposureEV": 4, "contrast": 100, "highlights": 100, "shadows": 100, "dehaze": 100],
-            ["exposureEV": -4, "contrast": -100, "highlights": -100, "shadows": -100, "dehaze": -100],
-            ["exposureEV": 1.5, "highlights": -100, "shadows": 100],
+        let extremes: [JSONValue] = [
+            ["LocalExposure2012": 4, "LocalContrast2012": 100, "LocalHighlights2012": 100, "LocalShadows2012": 100, "LocalDehaze": 100],
+            ["LocalExposure2012": -4, "LocalContrast2012": -100, "LocalHighlights2012": -100, "LocalShadows2012": -100, "LocalDehaze": -100],
+            ["LocalExposure2012": 1.5, "LocalHighlights2012": -100, "LocalShadows2012": 100],
         ]
         for adjust in extremes {
-            let tone = ColorPipeline.localTone(adjust)
+            let tone = ColorPipeline.localTone(try localSettings(adjust))
             var previous = -1.0
             for step in 0...1000 {
                 let y = tone(Double(step) / 1000)
@@ -285,9 +287,9 @@ final class LocalAdjustmentTests: XCTestCase {
         }
     }
 
-    func testLocalExposureWorksInLightAndKeepsWhiteAtWhite() {
-        let brighter = ColorPipeline.localTone(["exposureEV": 1])
-        let darker = ColorPipeline.localTone(["exposureEV": -1])
+    func testLocalExposureWorksInLightAndKeepsWhiteAtWhite() throws {
+        let brighter = ColorPipeline.localTone(try localSettings(["LocalExposure2012": 1]))
+        let darker = ColorPipeline.localTone(try localSettings(["LocalExposure2012": -1]))
         let dark = ColorPipeline.encode(0.02)
         XCTAssertEqual(ColorPipeline.decode(brighter(dark)), 0.04, accuracy: 0.002, "a stop up doubles dark light")
         XCTAssertEqual(ColorPipeline.decode(darker(ColorPipeline.encode(0.4))), 0.2, accuracy: 0.002, "a stop down halves light")
@@ -354,15 +356,15 @@ final class LocalAdjustmentTests: XCTestCase {
     }
 
     func testLocalColourTurnsAndEvensHuesKeepingBrightness() throws {
-        func adjustment(_ adjust: [String: Double], color: HueRange? = nil) throws -> LocalAdjustment {
+        func adjustment(_ adjust: JSONValue, color: HueRange? = nil) throws -> LocalAdjustment {
             var local = LocalAdjustment(name: "a", mask: try Mask.parse("mask", ["area": ["type": "frame"]]))
             local.mask.color = color
-            for (key, value) in adjust { local.adjust[key] = value }
+            try local.develop.set(adjust, path: "test")
             return local
         }
         XCTAssertNil(ColorPipeline.localColor(try adjustment([:])), "no colour change, no table")
-        XCTAssertNil(ColorPipeline.localColorCube(try adjustment(["exposureEV": 1, "saturation": 20])))
-        XCTAssertNil(ColorPipeline.localColor(try adjustment(["uniformity": 50])), "uniformity needs a centre")
+        XCTAssertNil(ColorPipeline.localColorCube(try adjustment(["LocalExposure2012": 1, "LocalSaturation": 20])))
+        XCTAssertNil(ColorPipeline.localColor(try adjustment(["LocalUniformity": 50])), "uniformity needs a centre")
 
         func run(_ local: LocalAdjustment, _ input: (Double, Double, Double)) throws -> (Double, Double, Double) {
             let color = try XCTUnwrap(ColorPipeline.localColor(local))
@@ -375,30 +377,29 @@ final class LocalAdjustmentTests: XCTestCase {
             return ColorPipeline.hue(c.0, c.1, c.2, max: high, chroma: high - min(c.0, c.1, c.2))
         }
         let red = (0.7, 0.2, 0.2)
-        let turned = try run(try adjustment(["hue": 60]), red)
+        let turned = try run(try adjustment(["LocalHue": 60]), red)
         XCTAssertEqual(hue(turned), 60, accuracy: 0.5, "red turned 60° is yellow")
         XCTAssertEqual(ColorPipeline.luma(turned.0, turned.1, turned.2), ColorPipeline.luma(red.0, red.1, red.2), accuracy: 1e-6, "as bright as before")
-        let grey = try run(try adjustment(["hue": 90]), (0.5, 0.5, 0.5))
+        let grey = try run(try adjustment(["LocalHue": 90]), (0.5, 0.5, 0.5))
         XCTAssertEqual(grey.0, 0.5, accuracy: 1e-9, "greys have no hue to turn")
 
         // Skin-coloured patches 15° either side of 25° come together.
         let skin = HueRange(hue: 25, range: 60)
-        let even = try adjustment(["uniformity": 100], color: skin)
-        let half = try adjustment(["uniformity": 50], color: skin)
+        let even = try adjustment(["LocalUniformity": 100], color: skin)
+        let half = try adjustment(["LocalUniformity": 50], color: skin)
         for patch in [(0.75, 0.42, 0.35), (0.75, 0.58, 0.4)] {
             let before = hue(patch)
             XCTAssertEqual(hue(try run(even, patch)), 25, accuracy: 1, "fully even: every hue at the centre")
             XCTAssertEqual(abs(hue(try run(half, patch)) - 25), abs(before - 25) / 2, accuracy: 1, "half way there")
         }
         // Across the red end of the wheel it goes the short way round.
-        let reds = try adjustment(["uniformity": 100], color: HueRange(hue: 5, range: 60))
+        let reds = try adjustment(["LocalUniformity": 100], color: HueRange(hue: 5, range: 60))
         XCTAssertEqual(hue(try run(reds, (0.7, 0.2, 0.3))), 5, accuracy: 1)
 
         // HSL and grading inside a mask work as the photo's own do.
-        var hsl = try adjustment([:])
-        hsl.hsl["blue"] = ["hue": 0, "saturation": -100, "luminance": 0]
+        let hsl = try adjustment(["SaturationAdjustmentBlue": -100])
         var global = EditingState()
-        try global.adjustHSL(color: "blue", adjustments: ["saturation": -100])
+        try global.set(["SaturationAdjustmentBlue": -100])
         let sky = (0.2, 0.35, 0.8)
         let local = try run(hsl, sky)
         let whole = ColorPipeline.apply(global, to: sky)
@@ -407,24 +408,26 @@ final class LocalAdjustmentTests: XCTestCase {
         XCTAssertEqual(ColorPipeline.localColorCube(hsl, size: 5)?.count, 5 * 5 * 5 * 4)
     }
 
-    func testLocalCurvesFollowTheLocalTone() {
-        let lift = ["rgb": [[0, 0.1], [1, 1]], "blue": [[0, 0], [0.5, 0.4], [1, 1]]]
-        let table = ColorPipeline.localToneTable([:], curves: lift, size: 11)
+    func testLocalCurvesFollowTheLocalTone() throws {
+        let lift: JSONValue = ["ToneCurvePV2012": [[0, 25.5], [255, 255]], "ToneCurvePV2012Blue": [[0, 0], [127.5, 102], [255, 255]]]
+        let table = ColorPipeline.localToneTable(try localSettings(lift), size: 11)
         XCTAssertNotNil(table, "curves alone make a table")
         XCTAssertEqual(Double(table?[0] ?? 0), 0.1, accuracy: 1e-6, "black lifted in red")
         XCTAssertLessThan(table?[5 * 3 + 2] ?? 1, table?[5 * 3] ?? 0, "blue below red in the middle")
-        XCTAssertNil(ColorPipeline.localToneTable([:], curves: EditingState.identityCurves))
-        let darker = ColorPipeline.localToneTable(["exposureEV": -1], curves: lift, size: 11)
+        XCTAssertNil(ColorPipeline.localToneTable(.local))
+        var darkerSettings = try localSettings(lift)
+        try darkerSettings.set(["LocalExposure2012": -1], path: "test")
+        let darker = ColorPipeline.localToneTable(darkerSettings, size: 11)
         XCTAssertLessThan(darker?[5 * 3] ?? 1, table?[5 * 3] ?? 0, "the curves come after the area's own tone")
     }
 
     func testRecipeCarriesOnlyWhatIsSwitchedOn() throws {
         XCTAssertNil(RenderRecipe(state: EditingState(), defaults: PhotoDefaults()).grain)
         var state = EditingState()
-        try state.setGrain(["amount": 50, "size": 100])
-        try state.setHalation(["amount": 40, "threshold": 100])
+        try state.set(["GrainAmount": 50, "GrainSize": 100])
+        try state.set(["HalationAmount": 40, "HalationThreshold": 100])
         try state.setLocal(name: "nothing yet", settings: ["mask": radial])
-        try state.setLocal(name: "sky", settings: ["mask": ["area": ["type": "frame"], "luminance": ["from": 0.6, "to": 1]], "adjust": ["exposureEV": -0.5, "temperature": -20]])
+        try state.setLocal(name: "sky", settings: ["mask": ["area": ["type": "frame"], "luminance": ["from": 0.6, "to": 1]], "settings": ["LocalExposure2012": -0.5, "LocalTemperature": -20]])
         let recipe = RenderRecipe(state: state, defaults: PhotoDefaults())
         XCTAssertEqual(recipe.grain?.strength ?? 0, 0.06, accuracy: 1e-9)
         XCTAssertEqual(recipe.grain?.size ?? 0, 0.00275, accuracy: 1e-9)
@@ -437,7 +440,7 @@ final class LocalAdjustmentTests: XCTestCase {
         XCTAssertEqual(pass.mask.luminance?.from, 0.6)
         XCTAssertTrue(pass.cube.isEmpty, "no colour change, no cube")
 
-        try state.setLocal(name: "nothing yet", settings: ["hsl": ["green": ["saturation": -30]]])
+        try state.setLocal(name: "nothing yet", settings: ["settings": ["SaturationAdjustmentGreen": -30]])
         let colour = RenderRecipe(state: state, defaults: PhotoDefaults()).local
         XCTAssertEqual(colour.count, 2, "colour alone is something to render")
         XCTAssertEqual(colour[0].cubeSize, ColorPipeline.cubeSize)

@@ -10,12 +10,12 @@ final class FilterTests: XCTestCase {
     /// An edit made on the source photo: warmer, with tone, curve, colour and grading changes, a crop and detail settings.
     private func sourceEdit() throws -> EditingState {
         try edited(EditingState(defaults: sourceDefaults)) { state in
-            try state.adjust(["temperature": 5700, "tint": 3, "exposureEV": 0.4, "contrast": 15, "vibrance": -5, "vignette": -20])
-            try state.setCurve(channel: "rgb", points: [[0, 0.03], [0.5, 0.52], [1, 0.98]])
-            try state.adjustHSL(color: "blue", adjustments: ["saturation": -8, "luminance": -5])
-            try state.setGrading(range: "shadows", settings: ["hue": 220, "saturation": 0.1])
-            try state.configureGrading(["balance": 0.2])
-            try state.setDetail(["sharpening": 70, "noiseReduction": 0])
+            try state.set(["Temperature": 5700, "Tint": 3, "Exposure2012": 0.4, "Contrast2012": 15, "Vibrance": -5, "PostCropVignetteAmount": -20])
+            try state.set(["ToneCurvePV2012": [[0, 7.65], [127.5, 132.6], [255, 249.9]]])
+            try state.set(["SaturationAdjustmentBlue": -8, "LuminanceAdjustmentBlue": -5])
+            try state.set(["SplitToningShadowHue": 220, "SplitToningShadowSaturation": 10])
+            try state.set(["SplitToningBalance": 20])
+            try state.set(["Sharpness": 70, "LuminanceSmoothing": 0])
             try state.setCrop(["x": 0.1, "width": 0.8, "angle": 2, "rotation": 90])
         }
     }
@@ -28,16 +28,18 @@ final class FilterTests: XCTestCase {
 
     func testALookCarriesWhiteBalanceAsAShiftFromAsShot() throws {
         let look = try makeLook()
+        let source = try sourceEdit()
         XCTAssertEqual(look.temperatureShift, 500)
         XCTAssertEqual(look.tintShift, -5)
-        XCTAssertNil(look.global["temperature"], "the absolute white balance is not part of a look")
-        XCTAssertNil(look.global["tint"])
-        XCTAssertEqual(look.global.count, Specs.global.count - 3)
-        XCTAssertNil(look.global["exposureEV"], "nor is exposure: each photo needs its own")
-        XCTAssertEqual(look.global["contrast"], 15)
-        XCTAssertEqual(look.curves, try sourceEdit().curves)
-        XCTAssertEqual(look.hsl, try sourceEdit().hsl)
-        XCTAssertEqual(look.grading, try sourceEdit().grading)
+        XCTAssertNil(look.settings["Temperature"], "the absolute white balance is not part of a look")
+        XCTAssertNil(look.settings["Tint"])
+        XCTAssertNil(look.settings["Exposure2012"], "nor is exposure: each photo needs its own")
+        XCTAssertNil(look.settings["Sharpness"], "nor detail")
+        XCTAssertEqual(look.settings["Contrast2012"], 15)
+        XCTAssertEqual(look.settings["ToneCurvePV2012"], source.develop.json["ToneCurvePV2012"])
+        XCTAssertEqual(look.settings["SaturationAdjustmentBlue"], -8)
+        XCTAssertEqual(look.settings["SplitToningShadowSaturation"], 10)
+        XCTAssertEqual(look.settings.count, (source.develop.json.objectValue?.count ?? 0) - Look.ownSettings.count)
     }
 
     func testALookOfAnUntouchedPhotoHasNoShift() {
@@ -49,12 +51,13 @@ final class FilterTests: XCTestCase {
     func testApplyingALookLeavesTheTargetsCropAndDetailAlone() throws {
         let target = try edited(EditingState(defaults: targetDefaults)) { state in
             try state.setCrop(["y": 0.2, "height": 0.6, "flipHorizontal": true])
-            try state.setDetail(["sharpening": 35])
+            try state.set(["Sharpness": 35])
         }
         let result = try makeLook().applied(to: target, defaults: targetDefaults)
         XCTAssertEqual(result.crop, target.crop)
-        XCTAssertEqual(result.detail, target.detail)
-        XCTAssertEqual(result.detail, ["sharpening": 35, "noiseReduction": 10, "colorNoiseReduction": 30])
+        XCTAssertEqual(result.value("Sharpness"), 35)
+        XCTAssertEqual(result.value("LuminanceSmoothing"), 10)
+        XCTAssertEqual(result.value("ColorNoiseReduction"), 30)
         XCTAssertNotEqual(result.crop, try sourceEdit().crop)
     }
 
@@ -62,74 +65,87 @@ final class FilterTests: XCTestCase {
         let source = try sourceEdit()
         // The target has edits of its own, which the look replaces rather than merges with.
         let target = try edited(EditingState(defaults: targetDefaults)) { state in
-            try state.adjust(["exposureEV": -1, "saturation": 30, "clarity": 20])
-            try state.setCurve(channel: "red", points: [[0, 0.1], [1, 1]])
-            try state.adjustHSL(color: "green", adjustments: ["hue": 20])
-            try state.setGrading(range: "highlights", settings: ["hue": 40, "saturation": 0.3])
+            try state.set(["Exposure2012": -1, "Saturation": 30, "Clarity2012": 20])
+            try state.set(["ToneCurvePV2012Red": [[0, 25.5], [255, 255]]])
+            try state.set(["HueAdjustmentGreen": 20])
+            try state.set(["SplitToningHighlightHue": 40, "SplitToningHighlightSaturation": 30])
         }
         let result = try makeLook().applied(to: target, defaults: targetDefaults)
-        for spec in Specs.global where !["temperature", "tint", "exposureEV"].contains(spec.name) {
-            XCTAssertEqual(result.global[spec.name], source.global[spec.name], spec.name)
+        for spec in DevelopSpecs.global where !Look.ownSettings.contains(spec.name) {
+            XCTAssertEqual(result.value(spec.name), source.value(spec.name), spec.name)
         }
-        XCTAssertEqual(result.value("exposureEV"), -1, "the photo keeps its own exposure")
-        XCTAssertEqual(result.value("saturation"), 0)
-        XCTAssertEqual(result.value("clarity"), 0)
-        XCTAssertEqual(result.curves, source.curves)
-        XCTAssertEqual(result.hsl, source.hsl)
-        XCTAssertEqual(result.grading, source.grading)
+        XCTAssertEqual(result.value("Exposure2012"), -1, "the photo keeps its own exposure")
+        XCTAssertEqual(result.value("Saturation"), 0)
+        XCTAssertEqual(result.value("Clarity2012"), 0)
+        XCTAssertEqual(result.develop.curves, source.develop.curves)
     }
 
     func testApplyingALookShiftsTheTargetsOwnWhiteBalance() throws {
         let result = try makeLook().applied(to: EditingState(defaults: targetDefaults), defaults: targetDefaults)
-        XCTAssertEqual(result.value("temperature"), 3900, "500 K warmer than this photo's as-shot 3400 K")
-        XCTAssertEqual(result.value("tint"), -17)
+        XCTAssertEqual(result.value("Temperature"), 3900, "500 K warmer than this photo's as-shot 3400 K")
+        XCTAssertEqual(result.value("Tint"), -17)
     }
 
     func testTheShiftIsMeasuredFromAsShotNotFromTheTargetsCurrentWhiteBalance() throws {
-        let target = try edited(EditingState(defaults: targetDefaults)) { try $0.adjust(["temperature": 9000, "tint": 50]) }
+        let target = try edited(EditingState(defaults: targetDefaults)) { try $0.set(["Temperature": 9000, "Tint": 50]) }
         let result = try makeLook().applied(to: target, defaults: targetDefaults)
-        XCTAssertEqual(result.value("temperature"), 3900)
-        XCTAssertEqual(result.value("tint"), -17)
+        XCTAssertEqual(result.value("Temperature"), 3900)
+        XCTAssertEqual(result.value("Tint"), -17)
     }
 
     func testApplyingALookToItsOwnPhotoGivesTheSameLookBack() throws {
         let source = try sourceEdit()
         let result = try makeLook().applied(to: EditingState(defaults: sourceDefaults), defaults: sourceDefaults)
-        XCTAssertEqual(result.global.filter { $0.key != "exposureEV" }, source.global.filter { $0.key != "exposureEV" })
-        XCTAssertEqual(result.value("exposureEV"), 0, "but not its exposure, which is each photo's own")
+        XCTAssertEqual(Look(state: result, defaults: sourceDefaults).settings, Look(state: source, defaults: sourceDefaults).settings)
+        XCTAssertEqual(result.value("Exposure2012"), 0, "but not its exposure, which is each photo's own")
         XCTAssertEqual(Look(state: result, defaults: sourceDefaults), try makeLook())
     }
 
     func testTheShiftedWhiteBalanceIsClampedToItsRange() throws {
-        let warm = try edited(EditingState(defaults: PhotoDefaults(temperature: 3000, tint: -100))) { try $0.adjust(["temperature": 24000, "tint": 150]) }
+        let warm = try edited(EditingState(defaults: PhotoDefaults(temperature: 3000, tint: -100))) { try $0.set(["Temperature": 49000, "Tint": 150]) }
         let warmLook = Look(state: warm, defaults: PhotoDefaults(temperature: 3000, tint: -100))
-        XCTAssertEqual(warmLook.temperatureShift, 21000)
+        XCTAssertEqual(warmLook.temperatureShift, 46000)
         XCTAssertEqual(warmLook.tintShift, 250)
         let hot = PhotoDefaults(temperature: 10000, tint: 20)
         let warmed = warmLook.applied(to: EditingState(defaults: hot), defaults: hot)
-        XCTAssertEqual(warmed.value("temperature"), 25000)
-        XCTAssertEqual(warmed.value("tint"), 150)
+        XCTAssertEqual(warmed.value("Temperature"), 50000)
+        XCTAssertEqual(warmed.value("Tint"), 150)
 
-        let cool = try edited(EditingState(defaults: PhotoDefaults(temperature: 20000, tint: 100))) { try $0.adjust(["temperature": 2500, "tint": -150]) }
+        let cool = try edited(EditingState(defaults: PhotoDefaults(temperature: 20000, tint: 100))) { try $0.set(["Temperature": 2500, "Tint": -150]) }
         let coolLook = Look(state: cool, defaults: PhotoDefaults(temperature: 20000, tint: 100))
         let cold = PhotoDefaults(temperature: 4000, tint: -20)
         let cooled = coolLook.applied(to: EditingState(defaults: cold), defaults: cold)
-        XCTAssertEqual(cooled.value("temperature"), 2000)
-        XCTAssertEqual(cooled.value("tint"), -150)
+        XCTAssertEqual(cooled.value("Temperature"), 2000)
+        XCTAssertEqual(cooled.value("Tint"), -150)
     }
 
     func testALookWithMissingOrOutOfRangeSettingsStillGivesAValidState() throws {
         var look = try makeLook()
-        look.global["contrast"] = 500
-        look.global["highlights"] = -400
-        look.global["vignette"] = nil
-        let result = look.applied(to: try global(["vignette": -60]), defaults: PhotoDefaults())
-        XCTAssertEqual(result.value("contrast"), 100)
-        XCTAssertEqual(result.value("highlights"), -100)
-        XCTAssertEqual(result.value("vignette"), 0, "a setting the look does not have goes to its default")
-        XCTAssertEqual(Set(result.global.keys), Set(Specs.global.map(\.name)))
+        look.settings["Contrast2012"] = 500
+        look.settings["Highlights2012"] = -400
+        look.settings["PostCropVignetteAmount"] = nil
+        look.settings["NoSuchSetting"] = 3
+        let result = look.applied(to: try develop(["PostCropVignetteAmount": -60]), defaults: PhotoDefaults())
+        XCTAssertEqual(result.value("Contrast2012"), 100)
+        XCTAssertEqual(result.value("Highlights2012"), -100)
+        XCTAssertEqual(result.value("PostCropVignetteAmount"), -60, "a setting the look does not have stays as it was, as with a Lightroom preset")
         // What comes out passes the editor's own validation.
         XCTAssertEqual(try EditingState(json: result.json), result)
+    }
+
+    func testALookSavedBeforeCameraRawNamesStillReplacesTheWholeLook() throws {
+        let old: JSONValue = [
+            "global": ["contrast": 20, "exposureEV": 1, "temperature": 5000], "temperatureShift": 300, "tintShift": 0,
+            "curves": ["rgb": [[0, 0.1], [1, 1]]], "hsl": ["blue": ["saturation": -10]], "grading": ["shadows": ["hue": 200, "saturation": 0.1]],
+        ]
+        let look = try JSONDecoder().decode(Look.self, from: try JSONEncoder().encode(old))
+        XCTAssertEqual(look.settings["Contrast2012"], 20)
+        XCTAssertNil(look.settings["Exposure2012"])
+        XCTAssertEqual(look.settings["SaturationAdjustmentBlue"], -10)
+        XCTAssertEqual(look.settings["SplitToningShadowSaturation"], 10)
+        XCTAssertEqual(look.settings["ToneCurvePV2012"], [[0, 25.5], [255, 255]])
+        XCTAssertEqual(look.settings["Clarity2012"], 0, "what it did not carry is at its default")
+        XCTAssertEqual(look.temperatureShift, 300)
     }
 
     func testALookRoundTripsThroughCodable() throws {
@@ -138,7 +154,7 @@ final class FilterTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(Look.self, from: data), look)
 
         let json = try JSONDecoder().decode(JSONValue.self, from: data)
-        XCTAssertEqual(Set(json.objectValue?.keys.map { $0 } ?? []), ["global", "temperatureShift", "tintShift", "curves", "hsl", "grading", "grain", "halation", "calibration"])
+        XCTAssertEqual(Set(json.objectValue?.keys.map { $0 } ?? []), ["settings", "temperatureShift", "tintShift"])
         XCTAssertEqual(json["temperatureShift"], 500)
         XCTAssertNil(json["crop"])
         XCTAssertNil(json["detail"])
@@ -162,7 +178,7 @@ final class FilterTests: XCTestCase {
         var collection = StyleCollection()
         let first = try makeLook()
         var second = first
-        second.global["contrast"] = 40
+        second.settings["Contrast2012"] = 40
         collection.save(name: "Warm film", look: first, id: "f1", now: referenceDate)
         let replaced = collection.save(name: "WARM FILM", look: second, id: "f2", now: referenceDate.addingTimeInterval(3600))
 
@@ -262,18 +278,18 @@ final class FilterTests: XCTestCase {
         let target = try edited(EditingState(defaults: targetDefaults)) { try $0.setCrop(["rotation": 180]) }
         let result = style.applied(to: target, defaults: targetDefaults)
         XCTAssertEqual(result.crop.rotation, 180)
-        XCTAssertEqual(result.value("contrast"), 15)
+        XCTAssertEqual(result.value("Contrast2012"), 15)
         XCTAssertEqual(result.changes(from: target).map(\.path).filter { $0.hasPrefix("crop") || $0.hasPrefix("detail") }, [])
     }
 
     func testAStyleSaysWhatItIsMadeOf() throws {
         var state = EditingState()
-        try state.adjust(["contrast": 25, "temperature": 7000])
-        try state.setGrain(["amount": 20])
+        try state.set(["Contrast2012": 25, "Temperature": 7000])
+        try state.set(["GrainAmount": 20])
         let edit = Style(id: "a", name: "Warm film", createdAt: Date(), look: Look(state: state, defaults: PhotoDefaults()))
-        XCTAssertEqual(edit.json["look"]?["global"]?["contrast"], 25)
+        XCTAssertEqual(edit.json["look"]?["settings"]?["Contrast2012"], 25)
         XCTAssertEqual(edit.json["look"]?["temperatureShift"], 500)
-        XCTAssertNil(edit.json["look"]?["global"]?["temperature"], "white balance is a shift, not a value")
-        XCTAssertEqual(edit.json["look"]?["grain"]?["amount"], 20)
+        XCTAssertNil(edit.json["look"]?["settings"]?["Temperature"], "white balance is a shift, not a value")
+        XCTAssertEqual(edit.json["look"]?["settings"]?["GrainAmount"], 20)
     }
 }

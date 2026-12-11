@@ -13,7 +13,7 @@ final class TranscriptExportTests: XCTestCase {
         }
         let call: [JSONValue] = [
             ["type": "reasoning", "encrypted_content": .string(String(repeating: "x", count: 5000))],
-            ["type": "function_call", "call_id": "c1", "name": .string(Prompt.toolName), "arguments": #"{"code":"photo.current.adjust({ exposure: 0.3 })"}"#],
+            ["type": "function_call", "call_id": "c1", "name": .string(Prompt.toolName), "arguments": #"{"code":"photo.current.set({ exposure: 0.3 })"}"#],
         ]
         let entries = [
             entry(0, .user(.init(text: "Make it moody", prompt: "Make it moody"))),
@@ -27,7 +27,7 @@ final class TranscriptExportTests: XCTestCase {
         let steps = TranscriptExport.steps(of: entries)
         XCTAssertEqual(steps.map(\.kind), ["message", "request", "script", "failure", "request"])
         XCTAssertEqual(steps.map(\.seconds), [nil, 40, 6, 5, 20])
-        XCTAssertEqual(steps[2].note, "photo.current.adjust({ exposure: 0.3 })")
+        XCTAssertEqual(steps[2].note, "photo.current.set({ exposure: 0.3 })")
         let summary = TranscriptExport.summary(of: steps)
         XCTAssertEqual(summary.model, 60)
         XCTAssertEqual(summary.phone, 6)
