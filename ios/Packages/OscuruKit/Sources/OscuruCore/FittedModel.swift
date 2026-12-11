@@ -552,6 +552,39 @@ public enum FittedModel {
         return RGB(repeating: srgbDecode(interp(srgbEncode(g), knots, curve)))
     }
 
+    // MARK: - Mask geometry
+
+    /// A linear gradient's alpha at `t`: 0 at its Zero point, 1 at Full (the pixel's projection on
+    /// Zero → Full, in pixels). One measured profile for every direction and length.
+    public static func linearMask(_ t: Double, _ P: Parameters = .fitted) -> Double {
+        interp(clip(t, 0, 1), P.masks.t, P.masks.linear)
+    }
+
+    /// A CircularGradient's ellipse as the symmetric matrix C, the mask being p·C⁻¹·p ≤ 1 about the
+    /// box centre; `halfWidth`, `halfHeight` the box half-sizes in pixels ((Right − Left)/2 · width,
+    /// (Bottom − Top)/2 · height), `angle` its Angle in degrees (clockwise on screen, y down). Not a
+    /// rotated box: Lightroom keeps C's trace and turns its anisotropy by twice the angle, with a
+    /// cross term from the box, so Angle 90 equals 0 and ±45 are the same (exact on an Angle sweep).
+    public static func radialEllipse(halfWidth wx: Double, halfHeight wy: Double, angle: Double) -> (xx: Double, xy: Double, yy: Double) {
+        let s = wx * wx + wy * wy, d = wx * wx - wy * wy, e = 2 * wx * wy
+        let phi = 2 * angle * .pi / 180
+        let m = d * cos(phi) + e * sin(phi)
+        return (s / 2 + m / 2 * cos(phi), m / 2 * sin(phi), s / 2 - m / 2 * cos(phi))
+    }
+
+    /// A CircularGradient's alpha at normalised radius `distance` (√(p·C⁻¹·p), 1 on the ellipse):
+    /// measured profiles at Feather 0, 25, 50 and 100 (0 a step at 1), linear in Feather between
+    /// them. Midpoint, Roundness and Flipped change nothing in Version 2 masks.
+    public static func radialMask(distance d: Double, feather: Double, _ P: Parameters = .fitted) -> Double {
+        let fs = P.masks.feathers
+        let f = clip(feather, fs.first!, fs.last!)
+        var i = 0
+        while i < fs.count - 2 && f >= fs[i + 1] { i += 1 }
+        let w = (f - fs[i]) / (fs[i + 1] - fs[i])
+        func profile(_ k: Int) -> Double { d > P.masks.d.last! ? 0 : interp(d, P.masks.d, P.masks.radial[k]) }
+        return (1 - w) * profile(i) + w * profile(i + 1)
+    }
+
     /// The exposure Lightroom adds for a camera make (EXIF Make; prefix match, case ignored), in EV,
     /// on top of the file's BaselineExposure: fitted per make (leave-one-photo-out error 0.12 EV
     /// rms); makes not fitted get the overall value. Image statistics did not predict it.
