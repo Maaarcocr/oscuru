@@ -10,7 +10,7 @@ Settings are Camera Raw's own (`Develop.swift`). Each slider sits at the stage w
 
 ## Working space
 
-From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM primaries, D50 white), 32-bit float, not clipped. Values above 1 are kept until the tone curve. This is Camera Raw's working space, so its tables and the fitted models apply without conversion.
+From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM primaries, D50 white), 32-bit float, not clipped. Every intermediate between stages, after the tone curve too, is 32-bit float: with half floats, dehaze beside a hard edge followed by a log curve was measured 1.9 ΔE00 off. Values above 1 are kept until the tone curve. This is Camera Raw's working space, so its tables and the fitted models apply without conversion.
 
 ## Stages
 

@@ -244,7 +244,7 @@ public enum ReferenceRenderer {
     /// Where output position (u, v) (fractions of the output frame) takes the developed image
     /// from, in fractions of it: the homography, the radial distortion, then the file's own lens
     /// warp. With it, the lens vignetting's gain there, at the radius after the homography.
-    static func place(_ g: RenderPlan.Geometry, _ u: Double, _ v: Double, sourceWidth: Int, sourceHeight: Int) -> (Double, Double) {
+    public static func place(_ g: RenderPlan.Geometry, _ u: Double, _ v: Double, sourceWidth: Int, sourceHeight: Int) -> (Double, Double) {
         placeAndGain(g, u, v, sourceWidth: sourceWidth, sourceHeight: sourceHeight).0
     }
 
