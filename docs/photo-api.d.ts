@@ -344,6 +344,14 @@ interface DevelopSettings {
   LuminanceSmoothing: number;
   /** Colour noise reduction (RAW files only). Range 0 to 100. Starts at the RAW decoder's own value. */
   ColorNoiseReduction: number;
+  /** How much fine detail luminance noise reduction keeps. Higher keeps more, and more noise. Range 0 to 100. Starts at the RAW decoder's own value. */
+  LuminanceNoiseReductionDetail: number;
+  /** How much local contrast luminance noise reduction keeps. Higher keeps more, with a blotchier result. Range 0 to 100. Starts at the RAW decoder's own value. */
+  LuminanceNoiseReductionContrast: number;
+  /** How much colour detail colour noise reduction keeps at small edges. Higher keeps more, and more colour specks. Range 0 to 100. Starts at the RAW decoder's own value. */
+  ColorNoiseReductionDetail: number;
+  /** How evenly colour noise reduction smooths large blotches of colour noise. Range 0 to 100. Starts at the RAW decoder's own value. */
+  ColorNoiseReductionSmoothness: number;
   /** 1 applies the lens corrections the file carries (distortion, vignetting, colour fringes at the edges); 0 shows the lens as it drew. Range 0 to 1. Default 1. */
   LensProfileEnable: number;
   /** Distortion: positive straightens barrel distortion (lines bowing out), negative pincushion. Range -100 to 100. Default 0. */

@@ -523,6 +523,10 @@ extension RenderPlan {
         raw.blueSaturation = d["BlueSaturation"]
         raw.luminanceSmoothing = d["LuminanceSmoothing"]
         raw.colorNoiseReduction = d["ColorNoiseReduction"]
+        raw.luminanceNoiseReductionDetail = d["LuminanceNoiseReductionDetail"]
+        raw.luminanceNoiseReductionContrast = d["LuminanceNoiseReductionContrast"]
+        raw.colorNoiseReductionDetail = d["ColorNoiseReductionDetail"]
+        raw.colorNoiseReductionSmoothness = d["ColorNoiseReductionSmoothness"]
         raw.lensProfileEnable = d["LensProfileEnable"] != 0
         raw.frames = state.frames.map { FrameMerge(way: $0.way) }
         self.raw = raw
