@@ -705,8 +705,11 @@ public enum FittedModel {
         return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
     }
 
-    /// LocalExposure2012 (−1…1) in EV of the global Exposure: ±2 at ±0.5, +5 / −5 at ±1.
-    public static func localExposureEV(_ v: Double) -> Double { 4 * v + v * abs(v) }
+    /// LocalExposure2012 (−1…1) in EV of the global Exposure: fitted at −1, −0.5, 0.5 and 1
+    /// (−5, −2, +2, +4.75 EV), linear between them and to 0.
+    public static func localExposureEV(_ v: Double) -> Double {
+        interp(clip(v, -1, 1), [-1, -0.5, 0, 0.5, 1], [-5, -2, 0, 2, 4.75])
+    }
 
     /// LocalSaturation (−1…1) as the global Saturation value it renders as.
     public static func localSaturation(_ v: Double, _ P: Parameters = .fitted) -> Double {

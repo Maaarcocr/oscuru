@@ -111,7 +111,7 @@ final class PresetImportTests: XCTestCase {
         XCTAssertEqual(band.from, 0.40, accuracy: 1e-9, "0.4 to 0.5, ranked 0.05 lower")
         XCTAssertEqual(band.to, 1, accuracy: 1e-9)
         XCTAssertEqual(band.feather, 0.05, accuracy: 1e-9)
-        XCTAssertEqual(sky.develop["LocalExposure2012"], FittedModel.localExposureEV(-0.125), "−0.125 is just over half a stop (measured)")
+        XCTAssertEqual(sky.develop["LocalExposure2012"], FittedModel.localExposureEV(-0.125), "−0.125 is half a stop (measured)")
         XCTAssertEqual(sky.develop["LocalSaturation"], 20)
         XCTAssertEqual(sky.develop["LocalToningHue"], 210)
         XCTAssertEqual(sky.develop["LocalToningSaturation"], 10)
