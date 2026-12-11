@@ -150,9 +150,9 @@ struct RendererTests {
         g.outputAspect = 120.0 / 90
         difference = try compare(renderer, plan([.geometry(g)]), developed: source, width: 120, height: 90)
         #expect(difference.meetsPerPixel, "\(difference)")
-        // Shrinking a lot: blocks of 5.
+        // Shrinking a lot: 10 source pixels to one, so blocks of 8 (the power of two at least 5).
         let small = RenderPlan.Geometry(outputAspect: 190.0 / 127, homography: [1, 0, 0, 0, 1, 0, 0, 0, 1])
-        #expect(ReferenceRenderer.blockSize(small, sourceWidth: 190, sourceHeight: 127, width: 19, height: 13) == 5)
+        #expect(ReferenceRenderer.blockSize(small, sourceWidth: 190, sourceHeight: 127, width: 19, height: 13) == 8)
         difference = try compare(renderer, plan([.geometry(small)]), developed: source, width: 19, height: 13)
         #expect(difference.meetsPerPixel, "\(difference)")
     }

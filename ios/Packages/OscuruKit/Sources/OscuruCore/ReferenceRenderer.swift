@@ -360,7 +360,7 @@ public enum ReferenceRenderer {
 
     /// Each output pixel's centre goes through `place`, and its value is times the lens vignetting's gain. Where an output pixel spans s source
     /// pixels (measured at the frame's middle, the larger of its two steps), the source is first
-    /// averaged in blocks of k × k pixels, k = ⌈s / 2⌉ (blocks at the right and bottom edges average
+    /// averaged in blocks of k × k pixels (`blockSize`; blocks at the right and bottom edges average
     /// the pixels they have); then sampled with Catmull-Rom weights, edges clamped.
     static func resample(_ source: ReferenceImage, geometry g: RenderPlan.Geometry, width: Int, height: Int) -> ReferenceImage {
         let sw = Double(source.width)
@@ -377,8 +377,12 @@ public enum ReferenceRenderer {
         return out
     }
 
-    /// The block the source is averaged in before sampling: k = max(1, ⌈s / 2⌉), s the source
-    /// pixels one output pixel spans at the frame's middle (the larger of its two steps).
+    /// The block the source is averaged in before sampling: the smallest power of two at least
+    /// s / 2, s the source pixels one output pixel spans at the frame's middle (the larger of its two
+    /// steps); 1 when s ≤ 2. An output pixel then spans more than one block and at most two, so the
+    /// box is half to one output pixel wide and Catmull-Rom never samples sparser than 2:1. Powers of
+    /// two so that a raw development's noise reduction, made at 1/2 or 1/4 inside the blocks, nests
+    /// in them (docs/pipeline.md, stage 1).
     public static func blockSize(_ g: RenderPlan.Geometry, sourceWidth: Int, sourceHeight: Int, width: Int, height: Int) -> Int {
         func at(_ u: Double, _ v: Double) -> (Double, Double) { place(g, u, v, sourceWidth: sourceWidth, sourceHeight: sourceHeight) }
         let (cx, cy) = at(0.5, 0.5)
@@ -387,7 +391,10 @@ public enum ReferenceRenderer {
         let sw = Double(sourceWidth)
         let sh = Double(sourceHeight)
         let span = Swift.max(hypot((ax - cx) * sw, (ay - cy) * sh), hypot((bx - cx) * sw, (by - cy) * sh))
-        return Swift.max(1, Int((span / 2).rounded(.up)))
+        let half = Swift.max(1, Int((span / 2).rounded(.up)))
+        var k = 1
+        while k < half { k *= 2 }
+        return k
     }
 
     static func blockAverage(_ image: ReferenceImage, _ k: Int) -> ReferenceImage {

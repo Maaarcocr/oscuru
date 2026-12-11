@@ -32,7 +32,7 @@ From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM p
 
    Out: scene-linear ProPhoto, upright (the file's orientation applied, its warp reported in upright terms), Y = 1 a neutral at the sensor's clip point, and the file's facts.
 
-2. **Geometry**: one resampling, from each output pixel to a place in the developed image: crop, quarter turns, flips and straightening, perspective and Upright (one homography), manual distortion, then the file's own WarpRectilinear as stage 1 reports it. The source is block-averaged to within 2× of the output, then sampled with Catmull-Rom weights.
+2. **Geometry**: one resampling, from each output pixel to a place in the developed image: crop, quarter turns, flips and straightening, perspective and Upright (one homography), manual distortion, then the file's own WarpRectilinear as stage 1 reports it. The source is averaged in k × k blocks, k the smallest power of two at least half the source pixels an output pixel spans (1 when it spans two or fewer), so that an output pixel spans one to two blocks; then sampled with Catmull-Rom weights.
    - It comes first so that every later stage, masks included, works in the output frame: a radius means the same in a preview and an export, and a mask drawn on what the person sees lands where they drew it.
    Lens vignetting (`VignetteAmount`, `VignetteMidpoint`) is a gain taken with the sample, at its radius in the frame before manual distortion.
    Frame areas (`plan.areas`): each area's developed image goes through the same resampling, and is laid over the framed picture by its mask (`masks[area.mask]`, after the local adjustments' masks), later areas over earlier ones. Masks are measured on the framed picture without the areas.
