@@ -9,8 +9,9 @@ import PackageDescription
 // OscuruRaw is pipeline stage 1 on the graphics processor: a raw file developed as OscuruCore's
 // RawDeveloper (the CPU reference) defines it, for the renderer. RawTestFiles builds the small DNG
 // files both are tested on.
-// OscuruEngine (the renderer over Apple's decoders and models: Core Image, Vision, Core ML) and
-// OscuruScripting (JavaScriptCore) exist only on Apple platforms.
+// OscuruEngine (opening photos: raw files through OscuruRaw, other pictures through Apple's
+// decoders; and the phone's models: Core Image, Vision, Core ML) and OscuruScripting
+// (JavaScriptCore) exist only on Apple platforms.
 let vendor = Context.packageDirectory + "/Vendor"
 
 var products: [Product] = [
@@ -47,9 +48,9 @@ targets.append(
         ]))
 products.append(.library(name: "OscuruEngine", targets: ["OscuruEngine"]))
 products.append(.library(name: "OscuruScripting", targets: ["OscuruScripting"]))
-targets.append(.target(name: "OscuruEngine", dependencies: ["OscuruCore", "OscuruGPU"], swiftSettings: [.swiftLanguageMode(.v5)]))
+targets.append(.target(name: "OscuruEngine", dependencies: ["OscuruCore", "OscuruGPU", "OscuruRaw"], swiftSettings: [.swiftLanguageMode(.v5)]))
 targets.append(.target(name: "OscuruScripting", dependencies: ["OscuruCore"], swiftSettings: [.swiftLanguageMode(.v5)]))
-targets.append(.testTarget(name: "OscuruEngineTests", dependencies: ["OscuruEngine"], swiftSettings: [.swiftLanguageMode(.v5)]))
+targets.append(.testTarget(name: "OscuruEngineTests", dependencies: ["OscuruEngine", "RawTestFiles"], swiftSettings: [.swiftLanguageMode(.v5)]))
 targets.append(.testTarget(name: "OscuruScriptingTests", dependencies: ["OscuruScripting"], swiftSettings: [.swiftLanguageMode(.v5)]))
 #endif
 

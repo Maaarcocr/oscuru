@@ -896,8 +896,8 @@ final class EngineTests: XCTestCase {
   }
 
   /// The camera's frames end in a DNG written back with another raw picture in it
-  /// (`DNG.replacingFrame`). Apple's decoder must open that file, and develop it as the samples
-  /// and the levels in it say.
+  /// (`DNG.replacingFrame`). Oscuru's RAW developer must open that file, and develop it as the
+  /// samples and the levels in it say.
   func testARawPictureWrittenBackGoesThroughTheRAWDecoder() throws {
     let original = try makeDNG("frame.dng", extended: true)
     let file = try Data(contentsOf: original)
@@ -913,6 +913,7 @@ final class EngineTests: XCTestCase {
     try DNG.replacingFrame(
       of: file, with: RawFrame(width: frame.width, height: frame.height, samples: halved, blackLevels: frame.blackLevels, whiteLevel: 32767, noiseProfile: frame.noiseProfile)
     ).write(to: same)
+    XCTAssertTrue(try PhotoSession(url: same).ownRawDeveloper)
     let info = try engine.open(id: "same", url: same)
     XCTAssertTrue(info.isRaw)
     XCTAssertEqual(info.width, 320)
@@ -1034,6 +1035,7 @@ final class EngineTests: XCTestCase {
   }
 
   private func checkRAW(_ url: URL) throws {
+    XCTAssertTrue(try PhotoSession(url: url).ownRawDeveloper, "Oscuru's own RAW developer reads it")
     let info = try engine.open(id: "raw", url: url)
     XCTAssertTrue(info.isRaw)
     XCTAssertEqual(info.model, "Test Camera")

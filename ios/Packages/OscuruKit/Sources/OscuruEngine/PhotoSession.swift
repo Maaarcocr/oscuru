@@ -4,11 +4,13 @@ import Foundation
 import ImageIO
 import OscuruCore
 import OscuruGPU
+import OscuruRaw
 import UniformTypeIdentifiers
 
-/// One opened photo: what it is, the pictures it is developed from (pipeline stage 1, for now
-/// through Apple's decoders: `CoreImageSource`), its plans, and what the phone's models found in
-/// it. The original file is only ever read.
+/// One opened photo: what it is, the pictures it is developed from (pipeline stage 1: Oscuru's own
+/// RAW developer for the raw files it reads, `RawShot`; Apple's decoders for any other picture and
+/// for raw formats it does not read yet, `CoreImageSource`), its plans, and what the phone's models
+/// found in it. The original file is only ever read.
 ///
 /// Not thread-safe: `Engine` uses each session only while holding its `lock`.
 public final class PhotoSession {
@@ -24,18 +26,36 @@ public final class PhotoSession {
   /// imported from presets sit on the sensor, before it (`RenderPlan.orientation`).
   public let orientation: Int
 
-  /// The file's own white balance (the RAW decoder's as-shot neutral), where development starts.
+  /// The file's own white balance (its as-shot neutral), where development starts.
   private let rawDefaults: (temperature: Float, tint: Float, sharpness: Float, luminanceNoise: Float, colorNoise: Float)
-  private let fullImage: CIImage?
-  private let previewImage: CIImage?
 
-  /// The RAW picture the file itself holds; nil for a photo that is not RAW.
-  private var original: RawSource?
+  /// What the photo is developed from.
+  private enum Origin {
+    /// A raw file Oscuru's own developer reads (DNG): its picture, on the graphics processor once
+    /// developed. Merges of its frames are found by their way (`rawSource(for:)`).
+    case raw(OscuruRaw.RawSource)
+    /// A raw format it does not read yet, through Apple's decoder with its looks off.
+    case appleRaw(CIRAWFilter)
+    /// Any other picture, decoded whole, with a smaller copy for previews of a large one.
+    case picture(CIImage, preview: CIImage?)
+  }
+  private let origin: Origin
+  /// Whether Oscuru's own RAW developer develops the photo (Apple's decoders otherwise).
+  var ownRawDeveloper: Bool {
+    if case .raw = origin { return true }
+    return false
+  }
+  /// The file's own lens distortion, which Oscuru's developer leaves to the renderer's geometry
+  /// (Apple's decoder corrects it itself).
+  private var lens: RenderPlan.WarpRectilinear? {
+    if case .raw(let file) = origin { return file.lens }
+    return nil
+  }
   /// The frames of the shot, when the camera kept them beside the file (see `FrameSet`).
   private(set) var frameSet: FrameSet?
   /// RAW pictures the photo is developed from other than its file: one frame alone, or its frames
   /// merged another way than the camera's, by `FrameMerge.Way.key`, the last used last.
-  private var sources: [(key: String, source: RawSource)] = []
+  private var sources: [(key: String, source: OscuruRaw.RawSource)] = []
   private static let maxSources = 3
   /// Merges are made one at a time across all photos: one onto a finer grid takes the best part
   /// of a gigabyte while it is made.
@@ -90,18 +110,29 @@ public final class PhotoSession {
 
     let conformsToRaw = UTType(typeIdentifier)?.conforms(to: .rawImage) ?? false
     let looksRaw = conformsToRaw || PhotoSession.rawExtensions.contains(url.pathExtension.lowercased())
+    // A shot whose frames the camera kept: the file is its own merge of them, and where their merging starts.
+    let manifest = url.deletingLastPathComponent().appendingPathComponent(FrameSet.folder).appendingPathComponent(FrameSet.manifest)
+    let kept = looksRaw ? (try? Data(contentsOf: manifest)).flatMap { try? JSONDecoder().decode(FrameSet.self, from: $0) } : nil
+    let set = kept.flatMap { $0.frames.isEmpty ? nil : $0 }
 
-    if looksRaw, let filter = CIRAWFilter(imageURL: url), let output = filter.outputImage {
+    if looksRaw, let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+      let file = try? OscuruRaw.RawSource(data: data, exposure: set.map { $0.brightening(of: $0.merge) } ?? 0, codecs: .system)
+    {
       isRaw = true
-      PhotoSession.neutralize(filter)
       // White balance starts as shot. Noise reduction and sharpening start at zero: Oscuru adds
       // nothing the person or the assistant did not ask for.
+      rawDefaults = (Float(file.facts.asShotTemperature.kelvin), Float(file.facts.asShotTemperature.tint), 0, 0, 0)
+      orientation = PhotoSession.exifOrientation(file.facts.orientation)
+      size = CGSize(width: file.width, height: file.height)
+      origin = .raw(file)
+      frameSet = set
+    } else if looksRaw, let filter = CIRAWFilter(imageURL: url), let output = filter.outputImage {
+      isRaw = true
+      PhotoSession.neutralize(filter)
       rawDefaults = (filter.neutralTemperature, filter.neutralTint, 0, 0, 0)
       orientation = PhotoSession.exifOrientation(Int(filter.orientation.rawValue))
       size = output.extent.size
-      fullImage = nil
-      previewImage = nil
-      original = RawSource(filter: filter, size: output.extent.size)
+      origin = .appleRaw(filter)
     } else {
       isRaw = false
       rawDefaults = (6500, 0, 0, 0, 0)
@@ -109,22 +140,17 @@ public final class PhotoSession {
       guard let image = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else {
         throw EngineError.cannotOpen("the format is not supported")
       }
-      fullImage = image
       size = image.extent.size
-      previewImage = PhotoSession.preview(of: url, size: size)
+      origin = .picture(image, preview: PhotoSession.preview(of: url, size: image.extent.size))
     }
     guard size.width >= 1, size.height >= 1, size.width.isFinite, size.height.isFinite else {
       throw EngineError.cannotOpen("the image is empty")
     }
     info = PhotoSession.describe(
       url: url, typeIdentifier: typeIdentifier, properties: fileProperties, isRaw: isRaw, size: size, defaults: rawDefaults)
-    // A shot whose frames the camera kept: the file is its own merge of them, and where their merging starts.
-    let manifest = url.deletingLastPathComponent().appendingPathComponent(FrameSet.folder).appendingPathComponent(FrameSet.manifest)
-    if let original, let data = try? Data(contentsOf: manifest), let set = try? JSONDecoder().decode(FrameSet.self, from: data), !set.frames.isEmpty {
-      frameSet = set
-      original.brightening = Float(set.brightening(of: set.merge))
-      info.frameSet = set
-      info.defaults.frames = FrameMerge(way: set.merge)
+    if let frameSet {
+      info.frameSet = frameSet
+      info.defaults.frames = FrameMerge(way: frameSet.merge)
     }
   }
 
@@ -149,12 +175,12 @@ public final class PhotoSession {
   /// and high. Every other picture of the photo (another way of merging laid in through a mask) is
   /// developed to this size. Does nothing for a photo without frames.
   func use(frames way: FrameMerge.Way?) {
-    guard let original, frameSet != nil else { return }
-    let wanted = rawSource(for: way)?.size ?? original.size
+    guard frameSet != nil, let source = rawSource(for: way) else { return }
+    let wanted = CGSize(width: source.width, height: source.height)
     guard wanted != size, wanted.width >= 1, wanted.height >= 1 else { return }
     size = wanted
-    info.width = Int(wanted.width.rounded())
-    info.height = Int(wanted.height.rounded())
+    info.width = source.width
+    info.height = source.height
     analysis = nil
     developerAtSize = nil
   }
@@ -167,35 +193,40 @@ public final class PhotoSession {
   /// from it; a larger one (a full-size export of a big photo) is developed region by region.
   func developer(context: CIContext) -> KeptDevelopments {
     if let developerAtSize { return developerAtSize }
-    let decoders = CoreImageSource(width: Int(size.width.rounded()), height: Int(size.height.rounded()), context: context) { [weak self] settings, scale in
-      guard let self else { throw EngineError.renderFailed("the photo was closed") }
-      return try self.developed(settings, scale: scale)
+    let width = Int(size.width.rounded()), height = Int(size.height.rounded())
+    let source: SceneSource
+    if case .raw(let file) = origin {
+      source = RawShot(width: width, height: height, lens: file.lens) { [weak self] way in
+        guard let self, let picture = self.rawSource(for: way) else { throw EngineError.renderFailed("the photo was closed") }
+        // Frames merged onto a finer grid make a picture four times the sensor's, which the
+        // developer holds whole while it develops.
+        if picture.width * picture.height > 2 * file.width * file.height {
+          try self.makeRoom?(picture.width * picture.height * 24, "draw the frames merged onto a finer grid")
+        }
+        return picture
+      }
+    } else {
+      source = CoreImageSource(width: width, height: height, context: context) { [weak self] settings, scale in
+        guard let self else { throw EngineError.renderFailed("the photo was closed") }
+        return try self.developed(settings, scale: scale)
+      }
     }
-    let made = KeptDevelopments(decoders)
+    let made = KeptDevelopments(source)
     developerAtSize = made
     return made
   }
 
-  /// The photo developed as `settings` say (its frames merged their way, white balance, noise
-  /// reduction, calibration), about `scale` times its full size, upright, with its extent at the
-  /// origin, in linear light in Core Image's working space. Exposure and everything after it are
-  /// the renderer's.
+  /// The photo developed by Apple's decoders as `settings` say (white balance, noise reduction,
+  /// calibration), about `scale` times its full size, upright, with its extent at the origin, in
+  /// linear light in Core Image's working space: a picture that is not raw, or a raw format
+  /// Oscuru's own developer does not read yet. Exposure and everything after it are the renderer's.
   func developed(_ settings: RenderPlan.RawDevelopment, scale: Double) throws -> CIImage {
     var image: CIImage
-    if let source = rawSource(for: settings.frames?.way) {
-      let filter = source.filter
-      // The source may be smaller or larger than the photo (frames merged onto a finer grid, or
-      // the photo's file beside such a merge): it is developed to the photo's size.
-      let relative = Double(max(size.width, size.height) / max(source.size.width, source.size.height))
-      let wanted = scale * relative
-      // Frames merged onto a finer grid make a picture four times the sensor's, which the RAW
-      // decoder holds whole while it draws.
-      if wanted > 0.5, let sensor = original?.size, source.size.width * source.size.height > 2 * sensor.width * sensor.height {
-        try makeRoom?(Int(source.size.width * source.size.height) * 24, "draw the frames merged onto a finer grid")
-      }
-      filter.scaleFactor = Float(min(1, wanted))
-      // A merge that holds highlights above its base frame's white sits that much lower in its file.
-      filter.exposure = source.brightening
+    switch origin {
+    case .raw:
+      throw EngineError.renderFailed("this photo is developed by Oscuru's own RAW developer")
+    case .appleRaw(let filter):
+      filter.scaleFactor = Float(min(1, scale))
       switch settings.whiteBalance {
       case .asShot:
         filter.neutralTemperature = rawDefaults.temperature
@@ -212,14 +243,9 @@ public final class PhotoSession {
       }
       guard let output = filter.outputImage else { throw EngineError.renderFailed("the RAW decoder produced no image") }
       image = output.atOrigin()
-      if wanted > 1.001 {
-        // A source smaller than the photo, brought up to its size.
-        image = PhotoSession.resized(image, by: wanted)
-      }
-    } else {
-      guard let full = fullImage else { throw EngineError.renderFailed("the photo has no image data") }
+    case .picture(let full, let preview):
       image = full
-      if let preview = previewImage, scale * Double(max(size.width, size.height)) <= Double(max(preview.extent.width, preview.extent.height)) {
+      if let preview, scale * Double(max(size.width, size.height)) <= Double(max(preview.extent.width, preview.extent.height)) {
         image = preview
       }
       let factor = scale * Double(max(size.width, size.height) / max(image.extent.width, image.extent.height))
@@ -303,7 +329,7 @@ public final class PhotoSession {
       plan = kept.plan
     } else {
       plan = RenderPlan(
-        state: state, defaults: defaults, aspect: key.aspect, camera: isRaw ? (info.make ?? "") : nil, lens: nil, orientation: orientation)
+        state: state, defaults: defaults, aspect: key.aspect, camera: isRaw ? (info.make ?? "") : nil, lens: lens, orientation: orientation)
       plans.append((key, plan))
       if plans.count > PhotoSession.plansKept { plans.removeFirst() }
     }
@@ -314,22 +340,23 @@ public final class PhotoSession {
 
   // MARK: Frames
 
-  /// The RAW picture a way of merging the shot's frames gives: the file itself for the camera's own
-  /// way (or a photo without frames), one frame's file for that frame alone, otherwise a merge made
-  /// now unless it is kept from before. A merge that cannot be made (the frames are gone or cannot
-  /// be read) leaves the photo as its file has it.
-  private func rawSource(for asked: FrameMerge.Way?) -> RawSource? {
+  /// The raw picture a way of merging the shot's frames gives, as Oscuru's own developer reads it:
+  /// the file itself for the camera's own way (or a photo without frames), one frame's file for
+  /// that frame alone, otherwise a merge made now unless it is kept from before. A merge that cannot
+  /// be made (the frames are gone or cannot be read) leaves the photo as its file has it. Nil for a
+  /// photo Oscuru's developer does not develop.
+  private func rawSource(for asked: FrameMerge.Way?) -> OscuruRaw.RawSource? {
+    guard case .raw(let file) = origin else { return nil }
     let way = drawn(asked)
-    guard let original else { return nil }
-    guard let way, let set = frameSet, way.key != set.merge.key else { return original }
+    guard let way, let set = frameSet, way.key != set.merge.key else { return file }
     if let index = sources.firstIndex(where: { $0.key == way.key }) {
       let found = sources.remove(at: index)
       sources.append(found)
       return found.source
     }
-    guard let file = try? rawFile(for: way, set: set), let filter = CIRAWFilter(imageURL: file), let output = filter.outputImage else { return original }
-    PhotoSession.neutralize(filter)
-    let source = RawSource(filter: filter, size: output.extent.size, brightening: Float(set.brightening(of: way)))
+    guard let url = try? rawFile(for: way, set: set), let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+      let source = try? OscuruRaw.RawSource(data: data, exposure: set.brightening(of: way), codecs: .system)
+    else { return file }
     sources.append((way.key, source))
     if sources.count > PhotoSession.maxSources { sources.removeFirst() }
     return source
@@ -338,6 +365,7 @@ public final class PhotoSession {
   /// Lets go of what is kept only to draw faster, all made again when needed (see `Engine.letGo`).
   func letGo() {
     developerAtSize?.letGo()
+    if case .raw(let file) = origin { file.letGo() }
     sources = []
     analysis = nil
     selectionReading = nil
@@ -372,7 +400,8 @@ public final class PhotoSession {
     PhotoSession.merging.lock()
     defer { PhotoSession.merging.unlock() }
     // What it takes while it is made: the frames, the merged picture and its file as it is written.
-    let sensor = original?.size ?? size
+    var sensor = size
+    if case .raw(let file) = origin { sensor = CGSize(width: file.width, height: file.height) }
     let pixels = Int(sensor.width * sensor.height)
     let picture = way.scale > 1 ? pixels * way.scale * way.scale * 3 * 2 : pixels * 2
     letGo()
@@ -561,21 +590,6 @@ public final class PhotoSession {
     info.focalLength35mm = number(exif[kCGImagePropertyExifFocalLenIn35mmFilm as String])
     info.dateTaken = exif[kCGImagePropertyExifDateTimeOriginal as String] as? String
     return info
-  }
-}
-
-/// A RAW picture a photo is developed from: its decoder, and how much brighter it is to be shown
-/// than its file says (`MergedFrame.brightening`).
-final class RawSource {
-  let filter: CIRAWFilter
-  var brightening: Float
-  /// Its full size, upright: the sensor's, or twice it for frames merged onto a finer grid.
-  let size: CGSize
-
-  init(filter: CIRAWFilter, size: CGSize, brightening: Float = 0) {
-    self.filter = filter
-    self.size = size
-    self.brightening = brightening
   }
 }
 

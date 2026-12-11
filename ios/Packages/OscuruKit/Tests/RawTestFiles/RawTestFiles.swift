@@ -24,9 +24,12 @@ package struct TestRaw {
     /// Bits a sample: 16 as little-endian words, any other number packed most significant bit
     /// first, each row starting on a whole byte.
     package var bits = 16
-    /// The Compression tag. The strip holds the samples as `bits` says whatever it is: for a
-    /// compression the platform decodes, the tests' own decoder reads them back.
+    /// The Compression tag. The strip holds the samples as `bits` says whatever it is (for a
+    /// compression the platform decodes, the tests' own decoder reads them back), unless `strip`
+    /// is given.
     package var compression = 1
+    /// The strip's bytes as they are, in place of the samples: a picture compressed elsewhere.
+    package var strip: [UInt8]?
 
     package init(
         width: Int, height: Int, samples: [UInt16], planes: Int = 1, cfa: [UInt8] = [0, 1, 1, 2], black: Int = 0, white: Int = 4095,
@@ -86,7 +89,9 @@ package struct TestRaw {
             entries.append((tag, signed ? 10 : 5, values.count, b))
         }
         var pixels: [UInt8] = []
-        if bits == 16 {
+        if let strip {
+            pixels = strip
+        } else if bits == 16 {
             pixels = samples.flatMap { le16(Int($0)) }
         } else {
             for row in 0..<height {
