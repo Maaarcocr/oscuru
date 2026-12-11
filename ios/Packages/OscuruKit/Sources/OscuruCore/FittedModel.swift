@@ -509,18 +509,54 @@ public enum FittedModel {
         return RGB(repeating: g)
     }
 
+    /// ConvertToGrayscale on a raw photo, where Lightroom also swaps in its monochrome look: the
+    /// fitted default grey mix, the B&W mixer (GrayMixer*) on top as in `blackAndWhite`, then the
+    /// look's tone curve on the sRGB-encoded grey. Input: the colour render (linear ProPhoto,
+    /// display-referred, as `point` takes it). Takes the place of `blackAndWhite` for raw photos.
+    public static func monochrome(_ lin: RGB, _ st: Settings, _ P: Parameters = .fitted) -> RGB {
+        let M = P.monochrome, B = P.blackAndWhite
+        let (h, s, v) = hsv(lin)
+        let hue = harmonics(h)
+        let q = s.squareRoot()
+        let sv = [q, s, s * s, s * v, q * v]
+        var logg = 0.0
+        for i in 0..<sv.count { for j in 0..<hue.count { logg += sv[i] * hue[j] * M.base[i * hue.count + j] } }
+        let w = windowWeights(h, B.windows)
+        let mf = [s, s * s, s.squareRoot(), s * v]
+        for (ci, name) in colourNames.enumerated() {
+            let a = st["GrayMixer" + name]
+            if a != 0 {
+                logg += w[ci] * (a / 100) * dot(mf, a > 0 ? B.mixer[ci].positive : B.mixer[ci].negative)
+            }
+        }
+        let g = clip((lin * prophotoY).sum() * exp(logg), 0, 1)
+        return RGB(repeating: srgbDecode(interp(srgbEncode(g), M.curveKnots, M.curve)))
+    }
+
+    /// The exposure Lightroom adds for a camera make (EXIF Make; prefix match, case ignored), in EV,
+    /// on top of the file's BaselineExposure: fitted per make (leave-one-photo-out error 0.12 EV
+    /// rms); makes not fitted get the overall value. Image statistics did not predict it.
+    public static func defaultExposure(make: String, _ P: Parameters = .fitted) -> Double {
+        let m = make.trimmingCharacters(in: .whitespaces).lowercased()
+        for (key, value) in P.defaultExposure.byMake.sorted(by: { $0.key < $1.key }) where m.hasPrefix(key.lowercased()) {
+            return value
+        }
+        return P.defaultExposure.other
+    }
+
     // MARK: - Composition
 
     public static let order = ["saturation", "hsl", "bw", "vibrance", "curves", "grade"]
 
-    /// All point colour controls in `settings` on one linear ProPhoto RGB colour.
-    public static func point(_ st: Settings, _ input: RGB, _ P: Parameters = .fitted) -> RGB {
+    /// All point colour controls in `settings` on one linear ProPhoto RGB colour. `raw`: the photo
+    /// is a RAW, whose black and white uses the fitted monochrome treatment (`monochrome`).
+    public static func point(_ st: Settings, _ input: RGB, raw: Bool = false, _ P: Parameters = .fitted) -> RGB {
         var lin = input
         let grey = st["ConvertToGrayscale"] != 0
         for stage in order {
             switch stage {
             case "hsl" where !grey: lin = hsl(lin, P.hsl, st)
-            case "bw" where grey: lin = blackAndWhite(lin, P.blackAndWhite, st)
+            case "bw" where grey: lin = raw ? monochrome(lin, st, P) : blackAndWhite(lin, P.blackAndWhite, st)
             case "vibrance" where st["Vibrance"] != 0: lin = vibrance(lin, P.presence, st["Vibrance"])
             case "saturation" where st["Saturation"] != 0: lin = saturation(lin, P.presence, st["Saturation"])
             case "curves": lin = curves(lin, P.parametric, st)

@@ -484,7 +484,14 @@ public struct RenderPlan: Codable, Equatable, Sendable {
 extension RenderPlan {
     /// The plan for a photo's state. `aspect` is the developed image's width over height (before
     /// crop and rotation); `lens` the file's own distortion, as the RAW developer reports it.
-    public init(state: EditingState, defaults: PhotoDefaults, aspect: Double, lens: WarpRectilinear? = nil, output: Output = Output()) {
+    ///
+    /// `camera` is the EXIF Make of a RAW photo (empty when the file has none), nil for a photo that
+    /// isn't RAW: a RAW starts at the fitted default exposure for its make
+    /// (`FittedModel.defaultExposure`), and its black and white is the fitted monochrome treatment.
+    public init(
+        state: EditingState, defaults: PhotoDefaults, aspect: Double, camera: String? = nil, lens: WarpRectilinear? = nil,
+        output: Output = Output()
+    ) {
         let d = state.develop
         let base = EditingState(defaults: defaults).develop
         let asShot = d["Temperature"] == defaults.temperature && d["Tint"] == defaults.tint
@@ -516,7 +523,8 @@ extension RenderPlan {
             let gains = balance.map { $0 * pow(2, ev) }
             return gains == [1, 1, 1] ? nil : Local(mask: index, value: gains)
         }
-        if d["Exposure2012"] != 0 || !localGains.isEmpty { stages.append(.exposure(Exposure(gain: pow(2, d["Exposure2012"]), local: localGains))) }
+        let exposure = d["Exposure2012"] + (camera.map { FittedModel.defaultExposure(make: $0) } ?? 0)
+        if exposure != 0 || !localGains.isEmpty { stages.append(.exposure(Exposure(gain: pow(2, exposure), local: localGains))) }
 
         let fitted = FittedModelParameters.fitted.profile
         stages.append(.profile(Profile(maps: [HueSatMap(fitted.standard), HueSatMap(fitted.colorLook)], shadowTint: d["ShadowTint"] / 100)))
@@ -548,7 +556,7 @@ extension RenderPlan {
             stages.append(.creativeProfile(Cube(size: 33, input: .gamma18, output: .gamma18, values: RenderPlan.rgb(cube))))
         }
 
-        let colour = RenderPlan.pointColorCube(state)
+        let colour = RenderPlan.pointColorCube(state, raw: camera != nil)
         let localColour = state.local.enumerated().compactMap { index, adjustment -> Local<Cube>? in
             RenderPlan.localColorCube(adjustment).map { Local(mask: index, value: $0) }
         }
@@ -709,14 +717,14 @@ extension RenderPlan {
 
     /// Saturation, HSL or the gray mixer, Vibrance, point curves and colour grading
     /// (`FittedModel.point`), or nil when they change nothing.
-    static func pointColorCube(_ state: EditingState) -> Cube? {
+    static func pointColorCube(_ state: EditingState, raw: Bool = false) -> Cube? {
         let d = state.develop
         let curves = !(DevelopSpecs.curves.allSatisfy(d.isIdentityCurve) && ColorPipeline.parametricIsIdentity(d))
         var colourState = state
         colourState.develop.restore(["ShadowTint", "Dehaze"], from: Develop.photo)
         guard curves || !ColorPipeline.colorIsIdentity(colourState) else { return nil }
         let settings = fittedSettings(d)
-        return displayCube { FittedModel.point(settings, $0) }
+        return displayCube { FittedModel.point(settings, $0, raw: raw) }
     }
 
     /// A local adjustment's curves, HSL, grading and saturation (`FittedModel.point`, as the

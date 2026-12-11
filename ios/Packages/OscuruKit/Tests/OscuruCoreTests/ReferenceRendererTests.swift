@@ -360,6 +360,28 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertLessThan(worst, 0.01)
     }
 
+    func testARawStartsAtItsMakesExposureAndTurnsGreyTheFittedWay() throws {
+        func gain(_ plan: RenderPlan) -> Double? {
+            for stage in plan.stages { if case .exposure(let e) = stage { return e.gain } }
+            return nil
+        }
+        XCTAssertNil(gain(RenderPlan(state: EditingState(), defaults: PhotoDefaults(), aspect: 1)))
+        let apple = try XCTUnwrap(gain(RenderPlan(state: EditingState(), defaults: PhotoDefaults(), aspect: 1, camera: "Apple")))
+        XCTAssertEqual(log2(apple), FittedModel.defaultExposure(make: "Apple"), accuracy: 1e-12)
+
+        var state = EditingState()
+        try state.set(["ConvertToGrayscale": true, "GrayMixerBlue": -40])
+        let cube = try XCTUnwrap(RenderPlan.pointColorCube(state, raw: true))
+        let settings = RenderPlan.fittedSettings(state.develop)
+        var worst = 0.0
+        for colour in [[0.18, 0.18, 0.18], [0.4, 0.2, 0.1], [0.05, 0.1, 0.4]] {
+            let looked = ReferenceRenderer.lookup(cube, colour)
+            let direct = FittedModel.point(settings, FittedModel.RGB(colour[0], colour[1], colour[2]), raw: true)
+            for c in 0..<3 { worst = max(worst, abs(ColorPipeline.encode(looked[c]) - ColorPipeline.encode(max(0, direct[c])))) }
+        }
+        XCTAssertLessThan(worst, 0.01)
+    }
+
     func testLensSettingsBecomeTheFittedGeometry() throws {
         var state = EditingState()
         try state.set(["PerspectiveVertical": .number(30), "LensManualDistortionAmount": .number(40), "VignetteAmount": .number(-50)])
