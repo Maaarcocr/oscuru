@@ -29,12 +29,13 @@ From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM p
    - Baseline exposure, from the file.
    - The file's embedded profile (HueSatMap, LookTable, ToneCurve, ProRAW's gain table map) is read and reported, not applied.
 
-   Out: scene-linear ProPhoto, Y = 1 a neutral at the sensor's clip point, and the file's facts.
+   Out: scene-linear ProPhoto, upright (the file's orientation applied, its warp reported in upright terms), Y = 1 a neutral at the sensor's clip point, and the file's facts.
 
 2. **Geometry**: one resampling, from each output pixel to a place in the developed image: crop, quarter turns, flips and straightening, perspective and Upright (one homography), manual distortion, then the file's own WarpRectilinear as stage 1 reports it. The source is block-averaged to within 2× of the output, then sampled with Catmull-Rom weights.
    - It comes first so that every later stage, masks included, works in the output frame: a radius means the same in a preview and an export, and a mask drawn on what the person sees lands where they drew it.
+   Lens vignetting (`VignetteAmount`, `VignetteMidpoint`) is a gain taken with the sample, at its radius in the frame before manual distortion.
 3. **Exposure**: `Exposure2012` as a gain of 2^EV in scene light; local exposure and white balance as gains raised to the mask's weight.
-4. **Profile**: Oscuru's fitted Adobe-Color-like base: a hue/saturation map with fitted parameters, and `ShadowTint`. Exposure comes before this map, as Lightroom does it.
+4. **Profile**: Oscuru's fitted Adobe-Color-like base (`FittedModel`): two hue/saturation maps applied in turn, and `ShadowTint`. Exposure comes before this map, as Lightroom does it.
 5. **Adaptive tone**: `Highlights2012`, `Shadows2012`, `Clarity2012`, `Texture`, `Dehaze` and their local counterparts, on a base/detail split of log luminance.
 6. **Tone curve to display**: the fitted base tone curve with its highlight shoulder, together with `Contrast2012`, `Whites2012` and `Blacks2012`, applied hue-preserving as Camera Raw does; local contrast, whites and blacks as curves blended by mask.
    - Contrast and Whites+ adapt to the image's own statistics (measured on a small preview), so they are point curves whose parameters depend on the image.
@@ -66,7 +67,7 @@ Masks are computed once, after geometry, over the output frame, in the order `Ma
 
 Agreed with the GPU renderer:
 
-- **Two tiers for spatial work.** The detail tier is the working picture, radii in fractions of its long edge (texture, sharpening, smoothing, soft mask edges). The coarse tier is the stage's input area-averaged to `RenderPlan.proxyEdge` (1024) on the long edge; fields from it come back bilinearly, edge-aware ones as guided-filter coefficients A · I + B (the adaptive tone's base, clarity, dehaze's veil, halation, growing and snapping masks). A preview and an export get the same fields, and exports can be tiled.
+- **Two tiers for spatial work.** The detail tier is the working picture, radii in fractions of its long edge (texture, sharpening, smoothing, soft mask edges). The coarse tier is the stage's input area-averaged to `RenderPlan.proxyEdge` (1024) on the long edge; fields from it come back bilinearly, edge-aware ones as guided-filter coefficients A · I + B (the adaptive tone's base, clarity, dehaze's veil, halation, growing and snapping masks). A frame longer than twice `proxyEdge` takes its coarse inputs from a first pass of the whole plan at twice `proxyEdge`, so a tiled export never needs a full-size pass for them. A preview and an export get the same fields.
 - **1D tables** (`RenderPlan.Table`): about 4096 values over a declared encoding (linear range, log₂ with a linear toe for scene light, gamma 1.8, sRGB), linear interpolation.
 - **3D tables** (`RenderPlan.Cube`): N³ RGB, red fastest, declared input and output encodings, tetrahedral interpolation with float weights in both renderers. Only after the tone curve, where values are 0 to 1.
 - **Plans hold relative units only.** The executor chooses the working resolution and the tiling.

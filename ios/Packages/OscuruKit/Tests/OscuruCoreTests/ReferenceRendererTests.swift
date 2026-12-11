@@ -173,14 +173,16 @@ final class ReferenceRendererTests: XCTestCase {
     func testShadowsLiftTheDarkAndLeaveTheBright() {
         let halves = ReferenceImage(width: 40, height: 10) { x, _ in x < 20 ? [0.01, 0.01, 0.01] : [0.9, 0.9, 0.9] }
         var image = halves
-        ReferenceRenderer.adaptiveTone(&image, RenderPlan.AdaptiveTone(amounts: .init(shadows: 1)), weight: { _ in nil }, proxyEdge: 1024)
+        let imageCoarse = ReferenceRenderer.proxy(image, edge: 1024)
+        ReferenceRenderer.adaptiveTone(&image, RenderPlan.AdaptiveTone(amounts: .init(shadows: 1)), weight: { _ in nil }, coarse: imageCoarse)
         XCTAssertGreaterThan(image[5, 5][0], 0.015)
         XCTAssertEqual(image[35, 5][0], 0.9, accuracy: 0.01)
     }
 
     func testClarityAndTextureLeaveAFlatPictureAlone() {
         var image = grey(0.3, width: 30, height: 20)
-        ReferenceRenderer.adaptiveTone(&image, RenderPlan.AdaptiveTone(amounts: .init(clarity: 1, texture: 1)), weight: { _ in nil }, proxyEdge: 1024)
+        let imageCoarse = ReferenceRenderer.proxy(image, edge: 1024)
+        ReferenceRenderer.adaptiveTone(&image, RenderPlan.AdaptiveTone(amounts: .init(clarity: 1, texture: 1)), weight: { _ in nil }, coarse: imageCoarse)
         XCTAssertEqual(image[15, 10][0], 0.3, accuracy: 1e-6)
     }
 
@@ -219,6 +221,7 @@ final class ReferenceRendererTests: XCTestCase {
         let kinds = plan.stages.map { stage -> String in
             switch stage {
             case .exposure: return "exposure"
+            case .profile: return "profile"
             case .adaptiveTone: return "adaptiveTone"
             case .toneCurve: return "toneCurve"
             case .pointColor: return "pointColor"
@@ -227,7 +230,7 @@ final class ReferenceRendererTests: XCTestCase {
             default: return "other"
             }
         }
-        XCTAssertEqual(kinds, ["exposure", "adaptiveTone", "toneCurve", "pointColor", "vignette", "grain"])
+        XCTAssertEqual(kinds, ["exposure", "profile", "adaptiveTone", "toneCurve", "pointColor", "vignette", "grain"])
         let decoded = try JSONDecoder().decode(RenderPlan.self, from: JSONEncoder().encode(plan))
         XCTAssertEqual(decoded, plan)
 
@@ -297,8 +300,10 @@ final class ReferenceRendererTests: XCTestCase {
         let tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.8, shadows: 0.6, clarity: 0.5))
         var small = scene(32)
         var large = scene(64)
-        ReferenceRenderer.adaptiveTone(&small, tone, weight: { _ in nil }, proxyEdge: 32)
-        ReferenceRenderer.adaptiveTone(&large, tone, weight: { _ in nil }, proxyEdge: 32)
+        let smallCoarse = ReferenceRenderer.proxy(small, edge: 32)
+        ReferenceRenderer.adaptiveTone(&small, tone, weight: { _ in nil }, coarse: smallCoarse)
+        let largeCoarse = ReferenceRenderer.proxy(large, edge: 32)
+        ReferenceRenderer.adaptiveTone(&large, tone, weight: { _ in nil }, coarse: largeCoarse)
         let shrunk = ReferenceRenderer.areaResample(large.pixels, channels: 3, width: 64, height: 64, to: 32, 32)
         var worst = 0.0
         for index in stride(from: 0, to: shrunk.count, by: 3) where Double(small.pixels[index]) > 0 {
@@ -323,5 +328,73 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertEqual(loose[100 * 200 + 47], 1)
         XCTAssertLessThan(snapped[100 * 200 + 47], 0.5)
         XCTAssertGreaterThan(snapped[100 * 200 + 53], 0.9)
+    }
+
+    // MARK: The fitted model in the plan
+
+    func testTheBaseIsTheFittedProfileAndCurve() {
+        let plan = RenderPlan(state: EditingState(), defaults: PhotoDefaults(), aspect: 1)
+        let fitted = FittedModelParameters.fitted.profile
+        for colour in [[0.18, 0.18, 0.18], [0.3, 0.1, 0.05], [0.02, 0.05, 0.2], [1.5, 0.9, 0.4]] {
+            let image = ReferenceImage(width: 1, height: 1) { _, _ in colour }
+            let out = ReferenceRenderer.renderLinear(plan, developed: image, width: 1, height: 1)[0, 0]
+            var p = FittedModel.RGB(colour[0], colour[1], colour[2])
+            p = FittedModel.hueSatMap(FittedModel.hueSatMap(p, fitted.standard), fitted.colorLook)
+            let expected = FittedModel.rgbTone(FittedModel.RGB(max(p.x, 0), max(p.y, 0), max(p.z, 0))) { FittedModel.interp($0, fitted.curveKnots, fitted.colorLook.curve) }
+            for c in 0..<3 { XCTAssertEqual(out[c], expected[c], accuracy: 2e-4) }
+        }
+    }
+
+    func testPointColourIsTheFittedModelThroughACube() throws {
+        var state = EditingState()
+        try state.set(["Vibrance": .number(40), "SaturationAdjustmentBlue": .number(-50), "SplitToningShadowHue": .number(200), "SplitToningShadowSaturation": .number(30)])
+        let cube = try XCTUnwrap(RenderPlan.pointColorCube(state))
+        let settings = RenderPlan.fittedSettings(state.develop)
+        var worst = 0.0
+        for colour in [[0.18, 0.18, 0.18], [0.4, 0.2, 0.1], [0.05, 0.1, 0.4], [0.6, 0.55, 0.3]] {
+            let looked = ReferenceRenderer.lookup(cube, colour)
+            let direct = FittedModel.point(settings, FittedModel.RGB(colour[0], colour[1], colour[2]))
+            for c in 0..<3 { worst = max(worst, abs(ColorPipeline.encode(looked[c]) - ColorPipeline.encode(max(0, direct[c])))) }
+        }
+        // Within a hundredth of the encoded range: the cube's sampling, not a different model.
+        XCTAssertLessThan(worst, 0.01)
+    }
+
+    func testLensSettingsBecomeTheFittedGeometry() throws {
+        var state = EditingState()
+        try state.set(["PerspectiveVertical": .number(30), "LensManualDistortionAmount": .number(40), "VignetteAmount": .number(-50)])
+        let geometry = RenderPlan.geometry(state.crop, aspect: 1.5, develop: state.develop)
+        let perspective = FittedModel.perspective(vertical: 30, imageAspect: 1.5)
+        for (a, b) in zip(geometry.homography, perspective) { XCTAssertEqual(a, b, accuracy: 1e-12) }
+        let k = FittedModel.manualDistortion(amount: 40)
+        XCTAssertEqual(geometry.distortion[0], k[0], accuracy: 1e-12)
+        XCTAssertEqual(geometry.distortion[1], k[0] * k[1], accuracy: 1e-12)
+        let vignette = try XCTUnwrap(geometry.vignette)
+        for r in [0.0, 0.5, 0.9, 1.0] {
+            XCTAssertEqual(vignette.gain(r), FittedModel.vignetteGain(radius: r, amount: -50, midpoint: 50), accuracy: 1e-9)
+        }
+        // A perspective, like a crop, stays with its photo when a style is saved from it.
+        XCTAssertNil(Look(state: state, defaults: PhotoDefaults()).settings["PerspectiveVertical"])
+    }
+
+    func testLargeFramesTakeTheirCoarseFieldsFromASmallerPass() throws {
+        var state = EditingState()
+        try state.set(["Shadows2012": .number(60), "Highlights2012": .number(-60)])
+        var plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1)
+        plan.proxyEdge = 8
+        let scene = ReferenceImage(width: 40, height: 40) { x, y in
+            let v = 0.02 + 0.6 * exp(-pow(hypot(Double(x) - 25, Double(y) - 15) / 8, 2))
+            return [v, v, v]
+        }
+        // 40 px is past twice the coarse edge: its fields come from a 16 px pass.
+        let large = ReferenceRenderer.renderLinear(plan, developed: scene, width: 40, height: 40)
+        plan.proxyEdge = 20
+        let direct = ReferenceRenderer.renderLinear(plan, developed: scene, width: 40, height: 40)
+        XCTAssertEqual(large.width, 40)
+        var worst = 0.0
+        for index in stride(from: 0, to: large.pixels.count, by: 3) {
+            worst = max(worst, abs(ColorPipeline.encode(Double(large.pixels[index])) - ColorPipeline.encode(Double(direct.pixels[index]))))
+        }
+        XCTAssertLessThan(worst, 0.05)
     }
 }

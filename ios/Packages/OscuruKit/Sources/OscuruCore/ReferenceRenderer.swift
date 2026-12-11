@@ -114,27 +114,109 @@ public enum ReferenceRenderer {
     }
 
     /// The plan up to output: display-light linear ProPhoto.
+    ///
+    /// A frame longer than twice `proxyEdge` takes its coarse-tier inputs from a first pass of the
+    /// whole plan at twice `proxyEdge` on the long edge (the developed image resampled straight to
+    /// that size), area-averaged to the coarse tier, so tiled exports need no full-size pass for
+    /// them. Up to that size the coarse inputs come from the frame itself.
     public static func renderLinear(_ plan: RenderPlan, developed: ReferenceImage, width: Int, height: Int, inputs: MaskInputs = MaskInputs()) -> ReferenceImage {
         let geometry = plan.stages.lazy.compactMap { stage -> RenderPlan.Geometry? in
             if case .geometry(let geometry) = stage { return geometry }
             return nil
         }.first ?? RenderPlan.Geometry(outputAspect: Double(width) / Double(height), homography: [1, 0, 0, 0, 1, 0, 0, 0, 1])
-        let framed = resample(developed, geometry: geometry, width: width, height: height)
-        let weights = masks(plan, framed: framed, inputs: inputs)
-        return run(plan.stages, on: framed, weights: weights, proxyEdge: plan.proxyEdge)
+        var coarse: Coarse?
+        let limit = 2 * plan.proxyEdge
+        if Swift.max(width, height) > limit {
+            let (w, h) = proxySize(width: width, height: height, edge: limit)
+            coarse = pass(plan, framed: resample(developed, geometry: geometry, width: w, height: h), inputs: inputs, coarse: nil).1
+        }
+        return pass(plan, framed: resample(developed, geometry: geometry, width: width, height: height), inputs: inputs, coarse: coarse).0
+    }
+
+    /// Coarse-tier inputs by stage index, for the plan, its "current" measurement and its
+    /// "original" one, and the two measured pictures on the coarse tier.
+    struct Coarse {
+        var main: [Int: ReferenceImage] = [:]
+        var current: [Int: ReferenceImage] = [:]
+        var original: [Int: ReferenceImage] = [:]
+        var currentMeasured: ReferenceImage?
+        var originalMeasured: ReferenceImage?
+    }
+
+    /// Masks, then every stage, on a framed picture; with the coarse-tier inputs it used.
+    static func pass(_ plan: RenderPlan, framed: ReferenceImage, inputs: MaskInputs, coarse: Coarse?) -> (ReferenceImage, Coarse) {
+        var used = Coarse()
+        var weights: [[Float]] = []
+        if !plan.masks.isEmpty {
+            func measures(_ mask: Mask) -> Bool { mask.luminance != nil || mask.color != nil || mask.refine > 0 }
+            var current: ReferenceImage?
+            var original: ReferenceImage?
+            if plan.masks.contains(where: { measures($0.mask) && $0.mask.measure != "original" }) {
+                current = toDisplayP3(run(measurementStages(plan, original: false), on: framed, weights: [], proxyEdge: plan.proxyEdge, coarse: coarse?.current, used: &used.current))
+                used.currentMeasured = coarse?.currentMeasured ?? current.map { proxy($0, edge: plan.proxyEdge) }
+            }
+            if plan.masks.contains(where: { measures($0.mask) && $0.mask.measure == "original" }) {
+                original = toDisplayP3(run(measurementStages(plan, original: true), on: framed, weights: [], proxyEdge: plan.proxyEdge, coarse: coarse?.original, used: &used.original))
+                used.originalMeasured = coarse?.originalMeasured ?? original.map { proxy($0, edge: plan.proxyEdge) }
+            }
+            weights = plan.masks.map {
+                let isOriginal = $0.mask.measure == "original"
+                return mask(
+                    $0.mask, width: framed.width, height: framed.height, measured: isOriginal ? original : current, inputs: inputs, proxyEdge: plan.proxyEdge,
+                    measuredProxy: isOriginal ? used.originalMeasured : used.currentMeasured)
+            }
+        }
+        let image = run(plan.stages, on: framed, weights: weights, proxyEdge: plan.proxyEdge, coarse: coarse?.main, used: &used.main)
+        return (image, used)
+    }
+
+    /// What tone and colour ranges are measured through: "current", every stage up to and
+    /// including point colour without local adjustments; "original", exposure's global gain and
+    /// the base tone curve only.
+    static func measurementStages(_ plan: RenderPlan, original: Bool) -> [RenderPlan.Stage] {
+        guard original else {
+            return plan.stages.filter {
+                switch $0 {
+                case .detail, .vignette, .halation, .grain: return false
+                default: return true
+                }
+            }
+        }
+        return plan.stages.compactMap { stage -> RenderPlan.Stage? in
+            switch stage {
+            case .exposure(let exposure): return .exposure(RenderPlan.Exposure(gain: exposure.gain))
+            case .toneCurve(let curve): return .toneCurve(RenderPlan.ToneCurve(curve: curve.curve))
+            default: return nil
+            }
+        }
     }
 
     /// Every stage but geometry, in order, with masks given as weights over the frame (one per
-    /// `plan.masks` entry; none runs the plan without its local adjustments).
+    /// `plan.masks` entry; none runs the plan without its local adjustments). A spatial stage's
+    /// coarse input is `coarse[index]` when given, else its input area-averaged; `used` gets the one it took.
     static func run(_ stages: [RenderPlan.Stage], on framed: ReferenceImage, weights: [[Float]], proxyEdge: Int) -> ReferenceImage {
+        var used: [Int: ReferenceImage] = [:]
+        return run(stages, on: framed, weights: weights, proxyEdge: proxyEdge, coarse: nil, used: &used)
+    }
+
+    static func run(
+        _ stages: [RenderPlan.Stage], on framed: ReferenceImage, weights: [[Float]], proxyEdge: Int, coarse: [Int: ReferenceImage]?, used: inout [Int: ReferenceImage]
+    ) -> ReferenceImage {
         var image = framed
         func weight(_ mask: Int) -> [Float]? { mask < weights.count ? weights[mask] : nil }
-        for stage in stages {
+        func coarseInput(_ index: Int) -> ReferenceImage {
+            let input = coarse?[index] ?? proxy(image, edge: proxyEdge)
+            used[index] = input
+            return input
+        }
+        for (index, stage) in stages.enumerated() {
             switch stage {
             case .geometry: break
             case .exposure(let exposure): self.exposure(&image, exposure, weight: weight)
             case .profile(let profile): self.profile(&image, profile)
-            case .adaptiveTone(let tone): adaptiveTone(&image, tone, weight: weight, proxyEdge: proxyEdge)
+            case .adaptiveTone(let tone):
+                let input = coarseInput(index)
+                adaptiveTone(&image, tone, weight: weight, coarse: input)
             case .toneCurve(let curve): toneCurve(&image, curve, weight: weight)
             case .creativeProfile(let cube): apply(cube, to: &image)
             case .pointColor(let colour):
@@ -147,7 +229,9 @@ public enum ReferenceRenderer {
                 }
             case .detail(let detail): self.detail(&image, detail, weight: weight)
             case .vignette(let vignette): self.vignette(&image, vignette)
-            case .halation(let halation): self.halation(&image, halation, proxyEdge: proxyEdge)
+            case .halation(let halation):
+                let input = coarseInput(index)
+                self.halation(&image, halation, coarse: input)
             case .grain(let grain): self.grain(&image, grain)
             }
         }
@@ -157,20 +241,27 @@ public enum ReferenceRenderer {
     // MARK: Geometry
 
     /// Where output position (u, v) (fractions of the output frame) takes the developed image
-    /// from, in fractions of it: the homography, the radial distortion, then the file's own lens warp.
+    /// from, in fractions of it: the homography, the radial distortion, then the file's own lens
+    /// warp. With it, the lens vignetting's gain there, at the radius after the homography.
     static func place(_ g: RenderPlan.Geometry, _ u: Double, _ v: Double, sourceWidth: Int, sourceHeight: Int) -> (Double, Double) {
+        placeAndGain(g, u, v, sourceWidth: sourceWidth, sourceHeight: sourceHeight).0
+    }
+
+    static func placeAndGain(_ g: RenderPlan.Geometry, _ u: Double, _ v: Double, sourceWidth: Int, sourceHeight: Int) -> ((Double, Double), Double) {
         let h = g.homography
         let w = h[6] * u + h[7] * v + h[8]
         var x = (h[0] * u + h[1] * v + h[2]) / w
         var y = (h[3] * u + h[4] * v + h[5]) / w
         let width = Double(sourceWidth)
         let height = Double(sourceHeight)
-        if g.distortion.contains(where: { $0 != 0 }) {
-            let corner = hypot(width / 2, height / 2)
-            let dx = (x - g.centre[0]) * width
-            let dy = (y - g.centre[1]) * height
-            let r2 = (dx * dx + dy * dy) / (corner * corner)
-            let factor = 1 + g.distortion[0] * r2 + g.distortion[1] * r2 * r2 + g.distortion[2] * r2 * r2 * r2
+        let corner = hypot(width / 2, height / 2)
+        let dx = (x - g.centre[0]) * width
+        let dy = (y - g.centre[1]) * height
+        let r2 = (dx * dx + dy * dy) / (corner * corner)
+        let gain = g.vignette?.gain(r2.squareRoot()) ?? 1
+        if g.distortion != [1, 0, 0, 0] {
+            let k = g.distortion
+            let factor = k[0] + k[1] * r2 + k[2] * r2 * r2 + k[3] * r2 * r2 * r2
             x = g.centre[0] + (x - g.centre[0]) * factor
             y = g.centre[1] + (y - g.centre[1]) * factor
         }
@@ -188,10 +279,10 @@ public enum ReferenceRenderer {
             x = (cx + xs * m) / width
             y = (cy + ys * m) / height
         }
-        return (x, y)
+        return ((x, y), gain)
     }
 
-    /// Each output pixel's centre goes through `place`. Where an output pixel spans s source
+    /// Each output pixel's centre goes through `place`, and its value is times the lens vignetting's gain. Where an output pixel spans s source
     /// pixels (measured at the frame's middle, the larger of its two steps), the source is first
     /// averaged in blocks of k × k pixels, k = ⌈s / 2⌉ (blocks at the right and bottom edges average
     /// the pixels they have); then sampled with Catmull-Rom weights, edges clamped.
@@ -208,8 +299,8 @@ public enum ReferenceRenderer {
         var out = ReferenceImage(width: width, height: height, pixels: [Float](repeating: 0, count: width * height * 3))
         for y in 0..<height {
             for x in 0..<width {
-                let (sx, sy) = at((Double(x) + 0.5) / Double(width), (Double(y) + 0.5) / Double(height))
-                out[x, y] = catmullRom(prefiltered, sx * sw / Double(k) - 0.5, sy * sh / Double(k) - 0.5)
+                let ((sx, sy), gain) = placeAndGain(g, (Double(x) + 0.5) / Double(width), (Double(y) + 0.5) / Double(height), sourceWidth: source.width, sourceHeight: source.height)
+                out[x, y] = catmullRom(prefiltered, sx * sw / Double(k) - 0.5, sy * sh / Double(k) - 0.5).map { $0 * gain }
             }
         }
         return out
@@ -259,7 +350,7 @@ public enum ReferenceRenderer {
 
     /// The coarse tier's size for a picture: `edge` on the long side (or the picture's own, when
     /// smaller), the other in proportion (rounded, at least 1).
-    static func proxySize(width: Int, height: Int, edge: Int) -> (Int, Int) {
+    public static func proxySize(width: Int, height: Int, edge: Int) -> (Int, Int) {
         let long = Swift.max(width, height)
         guard long > edge else { return (width, height) }
         let scale = Double(edge) / Double(long)
@@ -321,43 +412,16 @@ public enum ReferenceRenderer {
 
     // MARK: Masks
 
-    /// Each mask's weight over the frame, 0…1. Tone and colour ranges and edge snapping are
-    /// measured on encoded Display P3 of the picture without local adjustments: "current" through
-    /// every stage up to and including point colour, "original" through exposure's global gain and
-    /// the base tone curve only.
-    static func masks(_ plan: RenderPlan, framed: ReferenceImage, inputs: MaskInputs) -> [[Float]] {
-        guard !plan.masks.isEmpty else { return [] }
-        func measures(_ mask: Mask) -> Bool { mask.luminance != nil || mask.color != nil || mask.refine > 0 }
-        let needsCurrent = plan.masks.contains { measures($0.mask) && $0.mask.measure != "original" }
-        let needsOriginal = plan.masks.contains { measures($0.mask) && $0.mask.measure == "original" }
-        let currentStages = plan.stages.filter {
-            switch $0 {
-            case .detail, .vignette, .halation, .grain: return false
-            default: return true
-            }
-        }
-        let originalStages = plan.stages.compactMap { stage -> RenderPlan.Stage? in
-            switch stage {
-            case .exposure(let exposure): return .exposure(RenderPlan.Exposure(gain: exposure.gain))
-            case .toneCurve(let curve): return .toneCurve(RenderPlan.ToneCurve(curve: curve.curve))
-            default: return nil
-            }
-        }
-        let current = needsCurrent ? toDisplayP3(run(currentStages, on: framed, weights: [], proxyEdge: plan.proxyEdge)) : nil
-        let original = needsOriginal ? toDisplayP3(run(originalStages, on: framed, weights: [], proxyEdge: plan.proxyEdge)) : nil
-        return plan.masks.map {
-            mask($0.mask, width: framed.width, height: framed.height, measured: $0.mask.measure == "original" ? original : current, inputs: inputs, proxyEdge: plan.proxyEdge)
-        }
-    }
-
     /// One mask over a `width` × `height` frame. A mask that grows, shrinks or snaps to edges is
-    /// worked out on the coarse tier (its measured picture area-averaged there) and brought back:
-    /// bilinearly, or when it snaps, as the guided filter's coefficients applied to the full-size
-    /// measured luma.
-    public static func mask(_ mask: Mask, width: Int, height: Int, measured: ReferenceImage?, inputs: MaskInputs, proxyEdge: Int = 1024) -> [Float] {
+    /// worked out on the coarse tier (its measured picture there, `measuredProxy` or the measured
+    /// picture area-averaged) and brought back: bilinearly, or when it snaps, as the guided
+    /// filter's coefficients applied to the full-size measured luma.
+    public static func mask(
+        _ mask: Mask, width: Int, height: Int, measured: ReferenceImage?, inputs: MaskInputs, proxyEdge: Int = 1024, measuredProxy: ReferenceImage? = nil
+    ) -> [Float] {
         guard mask.grow != 0 || mask.refine > 0 else { return weights(mask, width: width, height: height, measured: measured, inputs: inputs) }
         let (pw, ph) = proxySize(width: width, height: height, edge: proxyEdge)
-        let measuredProxy = measured.map { ReferenceImage(width: pw, height: ph, pixels: areaResample($0.pixels, channels: 3, width: width, height: height, to: pw, ph)) }
+        let measuredProxy = measuredProxy ?? measured.map { proxy($0, edge: proxyEdge) }
         var values = weights(mask, width: pw, height: ph, measured: measuredProxy, inputs: inputs)
         if mask.grow != 0 {
             let radius = abs(mask.grow) * Double(Swift.max(pw, ph))
@@ -609,73 +673,23 @@ public enum ReferenceRenderer {
         }
     }
 
-    /// The hue/saturation map in HSV (hue in degrees) of linear ProPhoto, bilinear between samples,
-    /// hue wrapping; then the shadow tint: green times 1 − 0.15 · tint, fading out from black to
-    /// 0.18 of luminance.
+    /// Each hue/saturation map in turn (`FittedModel.hueSatMap`: bilinear over its nodes, hue
+    /// wrapping); then the shadow tint: green times 1 − 0.15 · tint, fading out from black to 0.18
+    /// of luminance.
     static func profile(_ image: inout ReferenceImage, _ profile: RenderPlan.Profile) {
-        let hues = profile.hueSamples
-        let sats = profile.saturationSamples
-        let hasMap = hues > 0 && sats > 1 && profile.map.count == hues * sats * 3
+        let maps = profile.maps.map(\.fitted)
         for y in 0..<image.height {
             for x in 0..<image.width {
-                var p = image[x, y]
-                if hasMap {
-                    var (h, s, v) = hsv(p[0], p[1], p[2])
-                    let hf = h / 360 * Double(hues)
-                    let h0 = Int(floor(hf)) % hues
-                    let h1 = (h0 + 1) % hues
-                    let th = hf - floor(hf)
-                    let sf = Swift.min(1, s) * Double(sats - 1)
-                    let s0 = Swift.min(Int(sf), sats - 2)
-                    let ts = sf - Double(s0)
-                    func entry(_ hi: Int, _ si: Int, _ k: Int) -> Double { Double(profile.map[(hi * sats + si) * 3 + k]) }
-                    func at(_ k: Int) -> Double {
-                        let a = entry(h0, s0, k) * (1 - ts) + entry(h0, s0 + 1, k) * ts
-                        let b = entry(h1, s0, k) * (1 - ts) + entry(h1, s0 + 1, k) * ts
-                        return a * (1 - th) + b * th
-                    }
-                    h = (h + at(0)).truncatingRemainder(dividingBy: 360)
-                    if h < 0 { h += 360 }
-                    s = Swift.max(0, s * at(1))
-                    v = Swift.max(0, v * at(2))
-                    p = rgb(h, s, v)
-                }
+                let value = image[x, y]
+                var p = FittedModel.RGB(value[0], value[1], value[2])
+                for map in maps { p = FittedModel.hueSatMap(p, map) }
                 if profile.shadowTint != 0 {
-                    let w = 1 - ColorPipeline.smoothstep(0, 0.18, luminance(p[0], p[1], p[2]))
-                    p[1] *= 1 - 0.15 * profile.shadowTint * w
+                    let w = 1 - ColorPipeline.smoothstep(0, 0.18, luminance(p.x, p.y, p.z))
+                    p.y *= 1 - 0.15 * profile.shadowTint * w
                 }
-                image[x, y] = p
+                image[x, y] = [p.x, p.y, p.z]
             }
         }
-    }
-
-    static func hsv(_ r: Double, _ g: Double, _ b: Double) -> (Double, Double, Double) {
-        let high = Swift.max(r, g, b)
-        let low = Swift.min(r, g, b)
-        let chroma = high - low
-        guard high > 0, chroma > 0 else { return (0, 0, Swift.max(0, high)) }
-        var h: Double
-        if high == r { h = (g - b) / chroma } else if high == g { h = (b - r) / chroma + 2 } else { h = (r - g) / chroma + 4 }
-        h *= 60
-        if h < 0 { h += 360 }
-        return (h, chroma / high, high)
-    }
-
-    static func rgb(_ h: Double, _ s: Double, _ v: Double) -> [Double] {
-        let c = v * Swift.min(1, s)
-        let hp = h / 60
-        let x = c * (1 - abs(hp.truncatingRemainder(dividingBy: 2) - 1))
-        let m = v - c
-        let (r, g, b): (Double, Double, Double)
-        switch Int(hp) % 6 {
-        case 0: (r, g, b) = (c, x, 0)
-        case 1: (r, g, b) = (x, c, 0)
-        case 2: (r, g, b) = (0, c, x)
-        case 3: (r, g, b) = (0, x, c)
-        case 4: (r, g, b) = (x, 0, c)
-        default: (r, g, b) = (c, 0, x)
-        }
-        return [r + m, g + m, b + m]
     }
 
     /// Camera Raw's way of applying a curve to RGB: the largest and smallest channels go through
@@ -755,7 +769,7 @@ public enum ReferenceRenderer {
     ///   σ = `veilRadius` of its long edge; above 0 each channel becomes (c − k V) / (1 − k V /
     ///   max(W, V + 0.001)), clamped at 0, k = 0.8 · min(1, amount); below 0 it moves toward W by
     ///   0.5 · min(1, −amount).
-    static func adaptiveTone(_ image: inout ReferenceImage, _ tone: RenderPlan.AdaptiveTone, weight: (Int) -> [Float]?, proxyEdge: Int) {
+    static func adaptiveTone(_ image: inout ReferenceImage, _ tone: RenderPlan.AdaptiveTone, weight: (Int) -> [Float]?, coarse: ReferenceImage) {
         let (width, height) = (image.width, image.height)
         let count = width * height
         func total(_ value: (RenderPlan.AdaptiveTone.Amounts) -> Double) -> [Double] {
@@ -768,7 +782,6 @@ public enum ReferenceRenderer {
         let texture = total(\.texture)
         let dehaze = total(\.dehaze)
         func logLuminance(_ r: Double, _ g: Double, _ b: Double) -> Double { log2(Swift.max(luminance(r, g, b), 0x1p-20)) }
-        let coarse = proxy(image, edge: proxyEdge)
         let coarseEdge = Double(coarse.longEdge)
         func up(_ values: [Float]) -> [Float] { upsample(values, width: coarse.width, height: coarse.height, to: width, height) }
         let logL = channel(image, logLuminance)
@@ -862,8 +875,7 @@ public enum ReferenceRenderer {
     /// Coarse tier: light above the threshold, max(0, Y − threshold) / (1 − threshold), blurred by
     /// σ = `radius` of the coarse long edge and brought back; times the colour and strength (at
     /// most 1), screened on.
-    static func halation(_ image: inout ReferenceImage, _ halation: RenderPlan.Halation, proxyEdge: Int) {
-        let coarse = proxy(image, edge: proxyEdge)
+    static func halation(_ image: inout ReferenceImage, _ halation: RenderPlan.Halation, coarse: ReferenceImage) {
         let bright = channel(coarse) { Swift.max(0, luminance($0, $1, $2) - halation.threshold) / Swift.max(0.001, 1 - halation.threshold) }
         let glow = upsample(blur(bright, width: coarse.width, height: coarse.height, sigma: halation.radius * Double(coarse.longEdge)),
                             width: coarse.width, height: coarse.height, to: image.width, image.height)
@@ -939,8 +951,8 @@ public enum ReferenceRenderer {
     /// Linear ProPhoto to the output primaries (Bradford D50 → D65), fitted into 0…1 by moving each
     /// pixel toward its own luminance (clamped to 0…1) just enough, then sRGB-encoded.
     public static func output(_ image: ReferenceImage, space: RenderPlan.Output.Space) -> ReferenceImage {
-        let matrix = ProfileTables.fromProPhoto(space == .displayP3 ? 3 : 0)
-        let weights: [Double] = space == .displayP3 ? [0.2289746, 0.6917385, 0.0792869] : [0.2126, 0.7152, 0.0722]
+        let matrix = RenderPlan.Output.matrix(space)
+        let weights = RenderPlan.Output.lumaWeights(space)
         var out = image
         for y in 0..<image.height {
             for x in 0..<image.width {
@@ -959,7 +971,7 @@ public enum ReferenceRenderer {
 
     /// Display-light ProPhoto to encoded Display P3, clamped: how ranges are measured.
     static func toDisplayP3(_ image: ReferenceImage) -> ReferenceImage {
-        let matrix = ProfileTables.fromProPhoto(3)
+        let matrix = RenderPlan.Output.matrix(.displayP3)
         var out = image
         for y in 0..<image.height {
             for x in 0..<image.width {
