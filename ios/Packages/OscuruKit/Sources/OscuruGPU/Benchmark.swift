@@ -8,7 +8,7 @@ import OscuruCore
 /// and on Linux, so their numbers compare. Other parts add cases of their own (`add`).
 public final class Benchmark: @unchecked Sendable {
     /// One thing to time. Each side readies its work untimed and returns it; the work is then run
-    /// a few times, the two sides taking turns so that neither gets the cooler device.
+    /// a few times, one side's runs after the other's (`measure`).
     public struct Case {
         public var group: String
         public var name: String
@@ -66,6 +66,9 @@ public final class Benchmark: @unchecked Sendable {
     public var minimumRuns = 3
     public var warmUps = 1
     public var budget = 4.0
+    /// Run between the two sides' runs of a case, to let go of what the first side keeps (its
+    /// textures, its caches), so that each side starts from what it keeps itself.
+    public var between: (() -> Void)?
 
     public init(gpu: GPU) {
         self.gpu = gpu
@@ -75,61 +78,45 @@ public final class Benchmark: @unchecked Sendable {
         cases.append(benchmarkCase)
     }
 
-    /// Runs every case in order, telling `progress` which is next (its index and name).
+    /// Runs every case in order, telling `progress` which is next (its index and name). Apple's
+    /// side goes first in every other case, so neither side always gets the cooler device.
     public func run(progress: (Int, String) -> Void = { _, _ in }) -> [Result] {
         cases.enumerated().map { index, benchmarkCase in
             progress(index, benchmarkCase.name)
-            return measure(benchmarkCase)
+            return measure(benchmarkCase, appleFirst: index % 2 == 1)
         }
     }
 
-    func measure(_ benchmarkCase: Case) -> Result {
+    /// Times a case: each side readied, run `warmUps` times untimed (kernels compiled, tables
+    /// made, caches warm), then timed run after run on its own, and ours profiled. One side's runs
+    /// come after the other's, with `between` in between: taking turns run by run slowed both on
+    /// the CI Macs, each finding the other's memory and caches in its way (a zoom took 0.94 s
+    /// beside Core Image's runs and 0.3 s on its own), and the app never draws with both.
+    func measure(_ benchmarkCase: Case, appleFirst: Bool = false) -> Result {
         var result = Result(group: benchmarkCase.group, name: benchmarkCase.name)
         var failures: [String] = []
-        // Readied, and run once untimed: kernels compiled, tables made, caches warm.
-        var ours: (() throws -> Void)?
-        do {
-            let work = try benchmarkCase.ours()
-            for _ in 0..<warmUps { try work() }
-            ours = work
-        } catch {
-            failures.append("\(error)")
+        // Up to `runs` timed runs of `work`, stopping at `minimumRuns` once past the budget.
+        func timed(_ work: () throws -> Void) throws -> [Double] {
+            var seconds: [Double] = []
+            let started = Benchmark.now()
+            for run in 0..<runs {
+                if run >= minimumRuns, Benchmark.now() - started > budget { break }
+                seconds.append(try Benchmark.time(work))
+            }
+            return seconds
         }
-        var apple: (() throws -> Void)?
-        if let make = benchmarkCase.apple {
+        func measureOurs() {
+            let work: () throws -> Void
             do {
-                let work = try make()
+                work = try benchmarkCase.ours()
                 for _ in 0..<warmUps { try work() }
-                apple = work
-                result.apple = []
+                gpu.resetMostMemory()
+                result.seconds = try timed(work)
+                result.mostMemory = gpu.mostMemory
             } catch {
-                failures.append("Apple's: \(error)")
+                failures.append("\(error)")
+                return
             }
-        }
-        gpu.resetMostMemory()
-        let started = Benchmark.now()
-        for run in 0..<runs {
-            if run >= minimumRuns, Benchmark.now() - started > budget * (apple == nil ? 1 : 2) { break }
-            if let work = ours {
-                do {
-                    result.seconds.append(try Benchmark.time(work))
-                } catch {
-                    failures.append("\(error)")
-                    ours = nil
-                }
-            }
-            if let work = apple {
-                do {
-                    result.apple?.append(try Benchmark.time(work))
-                } catch {
-                    failures.append("Apple's: \(error)")
-                    apple = nil
-                }
-            }
-            if ours == nil, apple == nil { break }
-        }
-        if ours != nil { result.mostMemory = gpu.mostMemory }
-        if let work = ours {
             do {
                 let (_, profile) = try gpu.profiled { try work() }
                 result.gpuSeconds = profile.gpuSeconds
@@ -141,6 +128,29 @@ public final class Benchmark: @unchecked Sendable {
             } catch {
                 failures.append("profiling: \(error)")
             }
+        }
+        func measureApple(_ make: () throws -> () throws -> Void) {
+            do {
+                let work = try make()
+                for _ in 0..<warmUps { try work() }
+                result.apple = try timed(work)
+            } catch {
+                failures.append("Apple's: \(error)")
+            }
+        }
+        guard let apple = benchmarkCase.apple else {
+            measureOurs()
+            result.failure = failures.isEmpty ? nil : failures.joined(separator: "; ")
+            return result
+        }
+        if appleFirst {
+            measureApple(apple)
+            between?()
+            measureOurs()
+        } else {
+            measureOurs()
+            between?()
+            measureApple(apple)
         }
         result.failure = failures.isEmpty ? nil : failures.joined(separator: "; ")
         return result

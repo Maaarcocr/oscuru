@@ -93,7 +93,7 @@ import Testing
             #expect(result.seconds.count >= 1, "\(result.name)")
         }
         for result in results.dropLast() {
-            #expect(result.apple?.count == result.seconds.count, "\(result.name): the other side takes turns with it")
+            #expect(result.apple?.count == result.seconds.count, "\(result.name): the other side ran as often")
             #expect((result.mostMemory ?? 0) > 0, "\(result.name)")
             #expect((result.phases?.submissions ?? 0) >= 1, "\(result.name)")
             if gpu.hasTimestamps {
@@ -180,6 +180,27 @@ import Testing
         private var pictures: [RenderedPicture?] = []
         func add(_ picture: RenderedPicture?) { lock.withLock { pictures.append(picture) } }
         var all: [RenderedPicture?] { lock.withLock { pictures } }
+    }
+
+    /// Each side's runs come together, with `between` between the two sides, and Apple's side goes
+    /// first in every other case.
+    @Test func eachSideRunsOnItsOwn() throws {
+        final class Log: @unchecked Sendable { var runs = "" }
+        let log = Log()
+        let benchmark = Benchmark(gpu: gpu)
+        benchmark.runs = 2
+        benchmark.minimumRuns = 2
+        benchmark.warmUps = 1
+        benchmark.between = { log.runs += "|" }
+        for name in ["first", "second", "ours alone"] {
+            benchmark.add(
+                Benchmark.Case(group: "Test", name: name, ours: { { log.runs += "o" } }, apple: name == "ours alone" ? nil : { { log.runs += "a" } }))
+        }
+        let results = benchmark.run()
+        // Ours: warmed up once, timed twice, profiled twice; Apple's: warmed up once, timed twice.
+        #expect(log.runs == "ooooo|aaa" + "aaa|ooooo" + "ooooo")
+        #expect(results.map { $0.seconds.count } == [2, 2, 2])
+        #expect(results.map { $0.apple?.count } == [2, 2, nil])
     }
 
     @Test func aFailingSideIsReportedAndTheOtherStillRuns() throws {

@@ -15,8 +15,14 @@ public enum SpeedTest {
     let gpu = try GPU.shared()
     let benchmark = Benchmark(gpu: gpu)
     let coreImage = try CoreImageScenes(gpu: gpu)
+    let renderer = try Renderer(gpu: gpu)
     benchmark.addRoundTrips(apple: { try coreImage.roundTrip(width: $0, height: $1) })
-    benchmark.addRenderer(try Renderer(gpu: gpu), scenes: scenes, apple: coreImage.ready)
+    benchmark.addRenderer(renderer, scenes: scenes, apple: coreImage.ready)
+    // Each side starts from what it keeps itself, as in an app that draws with one of them.
+    benchmark.between = {
+      renderer.letGo()
+      coreImage.context.clearCaches()
+    }
     return benchmark
   }
 
