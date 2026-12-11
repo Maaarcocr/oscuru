@@ -214,9 +214,9 @@ extension GPU {
         var queries: QuerySet?
         if let profile = profiling, !profile.byProcessorClock {
             let dispatches = commands.dispatchCount
-            submitted.untimed = !hasTimestamps || dispatches > GPU.maxTimedKernels
+            submitted.untimed = !profile.timesKernels || !hasTimestamps || dispatches > GPU.maxTimedKernels
             let count = 2 * min(dispatches, GPU.maxTimedKernels)
-            if hasTimestamps, count > 0 {
+            if profile.timesKernels, hasTimestamps, count > 0 {
                 var descriptor = WGPUQuerySetDescriptor()
                 descriptor.type = WGPUQueryType_Timestamp
                 descriptor.count = UInt32(count)

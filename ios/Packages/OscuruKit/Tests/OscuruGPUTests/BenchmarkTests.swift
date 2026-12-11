@@ -113,6 +113,11 @@ import Testing
             if dispatches > 0 { #expect(runs == dispatches, "both ways time every kernel") }
             dispatches = runs
         }
+        // Without kernels, the work runs as it does unprofiled: one submission, nothing timed.
+        let (picture, profile) = try gpu.profiled(kernels: false) { try renderer.picture(plan, source: source, maxEdge: 0) }
+        #expect(picture.pixels == plain.pixels)
+        #expect(profile.submissions == 1 && profile.kernels.isEmpty && profile.gpuSeconds == nil && !profile.byProcessorClock)
+        #expect(profile.recordingSeconds > 0)
     }
 
     @Test func aFailingSideIsReportedAndTheOtherStillRuns() throws {
