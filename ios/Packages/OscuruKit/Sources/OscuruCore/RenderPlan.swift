@@ -774,7 +774,7 @@ extension RenderPlan {
         let a = adjustment.develop
         let point = !adjustment.colorIsIdentity || a["LocalSaturation"] != 0
         // Pure: it reads only values it captured, so slices of the table may share it.
-        nonisolated(unsafe) let rest = ColorPipeline.localColor(adjustment, withStage: false)
+        nonisolated(unsafe) let rest = ColorPipeline.localColor(adjustment)
         guard point || rest != nil else { return nil }
         let settings = fittedSettings(a, rename: ["LocalSaturation": "Saturation"])
         let toP3 = ProfileTables.fromProPhoto(3)

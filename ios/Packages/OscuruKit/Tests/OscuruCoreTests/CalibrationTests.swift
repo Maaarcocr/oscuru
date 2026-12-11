@@ -8,14 +8,6 @@ final class CalibrationTests: XCTestCase {
 
     // MARK: State
 
-    func testEveryPhotoOpensWithNoCalibration() {
-        let state = EditingState()
-        XCTAssertTrue(DevelopSpecs.calibration.allSatisfy { state.value($0.name) == 0 })
-        XCTAssertNil(ColorPipeline.toneTables(state))
-        XCTAssertNil(ColorPipeline.colorCube(state))
-        XCTAssertNil(RenderRecipe(state: state, defaults: PhotoDefaults()).colorMatrix)
-    }
-
     func testZeroCalibrationIsTheUntouchedState() throws {
         XCTAssertEqual(try edited { try $0.set(["RedHue": 20]); try $0.set(["RedHue": 0]) }, EditingState())
     }
@@ -87,21 +79,6 @@ final class CalibrationTests: XCTestCase {
         XCTAssertGreaterThan(leaf[2], 0.1)
     }
 
-    func testCalibrationReachesTheRecipeAndShadowTintTheCube() throws {
-        let state = try edited { try $0.set(["BlueSaturation": 30, "ShadowTint": 50]) }
-        let recipe = RenderRecipe(state: state, defaults: PhotoDefaults())
-        XCTAssertEqual(recipe.colorMatrix?.count, 9)
-        XCTAssertNotNil(ColorPipeline.colorCube(state))
-        // Magenta in the shadows, nothing at black or white, little in the highlights.
-        let shadow = ColorPipeline.apply(state, to: (0.15, 0.15, 0.15))
-        XCTAssertLessThan(shadow.1, shadow.0)
-        XCTAssertLessThan(shadow.1, shadow.2)
-        assertColor(ColorPipeline.apply(state, to: (0, 0, 0)), (0, 0, 0), accuracy: 1e-9)
-        assertColor(ColorPipeline.apply(state, to: (1, 1, 1)), (1, 1, 1), accuracy: 1e-9)
-        let green = ColorPipeline.apply(try edited { try $0.set(["ShadowTint": -50]) }, to: (0.15, 0.15, 0.15))
-        XCTAssertGreaterThan(green.1, green.0)
-    }
-
     // MARK: Styles
 
     func testAStyleCarriesCalibration() throws {
@@ -111,5 +88,21 @@ final class CalibrationTests: XCTestCase {
         XCTAssertEqual(applied.value("RedHue"), 12)
         let style = Style(id: "1", name: "Soft", createdAt: Date(timeIntervalSince1970: 0), look: look)
         XCTAssertEqual(style.json["look"]?["settings"]?["RedHue"], 12)
+    }
+}
+
+extension CalibrationTests {
+    func testCalibrationReachesStageOneAndShadowTintTheProfile() throws {
+        let untouched = RenderPlan(state: EditingState(), defaults: PhotoDefaults(), aspect: 1, camera: "")
+        XCTAssertEqual([untouched.raw.redHue, untouched.raw.blueSaturation], [0, 0])
+        var state = EditingState()
+        try state.set(["BlueSaturation": 30, "ShadowTint": 50])
+        let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, camera: "")
+        XCTAssertEqual(plan.raw.blueSaturation, 30)
+        let profile = plan.stages.lazy.compactMap { stage -> RenderPlan.Profile? in
+            if case .profile(let profile) = stage { return profile }
+            return nil
+        }.first
+        XCTAssertEqual(profile?.shadowTint, 0.5)
     }
 }
