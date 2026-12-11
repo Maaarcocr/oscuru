@@ -120,6 +120,47 @@ import Testing
         #expect(profile.recordingSeconds > 0)
     }
 
+    /// Only the work `profiled` runs is profiled: what another thread gives the device meanwhile
+    /// (another photo drawing while the speed test runs) is neither counted nor timed, and runs as
+    /// it would.
+    @Test func profilingLeavesOtherThreadsWorkAlone() throws {
+        var state = EditingState()
+        try state.set(["Exposure2012": 0.3, "Clarity2012": 30])
+        let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 4.0 / 3.0)
+        let source = PatternSource(width: 320, height: 240)
+        let renderer = self.renderer
+        let plain = try renderer.picture(plan, source: source, maxEdge: 0)
+        func counts(_ profile: GPUProfile) -> [String: Int] {
+            Dictionary(uniqueKeysWithValues: profile.kernels.map { ($0.kernel, $0.runs) })
+        }
+        for (kernels, byClock) in [(false, false), (true, false), (true, true)] {
+            let alone = try gpu.profiled(kernels: kernels, byProcessorClock: byClock) { try renderer.picture(plan, source: source, maxEdge: 0) }.profile
+            let others = Drawn()
+            let (picture, busy) = try gpu.profiled(kernels: kernels, byProcessorClock: byClock) {
+                // Another thread draws twice while this work draws once.
+                let group = DispatchGroup()
+                DispatchQueue.global().async(group: group) {
+                    for _ in 0..<2 { others.add(try? renderer.picture(plan, source: source, maxEdge: 0)) }
+                }
+                let picture = try renderer.picture(plan, source: source, maxEdge: 0)
+                group.wait()
+                return picture
+            }
+            #expect(picture.pixels == plain.pixels)
+            #expect(others.all.count == 2 && others.all.allSatisfy { $0?.pixels == plain.pixels }, "the other thread's pictures are as unprofiled")
+            #expect(busy.submissions == alone.submissions, "kernels \(kernels), by clock \(byClock)")
+            #expect(counts(busy) == counts(alone), "kernels \(kernels), by clock \(byClock)")
+        }
+    }
+
+    /// Pictures another thread drew.
+    final class Drawn: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pictures: [RenderedPicture?] = []
+        func add(_ picture: RenderedPicture?) { lock.withLock { pictures.append(picture) } }
+        var all: [RenderedPicture?] { lock.withLock { pictures } }
+    }
+
     @Test func aFailingSideIsReportedAndTheOtherStillRuns() throws {
         struct Broken: Error {}
         let benchmark = Benchmark(gpu: gpu)

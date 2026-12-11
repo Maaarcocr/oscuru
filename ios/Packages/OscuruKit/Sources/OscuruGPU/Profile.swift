@@ -1,10 +1,10 @@
 import Foundation
 
-/// Where a device's time goes while it is profiled (`GPU.profiled`): each kernel's time on the
-/// graphics processor, from timestamps written around it, and the time spent recording work and
-/// waiting for it. A device that takes no timestamps (a virtual machine's graphics processor)
-/// runs each kernel alone instead, timed by the processor's clock (`byProcessorClock`): once,
-/// then several times in one submission, so what submitting and waiting cost drops out.
+/// Where the time goes in the work `GPU.profiled` runs: each kernel's time on the graphics
+/// processor, from timestamps written around it, and the time spent recording work and waiting
+/// for it. A device that takes no timestamps (a virtual machine's graphics processor) runs each
+/// kernel alone instead, timed by the processor's clock (`byProcessorClock`): once, then several
+/// times in one submission, so what submitting and waiting cost drops out.
 ///
 /// Profiled work runs each kernel in a compute pass of its own, so kernels cannot overlap there:
 /// its graphics-processor time is each kernel's own cost, and can add up to a little more than the
