@@ -525,15 +525,18 @@ public enum FittedModel {
     /// display-referred, as `point` takes it). Takes the place of `blackAndWhite` for raw photos.
     /// `look`: one of Lightroom's B&W profiles by name ("B&W 11", "B&W Red Filter v2"), fitted as its
     /// own grey mix and curve; nil or a name not fitted gives Adobe Monochrome. `amount`: the
-    /// profile's Amount (0...2), scaling the look from neutral (no grey mix, straight curve); linear
-    /// for now, pending a fit from Amount renders.
+    /// profile's Amount (0...2): below 1 a blend from Adobe Monochrome to the look, from 1 up the look.
     public static func monochrome(_ lin: RGB, _ st: Settings, look: String? = nil, amount: Double = 1, _ P: Parameters = .fitted) -> RGB {
         let B = P.blackAndWhite
         var M = (base: P.monochrome.base, curve: P.monochrome.curve)
         if let look, let L = P.monochrome.looks[look] { M = (L.base, L.curve) }
-        let knots = P.monochrome.curveKnots
-        let base = M.base.map { amount * $0 }
-        let curve = (0..<knots.count).map { clip(knots[$0] + amount * (M.curve[$0] - knots[$0]), 0, 1) }
+        let knots = P.monochrome.curveKnots, mono = P.monochrome
+        // Amount below 1 blends from Adobe Monochrome to the look; at 1 and above the look stays
+        // itself (fitted on Amount renders at 0.5, 1.5 and 2: past 1 Lightroom's Amount is no
+        // simple scale of these parameters, and leaving the look whole was closest)
+        let la = clip(amount, 0, 1)
+        let base = (0..<M.base.count).map { mono.base[$0] + la * (M.base[$0] - mono.base[$0]) }
+        let curve = (0..<M.curve.count).map { mono.curve[$0] + la * (M.curve[$0] - mono.curve[$0]) }
         let (h, s, v) = hsv(lin)
         let hue = harmonics(h)
         let q = s.squareRoot()
@@ -570,6 +573,95 @@ public enum FittedModel {
         let phi = 2 * angle * .pi / 180
         let m = d * cos(phi) + e * sin(phi)
         return (s / 2 + m / 2 * cos(phi), m / 2 * sin(phi), s / 2 - m / 2 * cos(phi))
+    }
+
+    // MARK: - Whites, Blacks and Contrast, relative to the image
+
+    /// The image statistics Whites, Blacks and Contrast follow, from the encoded luminance
+    /// (`srgbEncode` of ProPhoto Y) of the picture before them.
+    public struct ImageLevels: Equatable, Sendable {
+        public var p1: Double
+        public var p50: Double
+        public var p999: Double
+        public var mean: Double
+
+        public init(p1: Double, p50: Double, p999: Double, mean: Double) {
+            self.p1 = p1
+            self.p50 = p50
+            self.p999 = p999
+            self.mean = mean
+        }
+    }
+
+    /// `ImageLevels` of a picture's encoded luminance (`width` × `height`, row by row):
+    /// box-averaged to about 64 pixels on its long edge (whole blocks only), then the 1st, 50th
+    /// and 99.9th percentiles (linear between ranks) and the mean.
+    public static func imageLevels(encodedLuminance E: [Double], width: Int, height: Int) -> ImageLevels {
+        // Never coarser than the short side, so a thin picture keeps at least one row.
+        let f = max(1, min(Int((Double(max(width, height)) / 64).rounded()), min(width, height)))
+        let w = width / f, h = height / f
+        var s = [Double](repeating: 0, count: w * h)
+        for y in 0..<(h * f) {
+            for x in 0..<(w * f) { s[(y / f) * w + x / f] += E[y * width + x] }
+        }
+        let n = Double(f * f)
+        for i in s.indices { s[i] /= n }
+        let mean = s.reduce(0, +) / Double(s.count)
+        s.sort()
+        func percentile(_ q: Double) -> Double {
+            let r = q / 100 * Double(s.count - 1)
+            let i = Int(r.rounded(.down)), j = min(i + 1, s.count - 1)
+            return s[i] + (r - Double(i)) * (s[j] - s[i])
+        }
+        return ImageLevels(p1: percentile(1), p50: percentile(50), p999: percentile(99.9), mean: mean)
+    }
+
+    public enum ToneSlider: Sendable { case whites, blacks, contrast }
+
+    /// Whites2012, Blacks2012 or Contrast2012 at `value` (-100...100) on encoded luminance `E`, for
+    /// an image with `levels`. Whites and Blacks move a curve placed between the image's black and
+    /// white levels; Contrast turns about a pivot set by the image's median and mean. Fitted at
+    /// -100, -50, 50 and 100 on single-slider renders; between those (and 0, no change) the
+    /// outputs blend linearly. Returns encoded luminance in 0...1. Each was fitted alone: applied
+    /// together, they are applied one after another.
+    public static func toneLevel(_ E: Double, _ slider: ToneSlider, _ value: Double, levels L: ImageLevels, _ P: Parameters = .fitted) -> Double {
+        if value == 0 { return E }
+        let T = P.toneLevels
+        let rows: [[Double]]
+        switch slider {
+        case .whites: rows = T.whites
+        case .blacks: rows = T.blacks
+        case .contrast: rows = T.contrast
+        }
+        func at(_ i: Int) -> Double {
+            if i == 2 { return E }
+            let x = rows[i < 2 ? i : i - 1]
+            if slider == .contrast {
+                let p = x[17] + x[18] * L.p50 + x[19] * L.mean
+                return E + interp(clip(E - p, -1, 1), T.contrastKnots, Array(x[0..<17]))
+            }
+            let g = Array(x[0..<17])
+            let t = interp(L.p1, T.blackKnots, Array(x[17..<23]))
+            let s = interp(L.p999, T.whiteKnots, Array(x[23..<33]))
+            let u = clip((E - t) / max(s - t, 0.05), -1, 2)
+            var y = interp(clip(u, 0, 1), T.knots, g)
+            if u > 1 { y += (u - 1) * (g[16] - g[15]) * 16 }
+            if u < 0 { y += u * (g[1] - g[0]) * 16 }
+            return clip(y, -0.1, 1.1)
+        }
+        let values = [-100.0, -50, 0, 50, 100]
+        let v = clip(value, -100, 100)
+        var i = 0
+        while i < 3 && v >= values[i + 1] { i += 1 }
+        let w = (v - values[i]) / (values[i + 1] - values[i])
+        return clip((1 - w) * at(i) + w * at(i + 1), 0, 1)
+    }
+
+    /// Where a luminance range's value lies in luminance rank (the pixel's quantile in the image's
+    /// luminance): values strictly between 0 and 1 move by the fitted shift (about −0.05), 0 and 1
+    /// stay. Fitted on luminance-range renders of darks, mids and lights and on 14 photos.
+    public static func luminanceRangeRank(_ value: Double, _ P: Parameters = .fitted) -> Double {
+        value <= 0 || value >= 1 ? value : clip(value + P.masks.rankShift, 0, 1)
     }
 
     /// A CircularGradient's alpha at normalised radius `distance` (√(p·C⁻¹·p), 1 on the ellipse):

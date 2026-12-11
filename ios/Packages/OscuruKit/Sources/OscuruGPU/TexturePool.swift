@@ -46,19 +46,19 @@ final class TexturePool: @unchecked Sendable {
         guard !textures.isEmpty else { return }
         let now = GPU.clock()
         var dropped: [Texture] = []
-        let schedule = lock.withLock { () -> Bool in
+        let expiry = lock.withLock { () -> Double? in
             for texture in textures where texture.bytes <= budget {
                 idle[Transients.Key(texture), default: []].append((texture, now))
                 bytes += texture.bytes
             }
             dropped = trim(now: now)
-            guard !trimming, !idle.isEmpty else { return false }
+            guard !trimming, let expiry = nextExpiry() else { return nil }
             trimming = true
-            return true
+            return expiry
         }
         // Released outside the lock: letting go of a texture calls into WebGPU.
         dropped.removeAll()
-        if schedule { scheduleTrim() }
+        if let expiry { scheduleTrim(at: expiry) }
     }
 
     /// Lets go of every texture kept.
@@ -97,6 +97,12 @@ final class TexturePool: @unchecked Sendable {
         return dropped
     }
 
+    /// When the longest unused texture will have gone unused for `keptFor` seconds, or nil when
+    /// none is kept. Holding `lock`.
+    private func nextExpiry() -> Double? {
+        idle.values.joined().map(\.since).min().map { $0 + keptFor }
+    }
+
     /// Where the longest unused texture is. Holding `lock`.
     private func oldest() -> (Transients.Key, Int)? {
         var found: (key: Transients.Key, index: Int, since: Double)?
@@ -108,19 +114,22 @@ final class TexturePool: @unchecked Sendable {
         return found.map { ($0.key, $0.index) }
     }
 
-    /// Looks again once the newest texture kept could have gone unused for `keptFor` seconds, and
-    /// again after that while any are kept.
-    private func scheduleTrim() {
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + keptFor) { [weak self] in
+    /// Looks again at `time` (on `GPU.clock`), when the longest unused texture expires, and then at
+    /// each next expiry while any are kept: memory comes back `keptFor` seconds after the app stops
+    /// drawing, not up to twice that. The millisecond after covers rounding between the clocks.
+    private func scheduleTrim(at time: Double) {
+        let delay = Swift.max(0, time - GPU.clock()) + 0.001
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             var dropped: [Texture] = []
-            let again = self.lock.withLock { () -> Bool in
+            let next = self.lock.withLock { () -> Double? in
                 dropped = self.trim(now: GPU.clock())
-                self.trimming = !self.idle.isEmpty
-                return self.trimming
+                let next = self.nextExpiry()
+                self.trimming = next != nil
+                return next
             }
             dropped.removeAll()
-            if again { self.scheduleTrim() }
+            if let next { self.scheduleTrim(at: next) }
         }
     }
 }

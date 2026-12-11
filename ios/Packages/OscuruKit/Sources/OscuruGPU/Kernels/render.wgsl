@@ -7,6 +7,7 @@
 //! include "common"
 //! include "color"
 //! include "program"
+//! include "place"
 
 struct Params {
     // Texels of `output` to work out.
@@ -57,58 +58,7 @@ const OP_GRAIN = 10u;
 const OP_OUTPUT = 11u;
 const OP_MEASURE = 12u;
 
-// MARK: Geometry
-
-// ReferenceRenderer.placeAndGain: (x, y) in fractions of the developed image, and the lens
-// vignetting's gain. The block at `g`: homography (9), has distortion, k0…k3, centre (2), has lens,
-// lens radial (4), tangential (2), lens centre in pixels (2), its corner distance, source width and
-// height, the corner's distance, block size k, block image width and height, vignette terms count,
-// exponent, terms…
-fn place_and_gain(g: u32, u: f32, v: f32) -> vec3f {
-    let w = real(g + 6u) * u + real(g + 7u) * v + real(g + 8u);
-    var x = (real(g) * u + real(g + 1u) * v + real(g + 2u)) / w;
-    var y = (real(g + 3u) * u + real(g + 4u) * v + real(g + 5u)) / w;
-    let width = real(g + 26u);
-    let height = real(g + 27u);
-    let corner = real(g + 28u);
-    let cx = real(g + 14u);
-    let cy = real(g + 15u);
-    let dx = (x - cx) * width;
-    let dy = (y - cy) * height;
-    let r2 = (dx * dx + dy * dy) / (corner * corner);
-    var gain = 1.0;
-    let terms = data[g + 32u];
-    if (terms > 0u) {
-        var sum = 1.0;
-        var power = r2;
-        for (var j = 0u; j < terms; j++) {
-            sum += real(g + 34u + j) * power;
-            power *= r2;
-        }
-        gain = pow(max(sum, 1e-6), real(g + 33u));
-    }
-    if (data[g + 9u] != 0u) {
-        let factor = real(g + 10u) + real(g + 11u) * r2 + real(g + 12u) * r2 * r2 + real(g + 13u) * r2 * r2 * r2;
-        x = cx + (x - cx) * factor;
-        y = cy + (y - cy) * factor;
-    }
-    if (data[g + 16u] != 0u) {
-        let lx = real(g + 23u);
-        let ly = real(g + 24u);
-        let m = real(g + 25u);
-        let xn = (x * width - lx) / m;
-        let yn = (y * height - ly) / m;
-        let rr = xn * xn + yn * yn;
-        let radial = real(g + 17u) + real(g + 18u) * rr + real(g + 19u) * rr * rr + real(g + 20u) * rr * rr * rr;
-        let t0 = real(g + 21u);
-        let t1 = real(g + 22u);
-        let xs = xn * radial + 2.0 * t0 * xn * yn + t1 * (rr + 2.0 * xn * xn);
-        let ys = yn * radial + 2.0 * t1 * xn * yn + t0 * (rr + 2.0 * yn * yn);
-        x = (lx + xs * m) / width;
-        y = (ly + ys * m) / height;
-    }
-    return vec3f(x, y, gain);
-}
+// MARK: Resampling
 
 fn catmull_rom_weights(t: f32) -> vec4f {
     let t2 = t * t;
@@ -266,12 +216,58 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     return c;
 }
 
-// [curve table, count, (mask, table)…]
+// One fitted row of FittedModel.toneLevel for `slider` (0 Blacks, 1 Whites, 2 Contrast) at encoded
+// luminance `e`, its terms for the picture's levels (`levels_finish`) given; `e` itself for none
+// (the slider's own value, 0). The rows' layout is `levels_finish`'s.
+fn tone_level_row(e: f32, slider: u32, row: u32, terms: vec2f, block: u32) -> f32 {
+    if (row == NONE) { return e; }
+    if (slider == 2u) {
+        // A turn about the pivot.
+        let knots = data[block + 3u];
+        return e + interp(knots + 1u, row, data[knots], clamp(e - terms.x, -1.0, 1.0));
+    }
+    // A curve placed between the picture's black and white levels, carried on straight past them.
+    let knots = data[block];
+    let black = terms.x;
+    let white = terms.y;
+    let u = clamp((e - black) / max(white - black, 0.05), -1.0, 2.0);
+    var y = interp(knots + 1u, row, data[knots], clamp(u, 0.0, 1.0));
+    if (u > 1.0) { y += (u - 1.0) * (real(row + 16u) - real(row + 15u)) * 16.0; }
+    if (u < 0.0) { y += u * (real(row + 1u) - real(row)) * 16.0; }
+    return clamp(y, -0.1, 1.1);
+}
+
+// ReferenceRenderer.toneLevels: Blacks, then Whites, then Contrast on the sRGB-encoded luminance,
+// each between the two fitted rows its value lies between (`RenderProgram.levels`: [the lists of
+// knots, then per slider blend, row a, row b]), colour carried by the luminance's ratio (a black
+// pixel becomes a grey). coarse0 holds the picture's levels and the rows' terms.
+fn tone_levels(c: vec3f, block: u32) -> vec3f {
+    let y = max(0.0, luminance(c));
+    var e = srgb_encode(y);
+    for (var s = 0u; s < 3u; s++) {
+        let at = block + 4u + 3u * s;
+        let row_a = data[at + 1u];
+        let row_b = data[at + 2u];
+        if (row_a == NONE && row_b == NONE) { continue; }
+        let terms = textureLoad(coarse0, vec2i(i32(s) + 1, 0), 0);
+        let w = real(at);
+        let a = tone_level_row(e, s, row_a, terms.xy, block);
+        let b = tone_level_row(e, s, row_b, terms.zw, block);
+        e = clamp((1.0 - w) * a + w * b, 0.0, 1.0);
+    }
+    let toned = srgb_decode(e);
+    if (!(y > 1e-9)) { return vec3f(toned); }
+    return c * toned / y;
+}
+
+// [curve table, levels block (or NONE), count, (mask, table)…]
 fn tone_curve(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var c = rgb_tone(p, data[o]);
-    let count = data[o + 1u];
+    let levels = data[o + 1u];
+    if (levels != NONE) { c = tone_levels(c, levels); }
+    let count = data[o + 2u];
     for (var l = 0u; l < count; l++) {
-        let at = o + 2u + 2u * l;
+        let at = o + 3u + 2u * l;
         let w = mask_weight(data[at], position);
         if (w > 0.0) {
             let adjusted = rgb_tone(c, data[at + 1u]);

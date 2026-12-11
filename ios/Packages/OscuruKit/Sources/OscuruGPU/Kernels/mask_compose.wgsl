@@ -29,6 +29,8 @@ struct Params {
 @group(0) @binding(4) var measured_original: texture_2d<f32>;
 @group(0) @binding(5) var coarse_masks: texture_2d_array<f32>;
 @group(0) @binding(6) var output: texture_storage_2d_array<rgba16float, write>;
+// The luminance ranks of the measured pictures on the coarse tier (see "mask").
+@group(0) @binding(7) var ranks: texture_2d<f32>;
 
 // `field_at` for a layer of `coarse_masks`.
 fn coarse_at(layer: u32, p: vec2i) -> vec4f {

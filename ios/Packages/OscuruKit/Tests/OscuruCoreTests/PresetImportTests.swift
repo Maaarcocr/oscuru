@@ -108,7 +108,7 @@ final class PresetImportTests: XCTestCase {
         XCTAssertEqual(sky.mask.subtract.first?.from, [0.5, 0.7])
         XCTAssertEqual(sky.mask.subtract.first?.to, [0.5, 0.4])
         let band = try XCTUnwrap(sky.mask.luminance)
-        XCTAssertEqual(band.from, 0.45, accuracy: 1e-9)
+        XCTAssertEqual(band.from, 0.40, accuracy: 1e-9, "0.4 to 0.5, ranked 0.05 lower")
         XCTAssertEqual(band.to, 1, accuracy: 1e-9)
         XCTAssertEqual(band.feather, 0.05, accuracy: 1e-9)
         XCTAssertEqual(sky.develop["LocalExposure2012"], -0.5)
@@ -119,16 +119,17 @@ final class PresetImportTests: XCTestCase {
         let background = try XCTUnwrap(preset.look.local.first { $0.name == "Background" })
         XCTAssertEqual(background.mask.area.type, "subject")
         XCTAssertTrue(background.mask.area.invert)
-        // An inverted subtraction is an intersection; a flipped ellipse is everything outside it.
+        // An inverted subtraction is an intersection; in a Version 2 group Flipped changes nothing.
         let ellipse = try XCTUnwrap(background.mask.intersect.first)
         XCTAssertEqual(ellipse.type, "radial")
-        XCTAssertTrue(ellipse.invert)
-        // Turned 10°, it is Camera Raw's ellipse for that box (taken at 4:3) as a rotated ellipse.
-        let lr = FittedModel.radialEllipse(halfWidth: 0.3 * 4 / 3, halfHeight: 0.4, angle: 10)
-        let (a, b, t) = (ellipse.width / 2 * 4 / 3, ellipse.height / 2, ellipse.angle * .pi / 180)
-        XCTAssertEqual(a * a * cos(t) * cos(t) + b * b * sin(t) * sin(t), lr.xx, accuracy: 1e-9)
-        XCTAssertEqual((a * a - b * b) * sin(t) * cos(t), lr.xy, accuracy: 1e-9)
-        XCTAssertEqual(a * a * sin(t) * sin(t) + b * b * cos(t) * cos(t), lr.yy, accuracy: 1e-9)
+        XCTAssertFalse(ellipse.invert)
+        // Camera Raw's box as it stands, on the sensor: the renderer turns it as Camera Raw does.
+        XCTAssertEqual(ellipse.space, "sensor")
+        XCTAssertEqual(ellipse.width, 0.6, accuracy: 1e-9)
+        XCTAssertEqual(ellipse.height, 0.8, accuracy: 1e-9)
+        XCTAssertEqual(ellipse.angle, 10, accuracy: 1e-9)
+        XCTAssertEqual(sky.mask.subtract.first?.space, "sensor")
+        XCTAssertTrue(band.rank, "a luminance range is of ranks")
         XCTAssertEqual(ellipse.feather, 0.6, accuracy: 1e-9)
         // The correction's amount scales what it changes.
         XCTAssertEqual(background.develop["LocalClarity2012"], -20)

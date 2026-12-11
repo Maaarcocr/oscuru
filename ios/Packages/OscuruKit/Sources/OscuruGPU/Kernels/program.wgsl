@@ -7,6 +7,21 @@ fn real(i: u32) -> f32 {
 
 const NONE = 0xFFFFFFFFu;
 
+// FittedModel.interp (numpy's): piecewise linear through `count` knots from word `knots` and their
+// values from word `values`, the ends held.
+fn interp(knots: u32, values: u32, count: u32, x: f32) -> f32 {
+    if (x <= real(knots)) { return real(values); }
+    if (x >= real(knots + count - 1u)) { return real(values + count - 1u); }
+    var low = 0u;
+    var high = count - 1u;
+    while (high - low > 1u) {
+        let middle = (low + high) / 2u;
+        if (real(knots + middle) <= x) { low = middle; } else { high = middle; }
+    }
+    let slope = (real(values + high) - real(values + low)) / (real(knots + high) - real(knots + low));
+    return slope * (x - real(knots + low)) + real(values + low);
+}
+
 // RenderPlan.Table at `t`: [encoding, a, b, count, values…]; encoding 0 linear(a…b), 1 log₂(a…b EV)
 // with a linear toe, 2 gamma 1.8, 3 sRGB.
 fn table_position(t: u32, x: f32) -> f32 {

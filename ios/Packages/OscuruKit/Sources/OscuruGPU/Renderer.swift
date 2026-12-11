@@ -150,9 +150,9 @@ public final class FrameRender: @unchecked Sendable {
                 keepsFields: true)
             var commands = Commands()
             let result = try first.execute(region: first.bounds, coarse: nil, commands: &commands)
-            // Only its fields and masks are wanted, not its picture, nor the masks it worked out on
-            // the coarse tier for its own (the measured pictures they came from go on in its record).
-            transients.release(result.picture, first.keptTextures[0])
+            // Only its fields and masks are wanted, not its picture, nor what it worked out on the
+            // coarse tier for its own masks (the measured pictures that came from go on in its record).
+            transients.release([result.picture] + first.workedOut)
             coarse = result.record
             firstMasks = (result.masks.texture, result.masks.region, first.bounds)
             pending = commands

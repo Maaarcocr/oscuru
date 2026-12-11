@@ -100,10 +100,40 @@ public enum ReferenceRenderer {
     public struct MaskInputs {
         public var matte: (MaskArea) -> ReferenceMatte?
         public var depth: ReferenceMatte?
+        /// Where "sensor" areas lie. Nil takes the frame for the sensor; `renderLinear` sets it
+        /// from the plan's geometry and orientation when it is nil.
+        public var sensor: SensorFrame?
 
-        public init(matte: @escaping (MaskArea) -> ReferenceMatte? = { _ in nil }, depth: ReferenceMatte? = nil) {
+        public init(matte: @escaping (MaskArea) -> ReferenceMatte? = { _ in nil }, depth: ReferenceMatte? = nil, sensor: SensorFrame? = nil) {
             self.matte = matte
             self.depth = depth
+            self.sensor = sensor
+        }
+    }
+
+    /// The sensor's size in pixels, and where a place on the output frame (fractions from its
+    /// top-left) is on it (fractions of the sensor's rows and columns).
+    public struct SensorFrame {
+        public var width: Int
+        public var height: Int
+        public var place: (Double, Double) -> (Double, Double)
+
+        public init(width: Int, height: Int, place: @escaping (Double, Double) -> (Double, Double)) {
+            self.width = width
+            self.height = height
+            self.place = place
+        }
+
+        /// Through the geometry onto the developed image (`place`), then back to the sensor by
+        /// the orientation stage 1 applied (`RenderPlan.sensorPoint`).
+        public init(geometry: RenderPlan.Geometry, developedWidth: Int, developedHeight: Int, orientation: Int) {
+            let turned = (5...8).contains(orientation)
+            width = turned ? developedHeight : developedWidth
+            height = turned ? developedWidth : developedHeight
+            place = { u, v in
+                let (x, y) = ReferenceRenderer.place(geometry, u, v, sourceWidth: developedWidth, sourceHeight: developedHeight)
+                return RenderPlan.sensorPoint(x, y, orientation: orientation)
+            }
         }
     }
 
@@ -130,6 +160,10 @@ public enum ReferenceRenderer {
             if case .geometry(let geometry) = stage { return geometry }
             return nil
         }.first ?? RenderPlan.Geometry(outputAspect: Double(width) / Double(height), homography: [1, 0, 0, 0, 1, 0, 0, 0, 1])
+        var inputs = inputs
+        if inputs.sensor == nil {
+            inputs.sensor = SensorFrame(geometry: geometry, developedWidth: developed.width, developedHeight: developed.height, orientation: plan.orientation)
+        }
         var coarse: Coarse?
         let limit = 2 * plan.proxyEdge
         if Swift.max(width, height) > limit {
@@ -233,7 +267,10 @@ public enum ReferenceRenderer {
             case .adaptiveTone(let tone):
                 let input = coarseInput(index)
                 adaptiveTone(&image, tone, weight: weight, coarse: input)
-            case .toneCurve(let curve): toneCurve(&image, curve, weight: weight)
+            case .toneCurve(let curve):
+                // The levels Whites, Blacks and Contrast follow: of the coarse input through the curve.
+                let levels = curve.levels.map { _ in imageLevels(coarseInput(index), curve: curve.curve) }
+                toneCurve(&image, curve, levels: levels, weight: weight)
             case .creativeProfile(let cube): apply(cube, to: &image)
             case .pointColor(let colour):
                 if let cube = colour.cube { apply(cube, to: &image) }
@@ -443,10 +480,13 @@ public enum ReferenceRenderer {
     public static func mask(
         _ mask: Mask, width: Int, height: Int, measured: ReferenceImage?, inputs: MaskInputs, proxyEdge: Int = 1024, measuredProxy: ReferenceImage? = nil
     ) -> [Float] {
-        guard mask.grow != 0 || mask.refine > 0 else { return weights(mask, width: width, height: height, measured: measured, inputs: inputs) }
         let (pw, ph) = proxySize(width: width, height: height, edge: proxyEdge)
-        let measuredProxy = measuredProxy ?? measured.map { proxy($0, edge: proxyEdge) }
-        var values = weights(mask, width: pw, height: ph, measured: measuredProxy, inputs: inputs)
+        let needsProxy = mask.grow != 0 || mask.refine > 0 || mask.luminance?.rank == true
+        let measuredProxy = needsProxy ? measuredProxy ?? measured.map { proxy($0, edge: proxyEdge) } : nil
+        // Ranks come from the coarse tier's picture, so every size of a frame gets the same ones.
+        let ranks = mask.luminance?.rank == true ? measuredProxy.map(luminanceRanks) : nil
+        guard mask.grow != 0 || mask.refine > 0 else { return weights(mask, width: width, height: height, measured: measured, inputs: inputs, ranks: ranks) }
+        var values = weights(mask, width: pw, height: ph, measured: measuredProxy, inputs: inputs, ranks: ranks)
         if mask.grow != 0 {
             let radius = abs(mask.grow) * Double(Swift.max(pw, ph))
             values = morphology(values, width: pw, height: ph, radius: radius, grow: mask.grow > 0)
@@ -469,9 +509,9 @@ public enum ReferenceRenderer {
 
     /// A mask's weights before growing and snapping: its areas joined (the strongest wins),
     /// intersected (the weakest wins), subtracted (times one minus the area), inverted, then times
-    /// its tone and colour ranges (`ColorPipeline.rangeWeight` of the measured picture) and its
-    /// depth band.
-    static func weights(_ mask: Mask, width: Int, height: Int, measured: ReferenceImage?, inputs: MaskInputs) -> [Float] {
+    /// its tone and colour ranges (`ColorPipeline.rangeWeight` of the measured picture; a ranked
+    /// tone band of the luma's rank, `ranks`) and its depth band.
+    static func weights(_ mask: Mask, width: Int, height: Int, measured: ReferenceImage?, inputs: MaskInputs, ranks: [Double]? = nil) -> [Float] {
         func area(_ area: MaskArea) -> [Float] { self.area(area, width: width, height: height, inputs: inputs) }
         var result = area(mask.area)
         for other in mask.add { result = zip(result, area(other)).map { Swift.max($0, $1) } }
@@ -479,10 +519,14 @@ public enum ReferenceRenderer {
         for other in mask.subtract { result = zip(result, area(other)).map { $0 * (1 - $1) } }
         if mask.invert { result = result.map { 1 - $0 } }
         if mask.luminance != nil || mask.color != nil, let measured {
+            let ranked = mask.luminance?.rank == true
+            let ranks = ranks ?? (ranked ? luminanceRanks(measured) : [])
             for index in 0..<(width * height) {
                 let p = index * 3
-                result[index] *= Float(ColorPipeline.rangeWeight(
-                    Double(measured.pixels[p]), Double(measured.pixels[p + 1]), Double(measured.pixels[p + 2]), luminance: mask.luminance, color: mask.color))
+                let (r, g, b) = (Double(measured.pixels[p]), Double(measured.pixels[p + 1]), Double(measured.pixels[p + 2]))
+                var weight = ColorPipeline.rangeWeight(r, g, b, luminance: ranked ? nil : mask.luminance, color: mask.color)
+                if ranked, let band = mask.luminance { weight *= band.weight(rank(ColorPipeline.luma(r, g, b), ranks)) }
+                result[index] *= Float(weight)
             }
         }
         if let band = mask.depth {
@@ -503,7 +547,36 @@ public enum ReferenceRenderer {
     ///   edge blurred by a Gaussian of σ.
     /// - Subject, people, object and sky: the platform's matte, or nothing.
     /// - An inverted area is one minus all that.
+    /// The share of `picture` (a measured one) whose luma lies below each of 257 evenly spaced
+    /// levels from 0 to 1: its 256-bin histogram, summed. Each pixel is shared linearly between
+    /// the two bins whose centres it lies between (all in the end bin beyond the end centres), so
+    /// ranks move continuously with luma and float precision can't jump a bin.
+    static func luminanceRanks(_ picture: ReferenceImage) -> [Double] {
+        var counts = [Double](repeating: 0, count: 256)
+        let count = picture.width * picture.height
+        for index in 0..<count {
+            let p = index * 3
+            let luma = ColorPipeline.luma(Double(picture.pixels[p]), Double(picture.pixels[p + 1]), Double(picture.pixels[p + 2]))
+            let s = Swift.min(255.5, Swift.max(0.5, luma * 256)) - 0.5
+            let j = Int(s)
+            let f = s - Double(j)
+            counts[j] += 1 - f
+            if f > 0 { counts[j + 1] += f }
+        }
+        var ranks = [0.0]
+        for value in counts { ranks.append(ranks.last! + value / Double(Swift.max(1, count))) }
+        return ranks
+    }
+
+    /// A luma's rank: `ranks` (`luminanceRanks`) at it, linear between levels.
+    static func rank(_ luma: Double, _ ranks: [Double]) -> Double {
+        let x = Swift.min(256, Swift.max(0, luma * 256))
+        let i = Swift.min(255, Int(x))
+        return ranks[i] + (ranks[i + 1] - ranks[i]) * (x - Double(i))
+    }
+
     static func area(_ area: MaskArea, width: Int, height: Int, inputs: MaskInputs) -> [Float] {
+        if area.space == "sensor", area.type == "radial" || area.type == "linear" { return sensorArea(area, width: width, height: height, inputs: inputs) }
         var values = [Float](repeating: 0, count: width * height)
         let longEdge = Double(Swift.max(width, height))
         func each(_ f: (Double, Double) -> Double) {
@@ -565,6 +638,38 @@ public enum ReferenceRenderer {
             }
         default:
             values = [Float](repeating: 1, count: width * height)
+        }
+        return area.invert ? values.map { 1 - $0 } : values
+    }
+
+    /// A radial or linear area placed on the sensor (`MaskArea.space` "sensor"), worked out in
+    /// the sensor's pixels at each output pixel's centre as it lands there.
+    static func sensorArea(_ area: MaskArea, width: Int, height: Int, inputs: MaskInputs) -> [Float] {
+        let sensor = inputs.sensor ?? SensorFrame(width: width, height: height) { ($0, $1) }
+        let sw = Double(sensor.width), sh = Double(sensor.height)
+        let alpha: (Double, Double) -> Double
+        if area.type == "radial" {
+            // Camera Raw's ellipse for the box (FittedModel.radialEllipse) and its falloff.
+            let c = FittedModel.radialEllipse(halfWidth: area.width * sw / 2, halfHeight: area.height * sh / 2, angle: area.angle)
+            let determinant = Swift.max(c.xx * c.yy - c.xy * c.xy, 1e-12)
+            let feather = area.feather * 100
+            alpha = { x, y in
+                let dx = (x - area.x) * sw, dy = (y - area.y) * sh
+                let d2 = (c.yy * dx * dx - 2 * c.xy * dx * dy + c.xx * dy * dy) / determinant
+                return FittedModel.radialMask(distance: Swift.max(0, d2).squareRoot(), feather: feather)
+            }
+        } else {
+            let fx = area.from[0] * sw, fy = area.from[1] * sh
+            let dx = area.to[0] * sw - fx, dy = area.to[1] * sh - fy
+            let length2 = dx * dx + dy * dy
+            alpha = { x, y in FittedModel.linearMask(1 - ((x * sw - fx) * dx + (y * sh - fy) * dy) / length2) }
+        }
+        var values = [Float](repeating: 0, count: width * height)
+        for y in 0..<height {
+            for x in 0..<width {
+                let (sx, sy) = sensor.place((Double(x) + 0.5) / Double(width), (Double(y) + 0.5) / Double(height))
+                values[y * width + x] = Float(alpha(sx, sy))
+            }
         }
         return area.invert ? values.map { 1 - $0 } : values
     }
@@ -729,11 +834,38 @@ public enum ReferenceRenderer {
     }
 
     /// The curve as `rgbTone`, then each local curve the same way, blended in by its mask.
-    static func toneCurve(_ image: inout ReferenceImage, _ tone: RenderPlan.ToneCurve, weight: (Int) -> [Float]?) {
+    /// `FittedModel.imageLevels` of `coarse` through `curve` (hue-preserving), from the sRGB
+    /// encoding of its ProPhoto luminance.
+    static func imageLevels(_ coarse: ReferenceImage, curve: RenderPlan.Table) -> FittedModel.ImageLevels {
+        var encoded = [Double](repeating: 0, count: coarse.width * coarse.height)
+        for index in encoded.indices {
+            let p = rgbTone(coarse[index % coarse.width, index / coarse.width], curve.evaluate)
+            encoded[index] = FittedModel.srgbEncode(Swift.max(0, prophotoLuminance(p)))
+        }
+        return FittedModel.imageLevels(encodedLuminance: encoded, width: coarse.width, height: coarse.height)
+    }
+
+    static func prophotoLuminance(_ p: [Double]) -> Double { 0.2880402 * p[0] + 0.7118741 * p[1] + 0.0000857 * p[2] }
+
+    /// Blacks, then Whites, then Contrast on the sRGB-encoded luminance (`FittedModel.toneLevel`),
+    /// colour carried by the luminance's ratio (a black pixel becomes a grey of the new luminance).
+    static func toneLevels(_ p: [Double], _ levels: RenderPlan.Levels, _ image: FittedModel.ImageLevels) -> [Double] {
+        let luminance = Swift.max(0, prophotoLuminance(p))
+        var e = FittedModel.srgbEncode(luminance)
+        e = FittedModel.toneLevel(e, .blacks, levels.blacks, levels: image)
+        e = FittedModel.toneLevel(e, .whites, levels.whites, levels: image)
+        e = FittedModel.toneLevel(e, .contrast, levels.contrast, levels: image)
+        let target = FittedModel.srgbDecode(e)
+        guard luminance > 1e-9 else { return [target, target, target] }
+        return p.map { $0 * target / luminance }
+    }
+
+    static func toneCurve(_ image: inout ReferenceImage, _ tone: RenderPlan.ToneCurve, levels: FittedModel.ImageLevels? = nil, weight: (Int) -> [Float]?) {
         for index in 0..<(image.width * image.height) {
             let x = index % image.width
             let y = index / image.width
             var p = rgbTone(image[x, y], tone.curve.evaluate)
+            if let settings = tone.levels, let levels { p = toneLevels(p, settings, levels) }
             for local in tone.local {
                 guard let w = weight(local.mask)?[index], w > 0 else { continue }
                 let adjusted = rgbTone(p, local.value.evaluate)

@@ -268,9 +268,11 @@ public enum PhotoAPI {
           invert?: boolean;
           /**
            * Keep only these tones: display luminance from 0 (black) to 1 (white), with soft edges `feather`
-           * wide (0 to 0.5, default 0.1).
+           * wide (0 to 0.5, default 0.1). With `rank: true`, from and to are instead shares of the photo
+           * ranked from its darkest pixel (0) to its brightest (1), as Lightroom's luminance ranges are:
+           * { from: 0.8, to: 1, rank: true } is the brightest fifth of any photo.
            */
-          luminance?: { from: number; to: number; feather?: number };
+          luminance?: { from: number; to: number; feather?: number; rank?: boolean };
           /**
            * Keep only colours near this hue (0 red, 30 orange, 60 yellow, 120 green, 180 cyan, 240 blue,
            * 300 magenta), fading out beyond ±range/2 degrees (range 10 to 180, default 60). Greys are left out.
@@ -327,9 +329,16 @@ public enum PhotoAPI {
          * feather: how soft the edge is, from 0 (hard) to 1 (fading from the centre, and a little past
          * the ellipse, as Lightroom's radial masks do); default 0.5.
          */
-        interface RadialArea { type: "radial"; x: number; y: number; width: number; height: number; angle?: number; feather?: number; }
+        interface RadialArea { type: "radial"; x: number; y: number; width: number; height: number; angle?: number; feather?: number; space?: AreaSpace; }
         /** A straight gradient: full strength at `from`, fading smoothly (as Lightroom's) to nothing at `to`; [x, y] points (-0.5 to 1.5). A sky: from [0.5, 0] to [0.5, 0.45]. */
-        interface LinearArea { type: "linear"; from: [number, number]; to: [number, number]; }
+        interface LinearArea { type: "linear"; from: [number, number]; to: [number, number]; space?: AreaSpace; }
+        /**
+         * What a radial or linear area's positions are fractions of: "frame" (default), the frame as it is
+         * shown; "sensor", the whole photo as the camera's sensor held it, before it was turned upright,
+         * cropped or straightened. Imported Lightroom masks use "sensor"; there a radial's angle turns
+         * it as Lightroom does. Leave it out for areas you place yourself.
+         */
+        type AreaSpace = "frame" | "sensor";
         /** The whole frame: use it with `luminance`, `color` or `depth` to pick tones, colours or distances anywhere. */
         interface FrameArea { type: "frame"; }
         /**

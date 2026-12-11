@@ -125,14 +125,59 @@ struct RenderProgram {
 
     // MARK: Masks
 
+    /// Where areas placed on the sensor (`MaskArea.space` "sensor") are: the program's geometry
+    /// block, which carries the frame onto the developed image, and the EXIF orientation stage 1
+    /// turned the photo upright by (`ReferenceRenderer.SensorFrame`).
+    struct Sensor {
+        let geometry: UInt32
+        let orientation: Int
+        /// The sensor's size in pixels: the developed image's, turned back.
+        let width: Int
+        let height: Int
+
+        init(geometry: UInt32, orientation: Int, developedWidth: Int, developedHeight: Int) {
+            self.geometry = geometry
+            self.orientation = orientation
+            let turned = (5...8).contains(orientation)
+            width = turned ? developedHeight : developedWidth
+            height = turned ? developedWidth : developedHeight
+        }
+    }
+
     /// An area, in the layout `mask.wgsl` reads; `matte` gives a platform matte's index (or `none`).
-    mutating func area(_ area: MaskArea, op: Int, matte: (MaskArea) -> UInt32) -> UInt32 {
+    mutating func area(_ area: MaskArea, op: Int, sensor: Sensor, matte: (MaskArea) -> UInt32) -> UInt32 {
         let at = offset
         uint(op)
         func head(_ kind: Int) {
             uint(kind)
             flag(area.invert)
             float(area.feather)
+        }
+        let masks = FittedModel.Parameters.fitted.masks
+        let onSensor = area.space == "sensor" && (area.type == "radial" || area.type == "linear")
+        if onSensor {
+            // ReferenceRenderer.sensorArea, in the sensor's pixels.
+            head(area.type == "radial" ? 7 : 8)
+            uint(sensor.geometry)
+            uint(sensor.orientation)
+            let (sw, sh) = (Double(sensor.width), Double(sensor.height))
+            floats([sw, sh])
+            if area.type == "radial" {
+                floats([area.x, area.y])
+                // Camera Raw's ellipse for the box (FittedModel.radialEllipse), inverted.
+                let c = FittedModel.radialEllipse(halfWidth: area.width * sw / 2, halfHeight: area.height * sh / 2, angle: area.angle)
+                let determinant = Swift.max(c.xx * c.yy - c.xy * c.xy, 1e-12)
+                floats([c.yy / determinant, -c.xy / determinant, c.xx / determinant])
+                profile(Self.radialProfile(feather: area.feather * 100))
+            } else {
+                let fx = area.from[0] * sw
+                let fy = area.from[1] * sh
+                let dx = area.to[0] * sw - fx
+                let dy = area.to[1] * sh - fy
+                floats([fx, fy, dx, dy, dx * dx + dy * dy])
+                profile((masks.t, masks.linear))
+            }
+            return at
         }
         switch area.type {
         case "radial":
@@ -145,7 +190,6 @@ struct RenderProgram {
             head(1)
             floats(area.from, count: 2)
             floats(area.to, count: 2)
-            let masks = FittedModel.Parameters.fitted.masks
             profile((masks.t, masks.linear))
         case "frame":
             head(2)
@@ -193,18 +237,64 @@ struct RenderProgram {
         return (masks.d, zip(masks.radial[i], masks.radial[i + 1]).map { (1 - w) * $0 + w * $1 })
     }
 
+    // MARK: Levels
+
+    /// Whites, Blacks and Contrast (`FittedModel.toneLevel`), as `levels_finish.wgsl` and
+    /// `render.wgsl`'s `tone_levels` read them: the offsets of the lists of knots ([count,
+    /// knots…]: the curves', the black levels', the white levels', Contrast's), then for Blacks,
+    /// Whites and Contrast in turn [blend, row a, row b], the slider's value lying between the
+    /// fitted rows a and b (the offset of each row's values, or `none` for the slider at 0, which
+    /// changes nothing); `none`, `none` for a slider at 0.
+    mutating func levels(_ levels: RenderPlan.Levels) -> UInt32 {
+        let fitted = FittedModel.Parameters.fitted.toneLevels
+        func list(_ values: [Double]) -> UInt32 {
+            let at = offset
+            uint(values.count)
+            floats(values)
+            return at
+        }
+        let lists = [list(fitted.knots), list(fitted.blackKnots), list(fitted.whiteKnots), list(fitted.contrastKnots)]
+        var sliders: [(blend: Double, a: UInt32, b: UInt32)] = []
+        for (value, rows) in [(levels.blacks, fitted.blacks), (levels.whites, fitted.whites), (levels.contrast, fitted.contrast)] {
+            guard value != 0 else {
+                sliders.append((0, Self.none, Self.none))
+                continue
+            }
+            // Fitted at -100, -50, 50 and 100; 0 is the slider's own value.
+            let values = [-100.0, -50, 0, 50, 100]
+            let v = Swift.min(100, Swift.max(-100, value))
+            var i = 0
+            while i < 3 && v >= values[i + 1] { i += 1 }
+            func row(_ index: Int) -> UInt32 {
+                guard index != 2 else { return Self.none }
+                let at = offset
+                floats(rows[index < 2 ? index : index - 1])
+                return at
+            }
+            sliders.append(((v - values[i]) / (values[i + 1] - values[i]), row(i), row(i + 1)))
+        }
+        let at = offset
+        for list in lists { uint(list) }
+        for slider in sliders {
+            float(slider.blend)
+            uint(slider.a)
+            uint(slider.b)
+        }
+        return at
+    }
+
     /// A mask, in the layout `mask.wgsl` reads.
-    mutating func mask(_ mask: Mask, coarseLayer: Int?, depth: UInt32, matte: (MaskArea) -> UInt32) -> UInt32 {
-        var areas = [area(mask.area, op: 0, matte: matte)]
-        for other in mask.add { areas.append(area(other, op: 1, matte: matte)) }
-        for other in mask.intersect { areas.append(area(other, op: 2, matte: matte)) }
-        for other in mask.subtract { areas.append(area(other, op: 3, matte: matte)) }
+    mutating func mask(_ mask: Mask, coarseLayer: Int?, depth: UInt32, sensor: Sensor, matte: (MaskArea) -> UInt32) -> UInt32 {
+        var areas = [area(mask.area, op: 0, sensor: sensor, matte: matte)]
+        for other in mask.add { areas.append(area(other, op: 1, sensor: sensor, matte: matte)) }
+        for other in mask.intersect { areas.append(area(other, op: 2, sensor: sensor, matte: matte)) }
+        for other in mask.subtract { areas.append(area(other, op: 3, sensor: sensor, matte: matte)) }
         let at = offset
         uint(areas.count)
         flag(mask.invert)
         uint(mask.measure == "original" ? 1 : 0)
         func band(_ range: ValueRange?) {
-            flag(range != nil)
+            uint(range == nil ? 0 : range?.rank == true ? 2 : 1)
             floats(range.map { [$0.from, $0.to, $0.feather] } ?? [], count: 3)
         }
         band(mask.luminance)
@@ -227,6 +317,9 @@ struct RenderRun {
     enum Spatial {
         /// The adaptive tone at `index` (of the run's stages), with which of its fields it needs.
         case adaptiveTone(index: Int, RenderPlan.AdaptiveTone, clarity: Bool, texture: Bool, dehaze: Bool)
+        /// The tone curve at `index` with Whites, Blacks or Contrast, which follow the levels of
+        /// its coarse input through its `curve` (a table's offset); its levels block's offset.
+        case levels(index: Int, curve: UInt32, block: UInt32)
         case detail(RenderPlan.Detail, smoothing: Bool)
         case halation(index: Int, RenderPlan.Halation)
     }
@@ -315,9 +408,12 @@ extension RenderProgram {
                 ops.append((Op.adaptiveTone, at))
             case .toneCurve(let tone):
                 let curve = table(tone.curve)
+                let block = tone.levels.map { levels($0) } ?? Self.none
+                if tone.levels != nil { start(.levels(index: index, curve: curve, block: block)) }
                 let list = kept(tone.local).map { ($0.mask, table($0.value)) }
                 let at = offset
                 uint(curve)
+                uint(block)
                 uint(list.count)
                 for (mask, table) in list {
                     uint(mask)

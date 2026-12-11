@@ -26,7 +26,8 @@ struct RendererTests {
             ("guided", "guided_terms", nil), ("coefficients", "guided_coefficients", nil), ("extract", "extract", .r32Float),
             ("extract", "extract", .rgba32Float), ("morph_init", "morph_init", nil), ("morph_level", "morph_level", nil),
             ("morph_query", "morph_query", nil), ("mask_evaluate", "mask_evaluate", nil), ("mask_compose", "mask_compose", nil),
-            ("overlay", "paint", nil), ("cover", "cover", nil),
+            ("overlay", "paint", nil), ("cover", "cover", nil), ("ranks", "rank_histogram", nil), ("ranks", "rank_table", nil),
+            ("levels_blocks", "levels_blocks", nil), ("levels_rank", "levels_rank", nil), ("levels_finish", "levels_finish", nil),
         ]
         for (file, entry, format) in kernels {
             do { _ = try renderer.kernel(file, entry, format: format) } catch { Issue.record("\(file).\(entry): \(error)") }
@@ -182,6 +183,82 @@ struct RendererTests {
 
     @Test func halation() throws {
         try spatial([.halation(RenderPlan.Halation(strength: 0.6, radius: 0.03, threshold: 0.5, color: [1, 0.45, 0.2]))])
+    }
+
+    // MARK: Whites, Blacks and Contrast
+
+    /// Camera Raw's base curve as a RAW's plan has it, and none (a file that isn't RAW).
+    var curves: [RenderPlan.Table] {
+        let profile = FittedModel.Parameters.fitted.profile
+        return [
+            RenderPlan.table(.log2(minEV: -16, maxEV: 8)) { FittedModel.interp($0, profile.curveKnots, profile.colorLook.curve) },
+            RenderPlan.table(.sRGB) { $0 },
+        ]
+    }
+
+    /// Whites, Blacks and Contrast after the tone curve, following the levels of what the curve
+    /// makes of the stage's coarse input: each at its fitted values, between them and together,
+    /// both ways, over Camera Raw's curve and none, after spatial work and before local curves.
+    @Test func toneLevels() throws {
+        let settings: [RenderPlan.Levels] = [
+            .init(whites: 100, blacks: 0, contrast: 0), .init(whites: -100, blacks: 0, contrast: 0), .init(whites: 0, blacks: 100, contrast: 0),
+            .init(whites: 0, blacks: -100, contrast: 0), .init(whites: 0, blacks: 0, contrast: 100), .init(whites: 0, blacks: 0, contrast: -100),
+            .init(whites: 50, blacks: -50, contrast: 50), .init(whites: 30, blacks: -65, contrast: 20), .init(whites: -75, blacks: 80, contrast: -35),
+            .init(whites: 12, blacks: 8, contrast: -80), .init(whites: 0, blacks: 0, contrast: 0),
+        ]
+        var ring = Mask(area: MaskArea(type: "radial"))
+        ring.area.width = 0.7
+        ring.area.height = 0.6
+        ring.area.feather = 0.5
+        let local = RenderPlan.Table(encoding: .sRGB, values: (0..<32).map { Float(pow(Double($0) / 31, 0.8)) })
+        for curve in curves {
+            for levels in settings {
+                let stages: [RenderPlan.Stage] = [
+                    .exposure(RenderPlan.Exposure(gain: 1.4)),
+                    .adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.3, shadows: 0.2, clarity: 0.2))),
+                    .toneCurve(RenderPlan.ToneCurve(curve: curve, levels: levels, local: [RenderPlan.Local(mask: 0, value: local)])),
+                ]
+                let difference = try compare(renderer, plan(stages, masks: [ring]), developed: developed, width: 96, height: 64)
+                #expect(difference.meetsPerPixel, "\(levels): \(difference)")
+            }
+        }
+    }
+
+    /// The levels themselves, against `ReferenceRenderer.imageLevels`: on blocks of several pixels
+    /// and of one, on a long thin picture, and on one where every block is the same (all ranks tie).
+    @Test func pictureLevels() throws {
+        let levels = RenderPlan.Levels(whites: 40, blacks: -30, contrast: 25)
+        let pictures = [
+            chart(width: 300, height: 200, seed: 3), chart(width: 60, height: 45, seed: 5), chart(width: 400, height: 9, seed: 6),
+            ReferenceImage(width: 90, height: 70) { _, _ in [0.2, 0.18, 0.15] }, ReferenceImage(width: 1, height: 1) { _, _ in [0.5, 0.4, 0.3] },
+        ]
+        for curve in curves {
+            for picture in pictures {
+                let plan = plan([.toneCurve(RenderPlan.ToneCurve(curve: curve, levels: levels))])
+                let transients = Transients(gpu: gpu)
+                let pass = try RenderPass(
+                    renderer: renderer, plan: plan, source: ImageSource(picture), width: picture.width, height: picture.height, mattes: MaskMattes(),
+                    output: .linear, transients: transients)
+                guard case .levels(_, let table, let block)? = pass.main.segments.last?.spatial else {
+                    Issue.record("the tone curve with levels starts no segment of its own")
+                    continue
+                }
+                let texture = try gpu.texture(width: picture.width, height: picture.height, format: .rgba32Float, label: "picture")
+                var rgba: [Float] = []
+                for index in stride(from: 0, to: picture.pixels.count, by: 3) { rgba += [picture.pixels[index], picture.pixels[index + 1], picture.pixels[index + 2], 1] }
+                try rgba.withUnsafeBytes { try gpu.write($0, rowBytes: picture.width * 16, to: texture) }
+                var commands = Commands()
+                guard case .levels(let found) = try pass.levels(texture, curve: table, block: block, commands: &commands) else { continue }
+                let readback = commands.read(found)
+                try gpu.run(commands, label: "levels")
+                let measured = readback.floats
+                let expected = ReferenceRenderer.imageLevels(picture, curve: curve)
+                let got = (Double(measured[0]), Double(measured[1]), Double(measured[2]), Double(measured[3]))
+                for (name, value, wanted) in [("p1", got.0, expected.p1), ("p50", got.1, expected.p50), ("p99.9", got.2, expected.p999), ("mean", got.3, expected.mean)] {
+                    #expect(abs(value - wanted) <= 2e-6, "\(picture.width) × \(picture.height): \(name) \(value), expected \(wanted)")
+                }
+            }
+        }
     }
 
     /// Spatial stages one after another: each segment's picture feeds the next's fields.

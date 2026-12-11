@@ -33,8 +33,12 @@ public struct RenderPlan: Codable, Equatable, Sendable {
     /// edges) are worked out on the stage's input area-averaged to this size, and brought back to
     /// full size bilinearly, so a preview and an export get the same fields.
     public var proxyEdge = 1024
+    /// The EXIF orientation (1 to 8) stage 1 turned the photo upright by: where a mask area in the
+    /// "sensor" space (`MaskArea.space`) lies on the developed image (`sensorPoint`).
+    public var orientation = 1
 
-    public init(raw: RawDevelopment, masks: [MaskPlan] = [], areas: [FrameArea] = [], stages: [Stage], output: Output = Output()) {
+    public init(raw: RawDevelopment, masks: [MaskPlan] = [], areas: [FrameArea] = [], stages: [Stage], output: Output = Output(), orientation: Int = 1) {
+        self.orientation = orientation
         self.raw = raw
         self.masks = masks
         self.areas = areas
@@ -342,11 +346,28 @@ public struct RenderPlan: Codable, Equatable, Sendable {
     /// (display light to display light) follow, each blended in by its mask.
     public struct ToneCurve: Codable, Equatable, Sendable {
         public var curve: Table
+        /// The photo's Whites, Blacks and Contrast, which follow the picture's own levels; nil when all are 0.
+        public var levels: Levels?
         public var local: [Local<Table>] = []
 
-        public init(curve: Table, local: [Local<Table>] = []) {
+        public init(curve: Table, levels: Levels? = nil, local: [Local<Table>] = []) {
             self.curve = curve
+            self.levels = levels
             self.local = local
+        }
+    }
+
+    /// Whites2012, Blacks2012 and Contrast2012 (−100…100), applied after the curve relative to the
+    /// levels of the picture the curve makes (`FittedModel.imageLevels`, `toneLevel`).
+    public struct Levels: Codable, Equatable, Sendable {
+        public var whites: Double
+        public var blacks: Double
+        public var contrast: Double
+
+        public init(whites: Double, blacks: Double, contrast: Double) {
+            self.whites = whites
+            self.blacks = blacks
+            self.contrast = contrast
         }
     }
 
@@ -502,15 +523,17 @@ public struct RenderPlan: Codable, Equatable, Sendable {
 
 extension RenderPlan {
     /// The plan for a photo's state. `aspect` is the developed image's width over height (before
-    /// crop and rotation); `lens` the file's own distortion, as the RAW developer reports it.
+    /// crop and rotation); `lens` the file's own distortion, as the RAW developer reports it;
+    /// `orientation` the file's EXIF orientation, which stage 1 applied.
     ///
     /// `camera` is the EXIF Make of a RAW photo (empty when the file has none), nil for a photo that
     /// isn't RAW: a RAW starts at the fitted default exposure for its make
     /// (`FittedModel.defaultExposure`), and its black and white is the fitted monochrome treatment.
     public init(
         state: EditingState, defaults: PhotoDefaults, aspect: Double, camera: String? = nil, lens: WarpRectilinear? = nil,
-        output: Output = Output()
+        orientation: Int = 1, output: Output = Output()
     ) {
+        self.orientation = orientation
         let d = state.develop
         let base = EditingState(defaults: defaults).develop
         let asShot = d["Temperature"] == base["Temperature"] && d["Tint"] == base["Tint"]
@@ -579,8 +602,10 @@ extension RenderPlan {
             return Local(mask: index, value: RenderPlan.table(.sRGB) { ColorPipeline.decode(basic(ColorPipeline.encode($0))) })
         }
         let baseCurve = RenderPlan.baseToneCurve(d, raw: camera != nil)
-        if let baseCurve { stages.append(.toneCurve(ToneCurve(curve: baseCurve, local: localCurves))) } else if !localCurves.isEmpty {
-            stages.append(.toneCurve(ToneCurve(curve: RenderPlan.table(.sRGB) { $0 }, local: localCurves)))
+        let levels = ["Whites2012", "Blacks2012", "Contrast2012"].contains { d[$0] != 0 }
+            ? Levels(whites: d["Whites2012"], blacks: d["Blacks2012"], contrast: d["Contrast2012"]) : nil
+        if baseCurve != nil || levels != nil || !localCurves.isEmpty {
+            stages.append(.toneCurve(ToneCurve(curve: baseCurve ?? RenderPlan.table(.sRGB) { $0 }, levels: levels, local: localCurves)))
         }
 
         if let profile = state.profile, let cube = ColorPipeline.profileCube(profile, size: 33) {
@@ -621,6 +646,24 @@ extension RenderPlan {
 
     /// The crop, straightening, quarter turns and flips, then the perspective sliders, manual
     /// distortion and lens vignetting (`FittedModel`), as one map from output to source.
+    /// Where a place on the upright developed image ((u, v), fractions from its top-left) is on
+    /// the sensor, by EXIF `orientation`: (x, y), fractions of the sensor's rows and columns from
+    /// its first. The sensor is the developed image's width × height, swapped for 5 to 8.
+    public static func sensorPoint(_ u: Double, _ v: Double, orientation: Int) -> (Double, Double) {
+        switch orientation {
+        case 2: return (1 - u, v)
+        case 3: return (1 - u, 1 - v)
+        case 4: return (u, 1 - v)
+        case 5: return (v, u)
+        // The sensor's first row is the upright picture's right side, its first column the top.
+        case 6: return (v, 1 - u)
+        case 7: return (1 - v, 1 - u)
+        // The sensor's first row is the upright picture's left side, its first column the bottom.
+        case 8: return (1 - v, u)
+        default: return (u, v)
+        }
+    }
+
     static func geometry(_ crop: Crop, aspect: Double, develop d: Develop = .photo) -> Geometry {
         var geometry = framing(crop, aspect: aspect)
         let perspective = ["PerspectiveVertical", "PerspectiveHorizontal", "PerspectiveRotate", "PerspectiveAspect", "PerspectiveX", "PerspectiveY"].contains { d[$0] != 0 }
@@ -692,17 +735,11 @@ extension RenderPlan {
     }
 
     /// Scene light to display light: for a RAW the fitted base curve (`FittedModel`, its colour
-    /// look), for any other file none; then the photo's Contrast, Whites and Blacks (provisional
-    /// until their fit lands). Nil when it changes nothing.
+    /// look), for any other file none (nil).
     static func baseToneCurve(_ d: Develop, raw: Bool = true) -> Table? {
+        guard raw else { return nil }
         let profile = FittedModelParameters.fitted.profile
-        let basic = ColorPipeline.basicTone(d)
-        let contrastLike = ["Contrast2012", "Whites2012", "Blacks2012"].contains { d[$0] != 0 }
-        guard raw || contrastLike else { return nil }
-        return table(raw ? .log2(minEV: -16, maxEV: 8) : .sRGB) { x in
-            let display = raw ? FittedModel.interp(x, profile.curveKnots, profile.colorLook.curve) : x
-            return contrastLike ? ColorPipeline.decode(basic(ColorPipeline.encode(Swift.max(0, display)))) : display
-        }
+        return table(.log2(minEV: -16, maxEV: 8)) { x in FittedModel.interp(x, profile.curveKnots, profile.colorLook.curve) }
     }
 
     static func table(_ encoding: TableEncoding, count: Int = 4096, _ f: (Double) -> Double) -> Table {
