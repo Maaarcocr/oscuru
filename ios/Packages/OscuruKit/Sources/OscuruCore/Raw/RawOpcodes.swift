@@ -369,8 +369,10 @@ extension RawOpcode {
     /// is the mosaic's pattern from the stage image's origin (for the bad-pixel fixes); `stage` is
     /// 1 for the stored samples (logical range 0…65535) or 2 and 3 after linearization (0…1, but
     /// left unclipped: Oscuru keeps light above the sensor's white for highlight recovery).
-    /// Warps are not applied here; the developer handles them.
-    func apply(to image: inout RawImage, bounds: (width: Int, height: Int), cfa: ColorFilterArray?, stage: Int, pixelAspect: Double = 1) {
+    /// Warps are not applied here; the developer handles them. Gains that correct the lens's
+    /// vignetting (GainMap, FixVignetteRadial) are raised to `vignetting`: 1 as the file says, 0 none,
+    /// 2 twice as many stops.
+    func apply(to image: inout RawImage, bounds: (width: Int, height: Int), cfa: ColorFilterArray?, stage: Int, pixelAspect: Double = 1, vignetting: Double = 1) {
         let top: Float = stage == 1 ? 65535 : .infinity
         let unit: Double = stage == 1 ? 65535 : 1
         func each(_ area: OpcodeArea, _ body: (Int, Int, Int, Int, Int) -> Void) {
@@ -414,7 +416,8 @@ extension RawOpcode {
             }
         case .gainMap(let area, let map):
             each(area) { x, y, sx, sy, plane in
-                let gain = map.gain(sx, sy, plane: plane, width: bounds.width, height: bounds.height)
+                var gain = map.gain(sx, sy, plane: plane, width: bounds.width, height: bounds.height)
+                if vignetting != 1 { gain = Float(pow(Double(max(gain, 0)), vignetting)) }
                 image[x, y, plane] = min(image[x, y, plane] * gain, top)
             }
         case .deltaPerRow(let area, let deltas):
@@ -438,7 +441,7 @@ extension RawOpcode {
                 if index < scales.count { image[x, y, plane] = min(image[x, y, plane] * scales[index], top) }
             }
         case .fixVignetteRadial(let k, let centre):
-            let gains = RawOpcode.vignetteGains(k, centre: centre, bounds: bounds, pixelAspect: pixelAspect)
+            let gains = RawOpcode.vignetteGains(k, centre: centre, bounds: bounds, pixelAspect: pixelAspect, strength: vignetting)
             for y in 0..<image.height {
                 for x in 0..<image.width {
                     let gain = Float(gains(x + image.origin.x, y + image.origin.y))
@@ -472,7 +475,7 @@ extension RawOpcode {
             let r2 = min(dx * dx + dy * dy, 1)
             var sum = 0.0
             for c in k.reversed() { sum = r2 * (c + sum) }
-            return 1 + sum * strength
+            return strength == 1 ? 1 + sum : pow(max(1 + sum, 0), strength)
         }
     }
 
