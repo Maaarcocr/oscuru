@@ -2,7 +2,9 @@ import Foundation
 
 /// A DNG file of one directory holding the raw picture in one strip, with what stage 1 reads: the
 /// pattern (for a mosaic), black and white levels, a colour matrix, the as-shot neutral. The speed
-/// test's made-up raw files and the developer's tests are written by it.
+/// test's made-up raw files and the developer's tests are written by it, laid out as phones write
+/// theirs (a make and model, DNG 1.4 readable from 1.1, a level for each plane) so that Apple's
+/// decoder reads them too.
 package struct DNGWriter {
     package var width: Int
     package var height: Int
@@ -24,6 +26,7 @@ package struct DNGWriter {
     package var opcodeList3: [UInt8]?
     /// More tags, written as UNDEFINED bytes (a ProfileGainTableMap, say).
     package var tags: [Int: [UInt8]] = [:]
+    package var make = "Oscuru"
     package var model = "Test camera"
 
     package init(width: Int, height: Int, colorMatrix: [Double] = DNGWriter.camera, asShotNeutral: [Double] = DNGWriter.neutral) {
@@ -91,20 +94,23 @@ package struct DNGWriter {
         short(TIFFTag.bitsPerSample, [Int](repeating: bits, count: planes))
         short(TIFFTag.compression, [compression])
         short(TIFFTag.photometric, [planes == 1 ? 32803 : 34892])
+        bytes(TIFFTag.make, 2, Array(make.utf8) + [0])
+        bytes(TIFFTag.model, 2, Array(model.utf8) + [0])
         short(TIFFTag.orientation, [orientation])
         short(TIFFTag.samplesPerPixel, [planes])
         long(TIFFTag.rowsPerStrip, [height])
         long(TIFFTag.stripByteCounts, [pixels.count])
         long(TIFFTag.stripOffsets, [0])  // set below
+        short(TIFFTag.planarConfiguration, [1])
         if planes == 1 {
             short(TIFFTag.cfaRepeatPatternDim, [2, 2])
             bytes(TIFFTag.cfaPattern, 1, cfa)
         }
-        bytes(TIFFTag.dngVersion, 1, [1, 6, 0, 0])
-        bytes(TIFFTag.dngBackwardVersion, 1, [1, 4, 0, 0])
-        bytes(TIFFTag.uniqueCameraModel, 2, Array(model.utf8) + [0])
-        long(TIFFTag.blackLevel, [black])
-        long(TIFFTag.whiteLevel, [white])
+        bytes(TIFFTag.dngVersion, 1, [1, 4, 0, 0])
+        bytes(TIFFTag.dngBackwardVersion, 1, [1, 1, 0, 0])
+        bytes(TIFFTag.uniqueCameraModel, 2, Array("\(make) \(model)".utf8) + [0])
+        long(TIFFTag.blackLevel, [Int](repeating: black, count: planes))
+        long(TIFFTag.whiteLevel, [Int](repeating: white, count: planes))
         rational(TIFFTag.colorMatrix1, colorMatrix, signed: true)
         rational(TIFFTag.asShotNeutral, asShotNeutral, signed: false)
         rational(TIFFTag.baselineExposure, [baselineExposure], signed: true)

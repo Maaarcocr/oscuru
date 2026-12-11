@@ -1,4 +1,5 @@
 import CoreImage
+import ImageIO
 import Foundation
 import XCTest
 
@@ -81,6 +82,29 @@ final class SpeedTests: XCTestCase {
     XCTAssertGreaterThan(mean(ours.pixels, rows: top), mean(ours.pixels, rows: bottom), "Oscuru's sky is above its ground")
     for pixels in [picture.pixels, ours.pixels] {
       XCTAssertEqual(mean(pixels, rows: 0..<size.height), 128, accuracy: 100)
+    }
+  }
+
+  /// Apple's decoder develops the made-up raw files the speed test times (a mosaic and a linear
+  /// picture). When it can't, what Image I/O makes of the file says why.
+  func testAppleDevelopsTheMadeUpRawFiles() throws {
+    let apple = try CoreImageRaw()
+    for file in RawSpeed.files(sensor: (96, 64), large: (120, 90)) {
+      let data = RawSpeed.data(file)
+      let texture = try apple.texture(width: 40, height: 30)
+      do {
+        let filter = try apple.filter(data)
+        try apple.render(
+          filter, scale: 0.5, settings: RenderPlan.RawDevelopment(whiteBalance: .temperature(kelvin: 5000, tint: 0)), region: PixelRect(x: 0, y: 0, width: 40, height: 30),
+          into: texture)
+      } catch {
+        var seen = "nothing"
+        if let source = CGImageSourceCreateWithData(data as CFData, nil) {
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] ?? [:]
+          seen = "type \(CGImageSourceGetType(source) as String? ?? "none"), \(CGImageSourceGetCount(source)) images, status \(CGImageSourceGetStatus(source).rawValue), \(properties)"
+        }
+        XCTFail("\(file.name): \(error). Image I/O sees \(seen)")
+      }
     }
   }
 
