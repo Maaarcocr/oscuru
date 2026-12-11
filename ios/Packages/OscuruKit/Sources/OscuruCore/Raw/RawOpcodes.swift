@@ -392,9 +392,9 @@ extension RawOpcode {
     /// 1 for the stored samples (logical range 0…65535) or 2 and 3 after linearization (0…1, but
     /// left unclipped: Oscuru keeps light above the sensor's white for highlight recovery).
     /// Warps are not applied here; the developer handles them. Gains that correct the lens's
-    /// vignetting (GainMap, FixVignetteRadial) are raised to `vignetting`: 1 as the file says, 0 none,
-    /// 2 twice as many stops.
-    func apply(to image: inout RawImage, bounds: (width: Int, height: Int), cfa: ColorFilterArray?, stage: Int, pixelAspect: Double = 1, vignetting: Double = 1) {
+    /// vignetting (GainMap, FixVignetteRadial) apply as the file says, always: Lightroom applies
+    /// them in full whatever its lens profile settings (measured).
+    func apply(to image: inout RawImage, bounds: (width: Int, height: Int), cfa: ColorFilterArray?, stage: Int, pixelAspect: Double = 1) {
         let top: Float = stage == 1 ? 65535 : .infinity
         let unit: Double = stage == 1 ? 65535 : 1
         func each(_ area: OpcodeArea, _ body: (Int, Int, Int, Int, Int) -> Void) {
@@ -438,8 +438,7 @@ extension RawOpcode {
             }
         case .gainMap(let area, let map):
             each(area) { x, y, sx, sy, plane in
-                var gain = map.gain(sx, sy, plane: plane, width: bounds.width, height: bounds.height)
-                if vignetting != 1 { gain = Float(pow(Double(max(gain, 0)), vignetting)) }
+                let gain = map.gain(sx, sy, plane: plane, width: bounds.width, height: bounds.height)
                 image[x, y, plane] = min(image[x, y, plane] * gain, top)
             }
         case .deltaPerRow(let area, let deltas):
@@ -463,7 +462,7 @@ extension RawOpcode {
                 if index < scales.count { image[x, y, plane] = min(image[x, y, plane] * scales[index], top) }
             }
         case .fixVignetteRadial(let k, let centre):
-            let gains = RawOpcode.vignetteGains(k, centre: centre, bounds: bounds, pixelAspect: pixelAspect, strength: vignetting)
+            let gains = RawOpcode.vignetteGains(k, centre: centre, bounds: bounds, pixelAspect: pixelAspect)
             for y in 0..<image.height {
                 for x in 0..<image.width {
                     let gain = Float(gains(Double(x + image.origin.x), Double(y + image.origin.y)))
@@ -485,7 +484,7 @@ extension RawOpcode {
     /// FixVignetteRadial's gain at each place of a stage image `bounds` big (in pixel indices, pixel
     /// i at i), as the DNG SDK takes it: pixel centres at half-pixel positions, the optical centre at
     /// `centre` × size, the radius normalized by the largest distance from it to the image's corners.
-    package static func vignetteGains(_ k: [Double], centre: (x: Double, y: Double), bounds: (width: Int, height: Int), pixelAspect: Double = 1, strength: Double = 1)
+    package static func vignetteGains(_ k: [Double], centre: (x: Double, y: Double), bounds: (width: Int, height: Int), pixelAspect: Double = 1)
         -> (Double, Double) -> Double
     {
         let (cx, cy, radius, scaleV) = vignetteFrame(centre: centre, bounds: bounds, pixelAspect: pixelAspect)
@@ -494,7 +493,7 @@ extension RawOpcode {
             let r2 = min(dx * dx + dy * dy, 1)
             var sum = 0.0
             for c in k.reversed() { sum = r2 * (c + sum) }
-            return strength == 1 ? 1 + sum : pow(max(1 + sum, 0), strength)
+            return 1 + sum
         }
     }
 

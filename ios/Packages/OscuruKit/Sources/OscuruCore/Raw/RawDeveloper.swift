@@ -121,9 +121,6 @@ public final class RawDeveloper: Sendable {
         package var levels: [Float]
         /// Balanced camera colours to ProPhoto with the baseline exposure, row-major 3 × 3.
         package var output: [Float]
-        /// How strongly each opcode of lists 2 and 3 applies (`vignetting`).
-        package var list2: [Double]
-        package var list3: [Double]
         /// Where list 3's lens warp is, when the lens correction splits it (lens corrections on);
         /// nil otherwise.
         package var warpIndex: Int?
@@ -147,18 +144,18 @@ public final class RawDeveloper: Sendable {
         let warpIndex = lens != nil && settings.lensProfileEnable ? n.opcodes3.firstIndex(where: { $0.warp != nil }) : nil
         return Values(
             transform: transform, balance: balance, noise: balanced, knee: Demosaic.knee(for: balanced), levels: levels, output: m,
-            list2: n.opcodes2.map { vignetting($0, settings) }, list3: n.opcodes3.map { vignetting($0, settings) }, warpIndex: warpIndex,
+            warpIndex: warpIndex,
             reduction: NoiseReduction.Parameters(settings))
     }
 
     /// The sensor's samples ready for the white balance: linearized, with every sample that reached
     /// its clip level marked (found before anything changes the sensor's own levels), then opcode
-    /// list 2 at `strengths` (`Values.list2`).
-    package func sensor(list2 strengths: [Double]) -> (samples: RawImage, clipped: [Bool]) {
+    /// list 2.
+    package func sensor() -> (samples: RawImage, clipped: [Bool]) {
         let area = negative.activeArea
         var sensor = linearized()
         let clipped = clippedSamples(sensor)
-        apply(negative.opcodes2, strengths: strengths, to: &sensor, bounds: (area.width, area.height), stage: 2)
+        apply(negative.opcodes2, to: &sensor, bounds: (area.width, area.height), stage: 2)
         return (sensor, clipped)
     }
 
@@ -175,7 +172,7 @@ public final class RawDeveloper: Sendable {
         // lens corrections on, the colours' own warps and what comes after the warp are the lens
         // correction's; the shared warp is the geometry stage's.
         if let lens, let w = v.warpIndex {
-            apply(Array(n.opcodes3[..<w]), strengths: Array(v.list3[..<w]), to: &rgb, bounds: bounds, stage: 3)
+            apply(Array(n.opcodes3[..<w]), to: &rgb, bounds: bounds, stage: 3)
             let after = (w + 1)..<n.opcodes3.count
             let kept = after.filter { i in
                 switch n.opcodes3[i].operation {
@@ -183,9 +180,9 @@ public final class RawDeveloper: Sendable {
                 default: return true
                 }
             }
-            lens.apply(to: &rgb, crop: crop, after: kept.map { n.opcodes3[$0] }, vignetting: kept.map { v.list3[$0] }, cfa: n.cfa)
+            lens.apply(to: &rgb, crop: crop, after: kept.map { n.opcodes3[$0] }, cfa: n.cfa)
         } else {
-            apply(n.opcodes3, strengths: v.list3, to: &rgb, bounds: bounds, stage: 3)
+            apply(n.opcodes3, to: &rgb, bounds: bounds, stage: 3)
         }
         // Camera colours (balanced) to ProPhoto, with the baseline exposure.
         let m = v.output
@@ -215,7 +212,7 @@ public final class RawDeveloper: Sendable {
     /// reconstructed, demosaiced. White-balanced camera colours, three planes over the active area.
     package func demosaiced(_ v: Values) -> RawImage {
         let n = negative
-        let (sensor, clipped) = self.sensor(list2: v.list2)
+        let (sensor, clipped) = self.sensor()
         let balance = v.balance
         guard let cfa = n.cfa else {
             var rgb = sensor
@@ -290,33 +287,19 @@ public final class RawDeveloper: Sendable {
 
     // MARK: Opcodes
 
-    /// Applies an opcode list, each opcode at its strength (`Values`). The file's own vignetting
-    /// (gain maps, FixVignetteRadial) always applies, as Lightroom does with the lens profile on or
-    /// off (measured on iPhone DNGs); with lens corrections on, the optional ones are scaled by
-    /// `lensProfileVignettingScale` (in stops). Warps and trims are skipped: the lens corrections
-    /// stage handles them.
-    package func apply(_ list: [RawOpcode], strengths: [Double], to image: inout RawImage, bounds: (width: Int, height: Int), stage: Int) {
-        for (opcode, strength) in zip(list, strengths) {
+    /// Applies an opcode list. The file's own vignetting (gain maps, FixVignetteRadial) applies in
+    /// full, always: Lightroom does so whatever its lens profile settings, on or off and at any
+    /// vignetting scale (measured on iPhone DNGs). Warps and trims are skipped: the lens
+    /// corrections stage handles them.
+    package func apply(_ list: [RawOpcode], to image: inout RawImage, bounds: (width: Int, height: Int), stage: Int) {
+        for opcode in list {
             switch opcode.operation {
             case .warpRectilinear, .warpFisheye, .trimBounds:
                 continue
             default:
                 break
             }
-            opcode.apply(
-                to: &image, bounds: bounds, cfa: negative.cfa, stage: stage, pixelAspect: negative.defaultScale.h / negative.defaultScale.v,
-                vignetting: strength)
-        }
-    }
-
-    /// How strongly a vignetting opcode applies: as the file says, or for an optional one with lens
-    /// corrections on, scaled by `lensProfileVignettingScale`.
-    func vignetting(_ opcode: RawOpcode, _ settings: RenderPlan.RawDevelopment) -> Double {
-        switch opcode.operation {
-        case .gainMap, .fixVignetteRadial:
-            return opcode.optional && settings.lensProfileEnable ? settings.lensProfileVignettingScale / 100 : 1
-        default:
-            return 1
+            opcode.apply(to: &image, bounds: bounds, cfa: negative.cfa, stage: stage, pixelAspect: negative.defaultScale.h / negative.defaultScale.v)
         }
     }
 

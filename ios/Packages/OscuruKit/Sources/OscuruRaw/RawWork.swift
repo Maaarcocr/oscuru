@@ -37,7 +37,7 @@ final class RawWork {
 
         init?(developer: RawDeveloper, values: RawDeveloper.Values) {
             let n = developer.negative
-            let list = n.opcodes3, strengths = values.list3
+            let list = n.opcodes3
             let bounds = (width: n.activeArea.width, height: n.activeArea.height)
             let pixelAspect = n.defaultScale.h / n.defaultScale.v
             /// Whether the kernels apply list 3's opcode `i` (nil: they can't).
@@ -70,19 +70,18 @@ final class RawWork {
             count = chosen.count
             for i in chosen {
                 let base = Int32(numbers.count)
-                let strength = Float(strengths[i])
                 switch list[i].operation {
                 case .gainMap(let area, let map):
                     ops += [1, Int32(area.plane), Int32(area.planes), base]
                     ops += [Int32(area.rect.x), Int32(area.rect.y), Int32(area.rect.width), Int32(area.rect.height)]
                     ops += [Int32(area.rowPitch), Int32(area.columnPitch), Int32(map.pointsH), Int32(map.pointsV)]
                     ops += [Int32(map.planes), 0, 0, 0]
-                    numbers += [strength, Float(map.spacingH), Float(map.spacingV), Float(map.originH), Float(map.originV), Float(bounds.width), Float(bounds.height), 0]
+                    numbers += [Float(map.spacingH), Float(map.spacingV), Float(map.originH), Float(map.originV), Float(bounds.width), Float(bounds.height)]
                     numbers += map.gains
                 case .fixVignetteRadial(let k, let centre):
                     let frame = RawOpcode.vignetteFrame(centre: centre, bounds: bounds, pixelAspect: pixelAspect)
                     ops += [2, 0, 3, base, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0]
-                    numbers += [strength, Float(frame.cx), Float(frame.cy), Float(frame.radius), Float(frame.scaleV), Float(k.count)]
+                    numbers += [Float(frame.cx), Float(frame.cy), Float(frame.radius), Float(frame.scaleV), Float(k.count)]
                     numbers += k.map(Float.init)
                 default:
                     break

@@ -231,7 +231,7 @@ package struct LensCorrection: Sendable {
     /// Applies the colours' own warps to `image` (the stage-3 picture, three planes) inside `crop`,
     /// and then `after`, list 3's opcodes after the warp: gains at the places the shared warp brings
     /// to each pixel, the rest as they are.
-    func apply(to image: inout RawImage, crop: RawRect, after: [RawOpcode], vignetting: [Double], cfa: ColorFilterArray?) {
+    func apply(to image: inout RawImage, crop: RawRect, after: [RawOpcode], cfa: ColorFilterArray?) {
         let positional = after.indices.filter {
             switch after[$0].operation {
             case .gainMap, .fixVignetteRadial: return true
@@ -239,25 +239,21 @@ package struct LensCorrection: Sendable {
             }
         }
         guard residual.contains(true) || !positional.isEmpty else {
-            for (opcode, strength) in zip(after, vignetting) {
-                opcode.apply(to: &image, bounds: bounds, cfa: cfa, stage: 3, pixelAspect: pixelAspect, vignetting: strength)
-            }
+            for opcode in after { opcode.apply(to: &image, bounds: bounds, cfa: cfa, stage: 3, pixelAspect: pixelAspect) }
             return
         }
         let source = image
         let width = image.width, planes = image.planes
         let residual = self.residual, warp = self.warp, bounds = self.bounds, pixelAspect = self.pixelAspect, shared = self.shared
         let gains: [(Double, Double, Int) -> Double] = positional.map { index in
-            let strength = vignetting[index]
             switch after[index].operation {
             case .gainMap(let area, let map):
                 return { x, y, plane in
                     guard plane >= area.plane, plane < area.plane + area.planes else { return 1 }
-                    let g = Double(map.gain(at: x, y, plane: plane, width: bounds.width, height: bounds.height))
-                    return strength == 1 ? g : pow(max(g, 0), strength)
+                    return Double(map.gain(at: x, y, plane: plane, width: bounds.width, height: bounds.height))
                 }
             case .fixVignetteRadial(let k, let centre):
-                let gain = RawOpcode.vignetteGains(k, centre: centre, bounds: bounds, pixelAspect: pixelAspect, strength: strength)
+                let gain = RawOpcode.vignetteGains(k, centre: centre, bounds: bounds, pixelAspect: pixelAspect)
                 return { x, y, _ in gain(x, y) }
             default:
                 return { _, _, _ in 1 }
@@ -286,7 +282,7 @@ package struct LensCorrection: Sendable {
             }
         }
         for (index, opcode) in after.enumerated() where !positional.contains(index) {
-            opcode.apply(to: &image, bounds: bounds, cfa: cfa, stage: 3, pixelAspect: pixelAspect, vignetting: vignetting[index])
+            opcode.apply(to: &image, bounds: bounds, cfa: cfa, stage: 3, pixelAspect: pixelAspect)
         }
     }
 

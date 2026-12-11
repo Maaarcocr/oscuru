@@ -508,6 +508,11 @@ extension RawNegative {
         opcodes1 = try raw[TIFFTag.opcodeList1].map { try RawOpcode.list(Array(file.data($0))) } ?? []
         opcodes2 = try raw[TIFFTag.opcodeList2].map { try RawOpcode.list(Array(file.data($0))) } ?? []
         opcodes3 = try raw[TIFFTag.opcodeList3].map { try RawOpcode.list(Array(file.data($0))) } ?? []
+        // A correction the file requires that this reader doesn't know, or can't read, would leave
+        // the picture wrong: such a file is refused (as the DNG SDK refuses it), not developed without.
+        if let unknown = (opcodes1 + opcodes2 + opcodes3).first(where: { !$0.optional && $0.operation == .unknown }) {
+            throw Failure.unsupported("a correction this developer doesn't know (opcode \(unknown.id))")
+        }
 
         // The embedded profile.
         profile = RawNegative.readProfile(file: file, first: first, raw: raw)

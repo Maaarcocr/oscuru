@@ -44,6 +44,27 @@ final class RawDeveloperTests: XCTestCase {
         }
     }
 
+    /// A correction the file requires that the developer doesn't know, or can't read, refuses the
+    /// file (the app then opens it with the system's decoder); an optional one is left out.
+    func testACorrectionTheFileRequiresAndTheDeveloperDoesNotKnowRefusesTheFile() throws {
+        let width = 32, height = 32
+        var raw = TestRaw(width: width, height: height, samples: TestRaw.mosaic(width: width, height: height) { _, _ in SIMD3(repeating: 0.2) })
+        // An opcode from a later DNG version, and a FixVignetteRadial short of its five coefficients.
+        let unknown = TestOpcodes.Opcode(id: 99, parameters: TestOpcodes.u32(7))
+        let short = TestOpcodes.Opcode(id: 3, parameters: [0.3, 0.5, 0.5].flatMap(TestOpcodes.f64))
+        for opcode in [unknown, short] {
+            raw.opcodeList3 = TestOpcodes.list([opcode])
+            XCTAssertThrowsError(try RawDeveloper(data: raw.data()), "opcode \(opcode.id)") { error in
+                guard case RawNegative.Failure.unsupported = error else { return XCTFail("\(error)") }
+            }
+            var optional = opcode
+            optional.optional = true
+            raw.opcodeList3 = TestOpcodes.list([optional])
+            let p = pixel(try develop(raw), 16, 16)
+            for c in 0..<3 { XCTAssertEqual(p[c], 0.2, accuracy: 0.002, "optional opcode \(opcode.id)") }
+        }
+    }
+
     func testBaselineExposureScalesTheDevelopedLight() throws {
         let width = 32, height = 32
         var raw = TestRaw(width: width, height: height, samples: TestRaw.mosaic(width: width, height: height) { _, _ in SIMD3(repeating: 0.2) })

@@ -149,6 +149,26 @@ final class LensCorrectionTests: XCTestCase {
         XCTAssertLessThan(error, 2e-5)
     }
 
+    /// As Lightroom does (measured on iPhone DNGs): the file's own vignetting applies in full with
+    /// the lens profile on or off and at any vignetting scale, optional or not.
+    func testTheFilesOwnVignettingAppliesInFullWhateverTheLensSettings() throws {
+        var radial = TestOpcodes.fixVignetteRadial([0.3, -0.1], centre: (0.45, 0.55))
+        radial.optional = true
+        for opcodes in [[radial], [TestOpcodes.fixVignetteRadial([0.2], centre: (0.5, 0.5))]] {
+            let file = try RawDeveloper(data: raw(opcodes).data())
+            var settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+            let applied = try file.develop(settings)
+            XCTAssertNotEqual(applied, try RawDeveloper(data: raw(nil).data()).develop(settings))
+            settings.lensProfileEnable = false
+            XCTAssertEqual(try file.develop(settings), applied, "lens profile off")
+            settings.lensProfileEnable = true
+            for scale in [0.0, 200] {
+                settings.lensProfileVignettingScale = scale
+                XCTAssertEqual(try file.develop(settings), applied, "vignetting scale \(scale)")
+            }
+        }
+    }
+
     func testLensCorrectionsOffLeaveTheWarp() throws {
         let opcode = TestOpcodes.warpRectilinear([(radial: [1.003, -0.04, 0, 0], tangential: [0, 0]), (radial: [1, -0.04, 0, 0], tangential: [0, 0])], centre: (0.5, 0.5))
         var settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)

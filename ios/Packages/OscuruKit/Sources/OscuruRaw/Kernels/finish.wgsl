@@ -83,7 +83,6 @@ fn op_gain(i: i32, x: f32, y: f32, c: i32, pointwise: bool, pixel: vec2i) -> f32
     let area = ops[4 * i + 1];
     let grid = ops[4 * i + 2];
     let base = head.w;
-    let strength = values[base];
     var g = 1.0;
     if (head.x == 1) {
         if (c < head.y || c >= head.y + head.z) { return 1.0; }
@@ -92,11 +91,11 @@ fn op_gain(i: i32, x: f32, y: f32, c: i32, pointwise: bool, pixel: vec2i) -> f32
             if (any(d < vec2i(0)) || any(d >= area.zw) || d.y % grid.x != 0 || d.x % grid.y != 0) { return 1.0; }
         }
         // spacing across, down; origin across, down; the stage picture's width, height.
-        let rows = map_index((y + 0.5) / values[base + 6], values[base + 4], values[base + 2], grid.w);
-        let columns = map_index((x + 0.5) / values[base + 5], values[base + 3], values[base + 1], grid.z);
+        let rows = map_index((y + 0.5) / values[base + 5], values[base + 3], values[base + 1], grid.w);
+        let columns = map_index((x + 0.5) / values[base + 4], values[base + 2], values[base], grid.z);
         let planes = ops[4 * i + 3].x;
         let plane = min(c, planes - 1);
-        let first = base + 8;
+        let first = base + 6;
         let r0 = i32(rows.x) * grid.z;
         let r1 = i32(rows.y) * grid.z;
         let c0 = i32(columns.x);
@@ -106,14 +105,13 @@ fn op_gain(i: i32, x: f32, y: f32, c: i32, pointwise: bool, pixel: vec2i) -> f32
         g = top * (1.0 - rows.z) + bottom * rows.z;
     } else {
         // centre x, y, radius, 1 / pixel aspect, how many coefficients, then the coefficients.
-        let dx = (x + 0.5 - values[base + 1]) / values[base + 3];
-        let dy = (y + 0.5 - values[base + 2]) * values[base + 4] / values[base + 3];
+        let dx = (x + 0.5 - values[base]) / values[base + 2];
+        let dy = (y + 0.5 - values[base + 1]) * values[base + 3] / values[base + 2];
         let r2 = min(dx * dx + dy * dy, 1.0);
         var sum = 0.0;
-        for (var k = i32(values[base + 5]) - 1; k >= 0; k--) { sum = r2 * (values[base + 6 + k] + sum); }
+        for (var k = i32(values[base + 4]) - 1; k >= 0; k--) { sum = r2 * (values[base + 5 + k] + sum); }
         g = 1.0 + sum;
     }
-    if (strength != 1.0) { g = pow(max(g, 0.0), strength); }
     return g;
 }
 

@@ -228,7 +228,9 @@ package enum TestOpcodes {
         return Opcode(id: 2, parameters: p)
     }
 
+    /// FixVignetteRadial around `centre`: five coefficients as a file stores them, those not given 0.
     package static func fixVignetteRadial(_ k: [Double], centre: (Double, Double)) -> Opcode {
-        Opcode(id: 3, parameters: (k + [centre.0, centre.1]).flatMap(f64))
+        precondition(k.count <= 5)
+        return Opcode(id: 3, parameters: (k + Array(repeating: 0, count: 5 - k.count) + [centre.0, centre.1]).flatMap(f64))
     }
 }

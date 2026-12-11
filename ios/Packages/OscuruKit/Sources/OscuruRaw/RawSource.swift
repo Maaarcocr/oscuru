@@ -72,10 +72,10 @@ public final class RawSource: SceneSource, @unchecked Sendable {
         _ = try upload(for: gpu, developer: developer, values: developer.values(RenderPlan.RawDevelopment(whiteBalance: .asShot)))
     }
 
-    /// The file on `gpu`, its list 2 at `values`' strengths (made again when they change).
+    /// The file on `gpu` (made once).
     func upload(for gpu: GPU, developer: RawDeveloper, values: RawDeveloper.Values) throws -> RawUpload {
         let key = ObjectIdentifier(gpu)
-        if let found = lock.withLock({ uploads[key] }), found.list2 == values.list2 { return found }
+        if let found = lock.withLock({ uploads[key] }) { return found }
         let made = try RawUpload(gpu: gpu, developer: developer, values: values)
         lock.withLock {
             // A device that was lost and opened again leaves nothing usable behind.
@@ -142,12 +142,10 @@ public final class RawSource: SceneSource, @unchecked Sendable {
     }
 }
 
-/// A file's picture on one graphics processor: the sensor's samples linearized with list 2 applied
-/// at `list2`'s strengths, which samples clipped (one bit each, found before list 2), the highlight
-/// field's coarse sums (they don't depend on the white balance), and the textures developments take
-/// turns with.
+/// A file's picture on one graphics processor: the sensor's samples linearized with list 2 applied,
+/// which samples clipped (one bit each, found before list 2), the highlight field's coarse sums
+/// (they don't depend on the white balance), and the textures developments take turns with.
 final class RawUpload: @unchecked Sendable {
-    let list2: [Double]
     /// r32Float for a Bayer mosaic, rgba32Float (three planes) otherwise, over the active area.
     let sensor: Texture
     let clips: Buffer
@@ -159,8 +157,7 @@ final class RawUpload: @unchecked Sendable {
     private var kept: RawTextures?
 
     init(gpu: GPU, developer: RawDeveloper, values: RawDeveloper.Values) throws {
-        list2 = values.list2
-        let (samples, clipped) = developer.sensor(list2: list2)
+        let (samples, clipped) = developer.sensor()
         let w = samples.width, h = samples.height
         let picture: Texture
         if samples.planes == 1 {
