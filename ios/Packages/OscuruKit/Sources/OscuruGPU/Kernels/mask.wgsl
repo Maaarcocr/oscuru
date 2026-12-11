@@ -7,8 +7,27 @@
 // (0 for none), depth matte (or NONE), area offsets…].
 // An area at `a`: [op (0 first, 1 add, 2 intersect, 3 subtract), kind (0 radial, 1 linear, 2 frame,
 // 3 matte, 4 outline, 5 brush, 6 everything), invert, feather, then by kind: radial x, y, width,
-// height, cos, sin; linear from x, y, to x, y; matte index (or NONE); outline count, points (x, y)…;
-// brush size, segment count, segments (ax, ay, bx, by)…], positions in fractions of the frame.
+// height, cos, sin, its profile over the normalised radius; linear from x, y, to x, y, its profile
+// along the gradient; matte index (or NONE); outline count, points (x, y)…; brush size, segment
+// count, segments (ax, ay, bx, by)…], positions in fractions of the frame. A profile is [count,
+// knots…, values…].
+
+// FittedModel.interp of the profile at `at`: piecewise linear through its knots, the ends held.
+fn profile(at: u32, x: f32) -> f32 {
+    let count = data[at];
+    let knots = at + 1u;
+    let values = knots + count;
+    if (x <= real(knots)) { return real(values); }
+    if (x >= real(knots + count - 1u)) { return real(values + count - 1u); }
+    var low = 0u;
+    var high = count - 1u;
+    while (high - low > 1u) {
+        let middle = (low + high) / 2u;
+        if (real(knots + middle) <= x) { low = middle; } else { high = middle; }
+    }
+    let slope = (real(values + high) - real(values + low)) / (real(knots + high) - real(knots + low));
+    return slope * (x - real(knots + low)) + real(values + low);
+}
 
 // ReferenceMatte.sample of matte `index` (its row in the matte table at `table`: offset, width, height).
 fn matte_sample(table: u32, index: u32, u: f32, v: f32) -> f32 {
@@ -71,21 +90,17 @@ fn area_value(a: u32, p: vec2f, grid: vec2f, table: u32) -> f32 {
             let s = real(a + 9u);
             let ex = (c * dx + s * dy) / (real(a + 6u) * grid.x / 2.0);
             let ey = (-s * dx + c * dy) / (real(a + 7u) * grid.y / 2.0);
+            // Camera Raw's measured falloff (FittedModel.radialMask), none past its last knot.
             let r = sqrt(ex * ex + ey * ey);
-            let inner = max(0.0, 1.0 - feather);
-            if (r <= inner) {
-                value = 1.0;
-            } else if (r >= 1.0) {
-                value = 0.0;
-            } else {
-                value = (1.0 - r) / (1.0 - inner);
-            }
+            let shape = a + 10u;
+            value = select(profile(shape, r), 0.0, r > real(shape + data[shape]));
         }
         case 1u: {
+            // Camera Raw's measured profile along the gradient (FittedModel.linearMask), t 1 at `from`.
             let f = point_at(a + 4u, grid);
             let d = point_at(a + 6u, grid) - f;
             let length2 = d.x * d.x + d.y * d.y;
-            value = clamp(1.0 - ((p.x - f.x) * d.x + (p.y - f.y) * d.y) / length2, 0.0, 1.0);
+            value = profile(a + 8u, clamp(1.0 - ((p.x - f.x) * d.x + (p.y - f.y) * d.y) / length2, 0.0, 1.0));
         }
         case 2u: { value = 1.0; }
         case 3u: {

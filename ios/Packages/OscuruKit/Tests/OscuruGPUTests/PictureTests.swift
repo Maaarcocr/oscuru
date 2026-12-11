@@ -103,23 +103,25 @@ import Testing
 
     @Test func aMaskShownIsPaintedRedAndMeasured() throws {
         let source = ImageSource(ReferenceImage(width: 160, height: 120) { _, _ in [0.18, 0.18, 0.18] })
-        // A gradient from all at the left edge to nothing at the right: half the frame.
+        // A gradient from all at the left edge to nothing at the right, falling off as Camera Raw's
+        // does (FittedModel.linearMask): a little under half the frame.
         var area = MaskArea(type: "linear")
         area.from = [0, 0.5]
         area.to = [1, 0.5]
+        let covered = (0..<160).reduce(0.0) { $0 + FittedModel.linearMask(1 - (Double($1) + 0.5) / 160) } / 160
         for proxyEdge in [1024, 40] {
             var plan = plan(EditingState(defaults: PhotoDefaults()), width: 160, height: 120, proxyEdge: proxyEdge)
             plan.masks.append(RenderPlan.MaskPlan(mask: Mask(area: area)))
             let shown = try renderer.picture(plan, source: source, maxEdge: 0, showing: plan.masks.count - 1)
             let coverage = try #require(shown.coverage)
-            #expect(abs(coverage - 0.5) < 0.01, "covers \(coverage) at proxy \(proxyEdge)")
+            #expect(abs(coverage - covered) < 0.01, "covers \(coverage), not \(covered), at proxy \(proxyEdge)")
             let left = pixel(shown, 1, 60)
             let right = pixel(shown, 158, 60)
             #expect(left.r > left.g + 100, "red where the mask is: \(left)")
             #expect(abs(right.r - right.g) < 3, "the photo where it is not: \(right)")
             // A region still says how much of the frame the mask covers.
             let zoomed = try renderer.picture(plan, source: source, maxEdge: 0, region: FrameRegion(x: 0.8, y: 0, width: 0.2, height: 1), showing: plan.masks.count - 1)
-            #expect(abs(try #require(zoomed.coverage) - 0.5) < 0.01)
+            #expect(abs(try #require(zoomed.coverage) - covered) < 0.01)
         }
     }
 

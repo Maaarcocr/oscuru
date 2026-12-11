@@ -53,8 +53,8 @@ public final class PhotoSession {
   /// What the kept merges may take together, in bytes.
   private static let mergesRoom = 1_000_000_000
 
-  /// What the renderer develops the photo from, at its present size.
-  private var developerAtSize: CoreImageSource?
+  /// What the renderer develops the photo from, at its present size, its developments kept.
+  private var developerAtSize: KeptDevelopments?
   /// What the models found in the photo ("subject", "people", "sky"), over the developed image,
   /// searched for once each.
   private var foundMattes: [String: Matte?] = [:]
@@ -150,13 +150,17 @@ public final class PhotoSession {
 
   // MARK: Developing
 
-  /// What the renderer develops the photo from (pipeline stage 1), at the photo's present size.
-  func developer(context: CIContext) -> CoreImageSource {
+  /// What the renderer develops the photo from (pipeline stage 1), at the photo's present size:
+  /// each whole development is kept on the graphics processor while it is small enough, so the
+  /// renders after an edit (anything but white balance, noise reduction and calibration) only copy
+  /// from it; a larger one (a full-size export of a big photo) is developed region by region.
+  func developer(context: CIContext) -> KeptDevelopments {
     if let developerAtSize { return developerAtSize }
-    let made = CoreImageSource(width: Int(size.width.rounded()), height: Int(size.height.rounded()), context: context) { [weak self] settings, scale in
+    let decoders = CoreImageSource(width: Int(size.width.rounded()), height: Int(size.height.rounded()), context: context) { [weak self] settings, scale in
       guard let self else { throw EngineError.renderFailed("the photo was closed") }
       return try self.developed(settings, scale: scale)
     }
+    let made = KeptDevelopments(decoders)
     developerAtSize = made
     return made
   }
@@ -255,6 +259,20 @@ public final class PhotoSession {
 
   // MARK: Plans
 
+  /// What a plan is made from, besides what the photo itself says (whether it is RAW, its make).
+  private struct PlanKey: Equatable {
+    let state: EditingState
+    let defaults: PhotoDefaults
+    let aspect: Double
+  }
+
+  /// Plans made lately, the one used last at the end. Making a plan works out its colour tables on
+  /// the processor, which takes long enough to see; the same edit is drawn many times over (the
+  /// screen, the conversation's card, what the assistant is shown, a zoom, an export), in different
+  /// sizes and colour spaces from one plan.
+  private var plans: [(key: PlanKey, plan: RenderPlan)] = []
+  private static let plansKept = 8
+
   /// The plan for `state` over this photo, encoded in `space`. `fullFrame` shows the whole frame
   /// as straightened and turned, without the crop rectangle or the vignette that goes with it.
   func plan(_ state: EditingState, defaults: PhotoDefaults, space: RenderPlan.Output.Space, fullFrame: Bool = false) -> RenderPlan {
@@ -266,9 +284,20 @@ public final class PhotoSession {
       state.crop.height = 1
       try? state.set(["PostCropVignetteAmount": 0])
     }
-    let aspect = Double(size.width / size.height)
-    return RenderPlan(
-      state: state, defaults: defaults, aspect: aspect, camera: isRaw ? (info.make ?? "") : nil, lens: nil, output: RenderPlan.Output(space: space))
+    let key = PlanKey(state: state, defaults: defaults, aspect: Double(size.width / size.height))
+    var plan: RenderPlan
+    if let index = plans.firstIndex(where: { $0.key == key }) {
+      let kept = plans.remove(at: index)
+      plans.append(kept)
+      plan = kept.plan
+    } else {
+      plan = RenderPlan(state: state, defaults: defaults, aspect: key.aspect, camera: isRaw ? (info.make ?? "") : nil, lens: nil)
+      plans.append((key, plan))
+      if plans.count > PhotoSession.plansKept { plans.removeFirst() }
+    }
+    // The encoding is the plan's last step only: everything before it is the same in every space.
+    plan.output = RenderPlan.Output(space: space)
+    return plan
   }
 
   // MARK: Frames
@@ -300,6 +329,7 @@ public final class PhotoSession {
     sources = []
     analysis = nil
     selectionReading = nil
+    plans = []
   }
 
   /// The DNG a way of merging gives, made if it is not there.

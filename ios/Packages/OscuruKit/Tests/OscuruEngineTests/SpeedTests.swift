@@ -1,0 +1,81 @@
+import CoreImage
+import Foundation
+import XCTest
+
+import OscuruCore
+import OscuruGPU
+
+@testable import OscuruEngine
+
+/// The speed test as the app and the CI Macs run it: Oscuru's renderer and Core Image doing the
+/// same work, case by case. Small pictures here; OSCURU_BENCHMARK=1 times the real sizes (the CI
+/// Macs' speed job, whose table goes into the run's summary).
+final class SpeedTests: XCTestCase {
+  func testBothSidesDrawEveryScene() throws {
+    let benchmark = try SpeedTest.benchmark(scenes: Benchmark.scenes(sensor: (480, 360), large: (720, 540)))
+    benchmark.runs = 1
+    benchmark.minimumRuns = 1
+    benchmark.warmUps = 0
+    let results = benchmark.run()
+    XCTAssertEqual(results.count, Benchmark.scenes().count + 1)
+    for result in results {
+      XCTAssertNil(result.failure, "\(result.name): \(result.failure ?? "")")
+      XCTAssertEqual(result.seconds.count, 1, result.name)
+    }
+    for result in results.dropLast() {
+      XCTAssertEqual(result.apple?.count, 1, "\(result.name): Core Image drew it too")
+      XCTAssertNotNil(result.ratio, result.name)
+    }
+    let report = Benchmark.report(results, title: SpeedTest.title(gpu: try GPU.shared()))
+    XCTAssertTrue(report.contains("Core Image"), report)
+  }
+
+  /// Core Image's side draws the frame Oscuru's draws: the same size, the photo the same way up.
+  func testCoreImageDrawsTheSameFrame() throws {
+    let scene = Benchmark.Scene(name: "card", width: 600, height: 400, edited: true, maxEdge: 300)
+    let plan = Benchmark.plan(try Benchmark.edit(), width: scene.width, height: scene.height)
+    let size = plan.renderSize(sourceWidth: scene.width, sourceHeight: scene.height, maxEdge: scene.maxEdge)
+    let coreImage = try CoreImageScenes(gpu: try GPU.shared())
+    // Drawn into memory the test can read.
+    var drawn: (width: Int, height: Int, pixels: Data)?
+    coreImage.deliver = { drawn = ($0, $1, $2) }
+    try coreImage.ready(scene, plan)()
+    let picture = try XCTUnwrap(drawn)
+    XCTAssertEqual(picture.width, size.width)
+    XCTAssertEqual(picture.height, size.height)
+    let ours = try Renderer(gpu: try GPU.shared()).picture(
+      plan, source: PatternSource(width: scene.width, height: scene.height), maxEdge: scene.maxEdge,
+      mattes: PhotoMattes(found: { _ in PatternSource.subject(width: 300, height: 200) }))
+    XCTAssertEqual(ours.width, size.width)
+    // The sky is above the ground in both, and neither is black or white.
+    func mean(_ pixels: Data, rows: Range<Int>) -> Double {
+      var sum = 0.0
+      for y in rows {
+        for x in 0..<size.width { sum += Double(pixels[(y * size.width + x) * 4 + 1]) }
+      }
+      return sum / Double(rows.count * size.width)
+    }
+    let top = 0..<(size.height / 5)
+    let bottom = (size.height * 4 / 5)..<size.height
+    XCTAssertGreaterThan(mean(picture.pixels, rows: top), mean(picture.pixels, rows: bottom), "Core Image's sky is above its ground")
+    XCTAssertGreaterThan(mean(ours.pixels, rows: top), mean(ours.pixels, rows: bottom), "Oscuru's sky is above its ground")
+    for pixels in [picture.pixels, ours.pixels] {
+      XCTAssertEqual(mean(pixels, rows: 0..<size.height), 128, accuracy: 100)
+    }
+  }
+
+  func testSpeedAtRealSizes() throws {
+    try XCTSkipUnless(ProcessInfo.processInfo.environment["OSCURU_BENCHMARK"] == "1", "timed only when asked (OSCURU_BENCHMARK=1)")
+    let gpu = try GPU.shared()
+    let benchmark = try SpeedTest.benchmark()
+    let results = benchmark.run { index, name in print("[\(index + 1)/\(benchmark.cases.count)] \(name)") }
+    let title = SpeedTest.title(gpu: gpu)
+    print(Benchmark.report(results, title: title))
+    if let summary = ProcessInfo.processInfo.environment["GITHUB_STEP_SUMMARY"], let file = FileHandle(forWritingAtPath: summary) {
+      file.seekToEndOfFile()
+      file.write(Data((Benchmark.markdown(results, title: title) + "\n").utf8))
+      try file.close()
+    }
+    for result in results { XCTAssertNil(result.failure, "\(result.name): \(result.failure ?? "")") }
+  }
+}

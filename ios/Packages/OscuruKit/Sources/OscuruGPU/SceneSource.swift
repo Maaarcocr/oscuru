@@ -26,4 +26,30 @@ public protocol SceneSource: AnyObject, Sendable {
     func develop(
         _ region: PixelRect, scale: Double, settings: RenderPlan.RawDevelopment, gpu: GPU, into texture: Texture, at origin: (x: Int, y: Int),
         commands: inout Commands) throws
+
+    /// The whole development at `scale`, for a render to read in place instead of developing
+    /// regions into textures of its own: a texture of ⌈width · scale⌉ × ⌈height · scale⌉ that no
+    /// one writes again, made (into `commands`) the first time. Nil when the source keeps none
+    /// (the default), or this one would not fit.
+    func whole(scale: Double, settings: RenderPlan.RawDevelopment, gpu: GPU, commands: inout Commands) throws -> Texture?
+}
+
+extension SceneSource {
+    public func whole(scale: Double, settings: RenderPlan.RawDevelopment, gpu: GPU, commands: inout Commands) throws -> Texture? { nil }
+
+    /// k of a development at `scale` = 1 / k (a whole k, the only scales a photo develops at) and
+    /// the developed image's size there, ⌈width / k⌉ × ⌈height / k⌉. Throws at any other scale.
+    public func developedSize(at scale: Double) throws -> (k: Int, size: PixelRect) {
+        guard scale > 0, 1 / scale < 1e9 else { throw GPUError.invalid("a photo develops at scales of 1 / k only, not \(scale)") }
+        let k = Int((1 / scale).rounded())
+        guard k >= 1, abs(Double(k) * scale - 1) < 1e-9 else { throw GPUError.invalid("a photo develops at scales of 1 / k only, not \(scale)") }
+        return (k, PixelRect(x: 0, y: 0, width: (width + k - 1) / k, height: (height + k - 1) / k))
+    }
+
+    /// `developedSize(at:)`, throwing too unless `region` lies in the development.
+    public func developedSize(of region: PixelRect, at scale: Double) throws -> (k: Int, size: PixelRect) {
+        let found = try developedSize(at: scale)
+        guard !region.isEmpty, region.intersection(found.size) == region else { throw GPUError.invalid("developing \(region) of a picture of \(found.size)") }
+        return found
+    }
 }

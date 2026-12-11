@@ -256,6 +256,7 @@ extension Renderer {
                 var commands = Commands()
                 let picture = try frame.record(rect, commands: &commands)
                 let readback = commands.read(picture)
+                frame.release(picture)
                 try gpu.run(commands, label: "tile")
                 try Renderer.checkDrawn(readback.data, width: rect.width, height: rect.height)
                 try deliver(rect, readback.data)

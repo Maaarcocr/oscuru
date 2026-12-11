@@ -32,6 +32,11 @@ final class RenderPass {
     let areaList: UInt32
     let data: Buffer
     let mattes: Buffer
+    /// The textures this render needs only for a while, shared with the frame's other pass.
+    let transients: Transients
+    /// Whether the coarse-tier fields it works out are kept for the frame's regions (a first pass):
+    /// otherwise each is given back once the segment that reads it is recorded.
+    let keepsFields: Bool
 
     private let cacheLock = NSLock()
     /// The masks worked out on the coarse tier, with the measured coarse pictures they came from:
@@ -49,6 +54,13 @@ final class RenderPass {
     enum StageFields {
         case adaptiveTone(base: Texture, clarity: Texture?, veil: Texture?)
         case halation(glow: Texture)
+
+        var textures: [Texture] {
+            switch self {
+            case .adaptiveTone(let base, let clarity, let veil): return [base] + [clarity, veil].compactMap { $0 }
+            case .halation(let glow): return [glow]
+            }
+        }
     }
 
     /// The coarse-tier fields a pass worked out (or was given), for each run, and the measured
@@ -67,8 +79,13 @@ final class RenderPass {
     var bounds: PixelRect { PixelRect(x: 0, y: 0, width: frame.width, height: frame.height) }
     var longEdge: Double { Double(Swift.max(frame.width, frame.height)) }
 
-    init(renderer: Renderer, plan: RenderPlan, source: SceneSource, width: Int, height: Int, mattes given: MaskMattes, output: Renderer.Output) throws {
+    init(
+        renderer: Renderer, plan: RenderPlan, source: SceneSource, width: Int, height: Int, mattes given: MaskMattes, output: Renderer.Output,
+        transients: Transients, keepsFields: Bool = false
+    ) throws {
         self.renderer = renderer
+        self.transients = transients
+        self.keepsFields = keepsFields
         self.plan = plan
         self.source = source
         self.output = output
@@ -277,9 +294,11 @@ final class RenderPass {
         case .linear: final = .rgba32Float
         case .encoded(let format): final = format
         }
+        // A first pass is run for its fields alone: its picture is never drawn.
         let image = try run(
             main, regions: layout.main, developed: developed, areas: areas, masks: (maskTexture, layout.masks), coarse: coarse?.main, record: &record.main,
-            final: final, commands: &commands)
+            final: final, picture: !keepsFields, commands: &commands)
+        transients.release(developed.texture, areas)
         return Result(picture: image, record: record, masks: (maskTexture, layout.masks))
     }
 
@@ -288,7 +307,9 @@ final class RenderPass {
         let layout = measurementLayout(masks: region)
         var record = CoarseRecord()
         let developed = try develop(layout.developed, commands: &commands)
-        return try maskWeights(layout, developed: developed, coarse: coarse, record: &record, commands: &commands)
+        let weights = try maskWeights(layout, developed: developed, coarse: coarse, record: &record, commands: &commands)
+        transients.release(developed.texture)
+        return weights
     }
 
     /// Every mask over the layout's mask region, four to a layer (mask m in layer m / 4, channel
@@ -307,12 +328,23 @@ final class RenderPass {
                 commands: &commands)
         }
         let coarseMasks = try self.coarseMasks(current: currentMeasured, original: originalMeasured, coarse: coarse, record: &record, commands: &commands)
-        return try compose(layout.masks, current: currentMeasured, original: originalMeasured, coarseMasks: coarseMasks, commands: &commands)
+        let composed = try compose(layout.masks, current: currentMeasured, original: originalMeasured, coarseMasks: coarseMasks, commands: &commands)
+        transients.release(currentMeasured, originalMeasured)
+        return composed
     }
 
-    /// The developed image's `region` of the block image.
+    /// The developed image's `region` of the block image: the source's whole development read in
+    /// place where it keeps one (unless frame areas are laid in, which are developed over the same
+    /// region), otherwise developed into a texture of its own (a source may upload into it, ahead of
+    /// the recorded work).
     func develop(_ region: PixelRect, commands: inout Commands) throws -> Developed {
-        let texture = try gpu.texture(width: region.width, height: region.height, format: .rgba16Float, label: "developed")
+        if plan.areas.isEmpty, let whole = try source.whole(scale: 1 / Double(k), settings: plan.raw, gpu: gpu, commands: &commands) {
+            guard whole.width == blocks.width, whole.height == blocks.height else {
+                throw GPUError.invalid("a development of \(whole.width) × \(whole.height), not \(blocks.width) × \(blocks.height)")
+            }
+            return (whole, blocks)
+        }
+        let texture = try transients.fresh(width: region.width, height: region.height, format: .rgba16Float, label: "developed")
         try source.develop(region, scale: 1 / Double(k), settings: plan.raw, gpu: gpu, into: texture, at: (0, 0), commands: &commands)
         return (texture, region)
     }
@@ -321,28 +353,36 @@ final class RenderPass {
     /// developed like the photo, from the area's own merge of the frames. Nil when the plan has none.
     func developAreas(_ region: PixelRect, commands: inout Commands) throws -> Texture? {
         guard !plan.areas.isEmpty else { return nil }
-        let array = try gpu.textureArray(width: region.width, height: region.height, layers: plan.areas.count, format: .rgba16Float, label: "frame areas")
+        let array = try transients.textureArray(
+            width: region.width, height: region.height, layers: plan.areas.count, format: .rgba16Float, label: "frame areas")
         for (layer, area) in plan.areas.enumerated() {
             var settings = plan.raw
             settings.frames = FrameMerge(way: area.way)
-            let texture = try gpu.texture(width: region.width, height: region.height, format: .rgba16Float, label: "frame area")
+            let texture = try transients.fresh(width: region.width, height: region.height, format: .rgba16Float, label: "frame area")
             try source.develop(region, scale: 1 / Double(k), settings: settings, gpu: gpu, into: texture, at: (0, 0), commands: &commands)
             commands.copy(texture, to: array, layer: layer)
+            transients.release(texture)
         }
         return array
     }
 
     /// Records a run's segments over their regions: each spatial stage's fields, then the fused
     /// kernel. With `areas` (the main run's), the frame areas are laid over the resampled picture.
+    /// Without `picture`, the last segment works out its fields alone, and the picture returned is
+    /// the one before it.
     func run(
         _ run: RenderRun, regions: [PixelRect], developed: Developed, areas: Texture? = nil, masks: (texture: Texture, region: PixelRect),
-        coarse: [Int: StageFields]?, record: inout [Int: StageFields], final: PixelFormat, commands: inout Commands
+        coarse: [Int: StageFields]?, record: inout [Int: StageFields], final: PixelFormat, picture: Bool = true, commands: inout Commands
     ) throws -> Texture {
         var input: (texture: Texture, region: PixelRect)?
         for (index, segment) in run.segments.enumerated() {
             let region = regions[index]
+            // Whether this segment's kernel runs.
+            let drawn = picture || index < run.segments.count - 1
             let nothing = renderer.nothing
             var (coarse0, coarse1, coarse2, fine0, fine1) = (nothing, nothing, nothing, nothing, nothing)
+            // What this segment's kernel is the last to read, given back once it is recorded.
+            var spent: [Texture] = []
             if let spatial = segment.spatial {
                 guard let input else { throw GPUError.invalid("a spatial stage without a picture before it") }
                 func wholeInput() throws -> Texture {
@@ -355,23 +395,28 @@ final class RenderPass {
                     if let given = coarse?[stage] {
                         fields = given
                     } else {
-                        fields = try adaptiveToneFields(try proxy(try wholeInput(), commands: &commands), tone, clarity: clarity, dehaze: dehaze, commands: &commands)
+                        let proxy = try proxy(try wholeInput(), commands: &commands)
+                        fields = try adaptiveToneFields(proxy, tone, clarity: clarity, dehaze: dehaze, commands: &commands)
+                        transients.release(proxy)
+                        if keepsFields { record[stage] = fields } else { spent += fields.textures }
                     }
-                    record[stage] = fields
                     guard case .adaptiveTone(let base, let blurred, let veil) = fields else { throw GPUError.invalid("the adaptive tone's fields are missing") }
                     coarse0 = base
                     coarse1 = blurred ?? nothing
                     coarse2 = veil ?? nothing
-                    if texture {
+                    if texture, drawn {
                         let l = try extract(input.texture, .logLuminance, format: .r32Float, commands: &commands)
                         fine0 = try blur(l, sigma: tone.textureRadius * longEdge, format: .r32Float, commands: &commands)
+                        spent += [l, fine0]
                     }
                 case .detail(let detail, let smoothing):
+                    guard drawn else { break }
                     let y = try extract(input.texture, .luminance, format: .r32Float, commands: &commands)
                     fine0 = try blur(y, sigma: detail.radius * longEdge, format: .r32Float, commands: &commands)
                     if smoothing {
-                        fine1 = try guided(y, guide: y, radius: guidedRadius(detail), epsilon: 0.0025, commands: &commands)
+                        fine1 = try guided(y, guide: y, radius: guidedRadius(detail), epsilon: 0.0025, sliding: false, commands: &commands)
                     }
+                    spent += [y, fine0, fine1]
                 case .halation(let stage, let halation):
                     let glow: Texture
                     if case .halation(let given)? = coarse?[stage] {
@@ -380,15 +425,21 @@ final class RenderPass {
                         let proxy = try self.proxy(try wholeInput(), commands: &commands)
                         let bright = try extract(proxy, .bright, threshold: halation.threshold, format: .r32Float, commands: &commands)
                         glow = try blur(bright, sigma: halation.radius * Double(Swift.max(proxy.width, proxy.height)), format: .r32Float, commands: &commands)
+                        transients.release(proxy)
+                        if glow !== bright { transients.release(bright) }
+                        if keepsFields { record[stage] = .halation(glow: glow) } else { spent.append(glow) }
                     }
-                    record[stage] = .halation(glow: glow)
                     coarse0 = glow
                 }
+            }
+            guard drawn else {
+                transients.release(spent)
+                break
             }
             let last = index == run.segments.count - 1
             // Full floats between segments: the reference keeps floats, and half floats near a
             // hard edge, dehazed and then put through a log curve, land well off it.
-            let out = try gpu.texture(width: region.width, height: region.height, format: last ? final : .rgba32Float, label: "picture")
+            let out = try transients.texture(width: region.width, height: region.height, format: last ? final : .rgba32Float, label: "picture")
             var params = Params()
             params.rect(out.bounds)
             params.ivec2(region.x, region.y)
@@ -408,8 +459,12 @@ final class RenderPass {
                     .params(params), .buffer(data), .texture(input?.texture ?? developed.texture), .texture(masks.texture), .texture(coarse0),
                     .texture(coarse1), .texture(coarse2), .texture(fine0), .texture(fine1), .storage(out), .texture(laid ?? renderer.noMasks),
                 ])
+            // The picture this segment read, unless it is the development (the caller's).
+            if let before = input { spent.append(before.texture) }
+            transients.release(spent)
             input = (out, region)
         }
+        if !picture { return input?.texture ?? developed.texture }
         guard let input else { throw GPUError.invalid("a run without segments") }
         return input.texture
     }
@@ -425,7 +480,9 @@ final class RenderPass {
         if dehaze {
             let extremes = try extract(proxy, .extremes, format: .rgba32Float, commands: &commands)
             veil = try blur(extremes, sigma: tone.veilRadius * edge, format: .rgba32Float, commands: &commands)
+            if veil !== extremes { transients.release(extremes) }
         }
+        if blurred !== l { transients.release(l) }
         return .adaptiveTone(base: base, clarity: blurred, veil: veil)
     }
 
@@ -451,7 +508,7 @@ final class RenderPass {
         let array = try gpu.textureArray(width: pw, height: ph, layers: entries.count, format: .rgba32Float, label: "coarse masks")
         for entry in entries {
             let mask = entry.mask
-            let weights = try gpu.texture(width: pw, height: ph, format: .r32Float, label: "coarse mask")
+            let weights = try transients.texture(width: pw, height: ph, format: .r32Float, label: "coarse mask")
             var params = Params()
             params.rect(weights.bounds)
             params.ivec2(pw, ph)
@@ -467,6 +524,7 @@ final class RenderPass {
             var values = weights
             if mask.grow != 0 {
                 values = try morphology(values, radius: abs(mask.grow) * Double(Swift.max(pw, ph)), grow: mask.grow > 0, commands: &commands)
+                if values !== weights { transients.release(weights) }
             }
             let coefficients: Texture
             if mask.refine > 0, let measuredProxy = mask.measure == "original" ? originalProxy : currentProxy {
@@ -475,10 +533,12 @@ final class RenderPass {
                 let radius = Swift.max(1, Int(((0.006 + 0.03 * strength) * Double(Swift.max(pw, ph))).rounded()))
                 let guide = try extract(measuredProxy, .luma, format: .r32Float, commands: &commands)
                 coefficients = try guided(values, guide: guide, radius: radius, epsilon: 0.001, commands: &commands)
+                transients.release(guide)
             } else {
                 coefficients = try extract(values, .coefficients, format: .rgba32Float, commands: &commands)
             }
             commands.copy(coefficients, to: array, layer: entry.coarseLayer!)
+            transients.release(coefficients, values)
         }
         cacheLock.withLock { coarseCache = (array, currentProxy, originalProxy) }
         return array
@@ -486,7 +546,7 @@ final class RenderPass {
 
     /// Every mask over `region`, four to a layer; the measured pictures cover the same region.
     func compose(_ region: PixelRect, current: Texture?, original: Texture?, coarseMasks: Texture?, commands: inout Commands) throws -> Texture {
-        let texture = try gpu.textureArray(width: region.width, height: region.height, layers: layers.count, format: .rgba16Float, label: "masks")
+        let texture = try transients.textureArray(width: region.width, height: region.height, layers: layers.count, format: .rgba16Float, label: "masks")
         for (layer, list) in layers.enumerated() {
             var params = Params()
             params.rect(PixelRect(x: 0, y: 0, width: region.width, height: region.height))
@@ -517,18 +577,19 @@ final class RenderPass {
 
     /// `ReferenceRenderer.areaResample`: rows, then columns, in full floats.
     func areaResample(_ source: Texture, width: Int, height: Int, commands: inout Commands) throws -> Texture {
-        let rows = try gpu.texture(width: width, height: source.height, format: .rgba32Float, label: "area rows")
+        let rows = try transients.texture(width: width, height: source.height, format: .rgba32Float, label: "area rows")
         var across = Params()
         across.rect(rows.bounds)
         across.int(source.width)
         across.int(width)
         commands.dispatch(try renderer.kernel("area", "area_rows"), over: rows.bounds, [.params(across), .texture(source), .storage(rows)])
-        let out = try gpu.texture(width: width, height: height, format: .rgba32Float, label: "area")
+        let out = try transients.texture(width: width, height: height, format: .rgba32Float, label: "area")
         var down = Params()
         down.rect(out.bounds)
         down.int(source.height)
         down.int(height)
         commands.dispatch(try renderer.kernel("area", "area_columns"), over: out.bounds, [.params(down), .texture(rows), .storage(out)])
+        transients.release(rows)
         return out
     }
 
@@ -544,38 +605,71 @@ final class RenderPass {
         var params = Params()
         params.rect(source.bounds)
         params.int(reach)
-        let rows = try gpu.texture(width: source.width, height: source.height, format: format, label: "blur rows")
-        commands.dispatch(try renderer.kernel("blur", "blur_rows", format: format), over: rows.bounds, [.params(params), .texture(source), .buffer(buffer), .storage(rows)])
-        let out = try gpu.texture(width: source.width, height: source.height, format: format, label: "blur")
-        commands.dispatch(try renderer.kernel("blur", "blur_columns", format: format), over: out.bounds, [.params(params), .texture(rows), .buffer(buffer), .storage(out)])
+        let rows = try transients.texture(width: source.width, height: source.height, format: format, label: "blur rows")
+        let out = try transients.texture(width: source.width, height: source.height, format: format, label: "blur")
+        if reach <= Self.mostTiledReach {
+            let spans = (x: (source.width + Self.tiledSpan - 1) / Self.tiledSpan, y: (source.height + Self.tiledSpan - 1) / Self.tiledSpan)
+            commands.dispatch(
+                try renderer.kernel("blur", "blur_rows_tiled", format: format), width: spans.x * Self.tiledSpan, height: source.height,
+                [.params(params), .texture(source), .buffer(buffer), .storage(rows)])
+            commands.dispatch(
+                try renderer.kernel("blur", "blur_columns_tiled", format: format), width: source.width, height: spans.y * Self.tiledSpan,
+                [.params(params), .texture(rows), .buffer(buffer), .storage(out)])
+        } else {
+            commands.dispatch(
+                try renderer.kernel("blur", "blur_rows", format: format), over: rows.bounds, [.params(params), .texture(source), .buffer(buffer), .storage(rows)])
+            commands.dispatch(
+                try renderer.kernel("blur", "blur_columns", format: format), over: out.bounds, [.params(params), .texture(rows), .buffer(buffer), .storage(out)])
+        }
+        transients.release(rows)
         return out
     }
 
-    /// `EdgeSnap.boxMean` of every channel, in full floats.
-    func boxMean(_ source: Texture, radius: Int, commands: inout Commands) throws -> Texture {
+    /// The pixels a workgroup of `blur.wgsl`'s tiled kernels writes, and the widest reach they take
+    /// (its tile holds `tiledSpan + 2 · mostTiledReach` pixels).
+    static let tiledSpan = 128
+    static let mostTiledReach = 128
+
+    /// How many pixels of a row or column one invocation of `box.wgsl` slides its window along.
+    static let boxRun = 16
+
+    /// `EdgeSnap.boxMean` of every channel, in full floats. `sliding` slides each window along a
+    /// run of pixels, two loads a pixel whatever the radius, but its sums are rounded in an order
+    /// that depends on where the picture starts: only for a picture every region of the frame
+    /// shares (the coarse tier). Otherwise each window is summed whole, so a region's pixels are
+    /// the whole frame's, bit for bit.
+    func boxMean(_ source: Texture, radius: Int, sliding: Bool = true, commands: inout Commands) throws -> Texture {
         var params = Params()
         params.rect(source.bounds)
         params.int(radius)
-        let rows = try gpu.texture(width: source.width, height: source.height, format: .rgba32Float, label: "box rows")
-        commands.dispatch(try renderer.kernel("box", "box_rows"), over: rows.bounds, [.params(params), .texture(source), .storage(rows)])
-        let out = try gpu.texture(width: source.width, height: source.height, format: .rgba32Float, label: "box")
-        commands.dispatch(try renderer.kernel("box", "box_columns"), over: out.bounds, [.params(params), .texture(rows), .storage(out)])
+        params.int(sliding ? Self.boxRun : 1)
+        let run = sliding ? Self.boxRun : 1
+        let runs = (x: (source.width + run - 1) / run, y: (source.height + run - 1) / run)
+        let rows = try transients.texture(width: source.width, height: source.height, format: .rgba32Float, label: "box rows")
+        commands.dispatch(try renderer.kernel("box", "box_rows"), width: runs.x, height: source.height, [.params(params), .texture(source), .storage(rows)])
+        let out = try transients.texture(width: source.width, height: source.height, format: .rgba32Float, label: "box")
+        commands.dispatch(try renderer.kernel("box", "box_columns"), width: source.width, height: runs.y, [.params(params), .texture(rows), .storage(out)])
+        transients.release(rows)
         return out
     }
 
     /// `ReferenceRenderer.guidedCoefficients`: the box means of a and b, as x and y.
-    func guided(_ values: Texture, guide: Texture, radius: Int, epsilon: Double, commands: inout Commands) throws -> Texture {
+    func guided(_ values: Texture, guide: Texture, radius: Int, epsilon: Double, sliding: Bool = true, commands: inout Commands) throws -> Texture {
         var params = Params()
         params.rect(values.bounds)
-        let terms = try gpu.texture(width: values.width, height: values.height, format: .rgba32Float, label: "guided terms")
+        let terms = try transients.texture(width: values.width, height: values.height, format: .rgba32Float, label: "guided terms")
         commands.dispatch(try renderer.kernel("guided", "guided_terms"), over: terms.bounds, [.params(params), .texture(guide), .texture(values), .storage(terms)])
-        let means = try boxMean(terms, radius: radius, commands: &commands)
+        let means = try boxMean(terms, radius: radius, sliding: sliding, commands: &commands)
+        transients.release(terms)
         var coefficients = Params()
         coefficients.rect(values.bounds)
         coefficients.float(epsilon)
-        let ab = try gpu.texture(width: values.width, height: values.height, format: .rgba32Float, label: "guided coefficients")
+        let ab = try transients.texture(width: values.width, height: values.height, format: .rgba32Float, label: "guided coefficients")
         commands.dispatch(try renderer.kernel("coefficients", "guided_coefficients"), over: ab.bounds, [.params(coefficients), .texture(means), .storage(ab)])
-        return try boxMean(ab, radius: radius, commands: &commands)
+        transients.release(means)
+        let smoothed = try boxMean(ab, radius: radius, sliding: sliding, commands: &commands)
+        transients.release(ab)
+        return smoothed
     }
 
     /// The fields `extract.wgsl` works out from a picture.
@@ -593,7 +687,7 @@ final class RenderPass {
         params.rect(source.bounds)
         params.uint(field.rawValue)
         params.float(threshold)
-        let out = try gpu.texture(width: source.width, height: source.height, format: format, label: "field")
+        let out = try transients.texture(width: source.width, height: source.height, format: format, label: "field")
         commands.dispatch(try renderer.kernel("extract", "extract", format: format), over: out.bounds, [.params(params), .texture(source), .storage(out)])
         return out
     }
@@ -629,7 +723,7 @@ final class RenderPass {
         query.rect(values.bounds)
         query.int(reach)
         query.uint(grow ? 1 : 0)
-        let out = try gpu.texture(width: width, height: height, format: .r32Float, label: "morphology")
+        let out = try transients.texture(width: width, height: height, format: .r32Float, label: "morphology")
         commands.dispatch(
             try renderer.kernel("morph_query", "morph_query"), over: out.bounds, [.params(query), .buffer(table), .buffer(widthBuffer), .storage(out)])
         return out
