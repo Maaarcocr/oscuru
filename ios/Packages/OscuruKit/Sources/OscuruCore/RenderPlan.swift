@@ -33,8 +33,12 @@ public struct RenderPlan: Codable, Equatable, Sendable {
     /// edges) are worked out on the stage's input area-averaged to this size, and brought back to
     /// full size bilinearly, so a preview and an export get the same fields.
     public var proxyEdge = 1024
+    /// The EXIF orientation (1 to 8) stage 1 turned the photo upright by: where a mask area in the
+    /// "sensor" space (`MaskArea.space`) lies on the developed image (`sensorPoint`).
+    public var orientation = 1
 
-    public init(raw: RawDevelopment, masks: [MaskPlan] = [], areas: [FrameArea] = [], stages: [Stage], output: Output = Output()) {
+    public init(raw: RawDevelopment, masks: [MaskPlan] = [], areas: [FrameArea] = [], stages: [Stage], output: Output = Output(), orientation: Int = 1) {
+        self.orientation = orientation
         self.raw = raw
         self.masks = masks
         self.areas = areas
@@ -502,15 +506,17 @@ public struct RenderPlan: Codable, Equatable, Sendable {
 
 extension RenderPlan {
     /// The plan for a photo's state. `aspect` is the developed image's width over height (before
-    /// crop and rotation); `lens` the file's own distortion, as the RAW developer reports it.
+    /// crop and rotation); `lens` the file's own distortion, as the RAW developer reports it;
+    /// `orientation` the file's EXIF orientation, which stage 1 applied.
     ///
     /// `camera` is the EXIF Make of a RAW photo (empty when the file has none), nil for a photo that
     /// isn't RAW: a RAW starts at the fitted default exposure for its make
     /// (`FittedModel.defaultExposure`), and its black and white is the fitted monochrome treatment.
     public init(
         state: EditingState, defaults: PhotoDefaults, aspect: Double, camera: String? = nil, lens: WarpRectilinear? = nil,
-        output: Output = Output()
+        orientation: Int = 1, output: Output = Output()
     ) {
+        self.orientation = orientation
         let d = state.develop
         let base = EditingState(defaults: defaults).develop
         let asShot = d["Temperature"] == base["Temperature"] && d["Tint"] == base["Tint"]
@@ -621,6 +627,24 @@ extension RenderPlan {
 
     /// The crop, straightening, quarter turns and flips, then the perspective sliders, manual
     /// distortion and lens vignetting (`FittedModel`), as one map from output to source.
+    /// Where a place on the upright developed image ((u, v), fractions from its top-left) is on
+    /// the sensor, by EXIF `orientation`: (x, y), fractions of the sensor's rows and columns from
+    /// its first. The sensor is the developed image's width × height, swapped for 5 to 8.
+    public static func sensorPoint(_ u: Double, _ v: Double, orientation: Int) -> (Double, Double) {
+        switch orientation {
+        case 2: return (1 - u, v)
+        case 3: return (1 - u, 1 - v)
+        case 4: return (u, 1 - v)
+        case 5: return (v, u)
+        // The sensor's first row is the upright picture's right side, its first column the top.
+        case 6: return (v, 1 - u)
+        case 7: return (1 - v, 1 - u)
+        // The sensor's first row is the upright picture's left side, its first column the bottom.
+        case 8: return (1 - v, u)
+        default: return (u, v)
+        }
+    }
+
     static func geometry(_ crop: Crop, aspect: Double, develop d: Develop = .photo) -> Geometry {
         var geometry = framing(crop, aspect: aspect)
         let perspective = ["PerspectiveVertical", "PerspectiveHorizontal", "PerspectiveRotate", "PerspectiveAspect", "PerspectiveX", "PerspectiveY"].contains { d[$0] != 0 }

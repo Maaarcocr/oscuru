@@ -29,14 +29,20 @@ public struct MaskArea: Codable, Equatable, Sendable {
     public var size = 0.03
     /// Turned inside out before it joins the mask: everywhere but the area.
     public var invert = false
+    /// Radial and linear: what the positions are fractions of. "frame", the frame as it is shown;
+    /// "sensor", the whole photo as the camera's sensor held it: before it was turned upright,
+    /// cropped, straightened or reshaped, as Camera Raw stores them. A radial's angle then turns
+    /// it in the sensor's pixels the way Camera Raw does (`FittedModel.radialEllipse`).
+    public var space = "frame"
 
     public init(type: String) {
         self.type = type
     }
 
     public var json: JSONValue {
-        guard invert, case .object(var members) = shape else { return shape }
-        members["invert"] = .bool(true)
+        guard invert || space != "frame", case .object(var members) = shape else { return shape }
+        if invert { members["invert"] = .bool(true) }
+        if space != "frame" { members["space"] = .string(space) }
         return .object(members)
     }
 
@@ -69,14 +75,23 @@ public struct ValueRange: Codable, Equatable, Sendable {
     public var from: Double
     public var to: Double
     public var feather: Double
+    /// Luminance only: the band is of each pixel's rank among the photo's tones (the share of the
+    /// picture darker than it: 0 the darkest, 1 the brightest), not of its luminance, as Camera
+    /// Raw's luminance ranges are. So a band keeps the same share of any photo.
+    public var rank = false
 
-    public init(from: Double, to: Double, feather: Double) {
+    public init(from: Double, to: Double, feather: Double, rank: Bool = false) {
         self.from = from
         self.to = to
         self.feather = feather
+        self.rank = rank
     }
 
-    public var json: JSONValue { ["from": .number(from), "to": .number(to), "feather": .number(feather)] }
+    public var json: JSONValue {
+        var members: [String: JSONValue] = ["from": .number(from), "to": .number(to), "feather": .number(feather)]
+        if rank { members["rank"] = .bool(true) }
+        return .object(members)
+    }
 
     /// How much a value belongs to the band, 0 to 1. A band from 0 keeps 0 fully, one to 1 keeps 1.
     public func weight(_ value: Double) -> Double {
@@ -88,14 +103,19 @@ public struct ValueRange: Codable, Equatable, Sendable {
     }
 
     /// Checks a band from a script or a saved document.
-    static func parse(_ path: String, _ value: JSONValue) throws -> ValueRange {
-        let range = try checkKeys(path, value, ["from", "to", "feather"])
+    static func parse(_ path: String, _ value: JSONValue, ranks: Bool = false) throws -> ValueRange {
+        let range = try checkKeys(path, value, ranks ? ["from", "to", "feather", "rank"] : ["from", "to", "feather"])
         guard let fromValue = range["from"], let toValue = range["to"] else { throw StateError("\(path) needs from and to") }
         let from = try checkNumber("\(path).from", fromValue, (0, 1))
         let to = try checkNumber("\(path).to", toValue, (0, 1))
         guard to - from >= 0.02 else { throw StateError("\(path).to must be above from (by at least 0.02), got from \(formatNumber(from)), to \(formatNumber(to))") }
         let feather = try range["feather"].map { try checkNumber("\(path).feather", $0, (0, 0.5)) } ?? 0.1
-        return ValueRange(from: from, to: to, feather: feather)
+        var rank = false
+        if let value = range["rank"], value != .null {
+            guard let flag = value.boolValue else { throw StateError("\(path).rank must be true or false, got \(value.described)") }
+            rank = flag
+        }
+        return ValueRange(from: from, to: to, feather: feather, rank: rank)
     }
 }
 
@@ -170,7 +190,7 @@ public struct Mask: Codable, Equatable, Sendable {
             guard let flag = value.boolValue else { throw StateError("\(path).invert must be true or false, got \(value.described)") }
             mask.invert = flag
         }
-        if let value = members["luminance"], value != .null { mask.luminance = try ValueRange.parse("\(path).luminance", value) }
+        if let value = members["luminance"], value != .null { mask.luminance = try ValueRange.parse("\(path).luminance", value, ranks: true) }
         if let value = members["depth"], value != .null { mask.depth = try ValueRange.parse("\(path).depth", value) }
         if let value = members["color"], value != .null {
             let range = try checkKeys("\(path).color", value, ["hue", "range"])
@@ -208,6 +228,13 @@ public struct Mask: Codable, Equatable, Sendable {
             area.invert = invert
         }
         let position = (min: -0.5, max: 1.5)
+        func space(_ value: JSONValue?) throws -> String {
+            guard let value, value != .null else { return "frame" }
+            guard let space = value.stringValue, ["frame", "sensor"].contains(space) else {
+                throw StateError("\(path).space must be \"frame\" or \"sensor\", got \(value.described)")
+            }
+            return space
+        }
         func point(_ path: String, _ value: JSONValue?, within range: (min: Double, max: Double) = position) throws -> [Double] {
             guard let pair = value?.arrayValue, pair.count == 2 else {
                 throw StateError("\(path) must be an [x, y] point, got \((value ?? .null).described)")
@@ -223,7 +250,8 @@ public struct Mask: Codable, Equatable, Sendable {
         }
         switch type {
         case "radial":
-            let input = try checkKeys(path, value, ["type", "x", "y", "width", "height", "angle", "feather", "invert"])
+            let input = try checkKeys(path, value, ["type", "x", "y", "width", "height", "angle", "feather", "invert", "space"])
+            area.space = try space(input["space"])
             for key in ["x", "y", "width", "height"] where input[key] == nil {
                 throw StateError("\(path) of type \"radial\" needs x, y, width and height")
             }
@@ -234,7 +262,8 @@ public struct Mask: Codable, Equatable, Sendable {
             if let value = input["angle"] { area.angle = try checkNumber("\(path).angle", value, (-180, 180)) }
             if let value = input["feather"] { area.feather = try checkNumber("\(path).feather", value, (0, 1)) }
         case "linear":
-            let input = try checkKeys(path, value, ["type", "from", "to", "invert"])
+            let input = try checkKeys(path, value, ["type", "from", "to", "invert", "space"])
+            area.space = try space(input["space"])
             area.from = try point("\(path).from", input["from"])
             area.to = try point("\(path).to", input["to"])
             guard hypot(area.to[0] - area.from[0], area.to[1] - area.from[1]) >= 0.01 else {

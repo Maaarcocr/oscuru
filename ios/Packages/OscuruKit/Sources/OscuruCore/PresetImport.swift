@@ -234,7 +234,11 @@ public enum PresetImport {
                 switch range["Type"].flatMap(number) {
                 case 2:
                     let values = (range["LumRange"]?.stringValue ?? "").split(separator: " ").compactMap { Double($0) }
-                    if values.count == 4, let band = band(low: (values[0], values[1]), high: (values[2], values[3])) { luminance = band } else { notes.append("a luminance range") }
+                    if values.count == 4, var band = band(low: (values[0], values[1]), high: (values[2], values[3])) {
+                        // Camera Raw's luminance range is of each pixel's rank among the photo's tones (measured).
+                        band.rank = true
+                        luminance = band
+                    } else { notes.append("a luminance range") }
                 case 3:
                     let low = range["DepthMin"].flatMap(number) ?? 0
                     let high = range["DepthMax"].flatMap(number) ?? 1
@@ -299,32 +303,24 @@ public enum PresetImport {
                     return none
                 }
             }
+            // Camera Raw places gradients on the sensor, before orientation and crop (measured).
             var area = MaskArea(type: "linear")
+            area.space = "sensor"
             area.from = [position(fullX), position(fullY)]
             area.to = [position(zeroX), position(zeroY)]
             guard hypot(area.to[0] - area.from[0], area.to[1] - area.from[1]) >= 0.01 else { return nil }
             return area
         case "Mask/CircularGradient":
             guard let top = value("Top"), let left = value("Left"), let bottom = value("Bottom"), let right = value("Right") else { return nil }
+            // Camera Raw's box on the sensor, before orientation and crop, and its angle as Camera Raw
+            // turns it there (FittedModel.radialEllipse): all measured.
             var area = MaskArea(type: "radial")
+            area.space = "sensor"
             area.x = position((left + right) / 2)
             area.y = position((top + bottom) / 2)
-            var width = abs(right - left), height = abs(bottom - top), angle = value("Angle") ?? 0
-            if angle != 0 {
-                // Camera Raw does not turn the box: it keeps its ellipse's trace and turns the
-                // anisotropy by twice the angle (FittedModel.radialEllipse, in pixels), so the shape
-                // depends on the photo's aspect. Taken here at an iPhone's 4:3 as a rotated ellipse.
-                let aspect = 4.0 / 3.0
-                let c = FittedModel.radialEllipse(halfWidth: width / 2 * aspect, halfHeight: height / 2, angle: angle)
-                let mean = (c.xx + c.yy) / 2, spread = (((c.xx - c.yy) / 2) * ((c.xx - c.yy) / 2) + c.xy * c.xy).squareRoot()
-                let major = (mean + spread).squareRoot(), minor = Swift.max(0, mean - spread).squareRoot()
-                angle = 0.5 * atan2(2 * c.xy, c.xx - c.yy) * 180 / .pi
-                width = 2 * major / aspect
-                height = 2 * minor
-            }
-            area.width = min(3, max(0.02, width))
-            area.height = min(3, max(0.02, height))
-            area.angle = min(180, max(-180, angle))
+            area.width = min(3, max(0.02, abs(right - left)))
+            area.height = min(3, max(0.02, abs(bottom - top)))
+            area.angle = min(180, max(-180, value("Angle") ?? 0))
             area.feather = min(1, max(0, (value("Feather") ?? 50) / 100))
             area.invert = flipped && item["Flipped"].flatMap(bool) == true
             return area
