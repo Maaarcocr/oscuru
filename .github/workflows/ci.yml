@@ -90,7 +90,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: ./scripts/fetch-webgpu.sh
-      - name: Core, Core Image engine (tables, colour, geometry, masks, segmentation, depth, RAW decoding) and JavaScriptCore runtime
+      - name: Core, GPU renderer on Metal, engine (sizes, colour, geometry, masks, segmentation, depth, exports, RAW decoding) and JavaScriptCore runtime
         run: swift test --package-path ios/Packages/OscuruKit
 
   ios:
