@@ -182,8 +182,8 @@ import Testing
         var all: [RenderedPicture?] { lock.withLock { pictures } }
     }
 
-    /// Each side's runs come together, with `between` between the two sides, and Apple's side goes
-    /// first in every other case.
+    /// Each side's runs come together, with `between` between the two sides (told which went
+    /// first), and Apple's side goes first in every other case.
     @Test func eachSideRunsOnItsOwn() throws {
         final class Log: @unchecked Sendable { var runs = "" }
         let log = Log()
@@ -191,14 +191,14 @@ import Testing
         benchmark.runs = 2
         benchmark.minimumRuns = 2
         benchmark.warmUps = 1
-        benchmark.between = { log.runs += "|" }
+        benchmark.between = { first in log.runs += first == .ours ? "|o" : "|a" }
         for name in ["first", "second", "ours alone"] {
             benchmark.add(
                 Benchmark.Case(group: "Test", name: name, ours: { { log.runs += "o" } }, apple: name == "ours alone" ? nil : { { log.runs += "a" } }))
         }
         let results = benchmark.run()
         // Ours: warmed up once, timed twice, profiled twice; Apple's: warmed up once, timed twice.
-        #expect(log.runs == "ooooo|aaa" + "aaa|ooooo" + "ooooo")
+        #expect(log.runs == "ooooo|oaaa" + "aaa|aooooo" + "ooooo")
         #expect(results.map { $0.seconds.count } == [2, 2, 2])
         #expect(results.map { $0.apple?.count } == [2, 2, nil])
     }

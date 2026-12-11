@@ -18,10 +18,12 @@ public enum SpeedTest {
     let renderer = try Renderer(gpu: gpu)
     benchmark.addRoundTrips(apple: { try coreImage.roundTrip(width: $0, height: $1) })
     benchmark.addRenderer(renderer, scenes: scenes, apple: coreImage.ready)
-    // Each side starts from what it keeps itself, as in an app that draws with one of them.
-    benchmark.between = {
-      renderer.letGo()
-      coreImage.context.clearCaches()
+    // The side that went first lets go of what it keeps, so the other has the memory to itself.
+    benchmark.between = { first in
+      switch first {
+      case .ours: renderer.letGo()
+      case .apple: coreImage.context.clearCaches()
+      }
     }
     return benchmark
   }

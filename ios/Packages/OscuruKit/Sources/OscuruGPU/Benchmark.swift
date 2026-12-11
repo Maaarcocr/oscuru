@@ -66,9 +66,16 @@ public final class Benchmark: @unchecked Sendable {
     public var minimumRuns = 3
     public var warmUps = 1
     public var budget = 4.0
-    /// Run between the two sides' runs of a case, to let go of what the first side keeps (its
-    /// textures, its caches), so that each side starts from what it keeps itself.
-    public var between: (() -> Void)?
+    /// Run between the two sides' runs of a case with the side that went first, to let go of
+    /// what that side keeps (its textures, its caches): the other side then has the memory to
+    /// itself, as in an app that draws with one of them.
+    public var between: ((Side) -> Void)?
+
+    /// A side of a case: Oscuru's renderer, or Apple's library doing the same work.
+    public enum Side: Sendable {
+        case ours
+        case apple
+    }
 
     public init(gpu: GPU) {
         self.gpu = gpu
@@ -91,7 +98,7 @@ public final class Benchmark: @unchecked Sendable {
     /// made, caches warm), then timed run after run on its own, and ours profiled. One side's runs
     /// come after the other's, with `between` in between: taking turns run by run slowed both on
     /// the CI Macs, each finding the other's memory and caches in its way (a zoom took 0.94 s
-    /// beside Core Image's runs and 0.3 s on its own), and the app never draws with both.
+    /// beside Core Image's runs and 0.13 s on its own), and the app never draws with both.
     func measure(_ benchmarkCase: Case, appleFirst: Bool = false) -> Result {
         var result = Result(group: benchmarkCase.group, name: benchmarkCase.name)
         var failures: [String] = []
@@ -145,11 +152,11 @@ public final class Benchmark: @unchecked Sendable {
         }
         if appleFirst {
             measureApple(apple)
-            between?()
+            between?(.apple)
             measureOurs()
         } else {
             measureOurs()
-            between?()
+            between?(.ours)
             measureApple(apple)
         }
         result.failure = failures.isEmpty ? nil : failures.joined(separator: "; ")
