@@ -41,7 +41,7 @@ final class LensCorrectionTests: XCTestCase {
         let inverse = try XCTUnwrap(Self.inverse(m))
         let camera = ReferenceImage(width: developed.width, height: developed.height) { x, y in
             let p = developed[x, y]
-            return (0..<3).map { r in (0..<3).reduce(0) { $0 + inverse[r * 3 + $1] * p[$1] } }
+            return Self.times(inverse, p)
         }
         let crop = Self.crop
         let o = LensCorrection.orientation(orientation, width: Double(crop.width), height: Double(crop.height))
@@ -58,7 +58,7 @@ final class LensCorrectionTests: XCTestCase {
                 let px = o.m[0] * dx + o.m[2] * dy - 0.5, py = o.m[1] * dx + o.m[3] * dy - 0.5
                 cam[c] = ReferenceRenderer.catmullRom(camera, px, py)[c] * (gain?(ax, ay) ?? 1)
             }
-            return (0..<3).map { r in (0..<3).reduce(0) { $0 + m[r * 3 + $1] * cam[$1] } }
+            return Self.times(m, cam)
         }
     }
 
@@ -178,6 +178,15 @@ final class LensCorrectionTests: XCTestCase {
         let developer = try RawDeveloper(data: raw([opcode]).data())
         XCTAssertNil(developer.lens)
         XCTAssertNil(developer.facts.lens)
+    }
+
+    /// A row-major 3 × 3 matrix times a colour.
+    static func times(_ m: [Double], _ v: [Double]) -> [Double] {
+        var out: [Double] = [0, 0, 0]
+        for r in 0..<3 {
+            for c in 0..<3 { out[r] += m[r * 3 + c] * v[c] }
+        }
+        return out
     }
 
     static func inverse(_ m: [Double]) -> [Double]? {

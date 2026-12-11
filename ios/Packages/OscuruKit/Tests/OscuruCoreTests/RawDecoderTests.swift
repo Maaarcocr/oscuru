@@ -9,7 +9,7 @@ final class RawDecoderTests: XCTestCase {
     private let width = 24, height = 10
 
     private func samples(_ top: Int) -> [UInt16] {
-        (0..<(width * height)).map { UInt16(($0 * 2_654_435_761) % (top + 1)) }
+        (0..<(width * height)).map { (i: Int) -> UInt16 in UInt16((i * 2_654_435_761) % (top + 1)) }
     }
 
     func testPackedSamplesOfAnyDepthAreReadAsStored() throws {
@@ -36,7 +36,11 @@ final class RawDecoderTests: XCTestCase {
         // The tests' platform: the strip holds little-endian words.
         let (w, h) = (width, height)
         let decoder: @Sendable (Data) throws -> RawCodecs.Tile = { data in
-            let words = (0..<(w * h)).map { i in Float(UInt16(data[data.startIndex + 2 * i]) | UInt16(data[data.startIndex + 2 * i + 1]) << 8) }
+            var words: [Float] = []
+            for i in 0..<(w * h) {
+                let low = UInt16(data[data.startIndex + 2 * i]), high = UInt16(data[data.startIndex + 2 * i + 1])
+                words.append(Float(low | high << 8))
+            }
             return RawCodecs.Tile(width: w, height: h, planes: 1, samples: words)
         }
         for compression in [52546, 34892] {

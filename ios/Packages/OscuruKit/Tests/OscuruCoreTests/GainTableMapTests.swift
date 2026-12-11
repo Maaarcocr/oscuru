@@ -69,7 +69,9 @@ final class GainTableMapTests: XCTestCase {
                 for column in 0..<points.h {
                     for i in 0..<entries {
                         let t = Double(i) / Double(entries - 1)
-                        gains.append(0.6 + (0.4 + 0.25 * Double(row) + 0.15 * Double(column)) * t * t + 0.1 * Double((row + 2 * column) % 3))
+                        let slope: Double = 0.4 + 0.25 * Double(row) + 0.15 * Double(column)
+                        let step: Double = 0.1 * Double((row + 2 * column) % 3)
+                        gains.append(0.6 + slope * t * t + step)
                     }
                 }
             }
@@ -141,9 +143,11 @@ final class GainTableMapTests: XCTestCase {
     /// ProfileGainTableMap2 supersedes ProfileGainTableMap; its 8-bit values span its minimum to
     /// maximum gain, and its gamma bends the table input.
     func testTheNewerTagWinsWithItsGammaAndIntegerGains() throws {
-        let stored = (0..<(2 * 2 * 6)).map { Double(($0 * 37 + 11) % 256) }
+        // Spelled out: the Mac compiler can't type-check the one-line map in reasonable time.
+        var stored: [Double] = []
+        for i in 0..<24 { stored.append(Double((i * 37 + 11) % 256)) }
         var map = Map(points: (2, 2), spacing: (1, 1), origin: (0, 0), entries: 6, weights: [0.1, 0.6, 0.3, 0, 0], gamma: 0.5, gains: [])
-        map.gains = stored.map { 0.5 + $0 / 255 * 2.5 }
+        map.gains = stored.map { (s: Double) -> Double in 0.5 + s / 255 * 2.5 }
         let older = Map(points: (1, 1), spacing: (1, 1), origin: (0, 0), entries: 2, weights: [1, 0, 0, 0, 0], gains: [3, 3])
         let newer = TestGainTables.version2(
             points: map.points, spacing: map.spacing, origin: map.origin, entries: map.entries, weights: map.weights, type: 0, gamma: 0.5, low: 0.5, high: 3,

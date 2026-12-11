@@ -161,7 +161,7 @@ final class RawUpload: @unchecked Sendable {
         var reduction: NoiseReduction.Parameters?
     }
 
-    /// r32Float for a Bayer mosaic, rgba32Float (three planes) otherwise, over the active area.
+    /// r16Float for a Bayer mosaic, rgba16Float (three planes) otherwise, over the active area.
     let sensor: Texture
     let clips: Buffer
     let anyClipped: Bool
