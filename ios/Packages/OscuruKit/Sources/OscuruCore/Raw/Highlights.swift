@@ -22,22 +22,22 @@ import Foundation
 /// The field's sums don't depend on the white balance, so a GPU developer can keep them while the
 /// white changes. Everything runs on linear light that is white balanced (a neutral of the white
 /// being developed is equal in every channel).
-enum Highlights {
+package enum Highlights {
     /// How many times a change of tint costs more than one of temperature (as a factor on log light).
-    static let tintCost: Float = 3
+    package static let tintCost: Float = 3
     /// The field's fine and coarse scales: in cells, and as a fraction of the larger side in cells.
-    static let fineSigma = 1.5
-    static let coarseSigma = 0.008
+    package static let fineSigma = 1.5
+    package static let coarseSigma = 0.008
     /// The coarse field is blurred on cells averaged in blocks of this side.
-    static let coarseBlock = 4
+    package static let coarseBlock = 4
     /// The neutral's weight in the field, against cells of weight up to 1.
-    static let neutralWeight: Float = 0.05
+    package static let neutralWeight: Float = 0.05
     /// A cell votes in full from this fraction of its clip level, not at all below `gate.lower`.
-    static let gate: (lower: Float, upper: Float) = (0.6, 0.9)
+    package static let gate: (lower: Float, upper: Float) = (0.6, 0.9)
     /// A cell's vote grows with its closeness to clipping to this power.
-    static let closenessPower: Float = 8
+    package static let closenessPower: Float = 8
     /// A Bayer cell whose two greens differ by this fraction (of their sum) votes half.
-    static let edgeContrast: Float = 0.05
+    package static let edgeContrast: Float = 0.05
 
     // MARK: Clip levels
 

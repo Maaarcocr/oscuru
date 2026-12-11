@@ -249,7 +249,7 @@ public struct GainMap: Equatable, Sendable {
     }
 
     /// The gain at a place between pixels: (x, y) in pixel indices, pixel i at i.
-    func gain(at x: Double, _ y: Double, plane: Int, width: Int, height: Int) -> Float {
+    package func gain(at x: Double, _ y: Double, plane: Int, width: Int, height: Int) -> Float {
         let mapPlane = min(plane, planes - 1)
         func index(_ position: Double, origin: Double, spacing: Double, points: Int) -> (Int, Int, Double) {
             let f = spacing > 0 ? (position - origin) / spacing : 0
@@ -295,7 +295,20 @@ public struct LensWarp: Equatable, Sendable {
 
     public static func == (a: LensWarp, b: LensWarp) -> Bool { a.planes == b.planes && a.centre == b.centre && a.kind == b.kind }
 
-    func plane(_ index: Int) -> Plane { planes[min(index, planes.count - 1)] }
+    package func plane(_ index: Int) -> Plane { planes[min(index, planes.count - 1)] }
+
+    /// The warp's frame on an image `width` × `height` of pixels `pixelAspect` times as tall as
+    /// wide, as the DNG SDK takes it: the centre (pixel indices), the radius positions are
+    /// normalized by (the largest distance from the centre to the corners, in square pixels), and the
+    /// vertical scale to square pixels.
+    package func frame(width: Int, height: Int, pixelAspect: Double = 1) -> (cx: Double, cy: Double, m: Double, scaleV: Double) {
+        let cx = centre.x * Double(width), cy = centre.y * Double(height)
+        let scaleV = 1 / pixelAspect
+        let squareHeight = (Double(height) * scaleV).rounded()
+        let scy = centre.y * squareHeight
+        let m = max(hypot(cx, scy), hypot(Double(width) - cx, scy), hypot(cx, squareHeight - scy), hypot(Double(width) - cx, squareHeight - scy))
+        return (cx, cy, m, scaleV)
+    }
 
     /// Whether every plane warps alike.
     var isShared: Bool { planes.count == 1 || planes.dropFirst().allSatisfy { $0 == planes[0] } }
@@ -304,13 +317,9 @@ public struct LensWarp: Equatable, Sendable {
     /// image `width` × `height` whose pixels are `pixelAspect` times as tall as wide. Positions are
     /// pixel indices, as the DNG SDK takes them: the centre is at `centre` × size, and the radius
     /// is normalized by the largest distance from the centre to the image's corners.
-    func source(_ x: Double, _ y: Double, plane index: Int, width: Int, height: Int, pixelAspect: Double = 1) -> (x: Double, y: Double) {
+    package func source(_ x: Double, _ y: Double, plane index: Int, width: Int, height: Int, pixelAspect: Double = 1) -> (x: Double, y: Double) {
         let p = plane(index)
-        let cx = centre.x * Double(width), cy = centre.y * Double(height)
-        let scaleV = 1 / pixelAspect
-        let squareHeight = (Double(height) * scaleV).rounded()
-        let scy = centre.y * squareHeight
-        let m = max(hypot(cx, scy), hypot(Double(width) - cx, scy), hypot(cx, squareHeight - scy), hypot(Double(width) - cx, squareHeight - scy))
+        let (cx, cy, m, scaleV) = frame(width: width, height: height, pixelAspect: pixelAspect)
         let dx = x - cx, dy = y - cy
         let nx = dx / m, ny = dy / m * scaleV
         let rr = min(nx * nx + ny * ny, 1)
@@ -347,14 +356,14 @@ public struct LensWarp: Equatable, Sendable {
 /// A picture of float samples, planes interleaved, row after row: a stage of the developer on the
 /// CPU. `origin` is where its top-left pixel is in the stage's own coordinates (the active area's
 /// for stages 2 and 3), so a region can be processed like the whole.
-struct RawImage: Sendable {
-    var width: Int
-    var height: Int
-    var planes: Int
-    var samples: [Float]
-    var origin = (x: 0, y: 0)
+package struct RawImage: Sendable {
+    package var width: Int
+    package var height: Int
+    package var planes: Int
+    package var samples: [Float]
+    package var origin = (x: 0, y: 0)
 
-    init(width: Int, height: Int, planes: Int, samples: [Float]? = nil, origin: (x: Int, y: Int) = (0, 0)) {
+    package init(width: Int, height: Int, planes: Int, samples: [Float]? = nil, origin: (x: Int, y: Int) = (0, 0)) {
         self.width = width
         self.height = height
         self.planes = planes
@@ -363,7 +372,7 @@ struct RawImage: Sendable {
     }
 
     @inline(__always)
-    subscript(x: Int, y: Int, plane: Int) -> Float {
+    package subscript(x: Int, y: Int, plane: Int) -> Float {
         get { samples[(y * width + x) * planes + plane] }
         set { samples[(y * width + x) * planes + plane] = newValue }
     }
@@ -371,7 +380,7 @@ struct RawImage: Sendable {
 
 extension RawOpcode {
     /// The lens warp, for a warp opcode.
-    var warp: LensWarp? {
+    package var warp: LensWarp? {
         switch operation {
         case .warpRectilinear(let warp), .warpFisheye(let warp): return warp
         default: return nil
@@ -476,13 +485,10 @@ extension RawOpcode {
     /// FixVignetteRadial's gain at each place of a stage image `bounds` big (in pixel indices, pixel
     /// i at i), as the DNG SDK takes it: pixel centres at half-pixel positions, the optical centre at
     /// `centre` × size, the radius normalized by the largest distance from it to the image's corners.
-    static func vignetteGains(_ k: [Double], centre: (x: Double, y: Double), bounds: (width: Int, height: Int), pixelAspect: Double = 1, strength: Double = 1)
+    package static func vignetteGains(_ k: [Double], centre: (x: Double, y: Double), bounds: (width: Int, height: Int), pixelAspect: Double = 1, strength: Double = 1)
         -> (Double, Double) -> Double
     {
-        let w = Double(bounds.width), h = Double(bounds.height)
-        let cx = centre.x * w, cy = centre.y * h
-        let scaleV = 1 / pixelAspect
-        let radius = hypot(max(abs(cy), abs(cy - h)) * scaleV, max(abs(cx), abs(cx - w)))
+        let (cx, cy, radius, scaleV) = vignetteFrame(centre: centre, bounds: bounds, pixelAspect: pixelAspect)
         return { x, y in
             let dx = (x + 0.5 - cx) / radius, dy = (y + 0.5 - cy) * scaleV / radius
             let r2 = min(dx * dx + dy * dy, 1)
@@ -490,6 +496,17 @@ extension RawOpcode {
             for c in k.reversed() { sum = r2 * (c + sum) }
             return strength == 1 ? 1 + sum : pow(max(1 + sum, 0), strength)
         }
+    }
+
+    /// FixVignetteRadial's frame on a stage image `bounds` big: its optical centre (pixel indices),
+    /// the radius it normalizes by, and the vertical scale to square pixels.
+    package static func vignetteFrame(centre: (x: Double, y: Double), bounds: (width: Int, height: Int), pixelAspect: Double = 1)
+        -> (cx: Double, cy: Double, radius: Double, scaleV: Double)
+    {
+        let w = Double(bounds.width), h = Double(bounds.height)
+        let cx = centre.x * w, cy = centre.y * h
+        let scaleV = 1 / pixelAspect
+        return (cx, cy, hypot(max(abs(cy), abs(cy - h)) * scaleV, max(abs(cx), abs(cx - w))), scaleV)
     }
 
     /// Fills bad photosites of a Bayer mosaic from their nearest good neighbours of the same colour.

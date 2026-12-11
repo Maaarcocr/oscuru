@@ -15,25 +15,25 @@ import Foundation
 ///   too, the corrected picture being theirs.
 ///
 /// Positions are pixel indices of the stage-3 picture (the active area), the DNG SDK's: pixel i at i.
-struct LensCorrection: Sendable {
+package struct LensCorrection: Sendable {
     /// A WarpRectilinear with one set of coefficients: where a place of the corrected picture comes
     /// from, around `centre`, in units of `radius`.
-    struct Rectilinear: Equatable, Sendable {
-        var centre: (x: Double, y: Double)
-        var radius: Double
+    package struct Rectilinear: Equatable, Sendable {
+        package var centre: (x: Double, y: Double)
+        package var radius: Double
         /// kr0…kr3, on r⁰ … r⁶.
-        var radial: [Double]
+        package var radial: [Double]
         /// kt0, kt1.
-        var tangential: [Double]
+        package var tangential: [Double]
 
-        static func == (a: Rectilinear, b: Rectilinear) -> Bool {
+        package static func == (a: Rectilinear, b: Rectilinear) -> Bool {
             a.centre == b.centre && a.radius == b.radius && a.radial == b.radial && a.tangential == b.tangential
         }
 
         /// Whether it moves nothing.
-        var isIdentity: Bool { radial == [1, 0, 0, 0] && tangential == [0, 0] }
+        package var isIdentity: Bool { radial == [1, 0, 0, 0] && tangential == [0, 0] }
 
-        func source(_ x: Double, _ y: Double) -> (x: Double, y: Double) {
+        package func source(_ x: Double, _ y: Double) -> (x: Double, y: Double) {
             let nx = (x - centre.x) / radius, ny = (y - centre.y) / radius
             let rr = min(nx * nx + ny * ny, 1)
             let ratio = radial[0] + rr * (radial[1] + rr * (radial[2] + rr * radial[3]))
@@ -43,7 +43,7 @@ struct LensCorrection: Sendable {
         }
 
         /// The place whose `source` is (x, y), by Newton's method.
-        func place(_ x: Double, _ y: Double) -> (x: Double, y: Double) {
+        package func place(_ x: Double, _ y: Double) -> (x: Double, y: Double) {
             var px = x, py = y
             for _ in 0..<12 {
                 let s = source(px, py)
@@ -111,13 +111,13 @@ struct LensCorrection: Sendable {
         }
     }
 
-    let warp: LensWarp
+    package let warp: LensWarp
     /// The stage-3 picture's size.
-    let bounds: (width: Int, height: Int)
-    let pixelAspect: Double
-    let shared: Rectilinear
+    package let bounds: (width: Int, height: Int)
+    package let pixelAspect: Double
+    package let shared: Rectilinear
     /// For each colour, whether its own warp is left to do here.
-    let residual: [Bool]
+    package let residual: [Bool]
 
     /// The correction for `warp` on a stage-3 picture `bounds` big whose crop is `crop`, or nil when
     /// it is no warp at all.
@@ -153,6 +153,24 @@ struct LensCorrection: Sendable {
         if shared.isIdentity, !residual.contains(true) { return nil }
         self.shared = shared
         self.residual = residual
+    }
+
+    /// How far, in pixels, a colour's own warp takes any pixel of `crop` from where the shared warp
+    /// would: what a part of the picture resampled here reads beyond itself.
+    package func reach(crop: RawRect) -> Double {
+        guard residual.contains(true) else { return 0 }
+        var most = 0.0
+        for j in 0...32 {
+            for i in 0...32 {
+                let q = (Double(crop.x) + Double(i) / 32 * Double(crop.width - 1), Double(crop.y) + Double(j) / 32 * Double(crop.height - 1))
+                let p = shared.place(q.0, q.1)
+                for c in 0..<3 where residual[c] {
+                    let s = warp.source(p.x, p.y, plane: c, width: bounds.width, height: bounds.height, pixelAspect: pixelAspect)
+                    most = max(most, hypot(s.x - q.0, s.y - q.1))
+                }
+            }
+        }
+        return most
     }
 
     /// The WarpRectilinear closest to `plane`'s warp at `points` (least squares on where each comes

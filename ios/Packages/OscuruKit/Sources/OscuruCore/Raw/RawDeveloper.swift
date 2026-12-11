@@ -40,65 +40,136 @@ public struct RawFacts: Equatable, Sendable {
 public final class RawDeveloper: Sendable {
     public let negative: RawNegative
     public let facts: RawFacts
-    let color: RawColor
+    package let color: RawColor
     let stored: StoredPicture
     /// For each Bayer position, (y % 2) · 2 + x % 2, or each plane: the linear value from which a
     /// photosite counts as clipped (`Highlights.clipLevels`).
-    let clipLevels: [Float]
+    package let clipLevels: [Float]
     /// The sensor's noise per colour, in linear raw units (`NoiseReduction.estimate`).
-    let noise: NoiseReduction.Model
+    package let noise: NoiseReduction.Model
     /// The file's crop, in pixels of the active area.
-    let crop: RawRect
+    package let crop: RawRect
     /// The file's own lens warp, split between this stage and the geometry stage; nil when it has
     /// none.
-    let lens: LensCorrection?
+    package let lens: LensCorrection?
 
     public convenience init(data: Data, codecs: RawCodecs = RawCodecs()) throws {
         try self.init(file: RawFile(data: data), codecs: codecs)
     }
 
-    public init(file: RawFile, codecs: RawCodecs = RawCodecs()) throws {
+    public convenience init(file: RawFile, codecs: RawCodecs = RawCodecs()) throws {
+        try self.init(file: file, layout: RawDeveloper.layout(file.negative), codecs: codecs)
+    }
+
+    /// Decodes the file whose `layout` this is.
+    package init(file: RawFile, layout: Layout, codecs: RawCodecs = RawCodecs()) throws {
         let n = file.negative
         negative = n
-        guard n.activeArea.width >= 16, n.activeArea.height >= 16 else { throw RawNegative.Failure.damaged("its picture is too small") }
-        if let cfa = n.cfa, !cfa.isBayer { throw RawNegative.Failure.unsupported("its colour filters are not a Bayer pattern") }
-        guard n.planes == 1 || n.planes == 3 else { throw RawNegative.Failure.unsupported("it has \(n.planes) samples a pixel") }
-        guard n.cfa != nil || n.planes == 3 else { throw RawNegative.Failure.unsupported("it is monochrome") }
-        color = try RawColor(n)
-        guard color.planes == 3 else { throw RawNegative.Failure.unsupported("its camera has \(color.planes) colours") }
+        color = layout.color
+        crop = layout.crop
+        lens = layout.lens
+        facts = layout.facts
         stored = try file.stored(codecs: codecs)
         let sensor = RawDeveloper.linearized(n, stored)
         clipLevels = Highlights.clipLevels(sensor, cfa: n.cfa, isFloat: stored.isFloat)
         noise = NoiseReduction.estimate(sensor, cfa: n.cfa, profile: n.noiseProfile)
+    }
+
+    /// What a file's development is, known before its picture is decoded: whether it can be
+    /// developed at all, its colours, crop, lens warp and facts.
+    package struct Layout: Sendable {
+        package let color: RawColor
+        package let crop: RawRect
+        package let lens: LensCorrection?
+        package let facts: RawFacts
+    }
+
+    package static func layout(_ n: RawNegative) throws -> Layout {
+        guard n.activeArea.width >= 16, n.activeArea.height >= 16 else { throw RawNegative.Failure.damaged("its picture is too small") }
+        if let cfa = n.cfa, !cfa.isBayer { throw RawNegative.Failure.unsupported("its colour filters are not a Bayer pattern") }
+        guard n.planes == 1 || n.planes == 3 else { throw RawNegative.Failure.unsupported("it has \(n.planes) samples a pixel") }
+        guard n.cfa != nil || n.planes == 3 else { throw RawNegative.Failure.unsupported("it is monochrome") }
+        let color = try RawColor(n)
+        guard color.planes == 3 else { throw RawNegative.Failure.unsupported("its camera has \(color.planes) colours") }
         let crop = RawDeveloper.crop(n)
-        self.crop = crop
         let lens = n.opcodes3.lazy.compactMap(\.warp).first.flatMap {
             LensCorrection($0, bounds: (n.activeArea.width, n.activeArea.height), crop: crop, pixelAspect: n.defaultScale.h / n.defaultScale.v)
         }
-        self.lens = lens
         let quarter = [5, 6, 7, 8].contains(n.orientation)
         let identity = lens?.shared.isIdentity ?? true
-        facts = RawFacts(
+        let facts = RawFacts(
             width: quarter ? crop.height : crop.width, height: quarter ? crop.width : crop.height, orientation: n.orientation,
             asShotWhite: color.asShotWhite, asShotTemperature: color.asShotTemperature, baselineExposure: n.baselineExposure,
             lens: identity ? nil : lens?.shared.upright(crop: crop, orientation: n.orientation),
             noise: n.noiseProfile, profile: n.profile, capture: n.capture, make: n.make, model: n.model)
+        return Layout(color: color, crop: crop, lens: lens, facts: facts)
+    }
+
+    /// What one development's settings come to: the numbers the CPU reference and the GPU developer
+    /// both work with, worked out here only.
+    package struct Values: Sendable {
+        package var transform: RawColor.Transform
+        /// What each colour is multiplied by for the white balance: a neutral of the setting's white
+        /// becomes equal in every channel.
+        package var balance: [Float]
+        /// The sensor's noise after the balance.
+        package var noise: NoiseReduction.Model
+        /// The demosaic's knee for that noise (`Demosaic.knee(for:)`).
+        package var knee: Float
+        /// Each colour's clip level before the balance: the lowest over its Bayer positions, or each
+        /// plane's.
+        package var levels: [Float]
+        /// Balanced camera colours to ProPhoto with the baseline exposure, row-major 3 × 3.
+        package var output: [Float]
+        /// How strongly each opcode of lists 2 and 3 applies (`vignetting`).
+        package var list2: [Double]
+        package var list3: [Double]
+        /// Where list 3's lens warp is, when the lens correction splits it (lens corrections on);
+        /// nil otherwise.
+        package var warpIndex: Int?
+        package var reduction: NoiseReduction.Parameters
+    }
+
+    package func values(_ settings: RenderPlan.RawDevelopment) throws -> Values {
+        let transform = try color.transform(settings)
+        let n = negative
+        let balance = transform.cameraWhite.map { Float(1 / $0) }
+        let balanced = noise.balanced(SIMD3(balance[0], balance[1], balance[2]))
+        let levels: [Float]
+        if let cfa = n.cfa {
+            levels = (0..<3).map { c in (0..<4).filter { cfa.color($0 & 1, $0 >> 1) == c }.map { clipLevels[$0] }.min() ?? .infinity }
+        } else {
+            levels = clipLevels
+        }
+        let exposure = pow(2, n.baselineExposure)
+        var m = [Float](repeating: 0, count: 9)
+        for r in 0..<3 { for c in 0..<3 { m[r * 3 + c] = Float(transform.cameraToProPhoto[r * 3 + c] * transform.cameraWhite[c] * exposure) } }
+        let warpIndex = lens != nil && settings.lensProfileEnable ? n.opcodes3.firstIndex(where: { $0.warp != nil }) : nil
+        return Values(
+            transform: transform, balance: balance, noise: balanced, knee: Demosaic.knee(for: balanced), levels: levels, output: m,
+            list2: n.opcodes2.map { vignetting($0, settings) }, list3: n.opcodes3.map { vignetting($0, settings) }, warpIndex: warpIndex,
+            reduction: NoiseReduction.Parameters(settings))
+    }
+
+    /// The sensor's samples ready for the white balance: linearized, with every sample that reached
+    /// its clip level marked (found before anything changes the sensor's own levels), then opcode
+    /// list 2 at `strengths` (`Values.list2`).
+    package func sensor(list2 strengths: [Double]) -> (samples: RawImage, clipped: [Bool]) {
+        let area = negative.activeArea
+        var sensor = linearized()
+        let clipped = clippedSamples(sensor)
+        apply(negative.opcodes2, strengths: strengths, to: &sensor, bounds: (area.width, area.height), stage: 2)
+        return (sensor, clipped)
     }
 
     /// The developed picture for `settings`, at scale 1.
     public func develop(_ settings: RenderPlan.RawDevelopment) throws -> ReferenceImage {
-        let transform = try color.transform(settings)
+        let v = try values(settings)
         let n = negative
         let area = n.activeArea
         let bounds = (width: area.width, height: area.height)
-        var sensor = linearized()
-        // What clipped, found before anything changes the sensor's own levels.
-        let clipped = clippedSamples(sensor)
-        // Opcode list 2, on linear light, as the file says.
-        apply(n.opcodes2, to: &sensor, bounds: bounds, stage: 2, settings)
-        // White balance: a neutral of the setting's white becomes equal in every channel.
-        let balance = transform.cameraWhite.map { Float(1 / $0) }
-        let balanced = noise.balanced(SIMD3(balance[0], balance[1], balance[2]))
+        let (sensor, clipped) = self.sensor(list2: v.list2)
+        let balance = v.balance
         var rgb: RawImage
         if let cfa = n.cfa {
             var mosaic = sensor
@@ -109,36 +180,34 @@ public final class RawDeveloper: Sendable {
                     for x in 0..<width { mp[y * width + x] *= balance[cfa.color(x, y)] }
                 }
             }
-            let levels = (0..<3).map { c in (0..<4).filter { cfa.color($0 & 1, $0 >> 1) == c }.map { clipLevels[$0] }.min() ?? .infinity }
-            Highlights.reconstruct(&mosaic, clipped: clipped, cfa: cfa, balance: balance, levels: levels)
-            let planes = Demosaic.bayer(mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa, knee: Demosaic.knee(for: balanced))
+            Highlights.reconstruct(&mosaic, clipped: clipped, cfa: cfa, balance: balance, levels: v.levels)
+            let planes = Demosaic.bayer(mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa, knee: v.knee)
             rgb = RawImage(width: sensor.width, height: sensor.height, planes: 3, samples: planes)
         } else {
             rgb = sensor
             for i in 0..<(rgb.width * rgb.height) { for c in 0..<3 { rgb.samples[i * 3 + c] *= balance[c] } }
-            Highlights.reconstruct(&rgb, clipped: clipped, cfa: nil, balance: balance, levels: clipLevels)
+            Highlights.reconstruct(&rgb, clipped: clipped, cfa: nil, balance: balance, levels: v.levels)
         }
         // Noise reduction, on the white-balanced camera colours.
-        NoiseReduction.apply(&rgb.samples, width: rgb.width, height: rgb.height, cfa: n.cfa, model: balanced, settings: settings)
+        NoiseReduction.apply(&rgb.samples, width: rgb.width, height: rgb.height, cfa: n.cfa, model: v.noise, parameters: v.reduction)
         // Opcode list 3, on the demosaiced picture (per-plane gains commute with the balance). With
         // lens corrections on, the colours' own warps and what comes after the warp are the lens
         // correction's; the shared warp is the geometry stage's.
-        if let lens, settings.lensProfileEnable, let w = n.opcodes3.firstIndex(where: { $0.warp != nil }) {
-            apply(Array(n.opcodes3[..<w]), to: &rgb, bounds: bounds, stage: 3, settings)
-            let after = n.opcodes3[(w + 1)...].filter { opcode in
-                switch opcode.operation {
+        if let lens, let w = v.warpIndex {
+            apply(Array(n.opcodes3[..<w]), strengths: Array(v.list3[..<w]), to: &rgb, bounds: bounds, stage: 3)
+            let after = (w + 1)..<n.opcodes3.count
+            let kept = after.filter { i in
+                switch n.opcodes3[i].operation {
                 case .warpRectilinear, .warpFisheye, .trimBounds: return false
                 default: return true
                 }
             }
-            lens.apply(to: &rgb, crop: crop, after: after, vignetting: after.map { vignetting($0, settings) }, cfa: n.cfa)
+            lens.apply(to: &rgb, crop: crop, after: kept.map { n.opcodes3[$0] }, vignetting: kept.map { v.list3[$0] }, cfa: n.cfa)
         } else {
-            apply(n.opcodes3, to: &rgb, bounds: bounds, stage: 3, settings)
+            apply(n.opcodes3, strengths: v.list3, to: &rgb, bounds: bounds, stage: 3)
         }
         // Camera colours (balanced) to ProPhoto, with the baseline exposure.
-        let exposure = pow(2, n.baselineExposure)
-        var m = [Float](repeating: 0, count: 9)
-        for r in 0..<3 { for c in 0..<3 { m[r * 3 + c] = Float(transform.cameraToProPhoto[r * 3 + c] * transform.cameraWhite[c] * exposure) } }
+        let m = v.output
         // The crop, then upright.
         let cropped = RawImage(width: crop.width, height: crop.height, planes: 3)
         var out = cropped.samples
@@ -165,7 +234,7 @@ public final class RawDeveloper: Sendable {
 
     /// The stored picture's active area as linear light: the linearization table, then black
     /// subtracted and divided by white minus the largest black (as the DNG SDK does), unclipped.
-    func linearized() -> RawImage { RawDeveloper.linearized(negative, stored) }
+    package func linearized() -> RawImage { RawDeveloper.linearized(negative, stored) }
 
     static func linearized(_ n: RawNegative, _ picture: StoredPicture) -> RawImage {
         let area = n.activeArea
@@ -215,12 +284,13 @@ public final class RawDeveloper: Sendable {
 
     // MARK: Opcodes
 
-    /// Applies an opcode list. The file's own vignetting (gain maps, FixVignetteRadial) always
-    /// applies, as Lightroom does with the lens profile on or off (measured on iPhone DNGs); with
-    /// lens corrections on, the optional ones are scaled by `lensProfileVignettingScale` (in stops).
-    /// Warps and trims are skipped: the lens corrections stage handles them.
-    func apply(_ list: [RawOpcode], to image: inout RawImage, bounds: (width: Int, height: Int), stage: Int, _ settings: RenderPlan.RawDevelopment) {
-        for opcode in list {
+    /// Applies an opcode list, each opcode at its strength (`Values`). The file's own vignetting
+    /// (gain maps, FixVignetteRadial) always applies, as Lightroom does with the lens profile on or
+    /// off (measured on iPhone DNGs); with lens corrections on, the optional ones are scaled by
+    /// `lensProfileVignettingScale` (in stops). Warps and trims are skipped: the lens corrections
+    /// stage handles them.
+    package func apply(_ list: [RawOpcode], strengths: [Double], to image: inout RawImage, bounds: (width: Int, height: Int), stage: Int) {
+        for (opcode, strength) in zip(list, strengths) {
             switch opcode.operation {
             case .warpRectilinear, .warpFisheye, .trimBounds:
                 continue
@@ -229,7 +299,7 @@ public final class RawDeveloper: Sendable {
             }
             opcode.apply(
                 to: &image, bounds: bounds, cfa: negative.cfa, stage: stage, pixelAspect: negative.defaultScale.h / negative.defaultScale.v,
-                vignetting: vignetting(opcode, settings))
+                vignetting: strength)
         }
     }
 
@@ -248,7 +318,7 @@ public final class RawDeveloper: Sendable {
 
     /// DefaultCropOrigin and DefaultCropSize rounded as the DNG SDK rounds them, kept inside the
     /// active area.
-    static func crop(_ n: RawNegative) -> RawRect {
+    package static func crop(_ n: RawNegative) -> RawRect {
         let area = n.activeArea
         var x = Int(n.defaultCrop.x.rounded()), y = Int(n.defaultCrop.y.rounded())
         var width = Int(n.defaultCrop.width.rounded()), height = Int(n.defaultCrop.height.rounded())

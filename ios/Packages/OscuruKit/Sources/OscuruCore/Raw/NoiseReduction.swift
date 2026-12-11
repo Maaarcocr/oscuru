@@ -28,61 +28,61 @@ import Foundation
 /// mottling). Color, Color Detail and Smoothness do the same for the colour differences over more
 /// levels. How each maps onto the method (`Parameters`) is a first guess until fitted to Lightroom's
 /// renders.
-enum NoiseReduction {
-    static let lumaLevels = 5
-    static let chromaLevels = 6
+package enum NoiseReduction {
+    package static let lumaLevels = 5
+    package static let chromaLevels = 6
     /// The B3-spline taps.
-    static let taps: [Float] = [1 / 16, 4 / 16, 6 / 16, 4 / 16, 1 / 16]
+    package static let taps: [Float] = [1 / 16, 4 / 16, 6 / 16, 4 / 16, 1 / 16]
     /// The Wiener gain's window (taps along each axis, at the level's spacing), and the weight of a
     /// coefficient's own energy against each of its neighbours'. 5 × 5 rather than 3 × 3: chance
     /// clusters of two or three noisy photosites otherwise pass for detail and stay as specks.
-    static let energyTaps = 5
-    static let centreWeight: Float = 0.5
+    package static let energyTaps = 5
+    package static let centreWeight: Float = 0.5
     /// The finest luminance level's guide (a 3 × 3 average weighted by each pixel's noise) carries
     /// this much more variance than independent pixels would give it: neighbouring pixels share
     /// photosites through the demosaic (measured).
-    static let guideCorrelation: Float = 1.4
+    package static let guideCorrelation: Float = 1.4
 
     // MARK: The noise
 
     /// Each colour's noise: variance = scale · level + offset, in the units of the picture it describes.
-    struct Model: Equatable, Sendable {
-        var scale: SIMD3<Float>
-        var offset: SIMD3<Float>
+    package struct Model: Equatable, Sendable {
+        package var scale: SIMD3<Float>
+        package var offset: SIMD3<Float>
 
         @inline(__always) func variance(_ level: SIMD3<Float>) -> SIMD3<Float> {
             scale * pointwiseMax(level, .zero) + offset
         }
 
         /// The model after each colour is multiplied by `balance`.
-        func balanced(_ balance: SIMD3<Float>) -> Model { Model(scale: scale * balance, offset: offset * balance * balance) }
+        package func balanced(_ balance: SIMD3<Float>) -> Model { Model(scale: scale * balance, offset: offset * balance * balance) }
     }
 
     // MARK: Settings
 
     /// The settings as the method's own numbers.
-    struct Parameters: Equatable {
+    package struct Parameters: Equatable, Sendable {
         /// Share of what is found to be noise that goes (0 off).
-        var lumaAmount: Float
+        package var lumaAmount: Float
         /// The Wiener bar, in noise deviations.
-        var lumaThreshold: Float
+        package var lumaThreshold: Float
         /// The edge-avoiding range, in deviations of the noise a difference carries.
-        var lumaRange: Float
+        package var lumaRange: Float
         /// Factors on the bar at the two finest levels, and at each coarser level (times 1 + (j − 1) / 2).
-        var lumaFine: Float
-        var lumaCoarse: Float
+        package var lumaFine: Float
+        package var lumaCoarse: Float
         /// Detail, 0…1: where the level factors are looked up.
-        var lumaDetail: Float
-        var chromaAmount: Float
-        var chromaThreshold: Float
+        package var lumaDetail: Float
+        package var chromaAmount: Float
+        package var chromaThreshold: Float
         /// The colour levels' range on luminance and on colour itself.
-        var chromaRangeLuma: Float
-        var chromaRangeColour: Float
-        var chromaFine: Float
-        var chromaCoarse: Float
-        var chromaDetail: Float
+        package var chromaRangeLuma: Float
+        package var chromaRangeColour: Float
+        package var chromaFine: Float
+        package var chromaCoarse: Float
+        package var chromaDetail: Float
 
-        init(_ s: RenderPlan.RawDevelopment) {
+        package init(_ s: RenderPlan.RawDevelopment) {
             let l = Float(min(max(s.luminanceSmoothing, 0), 100) / 100)
             let ld = Float(min(max(s.luminanceNoiseReductionDetail, 0), 100) / 100)
             let lc = Float(min(max(s.luminanceNoiseReductionContrast, 0), 100) / 100)
@@ -106,8 +106,8 @@ enum NoiseReduction {
         static func lumaRange(detail: Float) -> Float { 4 - 2 * detail }
         static func chromaRange(detail: Float) -> (luma: Float, colour: Float) { (3 - 1.5 * detail, 4 - 2.5 * detail) }
 
-        func lumaBar(_ j: Int) -> Float { j < 2 ? lumaThreshold * lumaFine : lumaThreshold * lumaCoarse * (1 + 0.5 * Float(j - 1)) }
-        func chromaBar(_ j: Int) -> Float { j < 2 ? chromaThreshold * chromaFine : chromaThreshold * chromaCoarse }
+        package func lumaBar(_ j: Int) -> Float { j < 2 ? lumaThreshold * lumaFine : lumaThreshold * lumaCoarse * (1 + 0.5 * Float(j - 1)) }
+        package func chromaBar(_ j: Int) -> Float { j < 2 ? chromaThreshold * chromaFine : chromaThreshold * chromaCoarse }
     }
 
     // MARK: Reduction
@@ -116,10 +116,13 @@ enum NoiseReduction {
     /// the mosaic the picture was demosaiced from, nil for pictures stored as three planes; `model` is
     /// the noise of `rgb` itself (`Model.balanced`).
     static func apply(_ rgb: inout [Float], width: Int, height: Int, cfa: ColorFilterArray?, model: Model, settings: RenderPlan.RawDevelopment) {
-        let parameters = Parameters(settings)
+        apply(&rgb, width: width, height: height, cfa: cfa, model: model, parameters: Parameters(settings))
+    }
+
+    static func apply(_ rgb: inout [Float], width: Int, height: Int, cfa: ColorFilterArray?, model: Model, parameters: Parameters) {
         guard parameters.lumaAmount > 0 || parameters.chromaAmount > 0 else { return }
         var picture = Picture(rgb, width: width, height: height)
-        let tables = cfa != nil ? Tables.bayer : Tables.planes
+        let tables = Tables.for(bayer: cfa != nil)
         let factors = tables.factors(lumaDetail: parameters.lumaDetail, chromaDetail: parameters.chromaDetail)
         let sites = cfa.map { Picture.sites($0, width: width, height: height) }
         if parameters.lumaAmount > 0 {
@@ -132,14 +135,14 @@ enum NoiseReduction {
     }
 
     /// Factors of the edge-avoiding levels against the plain model, for one setting.
-    struct Factors: Equatable {
+    package struct Factors: Equatable, Sendable {
         /// Per luminance level: the variance of differences between taps, and of the level's detail.
-        var lumaRange: [Float]
-        var lumaDetail: [Float]
+        package var lumaRange: [Float]
+        package var lumaDetail: [Float]
         /// The finest luminance detail's variance against its pixel's own, at each Bayer site.
-        var lumaSite: [Float]
-        var chromaRange: [Float]
-        var chromaDetail: [Float]
+        package var lumaSite: [Float]
+        package var chromaRange: [Float]
+        package var chromaDetail: [Float]
 
         static func plain(bayer: Bool) -> Factors {
             Factors(
@@ -234,7 +237,14 @@ extension NoiseReductionPicture {
     /// Each pixel's Bayer site: 0 red, 1 green on a red row, 2 green on a blue row, 3 blue.
     static func sites(_ cfa: ColorFilterArray, width: Int, height: Int) -> [UInt8] {
         var out = [UInt8](repeating: 0, count: width * height)
-        let kinds: [UInt8] = (0..<4).map { p in
+        let kinds = siteKinds(cfa)
+        for y in 0..<height { for x in 0..<width { out[y * width + x] = kinds[(y & 1) << 1 | (x & 1)] } }
+        return out
+    }
+
+    /// The site of each place of the 2 × 2 pattern, (y % 2) · 2 + x % 2.
+    package static func siteKinds(_ cfa: ColorFilterArray) -> [UInt8] {
+        (0..<4).map { p in
             let x = p & 1, y = p >> 1
             switch cfa.color(x, y) {
             case 0: return 0
@@ -242,8 +252,6 @@ extension NoiseReductionPicture {
             default: return cfa.color(x + 1, y) == 0 ? 1 : 2
             }
         }
-        for y in 0..<height { for x in 0..<width { out[y * width + x] = kinds[(y & 1) << 1 | (x & 1)] } }
-        return out
     }
 
     // MARK: Index tables

@@ -3,21 +3,24 @@ import Foundation
 extension NoiseReduction {
     /// What the demosaic and the transforms do to noise, measured on flat synthetic pictures
     /// (`NoiseCalibration`) and kept in `NoiseReductionTables.swift`.
-    struct Tables: Sendable {
+    package struct Tables: Sendable {
         /// Per level and component (Y, R − G, B − G): per unit variance of each colour's samples (R,
         /// G, B), the variance of the plain à trous level's detail, and of the difference between two
         /// of its taps (values 2^level apart). Level 0's taps are the pixels themselves.
-        var detail: [[SIMD3<Float>]]
-        var difference: [[SIMD3<Float>]]
+        package var detail: [[SIMD3<Float>]]
+        package var difference: [[SIMD3<Float>]]
         /// Per Bayer site (`NoiseReductionPicture.sites`): Y's own variance per unit variance of each
         /// colour. Empty for pictures stored as three planes.
-        var site: [SIMD3<Float>]
+        package var site: [SIMD3<Float>]
         /// The edge-avoiding levels' factors against the plain model, at Detail (and Color Detail) 0,
         /// 0.25, 0.5, 0.75 and 1.
-        var steps: [Factors]
+        package var steps: [NoiseReduction.Factors]
+
+        /// The tables for a picture demosaiced from a Bayer mosaic, or stored as three planes.
+        package static func `for`(bayer: Bool) -> NoiseReduction.Tables { bayer ? .bayer : .planes }
 
         /// The factors for a setting, each half interpolated along its own Detail.
-        func factors(lumaDetail: Float, chromaDetail: Float) -> Factors {
+        package func factors(lumaDetail: Float, chromaDetail: Float) -> NoiseReduction.Factors {
             func at(_ t: Float) -> (Int, Float) {
                 let x = min(max(t, 0), 1) * Float(steps.count - 1)
                 let i = min(Int(x), steps.count - 2)
