@@ -59,13 +59,19 @@ jobs:
         run: npx cf deploy --dry-run
 
   core:
-    name: Core tests (Linux)
+    name: Core and GPU renderer tests (Linux)
     runs-on: ubuntu-latest
     container: swift:6.2
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Editing state, colour pipeline, styles, transcript, agent loop, server client
+      - name: Mesa's software Vulkan (lavapipe), which runs the GPU renderer without a graphics card
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl python3 mesa-vulkan-drivers
+      - name: WebGPU library
+        run: ./scripts/fetch-webgpu.sh
+      - name: Editing state, colour pipeline, styles, transcript, agent loop, server client, GPU renderer against the reference
         run: swift test --package-path ios/Packages/OscuruKit
 
   kit:
@@ -80,6 +86,10 @@ jobs:
           swift --version
       - name: On-device models
         run: ./scripts/fetch-models.sh
+      - name: WebGPU library
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/fetch-webgpu.sh
       - name: Core, Core Image engine (tables, colour, geometry, masks, segmentation, depth, RAW decoding) and JavaScriptCore runtime
         run: swift test --package-path ios/Packages/OscuruKit
 
@@ -98,6 +108,7 @@ jobs:
       - name: Build Release for a real iOS device (unsigned)
         run: |
           ./scripts/fetch-models.sh
+          ./scripts/fetch-webgpu.sh
           (cd ios && xcodegen generate)
           xcodebuild build -project ios/Oscuru.xcodeproj -scheme Oscuru \
             -configuration Release -destination 'generic/platform=iOS' \

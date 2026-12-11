@@ -209,7 +209,7 @@ final class RenderPass {
         var high = (x: -Double.infinity, y: -Double.infinity)
         let scale = (x: Double(source.width) / Double(k), y: Double(source.height) / Double(k))
         func visit(_ x: Int, _ y: Int) {
-            let (sx, sy) = Self.place(
+            let (sx, sy) = ReferenceRenderer.place(
                 geometryStage, (Double(x) + 0.5) / Double(frame.width), (Double(y) + 0.5) / Double(frame.height), sourceWidth: source.width,
                 sourceHeight: source.height)
             // As render.wgsl's `resample`: block coordinates, held near the image.
@@ -242,42 +242,6 @@ final class RenderPass {
         let y1 = Swift.min(blocks.height - 1, Int(floor(high.y)) + 3)
         guard x1 >= x0, y1 >= y0 else { return PixelRect(x: Swift.min(x0, blocks.width - 1), y: Swift.min(y0, blocks.height - 1), width: 1, height: 1) }
         return PixelRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)
-    }
-
-    /// `ReferenceRenderer.placeAndGain`'s place: output (u, v) to fractions of the developed image.
-    // TODO: use ReferenceRenderer.place once it is public, so the footprint follows the spec's own mapping.
-    static func place(_ g: RenderPlan.Geometry, _ u: Double, _ v: Double, sourceWidth: Int, sourceHeight: Int) -> (Double, Double) {
-        let h = g.homography
-        let w = h[6] * u + h[7] * v + h[8]
-        var x = (h[0] * u + h[1] * v + h[2]) / w
-        var y = (h[3] * u + h[4] * v + h[5]) / w
-        let width = Double(sourceWidth)
-        let height = Double(sourceHeight)
-        if g.distortion != [1, 0, 0, 0] {
-            let corner = hypot(width / 2, height / 2)
-            let dx = (x - g.centre[0]) * width
-            let dy = (y - g.centre[1]) * height
-            let r2 = (dx * dx + dy * dy) / (corner * corner)
-            let k = g.distortion
-            let factor = k[0] + k[1] * r2 + k[2] * r2 * r2 + k[3] * r2 * r2 * r2
-            x = g.centre[0] + (x - g.centre[0]) * factor
-            y = g.centre[1] + (y - g.centre[1]) * factor
-        }
-        if let lens = g.lens {
-            let cx = lens.centre[0] * width
-            let cy = lens.centre[1] * height
-            let m = [hypot(cx, cy), hypot(width - cx, cy), hypot(cx, height - cy), hypot(width - cx, height - cy)].max()!
-            let xn = (x * width - cx) / m
-            let yn = (y * height - cy) / m
-            let r2 = xn * xn + yn * yn
-            let k = lens.radial
-            let radial = k[0] + k[1] * r2 + k[2] * r2 * r2 + k[3] * r2 * r2 * r2
-            let xs = xn * radial + 2 * lens.tangential[0] * xn * yn + lens.tangential[1] * (r2 + 2 * xn * xn)
-            let ys = yn * radial + 2 * lens.tangential[1] * xn * yn + lens.tangential[0] * (r2 + 2 * yn * yn)
-            x = (cx + xs * m) / width
-            y = (cy + ys * m) / height
-        }
-        return (x, y)
     }
 
     // MARK: Running
