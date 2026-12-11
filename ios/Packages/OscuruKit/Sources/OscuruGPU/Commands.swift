@@ -159,6 +159,11 @@ public struct Commands: Sendable {
         return readback
     }
 
+    /// Adds work recorded elsewhere, to run after what is already here.
+    public mutating func append(_ other: Commands) {
+        operations += other.operations
+    }
+
     /// How many kernels run.
     public var dispatchCount: Int {
         operations.reduce(0) { count, operation in

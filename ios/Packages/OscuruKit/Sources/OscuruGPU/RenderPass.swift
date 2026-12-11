@@ -1,0 +1,638 @@
+import Foundation
+import OscuruCore
+
+/// One render of a plan at one frame size: the plan written for the graphics processor, uploaded,
+/// and the work it records for a region of the frame.
+///
+/// A region is rendered from the developed image's pixels its footprint covers. Each spatial
+/// stage on the detail tier needs its input a little beyond what it writes (its reach), so each
+/// segment of a run works on the region grown by the reach of the spatial stages after it; masks
+/// cover the widest of those, as local adjustments there feed what follows. Fields from the coarse
+/// tier come whole, from a first pass, and are read at frame positions.
+final class RenderPass {
+    let renderer: Renderer
+    var gpu: GPU { renderer.gpu }
+    let plan: RenderPlan
+    let source: SceneSource
+    let frame: (width: Int, height: Int)
+    let output: Renderer.Output
+    let geometryStage: RenderPlan.Geometry
+    /// The developed image is averaged in blocks of k × k before it is resampled: the block image.
+    let k: Int
+    let blocks: PixelRect
+    let geometry: UInt32
+    let main: RenderRun
+    let current: RenderRun?
+    let original: RenderRun?
+    let masks: [MaskEntry]
+    /// Per layer of the masks texture, the word offset of its masks' offsets.
+    let layers: [UInt32]
+    let matteTable: UInt32
+    let data: Buffer
+    let mattes: Buffer
+
+    private let cacheLock = NSLock()
+    /// The masks worked out on the coarse tier, with the measured coarse pictures they came from:
+    /// the same for every region.
+    private var coarseCache: (masks: Texture?, current: Texture?, original: Texture?)?
+
+    struct MaskEntry {
+        let offset: UInt32
+        let mask: Mask
+        /// Its layer among the masks worked out on the coarse tier, or nil.
+        let coarseLayer: Int?
+    }
+
+    /// A spatial stage's fields from the coarse tier, by the stage's index in its run.
+    enum StageFields {
+        case adaptiveTone(base: Texture, clarity: Texture?, veil: Texture?)
+        case halation(glow: Texture)
+    }
+
+    /// The coarse-tier fields a pass worked out (or was given), for each run, and the measured
+    /// pictures on the coarse tier: what a first pass hands to the frame's own pass.
+    struct CoarseRecord {
+        var main: [Int: StageFields] = [:]
+        var current: [Int: StageFields] = [:]
+        var original: [Int: StageFields] = [:]
+        var currentMeasured: Texture?
+        var originalMeasured: Texture?
+    }
+
+    /// The developed image's block region in a texture.
+    typealias Developed = (texture: Texture, region: PixelRect)
+
+    var bounds: PixelRect { PixelRect(x: 0, y: 0, width: frame.width, height: frame.height) }
+    var longEdge: Double { Double(Swift.max(frame.width, frame.height)) }
+
+    init(renderer: Renderer, plan: RenderPlan, source: SceneSource, width: Int, height: Int, mattes given: MaskMattes, output: Renderer.Output) throws {
+        self.renderer = renderer
+        self.plan = plan
+        self.source = source
+        self.output = output
+        frame = (width, height)
+        geometryStage = plan.stages.lazy.compactMap { stage -> RenderPlan.Geometry? in
+            if case .geometry(let geometry) = stage { return geometry }
+            return nil
+        }.first ?? RenderPlan.Geometry(outputAspect: Double(width) / Double(height), homography: [1, 0, 0, 0, 1, 0, 0, 0, 1])
+        k = ReferenceRenderer.blockSize(geometryStage, sourceWidth: source.width, sourceHeight: source.height, width: width, height: height)
+        blocks = PixelRect(x: 0, y: 0, width: (source.width + k - 1) / k, height: (source.height + k - 1) / k)
+        var program = RenderProgram()
+        geometry = program.geometry(geometryStage, sourceWidth: source.width, sourceHeight: source.height, k: k)
+
+        // The platform's mattes, each uploaded once.
+        var matteList: [Matte] = []
+        func index(of matte: Matte?) -> UInt32 {
+            guard let matte else { return RenderProgram.none }
+            if let found = matteList.firstIndex(where: { $0 === matte }) { return UInt32(found) }
+            matteList.append(matte)
+            return UInt32(matteList.count - 1)
+        }
+        let depth = index(of: given.depth)
+        var entries: [MaskEntry] = []
+        var coarseLayers = 0
+        for maskPlan in plan.masks {
+            let mask = maskPlan.mask
+            var layer: Int?
+            if mask.grow != 0 || mask.refine > 0 {
+                layer = coarseLayers
+                coarseLayers += 1
+            }
+            let at = program.mask(mask, coarseLayer: layer, depth: depth) { index(of: given.matte($0)) }
+            entries.append(MaskEntry(offset: at, mask: mask, coarseLayer: layer))
+        }
+        masks = entries
+        layers = stride(from: 0, to: entries.count, by: 4).map { first in
+            let at = program.offset
+            for entry in entries[first..<Swift.min(first + 4, entries.count)] { program.uint(entry.offset) }
+            return at
+        }
+        matteTable = program.offset
+        var matteValues: [Float] = []
+        for matte in matteList {
+            program.uint(matteValues.count)
+            program.uint(matte.width)
+            program.uint(matte.height)
+            matteValues += matte.values
+        }
+
+        let ending: RenderRun.Ending
+        switch output {
+        case .linear: ending = .linear
+        case .encoded: ending = .output(plan.output.space)
+        }
+        main = program.run(plan.stages, frame: frame, locals: true, masks: plan.masks.count, ending: ending)
+        func measures(_ mask: Mask) -> Bool { mask.luminance != nil || mask.color != nil || mask.refine > 0 }
+        current = plan.masks.contains { measures($0.mask) && $0.mask.measure != "original" }
+            ? program.run(ReferenceRenderer.measurementStages(plan, original: false), frame: frame, locals: false, masks: 0, ending: .measure) : nil
+        original = plan.masks.contains { measures($0.mask) && $0.mask.measure == "original" }
+            ? program.run(ReferenceRenderer.measurementStages(plan, original: true), frame: frame, locals: false, masks: 0, ending: .measure) : nil
+
+        let gpu = renderer.gpu
+        let data = try gpu.buffer(bytes: program.words.count * 4, label: "plan")
+        try program.words.withUnsafeBytes { try gpu.write($0, to: data) }
+        self.data = data
+        if matteValues.isEmpty {
+            mattes = renderer.noData
+        } else {
+            let mattes = try gpu.buffer(bytes: matteValues.count * 4, label: "mattes")
+            try matteValues.withUnsafeBytes { try gpu.write($0, to: mattes) }
+            self.mattes = mattes
+        }
+    }
+
+    // MARK: Regions
+
+    /// Where each piece of work on a region of the frame happens.
+    struct Layout {
+        /// Each segment's region, for the main run and the measurements (the last segment's is
+        /// what the run leaves).
+        var main: [PixelRect] = []
+        var current: [PixelRect] = []
+        var original: [PixelRect] = []
+        /// Where the masks are worked out.
+        var masks: PixelRect
+        /// The block image's pixels the first segments resample from.
+        var developed: PixelRect
+    }
+
+    /// The layout for rendering `region`.
+    func layout(_ region: PixelRect) -> Layout {
+        let main = segmentRegions(self.main, final: region)
+        return measurementLayout(masks: main[0], main: main)
+    }
+
+    /// The layout for working out the masks over `region` (and the main run's `main` regions).
+    func measurementLayout(masks region: PixelRect, main: [PixelRect] = []) -> Layout {
+        let current = self.current.map { segmentRegions($0, final: region) } ?? []
+        let original = self.original.map { segmentRegions($0, final: region) } ?? []
+        var fetched = main.first ?? region
+        if let first = current.first { fetched = fetched.union(first) }
+        if let first = original.first { fetched = fetched.union(first) }
+        return Layout(main: main, current: current, original: original, masks: region, developed: footprint(fetched))
+    }
+
+    /// Each segment's region for a run that leaves `final`: wider, going back, by the reach of
+    /// each spatial stage, within the frame.
+    func segmentRegions(_ run: RenderRun, final: PixelRect) -> [PixelRect] {
+        var regions = Array(repeating: final, count: run.segments.count)
+        var margin = 0
+        for index in stride(from: run.segments.count - 1, to: 0, by: -1) {
+            if let spatial = run.segments[index].spatial { margin += reach(spatial) }
+            regions[index - 1] = final.expanded(by: margin).intersection(bounds)
+        }
+        return regions
+    }
+
+    /// How far beyond a pixel a spatial stage reads its input on the detail tier.
+    func reach(_ spatial: RenderRun.Spatial) -> Int {
+        switch spatial {
+        case .adaptiveTone(_, let tone, _, let texture, _):
+            return texture ? Self.blurReach(tone.textureRadius * longEdge) : 0
+        case .detail(let detail, let smoothing):
+            // The guided filter's two box means each reach its radius.
+            return Swift.max(Self.blurReach(detail.radius * longEdge), smoothing ? 2 * guidedRadius(detail) : 0)
+        case .halation:
+            return 0
+        }
+    }
+
+    static func blurReach(_ sigma: Double) -> Int { sigma >= 0.25 ? Swift.max(1, Int((3 * sigma).rounded(.up))) : 0 }
+
+    func guidedRadius(_ detail: RenderPlan.Detail) -> Int { Swift.max(1, Int((3 * detail.radius * longEdge).rounded())) }
+
+    /// The block image's pixels resampling `region` of the frame reads: where its pixels' centres
+    /// land, with Catmull-Rom's reach. The mapping is continuous, so the box of where the region's
+    /// border lands holds the rest; a grid inside catches folds of extreme distortion.
+    func footprint(_ region: PixelRect) -> PixelRect {
+        var low = (x: Double.infinity, y: Double.infinity)
+        var high = (x: -Double.infinity, y: -Double.infinity)
+        let scale = (x: Double(source.width) / Double(k), y: Double(source.height) / Double(k))
+        func visit(_ x: Int, _ y: Int) {
+            let (sx, sy) = Self.place(
+                geometryStage, (Double(x) + 0.5) / Double(frame.width), (Double(y) + 0.5) / Double(frame.height), sourceWidth: source.width,
+                sourceHeight: source.height)
+            // As render.wgsl's `resample`: block coordinates, held near the image.
+            let bx = Swift.min(Swift.max(sx * scale.x - 0.5, -4), Double(blocks.width + 3))
+            let by = Swift.min(Swift.max(sy * scale.y - 0.5, -4), Double(blocks.height + 3))
+            guard bx.isFinite, by.isFinite else {
+                low = (-.infinity, -.infinity)
+                high = (.infinity, .infinity)
+                return
+            }
+            low = (Swift.min(low.x, bx), Swift.min(low.y, by))
+            high = (Swift.max(high.x, bx), Swift.max(high.y, by))
+        }
+        for x in region.x..<region.maxX {
+            visit(x, region.y)
+            visit(x, region.maxY - 1)
+        }
+        for y in region.y..<region.maxY {
+            visit(region.x, y)
+            visit(region.maxX - 1, y)
+        }
+        for y in stride(from: region.y, to: region.maxY, by: 32) {
+            for x in stride(from: region.x, to: region.maxX, by: 32) { visit(x, y) }
+        }
+        guard low.x.isFinite, low.y.isFinite, high.x.isFinite, high.y.isFinite else { return blocks }
+        // Taps run from one before the sample's cell to two after; one more for rounding.
+        let x0 = Swift.max(0, Int(floor(low.x)) - 2)
+        let y0 = Swift.max(0, Int(floor(low.y)) - 2)
+        let x1 = Swift.min(blocks.width - 1, Int(floor(high.x)) + 3)
+        let y1 = Swift.min(blocks.height - 1, Int(floor(high.y)) + 3)
+        guard x1 >= x0, y1 >= y0 else { return PixelRect(x: Swift.min(x0, blocks.width - 1), y: Swift.min(y0, blocks.height - 1), width: 1, height: 1) }
+        return PixelRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)
+    }
+
+    /// `ReferenceRenderer.placeAndGain`'s place: output (u, v) to fractions of the developed image.
+    // TODO: use ReferenceRenderer.place once it is public, so the footprint follows the spec's own mapping.
+    static func place(_ g: RenderPlan.Geometry, _ u: Double, _ v: Double, sourceWidth: Int, sourceHeight: Int) -> (Double, Double) {
+        let h = g.homography
+        let w = h[6] * u + h[7] * v + h[8]
+        var x = (h[0] * u + h[1] * v + h[2]) / w
+        var y = (h[3] * u + h[4] * v + h[5]) / w
+        let width = Double(sourceWidth)
+        let height = Double(sourceHeight)
+        if g.distortion != [1, 0, 0, 0] {
+            let corner = hypot(width / 2, height / 2)
+            let dx = (x - g.centre[0]) * width
+            let dy = (y - g.centre[1]) * height
+            let r2 = (dx * dx + dy * dy) / (corner * corner)
+            let k = g.distortion
+            let factor = k[0] + k[1] * r2 + k[2] * r2 * r2 + k[3] * r2 * r2 * r2
+            x = g.centre[0] + (x - g.centre[0]) * factor
+            y = g.centre[1] + (y - g.centre[1]) * factor
+        }
+        if let lens = g.lens {
+            let cx = lens.centre[0] * width
+            let cy = lens.centre[1] * height
+            let m = [hypot(cx, cy), hypot(width - cx, cy), hypot(cx, height - cy), hypot(width - cx, height - cy)].max()!
+            let xn = (x * width - cx) / m
+            let yn = (y * height - cy) / m
+            let r2 = xn * xn + yn * yn
+            let k = lens.radial
+            let radial = k[0] + k[1] * r2 + k[2] * r2 * r2 + k[3] * r2 * r2 * r2
+            let xs = xn * radial + 2 * lens.tangential[0] * xn * yn + lens.tangential[1] * (r2 + 2 * xn * xn)
+            let ys = yn * radial + 2 * lens.tangential[1] * xn * yn + lens.tangential[0] * (r2 + 2 * yn * yn)
+            x = (cx + xs * m) / width
+            y = (cy + ys * m) / height
+        }
+        return (x, y)
+    }
+
+    // MARK: Running
+
+    /// Records the render of `region` of the frame. Without `coarse` (from a first pass), the region
+    /// must be the whole frame, whose own pictures give the coarse tier. Returns the picture and the
+    /// coarse-tier fields it used.
+    func execute(region: PixelRect, coarse: CoarseRecord?, commands: inout Commands) throws -> (Texture, CoarseRecord) {
+        guard coarse != nil || region == bounds else { throw GPUError.invalid("a part of a frame needs its coarse tier from a first pass") }
+        let layout = self.layout(region)
+        var record = CoarseRecord()
+        let developed = try develop(layout.developed, commands: &commands)
+        let maskTexture = try maskWeights(layout, developed: developed, coarse: coarse, record: &record, commands: &commands)
+        let final: PixelFormat
+        switch output {
+        case .linear: final = .rgba32Float
+        case .encoded(let format): final = format
+        }
+        let image = try run(
+            main, regions: layout.main, developed: developed, masks: (maskTexture, layout.masks), coarse: coarse?.main, record: &record.main, final: final,
+            commands: &commands)
+        return (image, record)
+    }
+
+    /// The masks over `region` alone.
+    func masks(_ region: PixelRect, coarse: CoarseRecord?, commands: inout Commands) throws -> Texture {
+        let layout = measurementLayout(masks: region)
+        var record = CoarseRecord()
+        let developed = try develop(layout.developed, commands: &commands)
+        return try maskWeights(layout, developed: developed, coarse: coarse, record: &record, commands: &commands)
+    }
+
+    /// Every mask over the layout's mask region, four to a layer (mask m in layer m / 4, channel
+    /// m % 4); a placeholder when the plan has none.
+    func maskWeights(_ layout: Layout, developed: Developed, coarse: CoarseRecord?, record: inout CoarseRecord, commands: inout Commands) throws -> Texture {
+        guard !masks.isEmpty else { return renderer.noMasks }
+        let none = (renderer.noMasks, PixelRect(x: 0, y: 0, width: 1, height: 1))
+        let currentMeasured = try current.map {
+            try run(
+                $0, regions: layout.current, developed: developed, masks: none, coarse: coarse?.current, record: &record.current, final: .rgba32Float,
+                commands: &commands)
+        }
+        let originalMeasured = try original.map {
+            try run(
+                $0, regions: layout.original, developed: developed, masks: none, coarse: coarse?.original, record: &record.original, final: .rgba32Float,
+                commands: &commands)
+        }
+        let coarseMasks = try self.coarseMasks(current: currentMeasured, original: originalMeasured, coarse: coarse, record: &record, commands: &commands)
+        return try compose(layout.masks, current: currentMeasured, original: originalMeasured, coarseMasks: coarseMasks, commands: &commands)
+    }
+
+    /// The developed image's `region` of the block image.
+    func develop(_ region: PixelRect, commands: inout Commands) throws -> Developed {
+        let texture = try gpu.texture(width: region.width, height: region.height, format: .rgba16Float, label: "developed")
+        try source.develop(region, scale: 1 / Double(k), settings: plan.raw, gpu: gpu, into: texture, at: (0, 0), commands: &commands)
+        return (texture, region)
+    }
+
+    /// Records a run's segments over their regions: each spatial stage's fields, then the fused kernel.
+    func run(
+        _ run: RenderRun, regions: [PixelRect], developed: Developed, masks: (texture: Texture, region: PixelRect), coarse: [Int: StageFields]?,
+        record: inout [Int: StageFields], final: PixelFormat, commands: inout Commands
+    ) throws -> Texture {
+        var input: (texture: Texture, region: PixelRect)?
+        for (index, segment) in run.segments.enumerated() {
+            let region = regions[index]
+            let nothing = renderer.nothing
+            var (coarse0, coarse1, coarse2, fine0, fine1) = (nothing, nothing, nothing, nothing, nothing)
+            if let spatial = segment.spatial {
+                guard let input else { throw GPUError.invalid("a spatial stage without a picture before it") }
+                func wholeInput() throws -> Texture {
+                    guard input.region == bounds else { throw GPUError.invalid("a part of a frame needs its coarse tier from a first pass") }
+                    return input.texture
+                }
+                switch spatial {
+                case .adaptiveTone(let stage, let tone, let clarity, let texture, let dehaze):
+                    let fields: StageFields
+                    if let given = coarse?[stage] {
+                        fields = given
+                    } else {
+                        fields = try adaptiveToneFields(try proxy(try wholeInput(), commands: &commands), tone, clarity: clarity, dehaze: dehaze, commands: &commands)
+                    }
+                    record[stage] = fields
+                    guard case .adaptiveTone(let base, let blurred, let veil) = fields else { throw GPUError.invalid("the adaptive tone's fields are missing") }
+                    coarse0 = base
+                    coarse1 = blurred ?? nothing
+                    coarse2 = veil ?? nothing
+                    if texture {
+                        let l = try extract(input.texture, .logLuminance, format: .r32Float, commands: &commands)
+                        fine0 = try blur(l, sigma: tone.textureRadius * longEdge, format: .r32Float, commands: &commands)
+                    }
+                case .detail(let detail, let smoothing):
+                    let y = try extract(input.texture, .luminance, format: .r32Float, commands: &commands)
+                    fine0 = try blur(y, sigma: detail.radius * longEdge, format: .r32Float, commands: &commands)
+                    if smoothing {
+                        fine1 = try guided(y, guide: y, radius: guidedRadius(detail), epsilon: 0.0025, commands: &commands)
+                    }
+                case .halation(let stage, let halation):
+                    let glow: Texture
+                    if case .halation(let given)? = coarse?[stage] {
+                        glow = given
+                    } else {
+                        let proxy = try self.proxy(try wholeInput(), commands: &commands)
+                        let bright = try extract(proxy, .bright, threshold: halation.threshold, format: .r32Float, commands: &commands)
+                        glow = try blur(bright, sigma: halation.radius * Double(Swift.max(proxy.width, proxy.height)), format: .r32Float, commands: &commands)
+                    }
+                    record[stage] = .halation(glow: glow)
+                    coarse0 = glow
+                }
+            }
+            let last = index == run.segments.count - 1
+            // Full floats between segments: the reference keeps floats, and half floats near a
+            // hard edge, dehazed and then put through a log curve, land well off it.
+            let out = try gpu.texture(width: region.width, height: region.height, format: last ? final : .rgba32Float, label: "picture")
+            var params = Params()
+            params.rect(out.bounds)
+            params.ivec2(region.x, region.y)
+            params.ivec2(frame.width, frame.height)
+            params.ivec2(developed.region.x, developed.region.y)
+            params.ivec2(input?.region.x ?? 0, input?.region.y ?? 0)
+            params.ivec2(masks.region.x, masks.region.y)
+            params.uint(Int(segment.opStart))
+            params.uint(segment.opCount)
+            params.uint(input == nil ? 1 : 0)
+            params.uint(Int(geometry))
+            commands.dispatch(
+                try renderer.kernel("render", "run", format: out.format), over: out.bounds,
+                [
+                    .params(params), .buffer(data), .texture(input?.texture ?? developed.texture), .texture(masks.texture), .texture(coarse0),
+                    .texture(coarse1), .texture(coarse2), .texture(fine0), .texture(fine1), .storage(out),
+                ])
+            input = (out, region)
+        }
+        guard let input else { throw GPUError.invalid("a run without segments") }
+        return input.texture
+    }
+
+    /// The adaptive tone's coarse-tier fields: the guided filter's A and B of log luminance with
+    /// itself, its blur for clarity, and the blurred least and greatest channels for dehaze.
+    func adaptiveToneFields(_ proxy: Texture, _ tone: RenderPlan.AdaptiveTone, clarity: Bool, dehaze: Bool, commands: inout Commands) throws -> StageFields {
+        let edge = Double(Swift.max(proxy.width, proxy.height))
+        let l = try extract(proxy, .logLuminance, format: .r32Float, commands: &commands)
+        let base = try guided(l, guide: l, radius: Swift.max(1, Int((tone.baseRadius * edge).rounded())), epsilon: 0.25, commands: &commands)
+        let blurred = clarity ? try blur(l, sigma: tone.clarityRadius * edge, format: .r32Float, commands: &commands) : nil
+        var veil: Texture?
+        if dehaze {
+            let extremes = try extract(proxy, .extremes, format: .rgba32Float, commands: &commands)
+            veil = try blur(extremes, sigma: tone.veilRadius * edge, format: .rgba32Float, commands: &commands)
+        }
+        return .adaptiveTone(base: base, clarity: blurred, veil: veil)
+    }
+
+    // MARK: Masks
+
+    /// The masks that grow, shrink or snap to edges, worked out on the coarse tier: one layer each,
+    /// holding the guided filter's A and B (A = 0 when the mask only grows or shrinks). The same
+    /// for every region of the frame, so worked out once.
+    func coarseMasks(current: Texture?, original: Texture?, coarse: CoarseRecord?, record: inout CoarseRecord, commands: inout Commands) throws -> Texture? {
+        let entries = masks.filter { $0.coarseLayer != nil }
+        guard !entries.isEmpty else { return nil }
+        if let cached = cacheLock.withLock({ coarseCache }) {
+            record.currentMeasured = cached.current
+            record.originalMeasured = cached.original
+            return cached.masks
+        }
+        let (pw, ph) = ReferenceRenderer.proxySize(width: frame.width, height: frame.height, edge: plan.proxyEdge)
+        let currentProxy = try coarse?.currentMeasured ?? current.map { try areaResample($0, width: pw, height: ph, commands: &commands) }
+        let originalProxy = try coarse?.originalMeasured ?? original.map { try areaResample($0, width: pw, height: ph, commands: &commands) }
+        record.currentMeasured = currentProxy
+        record.originalMeasured = originalProxy
+        let measured = (currentProxy != nil ? 1 : 0) | (originalProxy != nil ? 2 : 0)
+        let array = try gpu.textureArray(width: pw, height: ph, layers: entries.count, format: .rgba32Float, label: "coarse masks")
+        for entry in entries {
+            let mask = entry.mask
+            let weights = try gpu.texture(width: pw, height: ph, format: .r32Float, label: "coarse mask")
+            var params = Params()
+            params.rect(weights.bounds)
+            params.ivec2(pw, ph)
+            params.uint(Int(entry.offset))
+            params.uint(Int(matteTable))
+            params.uint(measured)
+            commands.dispatch(
+                try renderer.kernel("mask_evaluate", "mask_evaluate"), over: weights.bounds,
+                [
+                    .params(params), .buffer(data), .buffer(mattes), .texture(currentProxy ?? renderer.nothing), .texture(originalProxy ?? renderer.nothing),
+                    .storage(weights),
+                ])
+            var values = weights
+            if mask.grow != 0 {
+                values = try morphology(values, radius: abs(mask.grow) * Double(Swift.max(pw, ph)), grow: mask.grow > 0, commands: &commands)
+            }
+            let coefficients: Texture
+            if mask.refine > 0, let measuredProxy = mask.measure == "original" ? originalProxy : currentProxy {
+                // EdgeSnap's guided filter on the coarse tier, guided by the measured luma.
+                let strength = Swift.min(1, mask.refine)
+                let radius = Swift.max(1, Int(((0.006 + 0.03 * strength) * Double(Swift.max(pw, ph))).rounded()))
+                let guide = try extract(measuredProxy, .luma, format: .r32Float, commands: &commands)
+                coefficients = try guided(values, guide: guide, radius: radius, epsilon: 0.001, commands: &commands)
+            } else {
+                coefficients = try extract(values, .coefficients, format: .rgba32Float, commands: &commands)
+            }
+            commands.copy(coefficients, to: array, layer: entry.coarseLayer!)
+        }
+        cacheLock.withLock { coarseCache = (array, currentProxy, originalProxy) }
+        return array
+    }
+
+    /// Every mask over `region`, four to a layer; the measured pictures cover the same region.
+    func compose(_ region: PixelRect, current: Texture?, original: Texture?, coarseMasks: Texture?, commands: inout Commands) throws -> Texture {
+        let texture = try gpu.textureArray(width: region.width, height: region.height, layers: layers.count, format: .rgba16Float, label: "masks")
+        for (layer, list) in layers.enumerated() {
+            var params = Params()
+            params.rect(PixelRect(x: 0, y: 0, width: region.width, height: region.height))
+            params.ivec2(region.x, region.y)
+            params.ivec2(frame.width, frame.height)
+            params.uint(Int(list))
+            params.uint(Swift.min(4, masks.count - 4 * layer))
+            params.uint(layer)
+            params.uint(Int(matteTable))
+            params.uint((current != nil ? 1 : 0) | (original != nil ? 2 : 0))
+            commands.dispatch(
+                try renderer.kernel("mask_compose", "mask_compose"), width: region.width, height: region.height,
+                [
+                    .params(params), .buffer(data), .buffer(mattes), .texture(current ?? renderer.nothing), .texture(original ?? renderer.nothing),
+                    .texture(coarseMasks ?? renderer.noMasks), .storage(texture),
+                ])
+        }
+        return texture
+    }
+
+    // MARK: Spatial primitives
+
+    /// The whole frame's picture area-averaged to the coarse tier.
+    func proxy(_ picture: Texture, commands: inout Commands) throws -> Texture {
+        let (pw, ph) = ReferenceRenderer.proxySize(width: picture.width, height: picture.height, edge: plan.proxyEdge)
+        return try areaResample(picture, width: pw, height: ph, commands: &commands)
+    }
+
+    /// `ReferenceRenderer.areaResample`: rows, then columns, in full floats.
+    func areaResample(_ source: Texture, width: Int, height: Int, commands: inout Commands) throws -> Texture {
+        let rows = try gpu.texture(width: width, height: source.height, format: .rgba32Float, label: "area rows")
+        var across = Params()
+        across.rect(rows.bounds)
+        across.int(source.width)
+        across.int(width)
+        commands.dispatch(try renderer.kernel("area", "area_rows"), over: rows.bounds, [.params(across), .texture(source), .storage(rows)])
+        let out = try gpu.texture(width: width, height: height, format: .rgba32Float, label: "area")
+        var down = Params()
+        down.rect(out.bounds)
+        down.int(source.height)
+        down.int(height)
+        commands.dispatch(try renderer.kernel("area", "area_columns"), over: out.bounds, [.params(down), .texture(rows), .storage(out)])
+        return out
+    }
+
+    /// `ReferenceRenderer.blur`: σ below a quarter pixel leaves the picture as it is.
+    func blur(_ source: Texture, sigma: Double, format: PixelFormat, commands: inout Commands) throws -> Texture {
+        guard sigma >= 0.25 else { return source }
+        let reach = Self.blurReach(sigma)
+        let kernel = (-reach...reach).map { exp(-Double($0 * $0) / (2 * sigma * sigma)) }
+        let total = kernel.reduce(0, +)
+        let weights = kernel.map { Float($0 / total) }
+        let buffer = try gpu.buffer(bytes: weights.count * 4, label: "blur weights")
+        try weights.withUnsafeBytes { try gpu.write($0, to: buffer) }
+        var params = Params()
+        params.rect(source.bounds)
+        params.int(reach)
+        let rows = try gpu.texture(width: source.width, height: source.height, format: format, label: "blur rows")
+        commands.dispatch(try renderer.kernel("blur", "blur_rows", format: format), over: rows.bounds, [.params(params), .texture(source), .buffer(buffer), .storage(rows)])
+        let out = try gpu.texture(width: source.width, height: source.height, format: format, label: "blur")
+        commands.dispatch(try renderer.kernel("blur", "blur_columns", format: format), over: out.bounds, [.params(params), .texture(rows), .buffer(buffer), .storage(out)])
+        return out
+    }
+
+    /// `EdgeSnap.boxMean` of every channel, in full floats.
+    func boxMean(_ source: Texture, radius: Int, commands: inout Commands) throws -> Texture {
+        var params = Params()
+        params.rect(source.bounds)
+        params.int(radius)
+        let rows = try gpu.texture(width: source.width, height: source.height, format: .rgba32Float, label: "box rows")
+        commands.dispatch(try renderer.kernel("box", "box_rows"), over: rows.bounds, [.params(params), .texture(source), .storage(rows)])
+        let out = try gpu.texture(width: source.width, height: source.height, format: .rgba32Float, label: "box")
+        commands.dispatch(try renderer.kernel("box", "box_columns"), over: out.bounds, [.params(params), .texture(rows), .storage(out)])
+        return out
+    }
+
+    /// `ReferenceRenderer.guidedCoefficients`: the box means of a and b, as x and y.
+    func guided(_ values: Texture, guide: Texture, radius: Int, epsilon: Double, commands: inout Commands) throws -> Texture {
+        var params = Params()
+        params.rect(values.bounds)
+        let terms = try gpu.texture(width: values.width, height: values.height, format: .rgba32Float, label: "guided terms")
+        commands.dispatch(try renderer.kernel("guided", "guided_terms"), over: terms.bounds, [.params(params), .texture(guide), .texture(values), .storage(terms)])
+        let means = try boxMean(terms, radius: radius, commands: &commands)
+        var coefficients = Params()
+        coefficients.rect(values.bounds)
+        coefficients.float(epsilon)
+        let ab = try gpu.texture(width: values.width, height: values.height, format: .rgba32Float, label: "guided coefficients")
+        commands.dispatch(try renderer.kernel("coefficients", "guided_coefficients"), over: ab.bounds, [.params(coefficients), .texture(means), .storage(ab)])
+        return try boxMean(ab, radius: radius, commands: &commands)
+    }
+
+    /// The fields `extract.wgsl` works out from a picture.
+    enum Field: Int {
+        case logLuminance = 0
+        case extremes = 1
+        case bright = 2
+        case luminance = 3
+        case luma = 4
+        case coefficients = 5
+    }
+
+    func extract(_ source: Texture, _ field: Field, threshold: Double = 0, format: PixelFormat, commands: inout Commands) throws -> Texture {
+        var params = Params()
+        params.rect(source.bounds)
+        params.uint(field.rawValue)
+        params.float(threshold)
+        let out = try gpu.texture(width: source.width, height: source.height, format: format, label: "field")
+        commands.dispatch(try renderer.kernel("extract", "extract", format: format), over: out.bounds, [.params(params), .texture(source), .storage(out)])
+        return out
+    }
+
+    /// `ReferenceRenderer.morphology`: the greatest (grow) or least value within a disc of `radius`
+    /// pixels, through a sparse table of each row's windows.
+    func morphology(_ values: Texture, radius: Double, grow: Bool, commands: inout Commands) throws -> Texture {
+        let reach = Int(radius)
+        guard reach > 0 else { return values }
+        let (width, height) = (values.width, values.height)
+        var widths: [Int32] = []
+        for dy in -reach...reach {
+            var half = -1
+            for dx in 0...reach where Double(dx * dx + dy * dy) <= radius * radius { half = dx }
+            widths.append(Int32(half))
+        }
+        var levels = 1
+        while 1 << levels <= Swift.min(width, 2 * reach + 1) { levels += 1 }
+        let table = try gpu.buffer(bytes: levels * width * height * 4, label: "sparse table")
+        let widthBuffer = try gpu.buffer(bytes: widths.count * 4, label: "disc rows")
+        try widths.withUnsafeBytes { try gpu.write($0, to: widthBuffer) }
+        var initial = Params()
+        initial.rect(values.bounds)
+        commands.dispatch(try renderer.kernel("morph_init", "morph_init"), over: values.bounds, [.params(initial), .texture(values), .buffer(table)])
+        for level in 1..<levels {
+            var params = Params()
+            params.rect(values.bounds)
+            params.int(level)
+            params.uint(grow ? 1 : 0)
+            commands.dispatch(try renderer.kernel("morph_level", "morph_level"), over: values.bounds, [.params(params), .buffer(table)])
+        }
+        var query = Params()
+        query.rect(values.bounds)
+        query.int(reach)
+        query.uint(grow ? 1 : 0)
+        let out = try gpu.texture(width: width, height: height, format: .r32Float, label: "morphology")
+        commands.dispatch(
+            try renderer.kernel("morph_query", "morph_query"), over: out.bounds, [.params(query), .buffer(table), .buffer(widthBuffer), .storage(out)])
+        return out
+    }
+}

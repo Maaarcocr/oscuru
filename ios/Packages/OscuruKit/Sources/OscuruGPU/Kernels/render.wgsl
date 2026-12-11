@@ -10,12 +10,16 @@
 struct Params {
     // Texels of `output` to work out.
     rect: vec4i,
-    // Frame position of texel (0, 0) of `output`, `input` (when loaded), `masks` and the fine fields.
+    // Frame position of `output`'s texel (0, 0).
     origin: vec2i,
     // The frame's size.
     frame: vec2i,
     // Block-image position of `input`'s texel (0, 0), when resampling.
     block_origin: vec2i,
+    // Frame position of texel (0, 0) of `input` (when loaded) and of the fine fields, worked out
+    // from it; and of `masks`.
+    input_origin: vec2i,
+    mask_origin: vec2i,
     // The segment's operations: [code, offset] pairs from word `op_start`.
     op_start: u32,
     op_count: u32,
@@ -140,20 +144,26 @@ fn resample(position: vec2i) -> vec3f {
 
 // MARK: Masks
 
-fn mask_weight(mask: u32, texel: vec2i) -> f32 {
-    let value = textureLoad(masks, texel, i32(mask / 4u), 0);
+// Mask `mask`'s weight at frame position `position`.
+fn mask_weight(mask: u32, position: vec2i) -> f32 {
+    let value = textureLoad(masks, position - params.mask_origin, i32(mask / 4u), 0);
     return value[mask % 4u];
+}
+
+// A fine field (worked out from the segment's input) at frame position `position`.
+fn fine_at(field: texture_2d<f32>, position: vec2i) -> vec4f {
+    return textureLoad(field, position - params.input_origin, 0);
 }
 
 // MARK: Operations
 
 // [gain, count, (mask, r, g, b)…]
-fn exposure(p: vec3f, o: u32, texel: vec2i) -> vec3f {
+fn exposure(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var gains = vec3f(real(o));
     let count = data[o + 1u];
     for (var l = 0u; l < count; l++) {
         let at = o + 2u + 4u * l;
-        let w = mask_weight(data[at], texel);
+        let w = mask_weight(data[at], position);
         if (w > 0.0) {
             gains *= pow(vec3f(real(at + 1u), real(at + 2u), real(at + 3u)), vec3f(w));
         }
@@ -179,12 +189,12 @@ const MIDDLE = -2.4739311883324122; // log₂ 0.18
 // [highlights, shadows, clarity, texture, dehaze, fields, count, (mask, five amounts)…]; fields: 1
 // clarity's blur (coarse1), 2 texture's blur (fine0), 4 dehaze's veil and white (coarse2). The base
 // is coarse0's A and B.
-fn adaptive_tone(p: vec3f, o: u32, texel: vec2i, position: vec2i) -> vec3f {
+fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var local = array<f32, 5>(0.0, 0.0, 0.0, 0.0, 0.0);
     let count = data[o + 6u];
     for (var l = 0u; l < count; l++) {
         let at = o + 7u + 6u * l;
-        let w = mask_weight(data[at], texel);
+        let w = mask_weight(data[at], position);
         for (var k = 0u; k < 5u; k++) { local[k] += w * real(at + 1u + k); }
     }
     let highlights = local[0] + real(o);
@@ -203,7 +213,7 @@ fn adaptive_tone(p: vec3f, o: u32, texel: vec2i, position: vec2i) -> vec3f {
         delta += 0.6 * clarity * (l - blurred) * (1.0 - smooth01(1.5, 4.0, abs(base - MIDDLE)));
     }
     if ((fields & 2u) != 0u) {
-        delta += 0.5 * texture * (l - textureLoad(fine0, texel, 0).x);
+        delta += 0.5 * texture * (l - fine_at(fine0, position).x);
     }
     var c = p * exp2(delta);
     if ((fields & 4u) != 0u && dehaze != 0.0) {
@@ -221,12 +231,12 @@ fn adaptive_tone(p: vec3f, o: u32, texel: vec2i, position: vec2i) -> vec3f {
 }
 
 // [curve table, count, (mask, table)…]
-fn tone_curve(p: vec3f, o: u32, texel: vec2i) -> vec3f {
+fn tone_curve(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var c = rgb_tone(p, data[o]);
     let count = data[o + 1u];
     for (var l = 0u; l < count; l++) {
         let at = o + 2u + 2u * l;
-        let w = mask_weight(data[at], texel);
+        let w = mask_weight(data[at], position);
         if (w > 0.0) {
             let adjusted = rgb_tone(c, data[at + 1u]);
             c += (adjusted - c) * w;
@@ -236,12 +246,12 @@ fn tone_curve(p: vec3f, o: u32, texel: vec2i) -> vec3f {
 }
 
 // [count, (mask, cube)…]
-fn local_cubes(p: vec3f, o: u32, texel: vec2i) -> vec3f {
+fn local_cubes(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var c = p;
     let count = data[o];
     for (var l = 0u; l < count; l++) {
         let at = o + 1u + 2u * l;
-        let w = mask_weight(data[at], texel);
+        let w = mask_weight(data[at], position);
         if (w > 0.0) {
             let adjusted = cube_lookup(data[at + 1u], c);
             c += (adjusted - c) * w;
@@ -252,12 +262,12 @@ fn local_cubes(p: vec3f, o: u32, texel: vec2i) -> vec3f {
 
 // [sharpen, smoothing (0 or 1), sharpen count, (mask, amount)…, smooth count, (mask, amount)…];
 // fine0 is Y blurred, fine1 the guided filter's A and B of Y.
-fn detail(p: vec3f, o: u32, texel: vec2i) -> vec3f {
+fn detail(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var sharpen = 0.0;
     let sharpens = data[o + 2u];
     for (var l = 0u; l < sharpens; l++) {
         let at = o + 3u + 2u * l;
-        sharpen += mask_weight(data[at], texel) * real(at + 1u);
+        sharpen += mask_weight(data[at], position) * real(at + 1u);
     }
     sharpen += real(o);
     let smooths_at = o + 3u + 2u * sharpens;
@@ -265,13 +275,13 @@ fn detail(p: vec3f, o: u32, texel: vec2i) -> vec3f {
     let smooths = data[smooths_at];
     for (var l = 0u; l < smooths; l++) {
         let at = smooths_at + 1u + 2u * l;
-        smoothing += mask_weight(data[at], texel) * real(at + 1u);
+        smoothing += mask_weight(data[at], position) * real(at + 1u);
     }
     let y = luminance(p);
-    let blurred = textureLoad(fine0, texel, 0).x;
+    let blurred = fine_at(fine0, position).x;
     var value = y + select(sharpen, 1.5 * sharpen, sharpen > 0.0) * (y - blurred);
     if (data[o + 1u] != 0u) {
-        let ab = textureLoad(fine1, texel, 0);
+        let ab = fine_at(fine1, position);
         let smoothed = ab.x * y + ab.y;
         value += (smoothed - value) * min(1.0, smoothing);
     }
@@ -388,19 +398,19 @@ fn run(@builtin(global_invocation_id) id: vec3u) {
     if (params.fetch == 1u) {
         p = resample(position);
     } else {
-        p = textureLoad(input, texel, 0).rgb;
+        p = textureLoad(input, position - params.input_origin, 0).rgb;
     }
     for (var i = 0u; i < params.op_count; i++) {
         let at = params.op_start + 2u * i;
         let o = data[at + 1u];
         switch data[at] {
-            case OP_EXPOSURE: { p = exposure(p, o, texel); }
+            case OP_EXPOSURE: { p = exposure(p, o, position); }
             case OP_PROFILE: { p = profile(p, o); }
-            case OP_ADAPTIVE_TONE: { p = adaptive_tone(p, o, texel, position); }
-            case OP_TONE_CURVE: { p = tone_curve(p, o, texel); }
+            case OP_ADAPTIVE_TONE: { p = adaptive_tone(p, o, position); }
+            case OP_TONE_CURVE: { p = tone_curve(p, o, position); }
             case OP_CUBE: { p = cube_lookup(data[o], p); }
-            case OP_LOCAL_CUBES: { p = local_cubes(p, o, texel); }
-            case OP_DETAIL: { p = detail(p, o, texel); }
+            case OP_LOCAL_CUBES: { p = local_cubes(p, o, position); }
+            case OP_DETAIL: { p = detail(p, o, position); }
             case OP_VIGNETTE: { p = vignette(p, o, position); }
             case OP_HALATION: { p = halation(p, o, position); }
             case OP_GRAIN: { p = grain(p, o, position); }
