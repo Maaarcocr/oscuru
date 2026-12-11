@@ -117,6 +117,10 @@ extension Benchmark {
                 Case(
                     group: "Renderer", name: scene.name,
                     ours: {
+                        // Without the textures earlier cases left, so the memory it holds is its own;
+                        // its untimed first run leaves what the timed ones take over, as a photo's
+                        // first picture does for the next.
+                        renderer.letGo()
                         let source = KeptDevelopments(PatternSource(width: scene.width, height: scene.height))
                         let plan = try plans.plan(edited: scene.edited, width: scene.width, height: scene.height)
                         // The subject as Vision finds it: a matte the size of the picture it looked at.

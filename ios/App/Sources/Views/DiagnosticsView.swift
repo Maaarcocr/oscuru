@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// What the app is doing right now, refreshed every second: the connection, the processor and
-/// memory, each photo's assistant, what the engine is drawing or waiting for, and the latest
-/// events. Share sends all of it as a text file. For finding out why something is slow or stuck.
+/// memory, each photo's assistant, what the engine is drawing or waiting for, the speed test, and
+/// the latest events. Share sends all of it as a text file. For finding out why something is slow
+/// or stuck.
 struct DiagnosticsView: View {
     @Environment(AppModel.self) private var model
     @State private var shared: SharedFiles?
@@ -16,6 +17,20 @@ struct DiagnosticsView: View {
                 lines(.diagnosticsAssistants, diagnostics.assistants(model: model), empty: .diagnosticsNoPhotos)
                 lines(.diagnosticsEngine, diagnostics.engine(model: model), empty: .diagnosticsEngineIdle)
                 lines(.diagnosticsSlow, diagnostics.slow(model: model), empty: .diagnosticsNothingSlow)
+                Section {
+                    Text(.diagnosticsSpeedTestAbout).font(.caption).foregroundStyle(.secondary)
+                    Button(.diagnosticsRunSpeedTest) { diagnostics.testSpeed(model: model) }
+                        .disabled(diagnostics.isTestingSpeed)
+                        .accessibilityIdentifier("diagnostics.speedTest")
+                    ForEach(diagnostics.speedTestLines()) { line in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(line.title).font(.subheadline.weight(.semibold))
+                            Text(line.detail).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                    }
+                } header: {
+                    Text(.diagnosticsSpeedTest)
+                }
                 Section {
                     ForEach(diagnostics.events.suffix(80).reversed()) { event in
                         VStack(alignment: .leading, spacing: 2) {

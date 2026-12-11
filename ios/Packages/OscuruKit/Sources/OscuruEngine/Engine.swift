@@ -104,7 +104,8 @@ public final class Engine: @unchecked Sendable {
   }
 
   /// Set while the app is in the background, where iOS does not let it use the graphics processor
-  /// (drawing there fails): work asked for meanwhile waits until the app is back.
+  /// (drawing there fails): work asked for meanwhile waits until the app is back. The textures the
+  /// renderer keeps for later renders are let go of meanwhile.
   public var isInBackground: Bool {
     get { screen.withLock { background } }
     set {
@@ -112,6 +113,7 @@ public final class Engine: @unchecked Sendable {
         background = newValue
         if !newValue { screen.broadcast() }
       }
+      if newValue { rendererLock.withLock { shared }?.letGo() }
     }
   }
 
@@ -223,15 +225,58 @@ public final class Engine: @unchecked Sendable {
   }
 
   /// Lets go of what is kept only to draw faster, all of which is made again when needed: every
-  /// photo's developed pictures and merged pictures (a photo drawing now keeps its own), and Core
-  /// Image's caches. For when memory runs short: iOS warning, or work that needs the room.
+  /// photo's developed pictures and merged pictures (a photo drawing now keeps its own), the
+  /// textures the renderer keeps for later renders, and Core Image's caches. For when memory runs
+  /// short: iOS warning, or work that needs the room.
   public func letGo() {
     let open = lock.withLock { Array(sessions.values) }
     for session in open where session.lock.try() {
       session.letGo()
       session.lock.unlock()
     }
+    rendererLock.withLock { shared }?.letGo()
     context.clearCaches()
+  }
+
+  /// Runs the speed test (`SpeedTest.run`) and returns its report. It takes minutes, so it runs as
+  /// full-size work, one at a time with every photo's, after letting go of what photos keep, and
+  /// shows in `activity` as "speed test" while it waits and works. `progress` hears of each case as
+  /// it starts: its number from 1, how many there are, and its name.
+  public func speedTest(scenes: [Benchmark.Scene] = Benchmark.scenes(), progress: (Int, Int, String) -> Void = { _, _, _ in }) throws -> String {
+    let token = UUID()
+    let now = Date()
+    let state: Activity.State = isInBackground ? .waitingForScreen : .waitingForLarge
+    lock.withLock { current[token] = Activity(id: token, photo: "Speed test", what: "speed test", large: true, state: state, asked: now, since: now) }
+    func enter(_ state: Activity.State) {
+      lock.withLock {
+        current[token]?.state = state
+        current[token]?.since = Date()
+      }
+    }
+    var failed = true
+    defer {
+      lock.withLock {
+        guard var finished = current.removeValue(forKey: token) else { return }
+        finished.seconds = Date().timeIntervalSince(finished.asked)
+        finished.failed = failed
+        done.append(finished)
+        if done.count > Engine.doneKept { done.removeFirst(done.count - Engine.doneKept) }
+      }
+    }
+    if state == .waitingForScreen {
+      waitUntilOnScreen()
+      enter(.waitingForLarge)
+    }
+    large.lock()
+    defer {
+      context.clearCaches()
+      large.unlock()
+    }
+    enter(.working)
+    letGo()
+    let report = try SpeedTest.run(scenes: scenes, progress: progress)
+    failed = false
+    return report
   }
 
   /// How much more memory iOS lets the app take, in bytes; nil where the system does not say.

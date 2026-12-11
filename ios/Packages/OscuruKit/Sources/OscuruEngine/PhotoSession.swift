@@ -67,6 +67,9 @@ public final class PhotoSession {
   /// How far each part of the photo is, estimated once, on the whole uncropped picture.
   private var depthMap: DepthMap?
   private var estimatedDepth = false
+  /// The depth estimate as a matte, made once: the same matte every render, so what the renderer
+  /// keeps of it framed (`FramedMattes`) is found again.
+  private var depthMatte: Matte?
 
   private static let previewLongEdge: CGFloat = 2560
   private static let rawExtensions: Set<String> = [
@@ -431,7 +434,7 @@ public final class PhotoSession {
       object: { [unowned self] area in
         self.selection(area, framing: state.crop, fullFrame: fullFrame, defaults: defaults, renderer: renderer, context: context)
       },
-      depth: { [unowned self] in self.depth(renderer: renderer, context: context, estimator: estimator).map(Finding.depth) })
+      depth: { [unowned self] in self.depthMatte(renderer: renderer, context: context, estimator: estimator) })
   }
 
   /// The subject, people (Vision) or sky (`SkyMatte`, over the depth estimate) over the developed
@@ -489,6 +492,13 @@ public final class PhotoSession {
       depthMap = try? estimator.depth(of: picture)
     }
     return depthMap
+  }
+
+  /// The depth estimate as a matte (`Finding.depth`), made once.
+  func depthMatte(renderer: Renderer, context: CIContext, estimator: () -> DepthEstimator?) -> Matte? {
+    if let depthMatte { return depthMatte }
+    depthMatte = depth(renderer: renderer, context: context, estimator: estimator).map(Finding.depth)
+    return depthMatte
   }
 
   /// The photo as the models see it: developed as opened, uncropped and unturned, at most 1024

@@ -43,6 +43,12 @@ final class RenderPass {
     /// the same for every region.
     private var coarseCache: (masks: Texture?, current: Texture?, original: Texture?)?
 
+    /// What it keeps for every region (`coarseCache`), to give back once the frame is done: the
+    /// masks worked out on the coarse tier, then the measured pictures they came from.
+    var keptTextures: [Texture?] {
+        cacheLock.withLock { [coarseCache?.masks, coarseCache?.current, coarseCache?.original] }
+    }
+
     struct MaskEntry {
         let offset: UInt32
         let mask: Mask
@@ -71,6 +77,11 @@ final class RenderPass {
         var original: [Int: StageFields] = [:]
         var currentMeasured: Texture?
         var originalMeasured: Texture?
+
+        /// Every texture it holds.
+        var textures: [Texture] {
+            [main, current, original].flatMap { $0.values.flatMap(\.textures) } + [currentMeasured, originalMeasured].compactMap { $0 }
+        }
     }
 
     /// The developed image's block region in a texture.
@@ -134,12 +145,12 @@ final class RenderPass {
             for area in plan.areas { program.uint(area.mask) }
         }
         matteTable = program.offset
-        var matteValues: [Float] = []
+        var matteStart = 0
         for matte in matteList {
-            program.uint(matteValues.count)
+            program.uint(matteStart)
             program.uint(matte.width)
             program.uint(matte.height)
-            matteValues += matte.values
+            matteStart += matte.values.count
         }
 
         let ending: RenderRun.Ending
@@ -158,13 +169,7 @@ final class RenderPass {
         let data = try gpu.buffer(bytes: program.words.count * 4, label: "plan")
         try program.words.withUnsafeBytes { try gpu.write($0, to: data) }
         self.data = data
-        if matteValues.isEmpty {
-            mattes = renderer.noData
-        } else {
-            let mattes = try gpu.buffer(bytes: matteValues.count * 4, label: "mattes")
-            try matteValues.withUnsafeBytes { try gpu.write($0, to: mattes) }
-            self.mattes = mattes
-        }
+        mattes = matteList.isEmpty ? renderer.noData : try renderer.uploadedMattes.buffer(for: matteList, gpu: gpu)
     }
 
     // MARK: Regions
@@ -505,7 +510,7 @@ final class RenderPass {
         record.currentMeasured = currentProxy
         record.originalMeasured = originalProxy
         let measured = (currentProxy != nil ? 1 : 0) | (originalProxy != nil ? 2 : 0)
-        let array = try gpu.textureArray(width: pw, height: ph, layers: entries.count, format: .rgba32Float, label: "coarse masks")
+        let array = try transients.textureArray(width: pw, height: ph, layers: entries.count, format: .rgba32Float, label: "coarse masks")
         for entry in entries {
             let mask = entry.mask
             let weights = try transients.texture(width: pw, height: ph, format: .r32Float, label: "coarse mask")
