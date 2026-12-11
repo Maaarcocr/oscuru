@@ -27,7 +27,8 @@ From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM p
    - Highlight reconstruction where channels clip.
    - Noise reduction (luminance smoothing with detail and contrast, colour with detail and smoothness), on linear data.
    - Baseline exposure, from the file.
-   - The file's embedded profile (HueSatMap, LookTable, ToneCurve, ProRAW's gain table map) is read and reported, not applied.
+   - ProRAW's ProfileGainTableMap (DNG 1.6, tag 52525) is applied here, after baseline exposure, as the DNG specification describes (measured: without it a ProRAW's shadows come out 0.9–1.0 stop darker than Lightroom's).
+   - The rest of the file's embedded profile (HueSatMap, LookTable, ToneCurve) is read and reported, not applied.
 
    Out: scene-linear ProPhoto, upright (the file's orientation applied, its warp reported in upright terms), Y = 1 a neutral at the sensor's clip point, and the file's facts.
 
