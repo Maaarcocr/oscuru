@@ -246,6 +246,35 @@ final class PresetImportTests: XCTestCase {
         XCTAssertFalse(PresetImport.isMonochromeLook("Vintage 07"))
     }
 
+    /// Measured: a look's own sliders (B&W 11's Contrast, Highlights, Shadows, Clarity) render as the
+    /// photo's, times the look's amount.
+    func testALooksOwnSettingsAddToThePhotosAtItsAmount() throws {
+        let start = xmp.range(of: "<crs:Look>")!.lowerBound
+        let end = xmp.range(of: "</crs:Look>")!.upperBound
+        let look = #"<crs:Look><rdf:Description crs:Name="B&amp;W 11" crs:Amount="1.5"><crs:Parameters>"#
+            + #"<rdf:Description crs:Version="16.0" crs:ConvertToGrayscale="True" crs:Contrast2012="+8" crs:Highlights2012="-50" crs:Clarity2012="+18" crs:Unknown="3"/>"#
+            + #"</crs:Parameters></rdf:Description></crs:Look>"#
+        let preset = try PresetImport.read(Data(xmp.replacingCharacters(in: start..<end, with: look).utf8), fileName: "bw.xmp")
+        let profile = try XCTUnwrap(preset.look.profile)
+        XCTAssertEqual(profile.settings, ["Contrast2012": 8, "Highlights2012": -50, "Clarity2012": 18])
+        XCTAssertEqual(try CreativeProfile.parse("profile", profile.json), profile, "kept through the state")
+        var state = EditingState()
+        try state.set(["Contrast2012": -20, "Highlights2012": -80])
+        state.profile = profile
+        let added = state.develop.adding(profile.settings, times: profile.amount)
+        XCTAssertEqual(added["Contrast2012"], -8)
+        XCTAssertEqual(added["Highlights2012"], -100, "kept in range")
+        XCTAssertEqual(added["Clarity2012"], 27)
+        var plain = EditingState()
+        try plain.set(["Contrast2012": -8, "Highlights2012": -100, "Clarity2012": 27])
+        plain.profile = CreativeProfile(name: "B&W 11", amount: 1.5, tables: nil)
+        try state.set(["ConvertToGrayscale": true])
+        try plain.set(["ConvertToGrayscale": true])
+        XCTAssertEqual(
+            RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, camera: "Apple"),
+            RenderPlan(state: plain, defaults: PhotoDefaults(), aspect: 1, camera: "Apple"))
+    }
+
     func testARangeOverAGradientOutsideTheFrameCoversTheWholePhoto() throws {
         func gradient(_ zero: (Double, Double), _ full: (Double, Double)) -> JSONValue {
             .object(["What": .string("Mask/Gradient"), "ZeroX": .number(zero.0), "ZeroY": .number(zero.1), "FullX": .number(full.0), "FullY": .number(full.1)])

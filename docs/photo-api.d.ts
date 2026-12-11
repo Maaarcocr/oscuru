@@ -597,9 +597,10 @@ interface EditingState {
   frames?: FrameMerge;
   /**
    * A creative profile that came with a Lightroom preset, applied after the base rendering at
-   * `amount` (1 as made). Only a style from a preset puts one on; `reset("profile")` takes it off.
+   * `amount` (1 as made). Its own `settings` (the look's sliders, as at amount 1) add to the
+   * photo's, times `amount`. Only a style from a preset puts one on; `reset("profile")` takes it off.
    */
-  profile?: { name: string; amount: number; tables?: string };
+  profile?: { name: string; amount: number; tables?: string; settings?: Partial<DevelopSettings> };
 }
 
 /**
@@ -614,7 +615,7 @@ interface SavedStyle {
     temperatureShift: number;
     tintShift: number;
     local?: LocalAdjustment[];
-    profile?: { name: string; amount: number; tables?: string };
+    profile?: { name: string; amount: number; tables?: string; settings?: Partial<DevelopSettings> };
   };
 }
 

@@ -578,6 +578,9 @@ extension RenderPlan {
         orientation: Int = 1, output: Output = Output()
     ) {
         self.orientation = orientation
+        // A creative profile's own settings add to the photo's, at its amount (Camera Raw keeps them in the look).
+        var state = state
+        if let profile = state.profile, !profile.settings.isEmpty { state.develop = state.develop.adding(profile.settings, times: profile.amount) }
         let d = state.develop
         let base = EditingState(defaults: defaults).develop
         let asShot = d["Temperature"] == base["Temperature"] && d["Tint"] == base["Tint"]
