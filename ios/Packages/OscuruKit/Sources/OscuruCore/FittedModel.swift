@@ -548,7 +548,7 @@ public enum FittedModel {
         for (ci, name) in colourNames.enumerated() {
             let a = st["GrayMixer" + name]
             if a != 0 {
-                logg += w[ci] * (a / 100) * dot(mf, a > 0 ? B.mixer[ci].positive : B.mixer[ci].negative)
+                logg += w[ci] * (a / 100) * dot(mf, a > 0 ? mono.mixer[ci].positive : mono.mixer[ci].negative)
             }
         }
         let g = clip((lin * prophotoY).sum() * exp(logg), 0, 1)

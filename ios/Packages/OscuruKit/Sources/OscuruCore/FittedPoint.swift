@@ -278,7 +278,8 @@ extension FittedModel {
             return fromScene(rgb(h, s2, v * (1 + s * dv)), presence)
         }
 
-        func greyMix(_ lin: RGB, base: [Double], _ h: Double, _ s: Double, _ v: Double) -> Double {
+        /// `mixerPairs`: BlackAndWhite.mixer for the non-raw mixer, Monochrome.mixer for the raw treatment.
+        func greyMix(_ lin: RGB, base: [Double], mixerPairs: [FittedModelParameters.MixerPair], _ h: Double, _ s: Double, _ v: Double) -> Double {
             let B = P.blackAndWhite
             let hue = harmonics(h)
             let q = s.squareRoot()
@@ -288,19 +289,19 @@ extension FittedModel {
             if !mixer.isEmpty {
                 let w = windowWeights(h, B.windows)
                 let mf = [s, s * s, s.squareRoot(), s * v]
-                for (ci, a) in mixer { logg += w[ci] * (a / 100) * dot(mf, a > 0 ? B.mixer[ci].positive : B.mixer[ci].negative) }
+                for (ci, a) in mixer { logg += w[ci] * (a / 100) * dot(mf, a > 0 ? mixerPairs[ci].positive : mixerPairs[ci].negative) }
             }
             return logg
         }
 
         func blackAndWhite(_ lin: RGB) -> RGB {
             let (h, s, v) = hsv(lin)
-            return RGB(repeating: (lin * prophotoY).sum() * exp(greyMix(lin, base: P.blackAndWhite.base, h, s, v)))
+            return RGB(repeating: (lin * prophotoY).sum() * exp(greyMix(lin, base: P.blackAndWhite.base, mixerPairs: P.blackAndWhite.mixer, h, s, v)))
         }
 
         func monochrome(_ lin: RGB) -> RGB {
             let (h, s, v) = hsv(lin)
-            let g = clip((lin * prophotoY).sum() * exp(greyMix(lin, base: monoBase, h, s, v)), 0, 1)
+            let g = clip((lin * prophotoY).sum() * exp(greyMix(lin, base: monoBase, mixerPairs: P.monochrome.mixer, h, s, v)), 0, 1)
             return RGB(repeating: srgbDecode(interp(srgbEncode(g), P.monochrome.curveKnots, monoCurve)))
         }
 
