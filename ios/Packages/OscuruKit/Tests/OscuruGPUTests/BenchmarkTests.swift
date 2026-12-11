@@ -51,6 +51,26 @@ import Testing
         #expect(worst < 0.01)
     }
 
+    /// The round trips read back a picture of their size, taking turns with the other side.
+    @Test func roundTripsReadBackTheirPictures() throws {
+        let benchmark = Benchmark(gpu: gpu)
+        benchmark.runs = 2
+        benchmark.minimumRuns = 2
+        benchmark.warmUps = 1
+        var asked: [String] = []
+        benchmark.addRoundTrips(sizes: [(1, 1), (64, 48)]) { width, height in
+            { asked.append("\(width) × \(height)") }
+        }
+        let results = benchmark.run()
+        #expect(results.map(\.name) == ["One pixel read back", "A picture of 64 × 48 read back (8-bit)"])
+        for result in results {
+            #expect(result.failure == nil, "\(result.name): \(result.failure ?? "")")
+            #expect(result.seconds.count == 2 && result.apple?.count == 2, "\(result.name)")
+            #expect(result.kernels.isEmpty && (result.phases?.submissions ?? 0) == 1, "\(result.name): one submission, no kernel")
+        }
+        #expect(asked == Array(repeating: "1 × 1", count: 3) + Array(repeating: "64 × 48", count: 3), "warmed up once, then each run")
+    }
+
     @Test func everyCaseRunsAndIsProfiled() throws {
         let benchmark = Benchmark(gpu: gpu)
         benchmark.runs = 1

@@ -12,6 +12,8 @@ import Foundation
 final class TexturePool: @unchecked Sendable {
     let budget: Int
     let keptFor: Double
+    /// Where the look for textures unused too long runs.
+    private let queue: DispatchQueue
 
     private let lock = NSLock()
     private var idle: [Transients.Key: [(texture: Texture, since: Double)]] = [:]
@@ -19,9 +21,12 @@ final class TexturePool: @unchecked Sendable {
     /// Whether a later look for textures unused too long is already on its way.
     private var trimming = false
 
-    init(budget: Int = TexturePool.defaultBudget, keptFor: Double = 30) {
+    /// `queue` runs the look for textures unused too long: housekeeping, so by default at utility
+    /// priority, which work of higher priority can hold back.
+    init(budget: Int = TexturePool.defaultBudget, keptFor: Double = 30, looksOn queue: DispatchQueue = .global(qos: .utility)) {
         self.budget = budget
         self.keptFor = keptFor
+        self.queue = queue
     }
 
     /// A sixteenth of the device's memory, between 256 MB and 1 GB: room for the textures of the
@@ -119,7 +124,7 @@ final class TexturePool: @unchecked Sendable {
     /// drawing, not up to twice that. The millisecond after covers rounding between the clocks.
     private func scheduleTrim(at time: Double) {
         let delay = Swift.max(0, time - GPU.clock()) + 0.001
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             var dropped: [Texture] = []
             let next = self.lock.withLock { () -> Double? in
