@@ -1,0 +1,25 @@
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Only the active sites, in sensor order. The raw sample at (0,0) uses cfa[0] and black[0].
+typedef struct {
+    uint32_t width, height, orientation, white;
+    uint32_t cfa[4], black[4];
+    double whiteBalance[3], xyzToCamera[9];
+    double iso, seconds, aperture, focalLength;
+    char make[64], model[64];
+} OscuruSensor;
+
+// Returns null for a format or camera we cannot faithfully develop. On success
+// the caller owns width * height samples and releases them with oscuru_release.
+uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor);
+void oscuru_release(uint16_t *samples);
+
+#ifdef __cplusplus
+}
+#endif

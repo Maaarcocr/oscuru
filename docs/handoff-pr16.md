@@ -31,7 +31,7 @@ On the original set, B&W went from 5.64 to 4.68, Color from 4.84 to 4.08, and Gr
 
 The [performance review](app-performance-review.md) compares builds 77 and 78 and records work since the last phone run. On build 78, noise reduction took 17–35% less time. Edited previews took longer. Core Image reports no support for either ProRAW noise control in this test, so its ProRAW timings cannot establish noise reduction parity.
 
-TestFlight 1.0.4 on the Apple A20 Pro GPU (Metal). Times are median milliseconds for the synthetic pictures in Settings → Diagnostics → Speed test. The Core Image column is from the same run as build 77 (`5ae1052`). Use these as the baseline for the next device test.
+TestFlight 1.0.4 on the Apple A20 Pro GPU (Metal). Times are median milliseconds for the synthetic pictures in builds 76–78. The in-app speed test was retired after [PR 19](https://github.com/Maaarcocr/oscuru/pull/19). The Core Image column is from the same run as build 77 (`5ae1052`). Use these as the baseline for the next device test.
 
 | Picture | Build 76 | Build 77 | Core Image |
 |---|---:|---:|---:|
@@ -51,9 +51,9 @@ Core Image reported support for both noise reduction controls on the Bayer file 
 ## Release and follow-up
 
 - Internal TestFlight 1.0.4 (78) includes Oscuru’s GPU renderer and RAW developer. The subsequent changes require a separate build for device testing. The Lightroom renders needed for this work are complete. **Marco needs to cancel the Lightroom trial by 2026-12-16 to avoid a charge.**
-- Repeat the speed test on the same iPhone after renderer changes. The CI Mac is virtual and varies 20–50% between runs.
+- Compare real imports, edited previews and saves on the same iPhone after renderer changes. Keep both versions of each output for comparison.
 - Use device numbers to decide on fusing more gain and edge passes, half precision where tolerances allow, or sharing development across white-balance changes. If the algorithm changes, update the reference and refit. Moving point colour to the GPU and softening the vignette inverse in banded skies are optional follow-ups.
-- Non-DNG files still use CIRAWFilter. Upright, creative looks by name without tables (except the 19 B&W looks), and measuring depth ranges without suitable samples are outside this work. The [Reflex and QuickJS proposal](reflex-plan.md) and baked linear DNG export are separate follow-ups.
+- Supported non-DNG Bayer files now use LibRaw for unpacking. The iPhone retains CIRAWFilter for unsupported cameras. Upright, creative looks by name without tables (except the 19 B&W looks), and measuring depth ranges without suitable samples are outside this work. The [Reflex and QuickJS proposal](reflex-plan.md) and baked linear DNG export are separate follow-ups.
 
 ## Reproducing the measurements on eolo
 

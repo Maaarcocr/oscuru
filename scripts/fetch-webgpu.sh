@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Fetches wgpu-native, the WebGPU implementation Oscuru's renderer runs on (Metal on Apple's
+# Fetches the engine dependencies, including LibRaw for camera files and
+# wgpu-native, the WebGPU implementation Oscuru's renderer runs on (Metal on Apple's
 # devices, Vulkan elsewhere), pinned to one release and checked against known checksums. Its C
 # headers are in the repository (ios/Packages/OscuruKit/Sources/CWebGPU); only the libraries are
 # fetched. MIT or Apache-2.0, at our choice.
@@ -125,6 +126,55 @@ apple() {
   rm -rf "$work"
   echo "wgpu-native $VERSION for Apple: $out"
 }
+
+# Camera files other than DNG. Build only the objects in the upstream unpack-only
+# makefile. No LibRaw development, image writing, demosaic or colour processing.
+camera_raw() {
+  local archive=LibRaw-0.22.3.tar.gz
+  local sha=789f3c33466210a1a0907f747a97c715d21bbf4af712f257fcbbd90111b227e4
+  local url="https://www.libraw.org/data/$archive"
+  local out="$ROOT/ios/Packages/OscuruKit/Sources/CUnpack/LibRaw"
+  local notice="$ROOT/ios/App/Resources/LibRaw.txt"
+  if [[ -f "$out/.sha256" && "$(cat "$out/.sha256")" == "$sha" && -f "$notice" ]]; then return; fi
+  download "$sha" "$archive" "$url"
+  local work
+  work="$(mktemp -d "$CACHE/camera-raw.XXXXXX")"
+  tar -xzf "$CACHE/$archive" -C "$work"
+  local source="$work/LibRaw-0.22.3"
+  python3 -I - "$source" "$out" <<'PY'
+from pathlib import Path
+import re
+import shutil
+import sys
+
+source, dest = map(Path, sys.argv[1:])
+makefile = (source / "Makefile.devel.noppr2i").read_text()
+objects = set(re.findall(r"object/(\w+)\.o", makefile.split("LIB_OBJECTS=", 1)[1].split("\n\n", 1)[0]))
+build = source.parent / "unpack"
+for headers in ("internal", "libraw"):
+    shutil.copytree(source / headers, build / headers)
+for path in (source / "src").rglob("*.cpp"):
+    if path.stem in objects:
+        objects.remove(path.stem)
+        target = build / path.relative_to(source)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+if objects or not (build / "src/decoders/unpack.cpp").exists():
+    sys.exit("Incomplete LibRaw sources")
+if dest.exists():
+    if not (dest / ".sha256").is_file():
+        sys.exit(f"Unrecognized source directory at {dest}")
+    dest.rename(source.parent / "previous")
+shutil.move(build, dest)
+PY
+  {
+    printf 'LibRaw 0.22.3, unmodified unpacker sources under CDDL 1.0\nSource code: %s\n\n' "$url"
+    cat "$source/COPYRIGHT" "$source/LICENSE.CDDL"
+    head -n 33 "$source/src/x3f/x3f_utils_patched.cpp"
+  } > "$notice"
+  echo "$sha" > "$out/.sha256"
+}
+camera_raw
 
 platforms="${WEBGPU_PLATFORMS:-$([[ "$(uname -s)" == "Darwin" ]] && echo apple || echo linux)}"
 for platform in $platforms; do

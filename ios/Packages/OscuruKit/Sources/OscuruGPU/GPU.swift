@@ -39,9 +39,6 @@ public final class GPU: @unchecked Sendable {
     public let limits: Limits
     /// Whether kernels may use `f16` arithmetic (`enable f16;`).
     public let hasF16: Bool
-    /// Whether GPU timestamps can be taken around passes, for profiling.
-    public let hasTimestamps: Bool
-
     public struct Limits: Sendable {
         public var maxTextureDimension2D: Int
         public var maxTextureDimension3D: Int
@@ -56,23 +53,11 @@ public final class GPU: @unchecked Sendable {
     /// One run at a time: WebGPU's error scopes belong to the device, so a run's errors are its own.
     private let lock = NSLock()
     private let state: DeviceState
-    /// What this device's textures and buffers take.
-    let memory = MemoryUse()
-    /// The profile that the work `profiled` runs records into, and the device it profiles: bound
-    /// for that work alone (its thread), so what other threads give the device meanwhile, such as
-    /// other photos drawing while the speed test runs, is neither counted nor timed kernel by kernel.
-    @TaskLocal private static var profiles: Profiling?
 
-    private struct Profiling: Sendable {
-        let device: ObjectIdentifier
-        let profile: GPUProfile
-    }
+    /// A task-scoped observer for tests of texture reuse and mask uploads.
+    enum ResourceEvent: Sendable { case texture, buffer, upload(Int) }
+    @TaskLocal static var observeResources: (@Sendable (ResourceEvent) -> Void)?
 
-    /// The profile the calling work records into on this device, while `profiled` runs it.
-    var profiling: GPUProfile? {
-        guard let bound = GPU.profiles, bound.device == ObjectIdentifier(self) else { return nil }
-        return bound.profile
-    }
     /// Bundled WGSL is immutable. Look it up before reading or specializing it. A caller
     /// supplying arbitrary text still needs the entire source as part of the key.
     private enum KernelKey: Hashable {
@@ -86,13 +71,12 @@ public final class GPU: @unchecked Sendable {
     /// The buffers pictures are read back into, kept from run to run.
     let readables = ReadableBuffers()
 
-    private init(instance: WGPUInstance, adapter: WGPUAdapter, device: WGPUDevice, state: DeviceState, hasF16: Bool, hasTimestamps: Bool) {
+    private init(instance: WGPUInstance, adapter: WGPUAdapter, device: WGPUDevice, state: DeviceState, hasF16: Bool) {
         self.instance = instance
         self.adapter = adapter
         self.device = device
         self.state = state
         self.hasF16 = hasF16
-        self.hasTimestamps = hasTimestamps
         queue = wgpuDeviceGetQueue(device)
         var info = WGPUAdapterInfo()
         wgpuAdapterGetInfo(adapter, &info)
@@ -161,8 +145,6 @@ public final class GPU: @unchecked Sendable {
         let hasF16 = wgpuAdapterHasFeature(adapter, WGPUFeatureName_ShaderF16) != 0
         if hasF16 { features.append(WGPUFeatureName_ShaderF16) }
         if wgpuAdapterHasFeature(adapter, WGPUFeatureName_Float32Filterable) != 0 { features.append(WGPUFeatureName_Float32Filterable) }
-        let hasTimestamps = wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery) != 0
-        if hasTimestamps { features.append(WGPUFeatureName_TimestampQuery) }
 
         let state = DeviceState()
         let statePointer = Unmanaged.passRetained(state).toOpaque()
@@ -204,37 +186,11 @@ public final class GPU: @unchecked Sendable {
             wgpuInstanceRelease(instance)
             throw GPUError.unavailable(deviceBox.value.1.isEmpty ? "no device" : deviceBox.value.1)
         }
-        return GPU(instance: instance, adapter: adapter, device: device, state: state, hasF16: hasF16, hasTimestamps: hasTimestamps)
+        return GPU(instance: instance, adapter: adapter, device: device, state: state, hasF16: hasF16)
     }
 
     /// Why the device stopped working, or nil while it works.
     public var lostReason: String? { state.lostReason }
-
-    // MARK: Measuring
-
-    /// What the renderer's textures and buffers on this device take now, in bytes.
-    public var memoryInUse: Int { memory.now }
-    /// The most they took at once since `resetMostMemory`.
-    public var mostMemory: Int { memory.most }
-    /// Starts counting `mostMemory` from what is taken now.
-    public func resetMostMemory() { memory.resetMost() }
-
-    /// Runs `work`, profiling each run of work it gives this device (`GPUProfile`): each kernel in
-    /// a pass of its own, timed by the graphics processor where it can take timestamps, otherwise
-    /// (or when asked, `byProcessorClock`) submitted alone and timed by the processor's clock.
-    /// Without `kernels`, only how long work takes to record and submit, and in how many
-    /// submissions, as it runs unprofiled. Work other threads give the device meanwhile runs as it
-    /// would and is left out.
-    public func profiled<T>(kernels: Bool = true, byProcessorClock: Bool = false, _ work: () throws -> T) rethrows -> (result: T, profile: GPUProfile) {
-        let profile = GPUProfile()
-        if !kernels {
-            profile.timingNoKernels()
-        } else if byProcessorClock || !hasTimestamps {
-            profile.clockedByProcessor()
-        }
-        let result = try GPU.$profiles.withValue(Profiling(device: ObjectIdentifier(self), profile: profile)) { try work() }
-        return (result, profile)
-    }
 
     static func backendName(_ type: WGPUBackendType) -> String {
         switch type {
@@ -393,8 +349,7 @@ public final class GPU: @unchecked Sendable {
         guard max(width, height, dimension == WGPUTextureDimension_3D ? depth : 1) <= largest else {
             throw GPUError.invalid("a texture of \(width) × \(height) is larger than the graphics processor's \(largest)")
         }
-        let started = GPU.clock()
-        defer { profiling?.add(making: GPU.clock() - started, texture: true) }
+        GPU.observeResources?(.texture)
         return try lock.withLock {
             try checked("making \(label.isEmpty ? "a texture" : label)") {
                 var descriptor = CWebGPUTextureDescriptor()
@@ -416,15 +371,14 @@ public final class GPU: @unchecked Sendable {
                 }
                 return Texture(
                     texture: texture, view: textureView, width: width, height: height, depth: dimension == WGPUTextureDimension_3D ? depth : 1,
-                    layers: dimension == WGPUTextureDimension_3D ? 1 : depth, isArray: array, format: format, memory: memory)
+                    layers: dimension == WGPUTextureDimension_3D ? 1 : depth, isArray: array, format: format)
             }
         }
     }
 
     /// Memory on the graphics processor for data kernels read or write (`var<storage>`).
     public func buffer(bytes: Int, label: String = "") throws -> Buffer {
-        let started = GPU.clock()
-        defer { profiling?.add(making: GPU.clock() - started, texture: false) }
+        GPU.observeResources?(.buffer)
         return try lock.withLock {
             try checked("making \(label.isEmpty ? "a buffer" : label)") {
                 try makeBuffer(bytes: bytes, usage: WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc, label: label)
@@ -444,7 +398,7 @@ public final class GPU: @unchecked Sendable {
             return wgpuDeviceCreateBuffer(device, &descriptor)
         }
         guard let buffer else { throw GPUError.outOfMemory("no room for a buffer of \(size) bytes") }
-        return Buffer(buffer: buffer, size: size, memory: memory)
+        return Buffer(buffer: buffer, size: size)
     }
 
     /// Writes rows of pixels into a texture: `bytes` holds `region`'s rows, top first, each
@@ -455,8 +409,7 @@ public final class GPU: @unchecked Sendable {
         guard region.x >= 0, region.y >= 0, region.maxX <= texture.width, region.maxY <= texture.height,
             rowBytes >= region.width * texture.format.bytesPerPixel, bytes.count >= rowBytes * (region.height - 1) + region.width * texture.format.bytesPerPixel
         else { throw GPUError.invalid("writing \(region) into a texture of \(texture.width) × \(texture.height)") }
-        let started = GPU.clock()
-        defer { profiling?.add(uploading: bytes.count, seconds: GPU.clock() - started) }
+        GPU.observeResources?(.upload(bytes.count))
         try lock.withLock {
             try checked("writing a texture") {
                 var destination = CWebGPUTexelCopyTextureInfo()
@@ -476,8 +429,7 @@ public final class GPU: @unchecked Sendable {
         guard texture.depth > 1, texture.format == .rgba32Float, values.count == texture.width * texture.height * texture.depth * 4 else {
             throw GPUError.invalid("a 3D table of \(values.count / 4) entries for \(texture.width)³")
         }
-        let started = GPU.clock()
-        defer { profiling?.add(uploading: values.count * 4, seconds: GPU.clock() - started) }
+        GPU.observeResources?(.upload(values.count * 4))
         try lock.withLock {
             try checked("writing a 3D table") {
                 var destination = CWebGPUTexelCopyTextureInfo()
@@ -498,8 +450,7 @@ public final class GPU: @unchecked Sendable {
         guard offset % 4 == 0, bytes.count % 4 == 0, offset + bytes.count <= buffer.size else {
             throw GPUError.invalid("writing \(bytes.count) bytes at \(offset) into a buffer of \(buffer.size)")
         }
-        let started = GPU.clock()
-        defer { profiling?.add(uploading: bytes.count, seconds: GPU.clock() - started) }
+        GPU.observeResources?(.upload(bytes.count))
         try lock.withLock {
             try checked("writing a buffer") {
                 wgpuQueueWriteBuffer(queue, buffer.buffer, UInt64(offset), bytes.baseAddress, bytes.count)
@@ -520,58 +471,16 @@ public final class GPU: @unchecked Sendable {
     /// Runs recorded work and waits until it is done.
     public func run(_ commands: Commands, label: String = "") throws {
         guard !commands.operations.isEmpty else { return }
-        let profile = profiling
         try lock.withLock {
-            if let profile, profile.byProcessorClock {
-                try runClocked(commands, label: label, profile: profile)
-                return
+            let readbacks = try checked(label.isEmpty ? "running work" : label) {
+                try encodeAndSubmit(commands, label: label)
             }
-            let submitted: Submitted = try checked(label.isEmpty ? "running work" : label) {
-                try encodeAndSubmit(commands, label: label, profile: profile)
-            }
-            let reading = GPU.clock()
-            try finish(submitted.readbacks)
-            if let profile {
-                profile.add(readingBack: GPU.clock() - reading)
-                try record(submitted, in: profile)
-            }
+            try finish(readbacks)
         }
     }
 
-    /// Seconds on a steady clock, for timing work on the processor.
+    /// Monotonic time for cache expiry.
     static func clock() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
-
-    /// How many times a kernel profiled by the processor's clock runs in its second submission.
-    static let clockedRuns = 4
-
-    /// Profiles work by the processor's clock (on a device that takes no timestamps): each piece of
-    /// it is submitted alone and waited for, then each kernel once more alone and `clockedRuns`
-    /// times in one submission. Its time is what the extra runs added, over their number:
-    /// submitting and waiting cost the same in both, so they drop out. Both come after the first
-    /// run, which alone pays for what is done once (WebGPU clearing a texture on its first use).
-    /// (Every kernel only reads what it does not write, so running it again changes nothing.)
-    /// Holding `lock`.
-    private func runClocked(_ commands: Commands, label: String, profile: GPUProfile) throws {
-        var readbacks: [Collected] = []
-        func submit(_ operations: [Commands.Operation]) throws -> Submitted {
-            var commands = Commands()
-            commands.operations = operations
-            return try checked(label.isEmpty ? "running work" : label) { try encodeAndSubmit(commands, label: label, profile: nil) }
-        }
-        for operation in commands.operations {
-            let submitted = try submit([operation])
-            readbacks += submitted.readbacks
-            profile.add(recording: submitted.recording, submitting: submitted.submitting, waiting: submitted.waiting)
-            guard case .dispatch(let kernel, _, _) = operation else { continue }
-            let once = try submit([operation])
-            let repeated = try submit(Array(repeating: operation, count: GPU.clockedRuns))
-            let extra = (repeated.submitting + repeated.waiting) - (once.submitting + once.waiting)
-            profile.add(kernel: kernel.label, seconds: Swift.max(0, extra / Double(GPU.clockedRuns - 1)))
-        }
-        let reading = GPU.clock()
-        try finish(readbacks)
-        profile.add(readingBack: GPU.clock() - reading)
-    }
 }
 
 /// What the device callbacks report, kept apart from `GPU` so they can reach it safely.

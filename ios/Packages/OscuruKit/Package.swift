@@ -5,12 +5,12 @@ import PackageDescription
 // state, the colour pipeline's tables, statistics, saved filters, and the agent loop.
 // OscuruGPU is the renderer on the graphics processor, through WebGPU (`CWebGPU`, wgpu-native:
 // Metal on Apple's devices, Vulkan elsewhere); it builds and tests on Linux too, where Mesa's
-// software Vulkan runs it. scripts/fetch-webgpu.sh fetches the library into Vendor/ first.
+// software Vulkan runs it. scripts/fetch-webgpu.sh fetches both dependencies first.
 // OscuruRaw is pipeline stage 1 on the graphics processor: a raw file developed as OscuruCore's
 // RawDeveloper (the CPU reference) defines it, for the renderer. RawTestFiles builds the small DNG
 // files both are tested on.
-// OscuruEngine (opening photos: raw files through OscuruRaw, other pictures through Apple's
-// decoders; and the phone's models: Core Image, Vision, Core ML) and OscuruScripting
+// CUnpack only unpacks Bayer samples from supported non-DNG cameras. OscuruRaw develops them.
+// OscuruEngine (ImageIO, Vision, Core ML and the remaining camera fallback) and OscuruScripting
 // (JavaScriptCore) exist only on Apple platforms.
 let vendor = Context.packageDirectory + "/Vendor"
 
@@ -24,8 +24,9 @@ var targets: [Target] = [
     .target(name: "RawTestFiles", dependencies: ["OscuruCore"], path: "Tests/RawTestFiles"),
     .testTarget(name: "OscuruCoreTests", dependencies: ["OscuruCore", "RawTestFiles"]),
     .target(name: "OscuruGPU", dependencies: ["OscuruCore", "CWebGPU"], resources: [.copy("Kernels")]),
-    .testTarget(name: "OscuruGPUTests", dependencies: ["OscuruGPU"]),
-    .target(name: "OscuruRaw", dependencies: ["OscuruCore", "OscuruGPU"], resources: [.copy("Kernels")]),
+    .testTarget(name: "OscuruGPUTests", dependencies: ["OscuruGPU"], resources: [.copy("pattern.wgsl")]),
+    .target(name: "CUnpack", cxxSettings: [.headerSearchPath("LibRaw")], linkerSettings: [.linkedLibrary("z")]),
+    .target(name: "OscuruRaw", dependencies: ["OscuruCore", "OscuruGPU", "CUnpack"], resources: [.copy("Kernels")]),
     .testTarget(name: "OscuruRawTests", dependencies: ["OscuruRaw", "RawTestFiles"]),
 ]
 
@@ -60,5 +61,6 @@ let package = Package(
     platforms: [.iOS("27.0"), .macOS("27.0")],
     products: products,
     targets: targets,
-    swiftLanguageModes: [.v6]
+    swiftLanguageModes: [.v6],
+    cxxLanguageStandard: .cxx17
 )

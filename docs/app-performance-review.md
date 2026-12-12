@@ -2,6 +2,8 @@
 
 Reviewed [build 78, commit 94add1e](https://github.com/Maaarcocr/oscuru/commit/94add1eeb54ddc34d1ef07e28a36496a73e95386) on 12 December 2026. Source links refer to that revision. This review covers the iPhone app from capture and import through editing, model requests and export.
 
+The [final comparison results](https://github.com/Maaarcocr/oscuru/pull/19) precede removal of the speed test. References to its code and reproduction steps below apply to the historical builds.
+
 ## Changes since the review
 
 The performance branch now reuses released textures after each completed tile and looks up compiled shaders before constructing their source. It stores two full-precision channels for guided filters where two suffice. The renderer requests only the tone fields an edit needs. The editor reuses the starting JPEG within a request, loads retained images as it writes model input, and defers offscreen style tiles.

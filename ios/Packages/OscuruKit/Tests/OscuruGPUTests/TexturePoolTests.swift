@@ -93,12 +93,12 @@ import Testing
         let renderer = try Renderer(gpu: gpu)
         let plan = try edit()
         let one = Uploading(chart(width: 400, height: 300, seed: 1))
-        let (first, made) = try gpu.profiled(kernels: false) { try renderer.picture(plan, source: one, maxEdge: 0) }
-        #expect(made.phases.textures > 10)
+        let (first, made) = try countingResources { try renderer.picture(plan, source: one, maxEdge: 0) }
+        #expect(made.textures > 10)
         #expect(renderer.keptBytes > 0, "what it drew in is kept")
-        let (again, reused) = try gpu.profiled(kernels: false) { try renderer.picture(plan, source: one, maxEdge: 0) }
+        let (again, reused) = try countingResources { try renderer.picture(plan, source: one, maxEdge: 0) }
         #expect(again.pixels == first.pixels)
-        #expect(reused.phases.textures == 0, "nothing new made")
+        #expect(reused.textures == 0, "nothing new made")
 
         let other = Uploading(chart(width: 400, height: 300, seed: 2))
         let expected = try Renderer(gpu: gpu).picture(plan, source: other, maxEdge: 0)
@@ -139,7 +139,7 @@ import Testing
         let photo = Uploading(chart(width: 384, height: 128, seed: 42))
         let plan = OscuruGPUTests.plan([], proxyEdge: 32)
         var delivered = 0
-        let (_, profile) = try gpu.profiled(kernels: false) {
+        let (_, made) = try countingResources {
             try renderer.renderTiles(plan, source: photo, size: (384, 128), tile: 32) { _, _ in
                 delivered += 1
                 #expect(renderer.keptBytes > 0)
@@ -147,7 +147,7 @@ import Testing
         }
         #expect(delivered == 48)
         // Even fresh uploads can use a previous tile's texture after submission.
-        #expect(profile.phases.textures < delivered)
+        #expect(made.textures < delivered)
     }
 
     /// Frame areas of one size, each uploaded while the work copying the one before is still only

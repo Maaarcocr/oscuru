@@ -6,7 +6,7 @@ import OscuruGPU
 /// scene-linear ProPhoto (ROMM, D50), unclipped, upright and cropped, exactly as `RawDeveloper` (the
 /// CPU reference) defines it, at scale 1 / k as its k × k blocks averaged.
 ///
-/// Opening reads only the file's layout (its size, colours, crop and lens warp: `facts`) and checks
+/// Opening a DNG reads its layout (size, colours, crop and lens warp: `facts`) and checks
 /// that its picture can be decoded; `prepare` decodes the picture on the processor, linearizes it
 /// and uploads it once, a strip at a time, then lets go of the processor's copy (the half-float
 /// sensor on the graphics processor is all later developments read). Each development then runs on
@@ -37,7 +37,15 @@ public final class RawSource: SceneSource, @unchecked Sendable {
     private var uploads: [ObjectIdentifier: RawUpload] = [:]
 
     public convenience init(data: Data, exposure: Double = 0, codecs: RawCodecs = RawCodecs()) throws {
-        try self.init(file: RawFile(data: data), exposure: exposure, codecs: codecs)
+        let opened: RawFile
+        do {
+            opened = try RawFile(data: data)
+        } catch {
+            // Keep the DNG reader's diagnostic if this isn't a supported camera container either.
+            guard let camera = try? CameraFile.open(data) else { throw error }
+            opened = camera
+        }
+        try self.init(file: opened, exposure: exposure, codecs: codecs)
     }
 
     /// Throws for a file it can't develop (found from its layout, before decoding its picture).
@@ -65,6 +73,7 @@ public final class RawSource: SceneSource, @unchecked Sendable {
     public func letGo() {
         lock.withLock {
             decoded = nil
+            file.releaseCameraSites()
             uploads = [:]
         }
     }

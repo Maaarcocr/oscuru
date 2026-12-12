@@ -5,6 +5,7 @@ import Foundation
 public final class RawFile: Sendable {
     public let negative: RawNegative
     let bytes: [UInt8]
+    private let camera: CameraMosaic?
 
     public init(data: Data) throws {
         let bytes = [UInt8](data)
@@ -12,12 +13,51 @@ public final class RawFile: Sendable {
         do { file = try TIFFFile(bytes: bytes) } catch { throw RawNegative.Failure.notRaw }
         negative = try RawNegative(file: file)
         self.bytes = bytes
+        camera = nil
     }
+
+    /// Camera codecs expose active Bayer sites, before any black subtraction or colour work.
+    /// They learn the black levels while unpacking. Use those same sites for the first render.
+    package init(negative: RawNegative, sites: [UInt16], unpack: @escaping @Sendable () throws -> [UInt16]) throws {
+        guard negative.cfa?.isBayer == true, negative.width > 0, negative.height > 0,
+            negative.width <= Int.max / negative.height, negative.width * negative.height == sites.count
+        else { throw RawNegative.Failure.damaged("the Bayer samples do not fill the sensor") }
+        self.negative = negative
+        bytes = []
+        camera = CameraMosaic(sites, unpack: unpack)
+    }
+
+    private final class CameraMosaic: @unchecked Sendable {
+        private let lock = NSLock()
+        private var first: [UInt16]?
+        private let unpack: @Sendable () throws -> [UInt16]
+
+        init(_ sites: [UInt16], unpack: @escaping @Sendable () throws -> [UInt16]) {
+            first = sites
+            self.unpack = unpack
+        }
+
+        func takeFirst() -> [UInt16]? {
+            lock.withLock {
+                defer { first = nil }
+                return first
+            }
+        }
+
+        func read() throws -> [UInt16] { try takeFirst() ?? unpack() }
+    }
+
+    package func releaseCameraSites() { _ = camera?.takeFirst() }
 
     /// The raw picture's samples as stored (the DNG SDK's stage 1), planes interleaved, row after
     /// row, with opcode list 1 applied. `codecs` decodes what this core doesn't: JPEG XL tiles and
     /// lossy JPEG, from the platform.
     public func stored(codecs: RawCodecs = RawCodecs()) throws -> StoredPicture {
+        if let camera {
+            let sites = try camera.read()
+            guard sites.count == negative.width * negative.height else { throw RawNegative.Failure.damaged("the sensor size changed") }
+            return StoredPicture(width: negative.width, height: negative.height, planes: 1, integers: sites, floats: [])
+        }
         var picture = try RawDecoder(file: self, codecs: codecs).decode()
         if !negative.opcodes1.isEmpty { picture.apply(negative.opcodes1, negative: negative) }
         return picture
@@ -26,7 +66,7 @@ public final class RawFile: Sendable {
     /// Whether `stored(codecs:)` can read the picture's samples (their compression, the platform
     /// decoders it needs, their size), found without decoding them: throws what it would.
     public func checkStored(codecs: RawCodecs = RawCodecs()) throws {
-        try RawDecoder(file: self, codecs: codecs).check()
+        if camera == nil { try RawDecoder(file: self, codecs: codecs).check() }
     }
 }
 

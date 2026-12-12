@@ -278,3 +278,27 @@ func compare(
     }
     return difference
 }
+
+/// Count only resources made or written by this test, even when other tests share its device.
+final class ResourceCounts: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var textures = 0
+    private(set) var buffers = 0
+    private(set) var uploaded = 0
+
+    func record(_ event: GPU.ResourceEvent) {
+        lock.withLock {
+            switch event {
+            case .texture: textures += 1
+            case .buffer: buffers += 1
+            case .upload(let bytes): uploaded += bytes
+            }
+        }
+    }
+}
+
+func countingResources<T>(_ work: () throws -> T) rethrows -> (T, ResourceCounts) {
+    let counts = ResourceCounts()
+    let result = try GPU.$observeResources.withValue(counts.record) { try work() }
+    return (result, counts)
+}

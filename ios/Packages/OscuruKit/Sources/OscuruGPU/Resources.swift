@@ -111,14 +111,11 @@ public final class Texture: @unchecked Sendable {
     public let isArray: Bool
     public let format: PixelFormat
 
-    /// The device's count of what its textures and buffers take, which this one leaves when it goes.
-    private let memory: MemoryUse?
     /// The render's transients it was made among, which take it back once given back.
     weak var transients: Transients?
 
     init(
-        texture: WGPUTexture, view: WGPUTextureView, width: Int, height: Int, depth: Int, layers: Int = 1, isArray: Bool = false, format: PixelFormat,
-        memory: MemoryUse? = nil
+        texture: WGPUTexture, view: WGPUTextureView, width: Int, height: Int, depth: Int, layers: Int = 1, isArray: Bool = false, format: PixelFormat
     ) {
         self.texture = texture
         self.view = view
@@ -128,12 +125,9 @@ public final class Texture: @unchecked Sendable {
         self.layers = layers
         self.isArray = isArray
         self.format = format
-        self.memory = memory
-        memory?.add(width * height * depth * layers * format.bytesPerPixel)
     }
 
     deinit {
-        memory?.remove(bytes)
         wgpuTextureViewRelease(view)
         wgpuTextureRelease(texture)
     }
@@ -147,42 +141,15 @@ public final class Texture: @unchecked Sendable {
 public final class Buffer: @unchecked Sendable {
     let buffer: WGPUBuffer
     public let size: Int
-    private let memory: MemoryUse?
 
-    init(buffer: WGPUBuffer, size: Int, memory: MemoryUse? = nil) {
+    init(buffer: WGPUBuffer, size: Int) {
         self.buffer = buffer
         self.size = size
-        self.memory = memory
-        memory?.add(size)
     }
 
     deinit {
-        memory?.remove(size)
         wgpuBufferRelease(buffer)
     }
-}
-
-/// What a device's textures and buffers take together, now and at most: for seeing how much
-/// graphics memory a render needs.
-final class MemoryUse: @unchecked Sendable {
-    private let lock = NSLock()
-    private var live = 0
-    private var peak = 0
-
-    func add(_ bytes: Int) {
-        lock.withLock {
-            live += bytes
-            peak = max(peak, live)
-        }
-    }
-
-    func remove(_ bytes: Int) { lock.withLock { live -= bytes } }
-
-    var now: Int { lock.withLock { live } }
-    var most: Int { lock.withLock { peak } }
-
-    /// Starts counting the most from what is taken now.
-    func resetMost() { lock.withLock { peak = live } }
 }
 
 /// A compiled pipeline, released with its last kernel.
