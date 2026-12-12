@@ -76,6 +76,23 @@ final class OscuruUITests: XCTestCase {
         let styles = app.descendants(matching: .any).matching(identifier: "library.style")
         XCTAssertTrue(waitUntil(timeout: 30) { styles.count >= 1 }, "the preset is saved as a style")
         capture("10b-preset-style")
+
+        // Try the imported style on a photo. The strip should leave the photo in reach.
+        element(app, "library.photo").tap()
+        XCTAssertTrue(element(app, "thread.original").waitForExistence(timeout: 30))
+        let toggle = element(app, "composer.styles")
+        toggle.tap()
+        let preview = element(app, "styles.item")
+        XCTAssertTrue(preview.waitForExistence(timeout: 30))
+        capture("10c-styles-in-photo")
+        let gap = toggle.frame.minY - preview.frame.maxY
+        XCTAssertGreaterThanOrEqual(gap, 0)
+        XCTAssertLessThan(gap, toggle.frame.height, "Styles should sit directly above the composer")
+
+        // Tap the sample landscape in the upper third of the screen. Targeting the element
+        // itself would let XCTest scroll it into view even if the strip covered it.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.0 / 3)).tap()
+        XCTAssertTrue(element(app, "viewer.close").waitForExistence(timeout: 15), "the photo remains in reach")
     }
 
     /// Select a DNG in the style composer. Only its embedded preset should be kept.
