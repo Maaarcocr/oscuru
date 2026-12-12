@@ -1,6 +1,6 @@
 # PR 16 handoff
 
-Updated 2026-12-12. Build from `claude/project-thread-8a1d0j`. The branch already contained decoder tip `6def3d0` when this round began (`96dc75f~2`), as well as renderer `95df8f2` and fitted model `9fc05ef`. No further branch merge is needed. Use `git merge-base --is-ancestor 6def3d0 HEAD` to check.
+Updated 2026-12-12. PR 16 merged at `ac14b8d`. Its branch already contained decoder tip `6def3d0` when this round began (`96dc75f~2`), as well as renderer `95df8f2` and fitted model `9fc05ef`. No further decoder merge is needed. Use `git merge-base --is-ancestor 6def3d0 HEAD` to check.
 
 [The pipeline](pipeline.md) specifies how the parts fit together. `RenderPlan` and `ReferenceRenderer` are the CPU specification. Check the GPU against the reference and tiles against the whole frame. Stage 1's working-scale noise reduction is the documented exception to full-size block averaging.
 
@@ -27,10 +27,29 @@ The local validator imports the presets and runs the Swift reference renderer on
 
 On the original set, B&W went from 5.64 to 4.68, Color from 4.84 to 4.08, and Grain Heavy from 5.76 to 4.12. All 560 additional comparisons completed. The importer reports unsupported settings, including Glow in Glow Sheer. The worst mean on the additional set was Portraits Group PG07 (7.86). Lightening vignettes and local white balance remain approximate. Earlier experiments with clarity and a second highlight shoulder did not help.
 
+## iPhone measurements
+
+TestFlight 1.0.4 on the Apple A20 Pro GPU (Metal). Times are median milliseconds for the synthetic pictures in Settings → Diagnostics → Speed test. The Core Image column is from the same run as build 77 (`5ae1052`). Use these as the baseline for the next device test.
+
+| Picture | Build 76 | Build 77 | Core Image |
+|---|---:|---:|---:|
+| Edited model image, 1024 px | 21.1 | 17.4 | 6.1 |
+| Edited conversation card, 1400 px | 27.6 | 23.0 | 10.7 |
+| Edited full screen, 2048 px | 41.6 | 37.3 | 28.8 |
+| Edited style tile, 360 px | 3.0 | 2.7 | 2.9 |
+| Bayer 13 MP, white balance | 22.4 | 18.7 | 23.1 |
+| Bayer 13 MP, white balance and noise reduction 25 | 127 | 104 | 23.1 |
+| Bayer 13 MP, export with noise reduction 25 | 350 | 317 | 37.5 |
+| ProRAW 49 MP, white balance | 59.1 | 11.6 | 39.4 |
+| ProRAW 49 MP, white balance and noise reduction 25 | 399 | 269 | — |
+| ProRAW 49 MP, export with noise reduction 25 | 1210 | 960 | — |
+
+Core Image reported support for both noise reduction controls on the Bayer file and neither on the linear ProRAW file. Compare the last two rows between Oscuru builds only. The per-kernel profile runs separately from the wall-clock timings.
+
 ## Release and follow-up
 
 - Ask Marco before merging and shipping TestFlight through putia-app's release branch. The Lightroom renders needed for this work are complete. **Marco needs to cancel the Lightroom trial by 2026-12-16 to avoid a charge.**
-- Run Settings → Diagnostics → speed test on an iPhone. The CI Mac is virtual and varies 20–50% between runs. On `d79dd3d` and `6def3d0` at noise reduction 25, stage 1 took 5.0–5.9× Core Image for a full-screen Bayer 13 MP picture and 7.4–8.0× for export. ProRAW 49 MP took 7.8–8.2× and 18–24× respectively. Core Image did no ProRAW noise reduction in that comparison.
+- Repeat the speed test on the same iPhone after renderer changes. The CI Mac is virtual and varies 20–50% between runs.
 - Use device numbers to decide on fusing more gain and edge passes, half precision where tolerances allow, or sharing development across white-balance changes. If the algorithm changes, update the reference and refit. Moving point colour to the GPU and softening the vignette inverse in banded skies are optional follow-ups.
 - Non-DNG files still use CIRAWFilter. Upright, creative looks by name without tables (except the 19 B&W looks), and measuring depth ranges without suitable samples are outside this work. Reflex/QuickJS and baked linear DNG export follow TestFlight separately.
 
