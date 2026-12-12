@@ -3,7 +3,7 @@ import Foundation
 /// Textures that renders have finished with, kept for later renders to take over instead of making
 /// new ones, as Core Image keeps its intermediate pictures: a new texture costs the system memory
 /// it must first zero, and WebGPU clears it again on its first use, for each of the dozens a
-/// render uses. Only textures whose work has all run come here (`FrameRender.finish`), so any
+/// render uses. Only textures whose work has all run come here (`Transients.recycle`), so any
 /// render can take any of them, even to upload into (`Transients.fresh`).
 ///
 /// It holds at most `budget` bytes, letting go of the longest unused first, and lets go of any

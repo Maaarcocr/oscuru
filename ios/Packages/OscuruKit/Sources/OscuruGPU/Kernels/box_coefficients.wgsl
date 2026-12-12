@@ -9,14 +9,16 @@ struct Params {
     radius: i32,
     run: i32,
     epsilon: f32,
+    same_field: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var means: texture_2d<f32>;
-@group(0) @binding(2) var output: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(2) var output: texture_storage_2d<{{FORMAT}}, write>;
 
 fn value_at(p: vec2i) -> vec4f {
-    let m = textureLoad(means, p, 0);
+    let terms = textureLoad(means, p, 0);
+    let m = select(terms, terms.xxyy, params.same_field != 0u);
     let variance = fma(-m.x, m.x, m.z);
     let covariance = fma(-m.x, m.y, m.w);
     let a = covariance / (variance + params.epsilon);

@@ -1,5 +1,5 @@
 // The box mean's passes (box.wgsl), for a file that declares `params` (with `radius` and `run`),
-// `output` (rgba32float), `value_at(p)`, the value boxed at pixel p, and `picture_size()`.
+// `output` (rg32float or rgba32float), `value_at(p)`, the value boxed at pixel p, and `picture_size()`.
 
 // The run starting at `start`, `along` pixels along `step` from the picture's edge, which is
 // `extent` pixels long that way.

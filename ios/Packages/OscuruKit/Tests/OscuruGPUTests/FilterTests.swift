@@ -49,6 +49,23 @@ struct FilterTests {
         stride(from: c, to: values.count, by: channels).map { values[$0] }
     }
 
+    @Test func compactGuidedTermsMatchASeparateIdenticalGuide() throws {
+        let (w, h) = (133, 35)
+        let values = noise(w, h, seed: 145)
+        let input = try upload(values, w, h, format: .rgba32Float)
+        let copy = try upload(values, w, h, format: .rgba32Float)
+        for sliding in [true, false] {
+            var commands = Commands()
+            let compact = try pass.guided(input, guide: input, radius: 11, epsilon: 0.25, sliding: sliding, commands: &commands)
+            let distinct = try pass.guided(input, guide: copy, radius: 11, epsilon: 0.25, sliding: sliding, commands: &commands)
+            try gpu.run(commands)
+            #expect(compact.format == .rg32Float && distinct.format == .rg32Float)
+            let a = try read(compact), b = try read(distinct)
+            #expect(a.count == w * h * 2)
+            #expect(zip(a, b).allSatisfy { abs($0 - $1) < 1e-5 })
+        }
+    }
+
     @Test func aPreviewUsesItsOwnPixelsAndHalfSizeAveragesEachBlock() throws {
         let w = 70, h = 38
         let values = noise(w, h, seed: 39)

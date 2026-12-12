@@ -134,6 +134,22 @@ import Testing
         }
     }
 
+    @Test func completedTilesRecycleUploadsBeforeTheFrameEnds() throws {
+        let renderer = try Renderer(gpu: gpu)
+        let photo = Uploading(chart(width: 384, height: 128, seed: 42))
+        let plan = OscuruGPUTests.plan([], proxyEdge: 32)
+        var delivered = 0
+        let (_, profile) = try gpu.profiled(kernels: false) {
+            try renderer.renderTiles(plan, source: photo, size: (384, 128), tile: 32) { _, _ in
+                delivered += 1
+                #expect(renderer.keptBytes > 0)
+            }
+        }
+        #expect(delivered == 48)
+        // Even fresh uploads can use a previous tile's texture after submission.
+        #expect(profile.phases.textures < delivered)
+    }
+
     /// Frame areas of one size, each uploaded while the work copying the one before is still only
     /// recorded, land in textures of their own, with textures kept or not.
     @Test func uploadedFrameAreasLandInTexturesOfTheirOwn() throws {

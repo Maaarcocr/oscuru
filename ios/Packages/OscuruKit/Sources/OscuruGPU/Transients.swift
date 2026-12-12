@@ -7,8 +7,8 @@ import Foundation
 /// over is only written once everything recorded before that read it has run.
 ///
 /// Only textures made here are taken back; anything else given back (a kept development, the
-/// renderer's placeholders) is left alone. One per frame render: once the frame is done
-/// (`finish`), what was given back goes to the renderer's `pool` for later renders, which this one
+/// renderer's placeholders) is left alone. After each synchronous tile or
+/// whole frame, what was given back goes to the renderer's `pool` for later renders, which this one
 /// also takes from before making a texture.
 final class Transients: @unchecked Sendable {
     let gpu: GPU
@@ -36,7 +36,7 @@ final class Transients: @unchecked Sendable {
         return remember(try gpu.texture(width: width, height: height, format: format, label: label))
     }
 
-    /// A 2D picture never given back in this frame, which can be given back once read: for what is
+    /// A 2D picture unused by pending commands, which can be given back once read: for what is
     /// written outside the recorded work. A source's upload lands ahead of everything its submission
     /// records, so it must never land in a texture recorded work still reads; the pool's textures
     /// have all their work run.
@@ -53,9 +53,9 @@ final class Transients: @unchecked Sendable {
         return remember(try gpu.textureArray(width: width, height: height, layers: layers, format: format, label: label))
     }
 
-    /// The frame is done and all the work recorded for it has run: everything given back goes to
-    /// the pool.
-    func finish() {
+    /// Called only when all commands recorded so far have completed. Only released
+    /// textures go to the pool. The frame can continue recording further tiles.
+    func recycle() {
         let given = lock.withLock { () -> [Texture] in
             let all = free.values.flatMap { $0 }
             free = [:]

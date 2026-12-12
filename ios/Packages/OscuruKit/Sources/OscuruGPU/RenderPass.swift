@@ -79,12 +79,12 @@ final class RenderPass {
 
     /// A spatial stage's fields from the coarse tier, by the stage's index in its run.
     enum StageFields {
-        case adaptiveTone(base: Texture, clarity: Texture?, veil: Texture?, middles: Texture?)
+        case adaptiveTone(base: Texture?, clarity: Texture?, veil: Texture?, middles: Texture?)
         case halation(glow: Texture)
 
         var textures: [Texture] {
             switch self {
-            case .adaptiveTone(let base, let clarity, let veil, let middles): return [base] + [clarity, veil, middles].compactMap { $0 }
+            case .adaptiveTone(let base, let clarity, let veil, let middles): return [base, clarity, veil, middles].compactMap { $0 }
             case .halation(let glow): return [glow]
             }
         }
@@ -259,8 +259,8 @@ final class RenderPass {
     /// How far beyond a pixel a spatial stage reads its input on the detail tier.
     func reach(_ spatial: RenderRun.Spatial) -> Int {
         switch spatial {
-        case .adaptiveTone(_, let tone, _, let texture, _):
-            return texture ? Self.blurReach(tone.textureRadius * longEdge) : 0
+        case .adaptiveTone(_, let tone, let fields):
+            return fields.contains(.texture) ? Self.blurReach(tone.textureRadius * longEdge) : 0
         case .detail(let detail, let smoothing):
             // The guided filter's two box means each reach its radius.
             let sigma = FittedModel.sharpening(detail, longEdge: longEdge).sigma
@@ -498,22 +498,24 @@ final class RenderPass {
                     return input.texture
                 }
                 switch spatial {
-                case .adaptiveTone(let stage, let tone, let clarity, let texture, let dehaze):
-                    let fields: StageFields
-                    if let given = coarse?[stage] {
-                        fields = given
-                    } else {
-                        let proxy = try proxy(try wholeInput(), commands: &commands)
-                        fields = try adaptiveToneFields(proxy, tone, clarity: clarity, dehaze: dehaze, commands: &commands)
-                        if proxy !== input.texture { transients.release(proxy) }
-                        if keepsFields { record[stage] = fields } else { spent += fields.textures }
+                case .adaptiveTone(let stage, let tone, let needs):
+                    if needs.needsProxy {
+                        let fields: StageFields
+                        if let given = coarse?[stage] {
+                            fields = given
+                        } else {
+                            let proxy = try proxy(try wholeInput(), commands: &commands)
+                            fields = try adaptiveToneFields(proxy, tone, needs: needs, commands: &commands)
+                            if proxy !== input.texture { transients.release(proxy) }
+                            if keepsFields { record[stage] = fields } else { spent += fields.textures }
+                        }
+                        guard case .adaptiveTone(let base, let blurred, let veil, let middles) = fields else { throw GPUError.invalid("the adaptive tone's fields are missing") }
+                        coarse0 = base ?? nothing
+                        coarse1 = blurred ?? nothing
+                        coarse2 = veil ?? nothing
+                        fine1 = middles ?? nothing
                     }
-                    guard case .adaptiveTone(let base, let blurred, let veil, let middles) = fields else { throw GPUError.invalid("the adaptive tone's fields are missing") }
-                    coarse0 = base
-                    coarse1 = blurred ?? nothing
-                    coarse2 = veil ?? nothing
-                    fine1 = middles ?? nothing
-                    if texture, drawn {
+                    if needs.contains(.texture), drawn {
                         fine0 = try blur(input.texture, sigma: tone.textureRadius * longEdge, format: .r32Float, field: .logLuminance, commands: &commands)
                         spent.append(fine0)
                     }
@@ -584,18 +586,16 @@ final class RenderPass {
 
     /// The adaptive tone's coarse-tier fields: the guided filter's A and B of log luminance with
     /// itself, its blur for clarity, and the blurred least and greatest channels for dehaze.
-    func adaptiveToneFields(_ proxy: Texture, _ tone: RenderPlan.AdaptiveTone, clarity: Bool, dehaze: Bool, commands: inout Commands) throws -> StageFields {
+    func adaptiveToneFields(_ proxy: Texture, _ tone: RenderPlan.AdaptiveTone, needs: RenderRun.ToneFields, commands: inout Commands) throws -> StageFields {
         let edge = Double(Swift.max(proxy.width, proxy.height))
         // Log luminance, and the least and greatest channels (two), each taken from the proxy as
         // it is read.
-        let base = try guided(
+        let base = needs.needsBase ? try guided(
             proxy, valuesField: .logLuminance, guide: proxy, guideField: .logLuminance, radius: Swift.max(1, Int((tone.baseRadius * edge).rounded())),
-            epsilon: 0.25, commands: &commands)
-        let blurred = clarity ? try blur(proxy, sigma: tone.clarityRadius * edge, format: .r32Float, field: .logLuminance, commands: &commands) : nil
-        let veil = dehaze ? try blur(proxy, sigma: tone.veilRadius * edge, format: .rg32Float, field: .extremes, commands: &commands) : nil
-        func needsMiddles(_ a: RenderPlan.AdaptiveTone.Amounts) -> Bool { a.highlights != 0 || a.shadows != 0 }
-        let measure = needsMiddles(tone.amounts) || tone.local.contains { needsMiddles($0.value) }
-        let middles = measure ? try adaptiveMiddles(proxy, commands: &commands) : nil
+            epsilon: 0.25, commands: &commands) : nil
+        let blurred = needs.contains(.clarity) ? try blur(proxy, sigma: tone.clarityRadius * edge, format: .r32Float, field: .logLuminance, commands: &commands) : nil
+        let veil = needs.contains(.dehaze) ? try blur(proxy, sigma: tone.veilRadius * edge, format: .rg32Float, field: .extremes, commands: &commands) : nil
+        let middles = needs.contains(.middles) ? try adaptiveMiddles(proxy, commands: &commands) : nil
         return .adaptiveTone(base: base, clarity: blurred, veil: veil, middles: middles)
     }
 
@@ -685,7 +685,7 @@ final class RenderPass {
     func coarseMasks(_ entries: [MaskEntry], current: Texture?, original: Texture?, ranks: Texture?, commands: inout Commands) throws -> Texture {
         let (pw, ph) = ReferenceRenderer.proxySize(width: frame.width, height: frame.height, edge: plan.proxyEdge)
         let measured = (current != nil ? 1 : 0) | (original != nil ? 2 : 0)
-        let array = try transients.textureArray(width: pw, height: ph, layers: entries.count, format: .rgba32Float, label: "coarse masks")
+        let array = try transients.textureArray(width: pw, height: ph, layers: entries.count, format: .rg32Float, label: "coarse masks")
         for entry in entries {
             let mask = entry.mask
             let weights = try transients.texture(width: pw, height: ph, format: .r32Float, label: "coarse mask")
@@ -713,7 +713,7 @@ final class RenderPass {
                 let radius = Swift.max(1, Int(((0.006 + 0.03 * strength) * Double(Swift.max(pw, ph))).rounded()))
                 coefficients = try guided(values, guide: measuredProxy, guideField: .luma, radius: radius, epsilon: 0.001, commands: &commands)
             } else {
-                coefficients = try extract(values, .coefficients, format: .rgba32Float, commands: &commands)
+                coefficients = try extract(values, .coefficients, format: .rg32Float, commands: &commands)
             }
             commands.copy(coefficients, to: array, layer: entry.coarseLayer!)
             transients.release(coefficients, values)
@@ -971,7 +971,7 @@ final class RenderPass {
     /// `boxMean` of what `file`'s row kernels box (box_core.wgsl) from `inputs`, with `extra`
     /// parameters after the radius and the run; the columns are box.wgsl's.
     func boxMean(
-        _ file: String, reading inputs: [Texture], extra: (inout Params) -> Void = { _ in }, width: Int, height: Int, radius: Int, sliding: Bool,
+        _ file: String, reading inputs: [Texture], format: PixelFormat = .rgba32Float, extra: (inout Params) -> Void = { _ in }, width: Int, height: Int, radius: Int, sliding: Bool,
         commands: inout Commands
     ) throws -> Texture {
         var params = Params()
@@ -981,19 +981,19 @@ final class RenderPass {
         var along = params
         extra(&along)
         let read = inputs.map { Binding.texture($0) }
-        let rows = try transients.texture(width: width, height: height, format: .rgba32Float, label: "box rows")
-        let out = try transients.texture(width: width, height: height, format: .rgba32Float, label: "box")
+        let rows = try transients.texture(width: width, height: height, format: format, label: "box rows")
+        let out = try transients.texture(width: width, height: height, format: format, label: "box")
         if !sliding && radius <= Self.mostTiledReach {
             // Whole windows from workgroup memory: the same sums, each pixel read about once.
             let spans = (x: (width + Self.tiledSpan - 1) / Self.tiledSpan, y: (height + Self.tiledSpan - 1) / Self.tiledSpan)
-            commands.dispatch(try renderer.kernel(file, "box_rows_tiled"), width: spans.x * Self.tiledSpan, height: height, [.params(along)] + read + [.storage(rows)])
-            commands.dispatch(try renderer.kernel("box", "box_columns_tiled"), width: width, height: spans.y * Self.tiledSpan, [.params(params), .texture(rows), .storage(out)])
+            commands.dispatch(try renderer.kernel(file, "box_rows_tiled", format: format), width: spans.x * Self.tiledSpan, height: height, [.params(along)] + read + [.storage(rows)])
+            commands.dispatch(try renderer.kernel("box", "box_columns_tiled", format: format), width: width, height: spans.y * Self.tiledSpan, [.params(params), .texture(rows), .storage(out)])
         } else {
             let run = sliding ? Self.boxRun : 1
             let runs = (x: (width + run - 1) / run, y: (height + run - 1) / run)
             let rowKernel = sliding && radius <= Self.mostTiledReach ? "box_rows_shared" : "box_rows"
-            commands.dispatch(try renderer.kernel(file, rowKernel), width: runs.x, height: height, [.params(along)] + read + [.storage(rows)])
-            commands.dispatch(try renderer.kernel("box", "box_columns"), width: width, height: runs.y, [.params(params), .texture(rows), .storage(out)])
+            commands.dispatch(try renderer.kernel(file, rowKernel, format: format), width: runs.x, height: height, [.params(along)] + read + [.storage(rows)])
+            commands.dispatch(try renderer.kernel("box", "box_columns", format: format), width: width, height: runs.y, [.params(params), .texture(rows), .storage(out)])
         }
         transients.release(rows)
         return out
@@ -1008,16 +1008,22 @@ final class RenderPass {
         commands: inout Commands
     ) throws -> Texture {
         let (width, height) = (values.width, values.height)
+        // When the values are their own guide, I and I² are sufficient. In both
+        // cases only A and B have to travel through the second box filter.
+        let same = guide === values && guideField == valuesField
         let means = try boxMean(
-            "box_terms", reading: [guide, values],
+            "box_terms", reading: [guide, values], format: same ? .rg32Float : .rgba32Float,
             extra: {
                 $0.uint(guideField?.rawValue ?? Field.asIs.rawValue)
                 $0.uint(valuesField?.rawValue ?? Field.asIs.rawValue)
-                $0.uint(guide === values && guideField == valuesField ? 1 : 0)
+                $0.uint(same ? 1 : 0)
             }, width: width, height: height, radius: radius, sliding: sliding, commands: &commands)
         let smoothed = try boxMean(
-            "box_coefficients", reading: [means], extra: { $0.float(epsilon) }, width: width, height: height, radius: radius, sliding: sliding,
-            commands: &commands)
+            "box_coefficients", reading: [means], format: .rg32Float,
+            extra: {
+                $0.float(epsilon)
+                $0.uint(same ? 1 : 0)
+            }, width: width, height: height, radius: radius, sliding: sliding, commands: &commands)
         transients.release(means)
         return smoothed
     }

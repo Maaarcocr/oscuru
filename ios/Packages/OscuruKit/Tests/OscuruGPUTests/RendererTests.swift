@@ -22,18 +22,20 @@ struct RendererTests {
             ("area", "area_resample", nil), ("blur", "blur_rows", .r32Float), ("blur", "blur_columns", .r32Float),
             ("blur", "blur_rows", .rgba32Float), ("blur", "blur_columns", .rgba32Float), ("blur", "blur_rows_tiled", .r32Float),
             ("blur", "blur_columns_tiled", .r32Float), ("blur", "blur_rows_tiled", .rgba32Float), ("blur", "blur_columns_tiled", .rgba32Float),
-            ("blur", "blur_rows_single", .r32Float), ("blur", "blur_columns_single", .r32Float), ("box", "box_rows_tiled", nil), ("box", "box_columns_tiled", nil),
+            ("blur", "blur_rows_single", .r32Float), ("blur", "blur_columns_single", .r32Float), ("box", "box_rows_tiled", .rgba32Float), ("box", "box_columns_tiled", .rgba32Float),
             ("blur", "blur_rows_pair", .rg32Float), ("blur", "blur_columns_pair", .rg32Float), ("blur", "blur_rows", .rg32Float),
             ("blur", "blur_columns", .rg32Float), ("extract", "extract", .rg32Float),
-            ("blur", "blur_short", .r32Float), ("box", "box_rows_shared", nil),
-            ("box_terms", "box_rows_shared", nil), ("box_coefficients", "box_rows_shared", nil),
-            ("box", "box_rows", nil), ("box", "box_columns", nil),
-            ("box_terms", "box_rows", nil), ("box_terms", "box_rows_tiled", nil), ("box_coefficients", "box_rows", nil),
-            ("box_coefficients", "box_rows_tiled", nil), ("extract", "extract", .r32Float),
+            ("blur", "blur_short", .r32Float), ("box", "box_rows_shared", .rgba32Float),
+            ("box_terms", "box_rows_shared", .rgba32Float), ("box_coefficients", "box_rows_shared", .rg32Float),
+            ("box", "box_rows", .rgba32Float), ("box", "box_columns", .rgba32Float),
+            ("box_terms", "box_rows", .rgba32Float), ("box_terms", "box_rows_tiled", .rgba32Float), ("box_coefficients", "box_rows", .rg32Float),
+            ("box_coefficients", "box_rows_tiled", .rg32Float), ("extract", "extract", .r32Float),
             ("extract", "extract", .rgba32Float), ("morph_init", "morph_init", nil), ("morph_level", "morph_level", nil),
             ("morph_query", "morph_query", nil), ("mask_evaluate", "mask_evaluate", nil), ("mask_compose", "mask_compose", nil),
             ("overlay", "paint", nil), ("cover", "cover", nil), ("ranks", "rank_histogram", nil), ("ranks", "rank_table", nil),
             ("levels_blocks", "levels_blocks", nil), ("levels_rank", "levels_rank", nil), ("levels_finish", "levels_finish", nil),
+            ("box_terms", "box_rows_shared", .rg32Float), ("box_terms", "box_rows", .rg32Float), ("box_terms", "box_rows_tiled", .rg32Float),
+            ("box", "box_columns", .rg32Float), ("box", "box_columns_tiled", .rg32Float),
             ("middles", "histogram", nil), ("middles", "select_byte", nil),
         ]
         for (file, entry, format) in kernels {
@@ -183,6 +185,26 @@ struct RendererTests {
             let difference = try compare(renderer, plan(stages, masks: masks, proxyEdge: edge), developed: scene, width: 160, height: 120)
             #expect(difference.meetsSpatial, "proxy edge \(edge): \(difference)", sourceLocation: sourceLocation)
         }
+    }
+
+    @Test func adaptiveFieldsFollowOnlyActiveAmountsAndMasks() throws {
+        let tone = RenderPlan.AdaptiveTone(amounts: .init(texture: 0.3), local: [
+            .init(mask: 0, value: .init(highlights: 0.2)), .init(mask: 1, value: .init(clarity: 0.2)),
+        ])
+        for count in 0...2 {
+            var program = RenderProgram()
+            let run = program.run([.adaptiveTone(tone)], frame: (96, 64), locals: true, masks: count, ending: .linear)
+            guard case .adaptiveTone(_, _, let fields) = run.segments.last?.spatial else {
+                Issue.record("missing texture operation")
+                return
+            }
+            #expect(fields.contains(.texture))
+            #expect(fields.needsProxy == (count > 0))
+            #expect(fields.needsBase == (count > 0))
+            #expect(fields.contains(.middles) == (count > 0))
+            #expect(fields.contains(.clarity) == (count == 2))
+        }
+        try spatial([.adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(texture: 0.7)))])
     }
 
     @Test func adaptiveTone() throws {

@@ -47,8 +47,6 @@ public struct MaskMattes {
 public final class Renderer: @unchecked Sendable {
     public let gpu: GPU
 
-    private let lock = NSLock()
-    private var kernels: [String: Kernel] = [:]
     /// Bound where a kernel's input is not used.
     let nothing: Texture
     let noMasks: Texture
@@ -110,11 +108,7 @@ public final class Renderer: @unchecked Sendable {
 
     /// A kernel of OscuruGPU's library, compiled once.
     func kernel(_ file: String, _ entry: String, format: PixelFormat? = nil) throws -> Kernel {
-        let key = "\(file).\(entry).\(format?.wgsl ?? "")"
-        if let kernel = lock.withLock({ kernels[key] }) { return kernel }
-        let kernel = try gpu.kernel(file: file, entry: entry, constants: format.map { ["FORMAT": $0.wgsl] } ?? [:])
-        lock.withLock { kernels[key] = kernel }
-        return kernel
+        try gpu.kernel(file: file, entry: entry, constants: format.map { ["FORMAT": $0.wgsl] } ?? [:])
     }
 }
 
@@ -204,7 +198,7 @@ public final class FrameRender: @unchecked Sendable {
         transients.release(coarse?.textures ?? [])
         transients.release(firstMasks?.texture)
         transients.release(pass.keptTextures)
-        transients.finish()
+        transients.recycle()
     }
 
     /// Records the render of `region` with mask `index` of the plan painted red over it (an 8-bit
@@ -308,7 +302,7 @@ extension PixelRect {
 
 extension PixelFormat {
     /// The format's name in WGSL.
-    var wgsl: String {
+    package var wgsl: String {
         switch self {
         case .rgba8Unorm: "rgba8unorm"
         case .r8Unorm: "r8unorm"
