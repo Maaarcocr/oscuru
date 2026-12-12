@@ -20,6 +20,7 @@ import base64
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
 import urllib.error
@@ -1043,7 +1044,19 @@ def crashes(out):
     print("\n".join(summary))
 
 
+def internal_build():
+    """Both TestFlight jobs check out the requested commit before running this script."""
+    audience = subprocess.check_output(
+        ["git", "log", "-1", "--format=%(trailers:key=TestFlight,valueonly)"],
+        cwd=os.path.dirname(os.path.abspath(__file__)), text=True,
+    )
+    return "internal" in audience.lower().splitlines()
+
+
 if __name__ == "__main__":
+    if sys.argv[1] in ("testers", "share") and internal_build():
+        notice("Internal TestFlight build. Keeping the current testers and skipping external distribution and beta review.")
+        sys.exit(0)
     if sys.argv[1] == "prepare":
         prepare(sys.argv[2], sys.argv[3])
     elif sys.argv[1] == "testers":

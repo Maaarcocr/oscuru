@@ -59,6 +59,11 @@ Change nothing else on that branch: it is Putia's, and public. Follow a run with
 `gh api "repos/Maaarcocr/putia-app/actions/runs?branch=claude/youthful-gates-jldvp7&per_page=3"`, then its jobs
 (`.../actions/runs/<run>/jobs`) and a job's log (`.../actions/jobs/<job>/logs`).
 
+For a benchmark meant only for existing internal testers, put `TestFlight: internal` on its own
+line after a blank line at the end of the requested commit message. The internal group already
+receives every upload. Both tester setup and external sharing skip that commit, including beta
+review. Check the internal testing state with `<hash> check` once Apple has processed the upload.
+
 How a build is made: `scripts/testflight.sh` signs, archives and uploads the app, and `scripts/asc.py` handles App
 Store Connect: it finds the bundle ID, the app and the provisioning profile, picks the next build number, keeps the
 internal group "Me" that gets every build, and shares each build with the testers' group "Friends", which people join
