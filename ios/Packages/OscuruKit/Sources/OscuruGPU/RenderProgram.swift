@@ -506,15 +506,16 @@ extension RenderProgram {
                 }
                 ops.append((Op.detail, at))
             case .vignette(let vignette):
-                // ReferenceRenderer.vignette's constants for this frame.
-                let aspect = Double(frame.width) / Double(frame.height)
-                let rho = (vignette.roundness + 1) / 2
-                let sx = pow(aspect, rho / 2)
-                let sy = pow(aspect, -rho / 2)
-                let inner = vignette.midpoint * (1 - vignette.feather)
-                let outer = Swift.max(inner + 0.01, vignette.midpoint + vignette.feather * (1.42 - vignette.midpoint))
+                // ReferenceRenderer.vignette: its value by radius, and for darkening the way to
+                // scene light and back.
+                let radius = table(vignette.byRadius)
+                let scene = vignette.lighten ? Self.none : table(vignette.toScene)
+                let display = vignette.lighten ? Self.none : table(vignette.toDisplay)
                 let at = offset
-                floats([vignette.amount, sx, sy, hypot(0.5 * sx, 0.5 * sy), inner, outer])
+                flag(vignette.lighten)
+                uint(radius)
+                uint(scene)
+                uint(display)
                 ops.append((Op.vignette, at))
             case .halation(let halation):
                 start(.halation(index: index, halation))

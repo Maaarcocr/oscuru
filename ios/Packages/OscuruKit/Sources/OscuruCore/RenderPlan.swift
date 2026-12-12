@@ -498,17 +498,11 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         public var byRadius: Table
         public var toScene: Table
         public var toDisplay: Table
-        /// The sliders it was made from (amount −1…1, the rest as `init(amount:…)` takes them).
-        public var amount: Double
-        public var midpoint: Double
-        public var roundness: Double
-        public var feather: Double
 
         /// The fitted vignette (`FittedModel.postCropVignette`): `amount` −1…1, `midpoint` and
         /// `feather` 0…1, `roundness` −1…1, as Camera Raw's sliders over 100.
         public init(amount: Double, midpoint: Double = 0.5, roundness: Double = 0, feather: Double = 0.5) {
             let (a, m, f, r) = (amount * 100, midpoint * 100, feather * 100, roundness * 100)
-            (self.amount, self.midpoint, self.roundness, self.feather) = (amount, midpoint, roundness, feather)
             lighten = amount > 0
             // Along the diagonal u = v = d / 2, where the radius is d.
             byRadius = RenderPlan.table(.linear(min: 0, max: 1), count: 1024) { d in

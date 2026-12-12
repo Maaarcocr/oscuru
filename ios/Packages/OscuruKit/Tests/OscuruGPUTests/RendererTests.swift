@@ -109,6 +109,20 @@ struct RendererTests {
     @Test func vignette() throws {
         try perPixel([.vignette(RenderPlan.Vignette(amount: -0.6, midpoint: 0.4, roundness: 0.3, feather: 0.7))])
         try perPixel([.exposure(RenderPlan.Exposure(gain: 0.3)), .vignette(RenderPlan.Vignette(amount: 0.5, midpoint: 0.6, roundness: -0.8, feather: 0.2))])
+        // The strongest darkening and lightening, from the centre out, over a portrait frame: the
+        // ellipse follows the frame. Darkening goes back to scene light through the base curve's
+        // inverse, whose top (display 0.97 to 1) spans scene 2.5 to 14.6, so near white it
+        // magnifies a difference in its input about a hundredfold: the frame needs no block
+        // average, so both renderers start from the same pixels (a half-float development at
+        // k = 2 differs from the reference's average by up to 3 parts in 10 000, ΔE 0.9 here).
+        let (width, height) = (50, 80)
+        let identity = RenderPlan.Geometry(outputAspect: Double(width) / Double(height), homography: [1, 0, 0, 0, 1, 0, 0, 0, 1])
+        #expect(ReferenceRenderer.blockSize(identity, sourceWidth: developed.width, sourceHeight: developed.height, width: width, height: height) == 1)
+        for amount in [-1.0, 1.0] {
+            let strongest = plan([.exposure(RenderPlan.Exposure(gain: 0.3)), .vignette(RenderPlan.Vignette(amount: amount, midpoint: 0, roundness: 1, feather: 0.1))])
+            let portrait = try compare(renderer, strongest, developed: developed, width: width, height: height)
+            #expect(portrait.meetsPerPixel, "amount \(amount): \(portrait)")
+        }
     }
 
     @Test func grain() throws {

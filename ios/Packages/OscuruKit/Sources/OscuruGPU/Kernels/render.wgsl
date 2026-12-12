@@ -359,15 +359,16 @@ fn detail(p: vec3f, o: u32, position: vec2i) -> vec3f {
     return p + vec3f(value - y);
 }
 
-// [amount, sx, sy, corner, inner, outer]
+// [lighten, by radius, to scene, to display]: the value at the pixel's radius over the frame
+// (1 at the corners), as a share of the way to white or as a change of rendered exposure.
 fn vignette(p: vec3f, o: u32, position: vec2i) -> vec3f {
     let u = (f32(position.x) + 0.5) / f32(params.frame.x) - 0.5;
     let v = (f32(position.y) + 0.5) / f32(params.frame.y) - 0.5;
-    let amount = real(o);
-    let r = length(vec2f(u * real(o + 1u), v * real(o + 2u))) / real(o + 3u);
-    let w = smooth01(real(o + 4u), real(o + 5u), r) * abs(amount);
-    if (amount < 0.0) { return p * (1.0 - w); }
-    return p + (1.0 - p) * w;
+    let value = table_eval(data[o + 1u], length(vec2f(2.0 * u, 2.0 * v)) / sqrt(2.0));
+    if (data[o] != 0u) { return p + (1.0 - p) * value; }
+    if (value == 0.0) { return p; }
+    let scene = max(vec3f(0.0), rgb_tone(p, data[o + 2u]) * exp2(value));
+    return rgb_tone(scene, data[o + 3u]);
 }
 
 // [strength, red, green, blue]; coarse0 is the glow.
