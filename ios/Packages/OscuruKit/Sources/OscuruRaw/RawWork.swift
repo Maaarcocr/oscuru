@@ -712,18 +712,19 @@ final class RawWork {
         }
 
         // Luminance. The local levels K₁, K₂, … are the start smoothed again and again (spacings 1,
-        // 2, 4, …), K_i in meansA for odd i and meansB for even.
+        // 2, 4, …), K_i in meansA for odd i and meansB for even (K₀ is the start). Level j reads its
+        // noise from K_{j+1}, which its step works out from K_j's taps and writes on when the next
+        // level needs it; the finest level's guide needs K₂ first.
         var luma = start
         if reducesLuma {
             var made = 0
+            func texture(_ i: Int) -> Texture { i == 0 ? start : (i % 2 == 1 ? meansA : meansB) }
             func means(_ i: Int) throws -> Texture {
                 while made < i {
-                    let source = made == 0 ? start : (made % 2 == 1 ? meansA : meansB)
-                    let output = made % 2 == 0 ? meansA : meansB
-                    try dispatch("noise_smooth", format: levels, NoiseStep(spacing: 1 << made), [.texture(source), .storage(output)])
+                    try dispatch("noise_smooth", format: levels, NoiseStep(spacing: 1 << made), [.texture(texture(made)), .storage(texture(made + 1))])
                     made += 1
                 }
-                return i % 2 == 1 ? meansA : meansB
+                return texture(i)
             }
             var state = start
             let range = -1 / (2 * scale.lumaRange * scale.lumaRange)
@@ -743,11 +744,15 @@ final class RawWork {
                     finest.a = SIMD4(tables.finest[0], tables.finest[1], tables.finest[2], tables.finest[3])
                     try dispatch("noise_luma_finest", format: .rg32Float, finest, [.texture(state), .texture(t.picture), .storage(lumaLevel)])
                 } else {
-                    var edge = NoiseStep(spacing: spacing)
+                    let writes = made == j && j + 1 < scale.levels
+                    var edge = NoiseStep(spacing: spacing, flags: writes ? 1 : 0)
                     edge.range = range
                     edge.a = RawWork.vector(scale.difference[j][0])
                     edge.b = RawWork.vector(scale.detail[j][0])
-                    try dispatch("noise_luma_edge", format: .rg32Float, edge, [.texture(state), .texture(try means(j + 1)), .storage(lumaLevel)])
+                    try dispatch(
+                        "noise_luma_edge", format: .rg32Float, second: levels, edge,
+                        [.texture(state), .texture(try means(j)), .storage(lumaLevel), .storage(texture(j + 1))])
+                    if writes { made = j + 1 }
                 }
                 let bar = scale.lumaBars[j]
                 var keep = NoiseStep(spacing: spacing, flags: j == 0 ? 1 : 0)
@@ -766,14 +771,14 @@ final class RawWork {
             "noise_luma_end", format: levels, second: states, NoiseStep(flags: reducesLuma ? 1 : 0), [.texture(start), .texture(luma), .storage(meansA), .storage(chromaA)])
         var colours = chromaA
         if reducesChroma {
-            // The chain K′₀ (in meansA), K′₁, …: K′_j guides level j, K′_{j+1} is its local level.
+            // The chain K′₀ (in meansA), K′₁, …: K′_j guides level j, K′_{j+1} is its local level,
+            // which its step works out from K′_j's taps and writes on to guide the next level.
             var state = chromaA
             for j in 0..<scale.levels {
                 let spacing = 1 << j
                 let guide = j % 2 == 0 ? meansA : meansB
                 let local = j % 2 == 0 ? meansB : meansA
-                try dispatch("noise_smooth", format: levels, NoiseStep(spacing: spacing), [.texture(guide), .storage(local)])
-                var edge = NoiseStep(spacing: spacing)
+                var edge = NoiseStep(spacing: spacing, flags: j + 1 < scale.levels ? 1 : 0)
                 edge.range = -1 / (2 * scale.chromaRangeLuma * scale.chromaRangeLuma)
                 edge.colourRange = -1 / (4 * scale.chromaRangeColour * scale.chromaRangeColour)
                 edge.a = RawWork.vector(scale.difference[j][0])
@@ -781,7 +786,7 @@ final class RawWork {
                 edge.c = RawWork.vector(scale.difference[j][2])
                 edge.d = RawWork.vector(scale.detail[j][1])
                 edge.e = RawWork.vector(scale.detail[j][2])
-                try dispatch("noise_chroma_edge", format: states, edge, [.texture(state), .texture(guide), .texture(local), .storage(chromaLevel)])
+                try dispatch("noise_chroma_edge", format: states, second: levels, edge, [.texture(state), .texture(guide), .storage(chromaLevel), .storage(local)])
                 let bar = scale.chromaBars[j]
                 var keep = NoiseStep(spacing: spacing)
                 keep.bar = pow(bar * bar, scale.chromaPower)
