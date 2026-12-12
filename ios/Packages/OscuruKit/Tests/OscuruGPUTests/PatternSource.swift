@@ -1,5 +1,5 @@
 import Foundation
-import OscuruCore
+@testable import OscuruCore
 import Testing
 
 @testable import OscuruGPU
