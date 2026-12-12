@@ -1,5 +1,6 @@
 // Colour, one level: the edge-avoiding step of both colour differences, its taps weighted down by
 // the (denoised) luminance's difference and by the colours' own, then the details' shared energy.
+// The taps come from a lattice tile.
 
 //! raw "raw"
 //! raw "noise_params"
@@ -9,9 +10,19 @@
 @group(0) @binding(3) var means: texture_2d<f32>;
 @group(0) @binding(4) var output: texture_storage_2d<{{FORMAT}}, write>;
 
+// Each place's colour differences (x, y) and luminance guide (z).
+var<workgroup> places: array<vec4f, tile_places>;
+
 @compute @workgroup_size(16, 16)
-fn main(@builtin(global_invocation_id) id: vec3u) {
-    let p = vec2i(id.xy);
+fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) index: u32) {
+    let first = tile_first(group);
+    for (var i = i32(index); i < tile_places; i += tile_pixels) {
+        let q = tile_place(first, i);
+        places[i] = vec4f(textureLoad(state, q, 0).xy, textureLoad(guide, q, 0).x, 0.0);
+    }
+    workgroupBarrier();
+    let l = vec2i(lid.xy);
+    let p = first + l * params.spacing;
     if (p.x >= params.size.x || p.y >= params.size.y) { return; }
     let s = variance(textureLoad(means, p, 0).xyz);
     // a, b, c: the variance of differences between taps of Y, R − G and B − G; d, e: of the colour
@@ -19,16 +30,16 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let sy = params.range / max(dot(params.a.xyz, s), 1e-20);
     let sa = params.colour_range / max(dot(params.b.xyz, s), 1e-20);
     let sb = params.colour_range / max(dot(params.c.xyz, s), 1e-20);
-    let g0 = textureLoad(guide, p, 0).x;
-    let c0 = textureLoad(state, p, 0).xy;
+    let centre = places[tile_tap(l, 2, 2)];
+    let g0 = centre.z;
+    let c0 = centre.xy;
     var acc = vec2f(0.0);
     var sum = 0.0;
     for (var ky = 0; ky < 5; ky++) {
-        let y = tap(p.y, ky, params.size.y);
         for (var kx = 0; kx < 5; kx++) {
-            let q = vec2i(tap(p.x, kx, params.size.x), y);
-            let dg = g0 - textureLoad(guide, q, 0).x;
-            let c = textureLoad(state, q, 0).xy;
+            let t = places[tile_tap(l, kx, ky)];
+            let dg = g0 - t.z;
+            let c = t.xy;
             let d = c0 - c;
             let w = b3(ky) * b3(kx) * exp(sy * dg * dg + sa * d.x * d.x + sb * d.y * d.y);
             acc += w * c;

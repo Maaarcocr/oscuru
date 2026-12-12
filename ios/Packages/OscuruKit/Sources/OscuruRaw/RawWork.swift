@@ -611,6 +611,19 @@ final class RawWork {
 
     private static func vector(_ v: SIMD3<Float>) -> SIMD4<Float> { SIMD4(v.x, v.y, v.z, 0) }
 
+    /// The noise reduction's 5 × 5 steps, which read their taps from lattice tiles in workgroup
+    /// memory (noise_params.wgsl).
+    static let tiled: Set<String> = [
+        "noise_smooth", "noise_luma_guide", "noise_luma_finest", "noise_luma_edge", "noise_luma_keep", "noise_chroma_edge", "noise_chroma_keep",
+    ]
+
+    /// The invocations a tiled step runs over a picture of `size` at `spacing` with: one 16 × 16
+    /// workgroup for each phase of the spacing's lattice in each square of 16 · spacing pixels.
+    static func lattice(_ size: (Int, Int), spacing: Int) -> (Int, Int) {
+        let square = 16 * spacing
+        return ((size.0 + square - 1) / square * square, (size.1 + square - 1) / square * square)
+    }
+
     /// The fine levels of NoiseReduction.apply on the work area's picture (in `t.picture`) at the
     /// working scale, and the coarse levels' correction added: written back into `t.picture` at
     /// scale 1; at a working scale, what goes from each block taken from each of its pixels, into
@@ -651,8 +664,9 @@ final class RawWork {
         var source = start
         for j in 0..<(NoiseReduction.fineLevels - NoiseReduction.firstLevel(workingScale)) {
             let output = j % 2 == 0 ? a : b
+            let tiles = RawWork.lattice(size, spacing: 1 << j)
             commands.dispatch(
-                try RawKernels.kernel(gpu, "noise_smooth", format: states), width: size.0, height: size.1,
+                try RawKernels.kernel(gpu, "noise_smooth", format: states), width: tiles.0, height: tiles.1,
                 [.params(noiseParams(size: size, origin: origin, NoiseStep(spacing: 1 << j))), .texture(source), .storage(output)])
             source = output
         }
@@ -691,8 +705,9 @@ final class RawWork {
         let lumaA = t.lumaA!, lumaB = t.lumaB!, lumaLevel = t.lumaLevel!
         let chromaA = t.chromaA!, chromaB = t.chromaB!, chromaLevel = t.chromaLevel!
         func dispatch(_ name: String, format: PixelFormat? = nil, second: PixelFormat? = nil, _ step: NoiseStep, _ bindings: [Binding]) throws {
+            let grid = RawWork.tiled.contains(name) ? RawWork.lattice(size, spacing: step.spacing) : size
             commands.dispatch(
-                try RawKernels.kernel(gpu, name, format: format, second: second), width: size.0, height: size.1,
+                try RawKernels.kernel(gpu, name, format: format, second: second), width: grid.0, height: grid.1,
                 [.params(noiseParams(size: size, origin: origin, step))] + bindings)
         }
 

@@ -40,9 +40,6 @@ struct Params {
 
 @group(0) @binding(0) var<uniform> params: Params;
 
-// `count` taps `spacing` apart around i, mirrored (NoiseReductionPicture.tapIndices).
-fn tap(i: i32, k: i32, n: i32) -> i32 { return mirror(i + (k - 2) * params.spacing, n); }
-
 fn site(p: vec2i) -> i32 {
     let q = params.origin + p;
     return params.sites[(q.y & 1) * 2 + (q.x & 1)];
@@ -50,23 +47,37 @@ fn site(p: vec2i) -> i32 {
 
 fn variance(m: vec3f) -> vec3f { return noise_variance(m, params.scale.xyz, params.offset.xyz); }
 
-// The energy: `z` over the 5 × 5 taps at the spacing, the centre counting half, against the
-// others.
-fn energy(z: texture_2d<f32>, p: vec2i) -> f32 {
-    var e = 0.0;
-    for (var ky = 0; ky < 5; ky++) {
-        let y = tap(p.y, ky, params.size.y);
-        for (var kx = 0; kx < 5; kx++) {
-            e += textureLoad(z, vec2i(tap(p.x, kx, params.size.x), y), 0).y;
-        }
-    }
-    return e;
+// Lattice tiles. The 5 × 5 steps run in workgroups of 16 × 16 pixels `spacing` apart (one phase of
+// the spacing's lattice: RawWork's `lattice` dispatch), so the taps of a workgroup's pixels are the
+// 20 × 20 places around them on the same lattice, each loaded once into workgroup memory rather
+// than 25 times from the texture. A place holds its mirrored pixel, as the taps are mirrored.
+const tile_side = 16;
+const tile_span = 20;
+const tile_places = 400;
+const tile_pixels = 256;
+
+// The first pixel of a workgroup's tile: workgroups go (spacing) phases across and down within
+// each 16 · spacing square.
+fn tile_first(group: vec3u) -> vec2i {
+    let s = params.spacing;
+    let g = vec2i(group.xy);
+    return (g / s) * (tile_side * s) + g % s;
 }
 
-// What a level's detail keeps at p (NoiseReductionPicture.gain): s = energy − 1, kept as
-// sᵖ / (sᵖ + bar²ᵖ), and `amount` of what that takes away goes.
-fn keep(level: texture_2d<f32>, p: vec2i) -> f32 {
-    let e = (energy(level, p) - 0.5 * textureLoad(level, p, 0).y) / 24.5;
+// The pixel tile place i stands for.
+fn tile_place(first: vec2i, i: i32) -> vec2i {
+    let s = params.spacing;
+    return vec2i(mirror(first.x + (i % tile_span - 2) * s, params.size.x), mirror(first.y + (i / tile_span - 2) * s, params.size.y));
+}
+
+// Tap (kx, ky) of the workgroup's pixel l among the tile's places.
+fn tile_tap(l: vec2i, kx: i32, ky: i32) -> i32 { return (l.y + ky) * tile_span + l.x + kx; }
+
+// What a level's detail keeps (NoiseReductionPicture.gain), given its energy summed over the 5 × 5
+// taps at the spacing (`sum`) and its own (`centre`): the centre counts half, e = (sum − centre / 2)
+// / 24.5; s = e − 1, kept as sᵖ / (sᵖ + bar²ᵖ), and `amount` of what that takes away goes.
+fn keep(sum: f32, centre: f32) -> f32 {
+    let e = (sum - 0.5 * centre) / 24.5;
     let s = max(e - 1.0, 0.0);
     let sp = select(pow(s, params.power), s, params.power == 1.0 || s == 0.0);
     return 1.0 - params.amount + params.amount * sp / (sp + params.bar);
