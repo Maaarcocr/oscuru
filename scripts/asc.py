@@ -27,6 +27,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from functools import cache
 from pathlib import Path
 
 import jwt
@@ -997,10 +998,14 @@ def prices():
                 f"({priced[-1][0]}), half above ${left[len(left) // 2]:.2f}. Below the cost of its model use: {', '.join(losing) or 'none'}.")
 
 
+@cache
+def swift_sources():
+    return {p.stem for p in (Path(__file__).resolve().parents[1] / "ios").rglob("*.swift")
+            if p.stem.isidentifier() and not p.stem.startswith("_")}
+
+
 def crash_frames(text):
     """Keep the exception and faulting stack locations. No paths, comments or untrusted symbols."""
-    app_files = {p.stem for p in (Path(__file__).resolve().parents[1] / "ios").rglob("*.swift")
-                 if p.stem.isidentifier() and not p.stem.startswith("_")}
     known = (
         "abort", "objc_exception_throw", "objc_release", "swift_release", "swift_retain", "swift_abortRetainUnowned",
         "swift_unexpectedError", "swift_task_reportUnexpectedExecutor", "swift_dynamicCastFailure",
@@ -1011,6 +1016,10 @@ def crash_frames(text):
         "CIContext", "CIFilter", "CIRAWFilter", "CIImage", "CI::", "AGX", "Metal", "CoreImage", "CoreFoundation",
         "CoreGraphics", "ImageIO", "UIKitCore", "Foundation", "libswiftCore", "libdispatch", "libsystem",
         "wgpu", "Rust", "Oscuru", "Benchmark", "SpeedTest", "RawSpeed", "Diagnostics",
+        "__assert_rtn", "os_unfair_lock", "abort_with_payload", "malloc_zone", "tiny_malloc",
+        "CGBitmapContext", "CGContext", "CIKernel", "CIRender", "CIFormat", "IOSurface",
+        "render", "toBitmap", "RenderTask", "texture", "Texture", "MTL", "allocation", "checkMemory",
+        "bad_alloc", "CppException", "commandBuffer", "createImage", "kprintf",
     )
     traces = []
     for section in re.split(r"(?m)^(?:Last Exception Backtrace|Thread \d+ Crashed[^:\n]*):[ \t]*\r?\n", text)[1:]:
@@ -1019,8 +1028,9 @@ def crash_frames(text):
             if not re.match(r"^\s*\d+\s+", line):
                 break
             locations = [f"{file}.swift:{number}" for file, number in re.findall(r"(\w+)\.swift:(\d{1,6})", line)
-                         if file in app_files]
-            frames.append("/".join(locations or [term for term in known if term in line][:3]) or "?")
+                         if file in swift_sources()]
+            matches = [term for term in known if term in line]
+            frames.append("/".join(dict.fromkeys(locations + matches)) or "?")
         if frames:
             traces.append(" > ".join(frames))
     return traces
