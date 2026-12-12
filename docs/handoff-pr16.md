@@ -55,9 +55,15 @@ Part of the 3.50 floor. Fit `Sharpness`, `SharpenRadius`, `SharpenDetail`, `Shar
 
 ### 5. Stage 1 (RAW developer) follow-ups
 
-- When the decoder's highlight reconstruction is the only one, remove `FittedModel.reconstructHighlights` from `FittedModel.profile` (reference path only; the app already uses stage 1's).
-- Noise reduction speed: next idea is to fuse the smoothing into the edge steps (K_{j+1} at p from the same taps). See the speed test cases in `OscuruEngine/RawSpeed.swift`.
-- Non-DNG raws (ARW, CR3, NEF…) still go to CIRAWFilter, including their embedded lens data. Out of scope until a reader for each.
+State at 6def3d0 (branch `claude/project-thread-pfd36p`): DNGs, Bayer and linear, develop on the GPU (`OscuruRaw`) as the reference (`OscuruCore/Raw`) does; at 1/k with k even, noise reduction runs at a working scale (pipeline.md, stage 1); Lightroom's noise sliders map through fitted curves (`NoiseReduction.Parameters.Fitted`; fit loss over 25 settings 0.39, was 1.37). Local tools and fit results: `raw-tools/nr-fit/local-harness-2026-12-12/` in the project files (README there).
+
+In order:
+
+1. **Noise reduction speed**, the open problem. CI Mac on d79dd3d, noise reduction 25 against Core Image: Bayer 13 MP full screen 5.9×, export 7.4×; ProRAW 49 MP full screen 8.2×, export 17.9×. Without noise reduction stage 1 is 0.9 to 2× Core Image. Core Image reduces noise on the made-up Bayer files at almost no cost, and does none on ProRAW. Done: previews reduce at a working scale (full screen 10.5× → 5.9×); the 5 × 5 steps read their taps from workgroup memory, and each level works its local means out itself (1.66× on lavapipe; on the CI Mac the tiles alone changed little). Next: real-device numbers first (the TestFlight speed test; the CI Mac is a VM without GPU timestamps). Then fewer passes (fold each level's gain step into the next level's edge step: 4 of the 18 passes a work area), half floats where the reference tests allow, and not developing the whole picture twice when the white balance changes (the small picture's parts develop it again). Risk: a change to the method itself must change the reference and be refitted. Check first: `noise_luma_end` took 236 ms in the one-at-a-time profile on d79dd3d (negligible before), maybe an artefact of that profile.
+2. **Colour Smoothness refit.** Its knots are an earlier fit's moves carried onto the refitted base (loss at 0, 25, 75, 100: 0.47, 0.58, 0.82, 0.97). Rerun the last line of `run-fits5.sh` with the harness, then `apply.py`. Needs only Marco's DNGs and the band ratios in the project files, not eolo.
+3. **Previews of very noisy dark photos.** With the fitted (stronger) luminance mapping, a dark room at ISO 3200 at 1/2 is up to p99 19.8 ΔE00 off the full-size reduction once brought to a normal exposure (was 5.8), p99 2.4 as developed. Re-measure with `NoisePreviewLocal` on the final mapping (pipeline.md's figures predate the colour refit). If it stays, consider full resolution (w = 1) above some noise level, at a speed cost.
+4. When the decoder's highlight reconstruction is the only one, remove `FittedModel.reconstructHighlights` from `FittedModel.profile` (reference path only; the app already uses stage 1's).
+5. Non-DNG raws (ARW, CR3, NEF…) still go to CIRAWFilter, including their embedded lens data. Out of scope until a reader for each.
 
 ### 6. Renderer follow-ups (none block the PR)
 
