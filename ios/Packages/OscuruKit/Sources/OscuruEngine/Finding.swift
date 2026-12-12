@@ -1,6 +1,5 @@
 import Accelerate
 import CoreGraphics
-import CoreImage
 import CoreVideo
 import Foundation
 import OscuruCore
@@ -101,13 +100,23 @@ enum Finding {
 
   /// A grey mask picture (a selection Vision made) as a matte: its values as they are, unconverted,
   /// rows from the top.
-  static func matte(of mask: CGImage, context: CIContext) -> Matte? {
+  static func matte(of mask: CGImage) -> Matte? {
     let width = mask.width
     let height = mask.height
     guard width > 0, height > 0 else { return nil }
-    var pixels = [UInt8](repeating: 0, count: width * height * 4)
-    let image = CIImage(cgImage: mask, options: [.colorSpace: NSNull()])
-    context.render(image, toBitmap: &pixels, rowBytes: width * 4, bounds: CGRect(x: 0, y: 0, width: width, height: height), format: .RGBA8, colorSpace: nil)
-    return Matte(width: width, height: height, values: (0..<(width * height)).map { Float(pixels[$0 * 4]) / 255 })
+    // Vision supplies a grey image. Drawing in its own space keeps coverage values
+    // unchanged and handles row padding and bit depth without assuming a layout.
+    let space = mask.colorSpace.flatMap { $0.model == .monochrome ? $0 : nil } ?? CGColorSpaceCreateDeviceGray()
+    var pixels = [UInt8](repeating: 0, count: width * height)
+    let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+      guard let context = CGContext(
+        data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+        space: space, bitmapInfo: CGImageAlphaInfo.none.rawValue)
+      else { return false }
+      context.draw(mask, in: CGRect(x: 0, y: 0, width: width, height: height))
+      return true
+    }
+    guard drawn else { return nil }
+    return Matte(width: width, height: height, values: pixels.map { Float($0) / 255 })
   }
 }

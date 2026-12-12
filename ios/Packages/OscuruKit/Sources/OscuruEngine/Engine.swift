@@ -1,4 +1,4 @@
-import CoreImage
+import CoreGraphics
 import Foundation
 import ImageIO
 import OscuruCore
@@ -8,7 +8,7 @@ import os
 
 /// Opens photos and renders their editing states with Oscuru's renderer (`OscuruGPU`): each
 /// state becomes a `RenderPlan`, run on the graphics processor over the photo as stage 1 develops
-/// it (for now Apple's decoders: `CoreImageSource`). Safe to call from any thread: each photo
+/// it. Safe to call from any thread. Each photo
 /// renders one thing at a time, and different photos render at the same time, so one photo's long
 /// render does not hold up the others. Full-size work (exports, zooms) runs one at a time across
 /// all photos, so two of them never need their memory at once.
@@ -42,8 +42,6 @@ public final class Engine: @unchecked Sendable {
     public internal(set) var failed = false
   }
 
-  /// Apple's decoders draw with this: stage 1 until Oscuru's own RAW developer takes over.
-  let context: CIContext
   /// Renders plans; made the first time it is needed, and again after the device was lost.
   private var shared: Renderer?
   private let rendererLock = NSLock()
@@ -78,15 +76,6 @@ public final class Engine: @unchecked Sendable {
   /// `models` is the folder holding the model depth ranges need.
   public init(models: URL? = nil) {
     self.models = models
-    var options: [CIContextOption: Any] = [
-      .workingFormat: NSNumber(value: CIFormat.RGBAh.rawValue),
-      .cacheIntermediates: true,
-    ]
-    // Linear Rec. 709, unclipped: what `CoreImageSource` takes on to ProPhoto.
-    if let working = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) {
-      options[.workingColorSpace] = working
-    }
-    context = CIContext(options: options)
   }
 
   /// The renderer, on the device every renderer shares (`GPU.shared`).
@@ -130,7 +119,7 @@ public final class Engine: @unchecked Sendable {
 
   /// Runs `work` on an open photo, holding it: a photo renders one thing at a time, while other
   /// photos render. `large` work (`isLarge`) also waits for other large work, and lets go of what
-  /// it left in Core Image's cache when done. Each call is recorded while it waits and works (`activity`).
+  /// the fallback decoder cached when done. Each call is recorded while it waits and works (`activity`).
   private func using<T>(_ id: String, large isLarge: Bool = false, what: String = #function, _ work: (PhotoSession) throws -> T) throws -> T {
     let session = try lock.withLock { () throws -> PhotoSession in
       guard let session = sessions[id] else { throw EngineError.unknownPhoto(id) }
@@ -170,7 +159,7 @@ public final class Engine: @unchecked Sendable {
     enter(.waitingForLarge)
     large.lock()
     defer {
-      context.clearCaches()
+      CoreImageSource.clearCaches()
       large.unlock()
     }
     enter(.working)
@@ -226,7 +215,7 @@ public final class Engine: @unchecked Sendable {
 
   /// Lets go of what is kept only to draw faster, all of which is made again when needed: every
   /// photo's developed pictures and merged pictures (a photo drawing now keeps its own), the
-  /// textures the renderer keeps for later renders, and Core Image's caches. For when memory runs
+  /// textures the renderer keeps for later renders, and the fallback decoder's caches. For when memory runs
   /// short: iOS warning, or work that needs the room.
   public func letGo() {
     let open = lock.withLock { Array(sessions.values) }
@@ -235,7 +224,7 @@ public final class Engine: @unchecked Sendable {
       session.lock.unlock()
     }
     rendererLock.withLock { shared }?.letGo()
-    context.clearCaches()
+    CoreImageSource.clearCaches()
   }
 
   /// How much more memory iOS lets the app take, in bytes; nil where the system does not say.
@@ -332,7 +321,7 @@ public final class Engine: @unchecked Sendable {
       let renderer = try self.renderer()
       session.use(frames: state.frames?.way)
       let plan = session.plan(state, defaults: defaults ?? session.info.defaults, space: .displayP3)
-      let source = session.developer(context: context)
+      let source = session.developer()
       let size = plan.renderSize(sourceWidth: source.width, sourceHeight: source.height, maxEdge: 0)
       try makeRoom(size.width * size.height * 4, for: "export this photo")
       guard
@@ -343,7 +332,7 @@ public final class Engine: @unchecked Sendable {
       else { throw EngineError.renderFailed("there is no room for a picture of \(size.width) × \(size.height)") }
       let rowBytes = canvas.bytesPerRow
       let mattes = session.mattes(
-        framing: state, defaults: defaults ?? session.info.defaults, fullFrame: false, renderer: renderer, context: context,
+        framing: state, defaults: defaults ?? session.info.defaults, fullFrame: false, renderer: renderer,
         estimator: { [weak self] in self?.depthEstimator })
       try rendering {
         // Tile by tile, each into its rows of the picture (top row first).
@@ -405,12 +394,12 @@ public final class Engine: @unchecked Sendable {
     let defaults = defaults ?? session.info.defaults
     session.use(frames: state.frames?.way)
     var plan = session.plan(state, defaults: defaults, space: space, fullFrame: options.fullFrame)
-    let source = session.developer(context: context)
+    let source = session.developer()
     let region = options.region.map { FrameRegion(x: Double($0.minX), y: Double($0.minY), width: Double($0.width), height: Double($0.height)) }
     let estimator = { [weak self] () -> DepthEstimator? in self?.depthEstimator }
     if options.depth {
       // Shown as greys whose encoded value is the distance: black nearest, white farthest.
-      guard let map = session.depth(renderer: renderer, context: context, estimator: estimator) else {
+      guard let map = session.depth(renderer: renderer, estimator: estimator) else {
         throw EngineError.renderFailed("this build cannot estimate depth")
       }
       let depth = Finding.depth(map)
@@ -426,7 +415,7 @@ public final class Engine: @unchecked Sendable {
       plan.masks.append(RenderPlan.MaskPlan(mask: mask))
       shown = plan.masks.count - 1
     }
-    let mattes = session.mattes(framing: state, defaults: defaults, fullFrame: options.fullFrame, renderer: renderer, context: context, estimator: estimator)
+    let mattes = session.mattes(framing: state, defaults: defaults, fullFrame: options.fullFrame, renderer: renderer, estimator: estimator)
     return try rendering {
       try renderer.picture(plan, source: source, maxEdge: options.maxEdge, region: region, mattes: mattes, showing: shown)
     }

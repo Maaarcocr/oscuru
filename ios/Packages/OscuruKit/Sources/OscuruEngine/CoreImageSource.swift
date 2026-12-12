@@ -4,30 +4,50 @@ import Foundation
 import OscuruCore
 import OscuruGPU
 
-/// Pipeline stage 1 through Apple's decoders, until Oscuru's own RAW developer takes over: a RAW
-/// file through `CIRAWFilter` with its looks off, any other picture through Image I/O, each white
-/// balanced, denoised and calibrated as the plan's raw development says (`PhotoSession.developed`),
-/// then brought into linear ProPhoto RGB and uploaded as half floats, a region at a time. The
-/// session keeps its whole developments on the graphics processor (`KeptDevelopments`).
+/// Fallback for camera RAW files the shared reader cannot yet decode. Only these files
+/// need Core Image. Keep its context alive while at least one such file is open.
 final class CoreImageSource: SceneSource, @unchecked Sendable {
   let width: Int
   let height: Int
-  /// Apple's decoder applies the file's own lens corrections itself.
+  let temperature: Float
+  let tint: Float
+  let orientation: Int
   var lens: RenderPlan.WarpRectilinear? { nil }
-
-  /// The picture for these settings at about this scale of `width` × `height`, upright, its extent
-  /// at the origin, in the context's working space (linear Rec. 709).
-  private let developed: (RenderPlan.RawDevelopment, Double) throws -> CIImage
+  private let filter: CIRAWFilter
   private let context: CIContext
+  private static let lock = NSLock()
+  private static weak var current: CIContext?
 
-  /// Linear Rec. 709 (D65) to linear ProPhoto (D50): the inverse of the plan's way out to sRGB.
-  static let toProPhoto: [Double] = invert(RenderPlan.Output.matrix(.sRGB))
+  init?(url: URL) {
+    guard let filter = CIRAWFilter(imageURL: url), let output = filter.outputImage else { return nil }
+    let size = output.extent.size
+    guard size.width >= 1, size.height >= 1, size.width < CGFloat(Int.max), size.height < CGFloat(Int.max) else { return nil }
+    width = Int(size.width.rounded())
+    height = Int(size.height.rounded())
+    // Keep the file's demosaicing, camera matrix, lens corrections and neutral. No look.
+    filter.boostAmount = 0
+    if filter.isLocalToneMapSupported { filter.localToneMapAmount = 0 }
+    if filter.isSharpnessSupported { filter.sharpnessAmount = 0 }
+    if filter.isLuminanceNoiseReductionSupported { filter.luminanceNoiseReductionAmount = 0 }
+    if filter.isColorNoiseReductionSupported { filter.colorNoiseReductionAmount = 0 }
+    self.filter = filter
+    temperature = filter.neutralTemperature
+    tint = filter.neutralTint
+    orientation = Int(filter.orientation.rawValue)
+    context = Self.lock.withLock {
+      if let current = Self.current { return current }
+      let made = CIContext(options: [
+        .workingFormat: NSNumber(value: CIFormat.RGBAh.rawValue),
+        .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
+        .cacheIntermediates: true,
+      ])
+      Self.current = made
+      return made
+    }
+  }
 
-  init(width: Int, height: Int, context: CIContext, developed: @escaping (RenderPlan.RawDevelopment, Double) throws -> CIImage) {
-    self.width = width
-    self.height = height
-    self.context = context
-    self.developed = developed
+  static func clearCaches() {
+    lock.withLock { current }?.clearCaches()
   }
 
   /// Core Image decodes when it is drawn: nothing to do ahead.
@@ -43,8 +63,25 @@ final class CoreImageSource: SceneSource, @unchecked Sendable {
 
   /// The picture at scale 1 / k in linear ProPhoto, exactly `size` (⌈width / k⌉ × ⌈height / k⌉).
   private func picture(_ settings: RenderPlan.RawDevelopment, k: Int, size: PixelRect) throws -> CIImage {
-    var image = try developed(settings, 1 / Double(k)).atOrigin()
-    image = CoreImageSource.apply(CoreImageSource.toProPhoto, to: image)
+    filter.scaleFactor = 1 / Float(k)
+    switch settings.whiteBalance {
+    case .asShot:
+      filter.neutralTemperature = temperature
+      filter.neutralTint = tint
+    case .temperature(let kelvin, let tint):
+      filter.neutralTemperature = Float(kelvin)
+      filter.neutralTint = Float(tint)
+    }
+    if filter.isLuminanceNoiseReductionSupported {
+      filter.luminanceNoiseReductionAmount = Float(min(1, max(0, settings.luminanceSmoothing / 100)))
+    }
+    if filter.isColorNoiseReductionSupported {
+      filter.colorNoiseReductionAmount = Float(min(1, max(0, settings.colorNoiseReduction / 100)))
+    }
+    guard let output = filter.outputImage else { throw EngineError.renderFailed("the RAW decoder produced no image") }
+    let origin = output.extent.origin
+    let upright = origin == .zero ? output : output.transformed(by: CGAffineTransform(translationX: -origin.x, y: -origin.y))
+    var image = Self.apply(settings.rasterMatrix(whiteBalanced: true), to: upright)
     let extent = image.extent
     guard extent.width >= 1, extent.height >= 1, !extent.isInfinite else { throw GPUError.invalid("the photo developed into an empty picture") }
     let target = CGSize(width: size.width, height: size.height)
@@ -69,7 +106,17 @@ final class CoreImageSource: SceneSource, @unchecked Sendable {
       try strip.withUnsafeMutableBytes { raw in
         guard let base = raw.baseAddress else { throw GPUError.invalid("there is no room for the developed picture") }
         base.initializeMemory(as: UInt8.self, repeating: 0, count: raw.count)
-        try context.draw(image, into: base, rowBytes: rowBytes, bounds: bounds, format: .RGBAh, colorSpace: nil)
+        context.render(image.settingAlphaOne(in: bounds), toBitmap: base, rowBytes: rowBytes, bounds: bounds, format: .RGBAh, colorSpace: nil)
+        // The decoder can leave memory untouched in the background or under pressure.
+        // Each drawn pixel is opaque. Check its half-float alpha across the strip.
+        for row in 0..<6 {
+          for column in 0..<6 {
+            let at = (count - 1) * row / 5 * rowBytes + (region.width - 1) * column / 5 * 8 + 6
+            guard base.loadUnaligned(fromByteOffset: at, as: UInt16.self) != 0 else {
+              throw EngineError.renderFailed("the picture was not drawn (the phone's graphics processor refused it)")
+            }
+          }
+        }
         try gpu.write(
           UnsafeRawBufferPointer(rebasing: raw[0..<(count * rowBytes)]), rowBytes: rowBytes, to: texture,
           region: PixelRect(x: origin.x, y: origin.y + top, width: region.width, height: count))
@@ -79,7 +126,7 @@ final class CoreImageSource: SceneSource, @unchecked Sendable {
   }
 
   /// A 3 × 3 (row-major) on the working space's linear light.
-  static func apply(_ matrix: [Double], to image: CIImage) -> CIImage {
+  private static func apply(_ matrix: [Double], to image: CIImage) -> CIImage {
     let filter = CIFilter.colorMatrix()
     filter.inputImage = image
     filter.rVector = CIVector(x: CGFloat(matrix[0]), y: CGFloat(matrix[1]), z: CGFloat(matrix[2]), w: 0)
@@ -88,19 +135,5 @@ final class CoreImageSource: SceneSource, @unchecked Sendable {
     filter.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
     filter.biasVector = CIVector(x: 0, y: 0, z: 0, w: 0)
     return filter.outputImage ?? image
-  }
-
-  /// The inverse of a 3 × 3 (row-major).
-  static func invert(_ m: [Double]) -> [Double] {
-    let a = m[4] * m[8] - m[5] * m[7]
-    let b = m[5] * m[6] - m[3] * m[8]
-    let c = m[3] * m[7] - m[4] * m[6]
-    let determinant = m[0] * a + m[1] * b + m[2] * c
-    let d = 1 / determinant
-    return [
-      a * d, (m[2] * m[7] - m[1] * m[8]) * d, (m[1] * m[5] - m[2] * m[4]) * d,
-      b * d, (m[0] * m[8] - m[2] * m[6]) * d, (m[2] * m[3] - m[0] * m[5]) * d,
-      c * d, (m[1] * m[6] - m[0] * m[7]) * d, (m[0] * m[4] - m[1] * m[3]) * d,
-    ]
   }
 }
