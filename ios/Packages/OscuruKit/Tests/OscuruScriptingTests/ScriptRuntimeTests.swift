@@ -491,6 +491,54 @@ final class ScriptRuntimeTests: XCTestCase {
         XCTAssertEqual(outcome.state.value("Contrast2012"), 5)
     }
 
+    func testTopLevelReturnAndThrownSyntaxErrorsNeverRepeatSideEffects() async {
+        let body = await run("photo.show(); return 17;")
+        XCTAssertEqual(body.returnValue, "17")
+        XCTAssertEqual(body.shown.map(\.jpeg), [Data("jpeg-1".utf8)])
+        let failed = await run("""
+            photo.show();
+            photo.current.set({Contrast2012: 10});
+            throw new SyntaxError("bad setting");
+            """)
+        XCTAssertEqual(failed.error?.name, "SyntaxError")
+        XCTAssertEqual(failed.error?.line, 3)
+        XCTAssertEqual(failed.state.value("Contrast2012"), 0)
+        XCTAssertEqual(failed.shown.map(\.jpeg), [Data("jpeg-2".utf8)])
+        XCTAssertEqual(host.imageRequests.count, 2)
+    }
+
+    func testValuesAndExceptionsSurviveTheBridge() async {
+        let strings = await run(#"console.log('caffè\0📷'); ['北', '🎞️', null, undefined]"#)
+        XCTAssertEqual(strings.logs, ["caffè\0📷"])
+        XCTAssertEqual(strings.returnValue, #"["北","🎞️",null,null]"#)
+        let circular = await run("const x = {}; x.self = x; x")
+        XCTAssertEqual(circular.returnValue, "[object Object]")
+        let big = await run("12345678901234567890n")
+        XCTAssertEqual(big.returnValue, "12345678901234567890")
+        let thrown = await run("throw 'oops'")
+        XCTAssertEqual(thrown.error?.message, "oops")
+        let long = await run("'x'.repeat(25000)")
+        XCTAssertEqual(long.returnValue?.count, ScriptRuntime.maxReturnLength + 1)
+        XCTAssertTrue(long.returnValue?.hasSuffix("…") == true)
+    }
+
+    func testOpeningOtherPhotosDoesNotShareGlobalsOrKeepHostsAlive() async {
+        _ = await run("var id = 'first'")
+        let state = EditingState(defaults: info.defaults)
+        let request = ScriptRequest(code: "typeof id", state: state, info: info, before: state)
+        for _ in 0..<20 {
+            var other: FakeHost? = FakeHost()
+            weak var released = other
+            let second = ScriptRuntime(host: other!)
+            let result = await second.run(request, isCancelled: { false })
+            XCTAssertEqual(result.returnValue, "\"undefined\"")
+            other = nil
+            XCTAssertNil(released)
+        }
+        let original = await run("id")
+        XCTAssertEqual(original.returnValue, "\"first\"")
+    }
+
     func testThereIsNothingToReachBesidesPhotoAndConsole() async {
         let outcome = await run(
             """
