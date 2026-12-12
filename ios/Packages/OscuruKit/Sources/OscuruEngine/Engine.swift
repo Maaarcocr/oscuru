@@ -8,9 +8,8 @@ import os
 
 /// Opens photos and renders their editing states with Oscuru's renderer (`OscuruGPU`): each
 /// state becomes a `RenderPlan`, run on the graphics processor over the photo as stage 1 develops
-/// it. Safe to call from any thread. Each photo
-/// renders one thing at a time, and different photos render at the same time, so one photo's long
-/// render does not hold up the others. Full-size work (exports, zooms) runs one at a time across
+/// it. Each photo renders one thing at a time, and different photos can render concurrently.
+/// Full-size work (exports, zooms) runs one at a time across
 /// all photos, so two of them never need their memory at once.
 ///
 /// The pipeline and its stages are docs/pipeline.md's.

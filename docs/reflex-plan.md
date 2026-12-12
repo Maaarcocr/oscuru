@@ -14,6 +14,8 @@ This is a plan for review. The immediate scope is the architecture of the iPhone
 | What the future Android team would still have to do | [Native controls](#what-android-would-supply-later) · [Bindings](#a-narrow-production-interface) · [Build checks](#portability-checks-before-claiming-support) · [Identity](#identity-is-a-product-decision) |
 | What to do next | [Migration order and release gates](#migration-order-and-release-gates) |
 
+Since build 78, the [shared image pipeline](pipeline.md) has taken over rendered photos and supported Bayer camera files. The app’s synthetic speed test has been retired. The inventory below describes the baseline at the linked revision.
+
 ## What changes about the way we build features
 
 [Shopify’s Reflex](https://shopify.engineering/reflex) makes navigation and screen behaviour executable without a display. Each screen exposes state and actions. One place processes changes, and a CLI can inspect the focused screen and exercise those actions against real application logic. Shopify uses a common suite to check two independent native implementations. **Oscuru should share the implementation as well as the suite.** A second implementation of photo history, camera colour, mask semantics or model recovery would make an edit dependent on the platform that opened it.

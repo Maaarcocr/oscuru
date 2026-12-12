@@ -99,11 +99,10 @@ public final class PhotoSession {
 
   public init(url: URL) throws {
     self.url = url
-    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
-      throw EngineError.cannotOpen("the file is not an image")
-    }
-    let typeIdentifier = CGImageSourceGetType(source) as String? ?? ""
-    let fileProperties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] ?? [:]
+    // Image I/O may not recognise a camera container that the shared unpacker can read.
+    let source = CGImageSourceCreateWithURL(url as CFURL, nil)
+    let typeIdentifier = source.flatMap { CGImageSourceGetType($0) as String? } ?? UTType(filenameExtension: url.pathExtension)?.identifier ?? ""
+    let fileProperties = source.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [String: Any] } ?? [:]
     properties = fileProperties
 
     let conformsToRaw = UTType(typeIdentifier)?.conforms(to: .rawImage) ?? false
@@ -134,6 +133,7 @@ public final class PhotoSession {
       isRaw = false
       rawDefaults = (6500, 0, 0, 0, 0)
       orientation = PhotoSession.exifOrientation((fileProperties[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue ?? 1)
+      guard let source else { throw EngineError.cannotOpen("the file is not an image") }
       let file = try ImageFile(source)
       size = orientation >= 5 ? CGSize(width: file.height, height: file.width) : CGSize(width: file.width, height: file.height)
       origin = .picture(file)

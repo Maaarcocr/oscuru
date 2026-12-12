@@ -53,7 +53,7 @@ Core Image reported support for both noise reduction controls on the Bayer file 
 - Internal TestFlight 1.0.4 (78) includes Oscuru’s GPU renderer and RAW developer. The subsequent changes require a separate build for device testing. The Lightroom renders needed for this work are complete. **Marco needs to cancel the Lightroom trial by 2026-12-16 to avoid a charge.**
 - Compare real imports, edited previews and saves on the same iPhone after renderer changes. Keep both versions of each output for comparison.
 - Use device numbers to decide on fusing more gain and edge passes, half precision where tolerances allow, or sharing development across white-balance changes. If the algorithm changes, update the reference and refit. Moving point colour to the GPU and softening the vignette inverse in banded skies are optional follow-ups.
-- Non-DNG files still use CIRAWFilter. Upright, creative looks by name without tables (except the 19 B&W looks), and measuring depth ranges without suitable samples are outside this work. The [Reflex and QuickJS proposal](reflex-plan.md) and baked linear DNG export are separate follow-ups.
+- Supported non-DNG Bayer files now use LibRaw for unpacking. The iPhone retains CIRAWFilter for unsupported cameras. Upright, creative looks by name without tables (except the 19 B&W looks), and measuring depth ranges without suitable samples are outside this work. The [Reflex and QuickJS proposal](reflex-plan.md) and baked linear DNG export are separate follow-ups.
 
 ## Reproducing the measurements on eolo
 

@@ -1,0 +1,77 @@
+#include "CUnpack.h"
+#include <libraw/libraw.h>
+#include <cmath>
+#include <cstring>
+#include <cstdlib>
+
+// The native codec ends at unpack(). All development, including black subtraction,
+// white balance, colour and demosaic, belongs to Oscuru.
+uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor) {
+    if (!bytes || !sensor || count < 16) return nullptr;
+    try {
+        LibRaw reader;
+        auto &data = reader.imgdata;
+        data.rawparams.max_raw_memory_mb = 512;
+        if (reader.open_buffer(const_cast<void *>(bytes), count) != LIBRAW_SUCCESS) return nullptr;
+        const auto &id = data.idata;
+        const auto &size = data.sizes;
+        if (id.dng_version || id.raw_count != 1 || id.colors != 3 || id.filters < 1000 ||
+            size.pixel_aspect != 1.0 || size.width < 16 || size.height < 16 ||
+            std::strncmp(id.cdesc, "RGB", 3) != 0) return nullptr;
+        if (reader.unpack() != LIBRAW_SUCCESS || reader.error_count() || !data.rawdata.raw_image) return nullptr;
+
+        const auto &color = data.color;
+        if (!color.maximum || color.maximum > 65535 || color.cblack[4] || color.cblack[5] ||
+            size.left_margin + size.width > size.raw_width || size.top_margin + size.height > size.raw_height ||
+            size.raw_pitch % 2 || size.raw_pitch / 2 < size.raw_width || size.raw_pitch / 2 > 65536) return nullptr;
+        *sensor = {};
+        sensor->width = size.width;
+        sensor->height = size.height;
+        switch (size.flip) {
+            case 0: sensor->orientation = 1; break;
+            case 3: sensor->orientation = 3; break;
+            case 5: sensor->orientation = 8; break;
+            case 6: sensor->orientation = 6; break;
+            default: return nullptr;
+        }
+        // LibRaw's COLOR coordinates start at the active area. The second green
+        // can have its own subtraction level, though both greens use one matrix row.
+        sensor->white = color.maximum;
+        for (int y = 0; y < 8; ++y) {
+            for (int x = 0; x < 2; ++x) {
+                const int index = (y % 2) * 2 + x;
+                const int c = reader.COLOR(y, x);
+                if (c < 0 || c > 3 || (c == 3 && id.cdesc[c] != 'G')) return nullptr;
+                const unsigned channel = c == 3 ? 1 : c;
+                const uint64_t black = uint64_t(color.black) + color.cblack[c];
+                if (black >= sensor->white) return nullptr;
+                if (y >= 2 && (sensor->cfa[index] != channel || sensor->black[index] != black)) return nullptr;
+                sensor->cfa[index] = channel;
+                sensor->black[index] = uint32_t(black);
+            }
+        }
+        for (int c = 0; c < 3; ++c) {
+            if (!(color.cam_mul[c] > 0) || !std::isfinite(color.cam_mul[c])) return nullptr;
+            sensor->whiteBalance[c] = color.cam_mul[c];
+            for (int i = 0; i < 3; ++i) sensor->xyzToCamera[c * 3 + i] = color.cam_xyz[c][i];
+        }
+        sensor->iso = data.other.iso_speed;
+        sensor->seconds = data.other.shutter;
+        sensor->aperture = data.other.aperture;
+        sensor->focalLength = data.other.focal_len;
+        std::strncpy(sensor->make, id.make, sizeof(sensor->make) - 1);
+        std::strncpy(sensor->model, id.model, sizeof(sensor->model) - 1);
+        const size_t width = size.width;
+        auto *samples = static_cast<uint16_t *>(std::malloc(width * size.height * sizeof(uint16_t)));
+        if (!samples) return nullptr;
+        for (size_t y = 0; y < size.height; ++y) {
+            const size_t row = (y + size.top_margin) * (size.raw_pitch / 2);
+            std::memcpy(samples + width * y, data.rawdata.raw_image + row + size.left_margin, width * sizeof(uint16_t));
+        }
+        return samples;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+void oscuru_release(uint16_t *samples) { std::free(samples); }

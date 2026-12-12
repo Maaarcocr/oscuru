@@ -1,6 +1,6 @@
 # The rendering pipeline
 
-How a photo goes from sensor data to the picture on screen once Oscuru renders it with its own code instead of Core Image and `CIRAWFilter`. The same code runs on every platform. Three pieces of work share this document as their contract:
+How a photo goes from sensor data to the picture on screen using Oscuru's engine. The GPU and CPU reference share a render plan. Three pieces of work share this document as their contract:
 
 - **The maths** (`OscuruCore`): every stage below as plain Swift, fitted to Lightroom Classic where Lightroom has the control. `RenderPlan` and the CPU reference renderer are the specification.
 - **The RAW developer**: from a raw file to scene-linear ProPhoto RGB (stage 1).
@@ -17,7 +17,8 @@ From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM p
 `RenderPlan.swift` holds each stage's parameters; `ReferenceRenderer.swift` gives each one's exact maths. This list says what each is for.
 
 1. **Raw development** (`RenderPlan.RawDevelopment`): from the file to a scene-linear image.
-   - Unpack: the core's DNG reader, or LibRaw for other makers' raw formats.
+   - The core reads DNGs. [LibRaw 0.22.3](https://www.libraw.org/download) supplies the active sensor sites for supported single-image Bayer files from other cameras. The build uses its unpack-only object list, without its image processing pipeline. An unsupported sensor, non-square pixels, missing white balance or incomplete calibration lets the iPhone try its original RAW decoder. An embedded preview is never passed to the shared RAW developer.
+   - Rendered images enter through `RasterSource`. The host supplies extended linear sRGB, premultiplied RGBA16F in storage order, with orientation separate. The shared shaders map EXIF orientation, average edge blocks, convert colour and apply an edge-aware luminance and chroma filter. Its result can differ from previous versions on rendered photos.
    - Linearize: black level, white level, linearization table.
    - DNG opcode lists 1 and 2, among them lens shading gain maps.
    - Demosaic, or the merge of a shot's kept frames (`frames.way`). Each of the plan's `areas` is another way, developed by its own call the same way and at the same size.

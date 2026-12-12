@@ -54,20 +54,19 @@ final class ImageFile: @unchecked Sendable {
       // One fixed preview for small requests. A larger cached zoom must never
       // change the pixels of a subsequent preview at the same scale.
       let target = max(2560, edge)
-      if let preview, preview.edge == target { return preview.image }
-      let options: [CFString: Any] = [
-        kCGImageSourceCreateThumbnailFromImageAlways: true,
-        kCGImageSourceCreateThumbnailWithTransform: false,
-        kCGImageSourceThumbnailMaxPixelSize: target,
-        kCGImageSourceShouldAllowFloat: true,
-        kCGImageSourceShouldCacheImmediately: true,
-      ]
-      if let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
-        image.width >= w, image.height >= h, image.width <= width, image.height <= height
-      {
-        preview = (target, image)
-        return image
+      if preview?.edge != target {
+        let options: [CFString: Any] = [
+          kCGImageSourceCreateThumbnailFromImageAlways: true,
+          kCGImageSourceCreateThumbnailWithTransform: false,
+          kCGImageSourceThumbnailMaxPixelSize: target,
+          kCGImageSourceShouldAllowFloat: true,
+          kCGImageSourceShouldCacheImmediately: true,
+        ]
+        preview = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { (target, $0) }
       }
+      // The decoder may round an odd short edge down. The same thumbnail can
+      // cover a quarter-size request and fall a row short at half size.
+      if let image = preview?.image, image.width >= w, image.height >= h, image.width <= width, image.height <= height { return image }
     }
     if let full { return full }
     guard let image = CGImageSourceCreateImageAtIndex(source, 0, Self.options as CFDictionary) else {

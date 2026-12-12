@@ -33,3 +33,5 @@ __pycache__/
 
 # wgpu-native, fetched by scripts/fetch-webgpu.sh
 ios/Packages/OscuruKit/Vendor/
+ios/Packages/OscuruKit/Sources/CUnpack/LibRaw/
+ios/App/Resources/LibRaw.txt

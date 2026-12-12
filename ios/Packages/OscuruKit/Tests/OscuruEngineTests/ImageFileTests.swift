@@ -87,6 +87,18 @@ final class ImageFileTests: XCTestCase {
     }
   }
 
+  func testOddPreviewEdgeDoesNotDependOnWhichScaleWasOpenedFirst() throws {
+    let url = try file(.png, w: 5120, h: 257)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let session = try PhotoSession(url: url)
+    _ = try colour(session, x: 2, y: 64, k: 4)
+    let afterPreview = try colour(session, x: 2, y: 128, k: 2)
+    session.letGo()
+    let fresh = try colour(session, x: 2, y: 128, k: 2)
+    XCTAssertGreaterThan(fresh[2], fresh[0] + 0.4)
+    XCTAssertEqual(afterPreview, fresh)
+  }
+
   func testVisionMaskValuesAndTopRowSurvivePadding() throws {
     let provider = try XCTUnwrap(CGDataProvider(data: Data([0, 128, 255, 88, 192, 64, 32, 99]) as CFData))
     let mask = try XCTUnwrap(CGImage(
