@@ -57,9 +57,9 @@ fn corrected(q: vec2i) -> vec3f {
 fn reduced(p: vec2i) -> vec3f {
     let l = textureLoad(luma, p, 0);
     var y = select(l.x, l.x + l.y, (params.flags & 1) != 0);
-    // The colour differences' last levels and their kept details (zero when colour is not reduced).
+    // The colour differences' last levels and their kept details, or the start's differences.
     let c = textureLoad(colours, p, 0);
-    var differences = c.xy + c.zw;
+    var differences = select(c.yz, c.xy + c.zw, (params.flags & 4) != 0);
     if ((params.flags & 2) != 0) {
         let d = corrected(params.origin + p);
         y += d.x;

@@ -79,12 +79,12 @@ final class RenderPass {
 
     /// A spatial stage's fields from the coarse tier, by the stage's index in its run.
     enum StageFields {
-        case adaptiveTone(base: Texture, clarity: Texture?, veil: Texture?)
+        case adaptiveTone(base: Texture, clarity: Texture?, veil: Texture?, middles: Texture?)
         case halation(glow: Texture)
 
         var textures: [Texture] {
             switch self {
-            case .adaptiveTone(let base, let clarity, let veil): return [base] + [clarity, veil].compactMap { $0 }
+            case .adaptiveTone(let base, let clarity, let veil, let middles): return [base] + [clarity, veil, middles].compactMap { $0 }
             case .halation(let glow): return [glow]
             }
         }
@@ -263,7 +263,8 @@ final class RenderPass {
             return texture ? Self.blurReach(tone.textureRadius * longEdge) : 0
         case .detail(let detail, let smoothing):
             // The guided filter's two box means each reach its radius.
-            return Swift.max(Self.blurReach(detail.radius * longEdge), smoothing ? 2 * guidedRadius(detail) : 0)
+            let sigma = FittedModel.sharpening(detail, longEdge: longEdge).sigma
+            return Swift.max(Self.blurReach(sigma), smoothing ? 2 * guidedRadius(detail) : 0)
         case .halation:
             return 0
         }
@@ -504,17 +505,19 @@ final class RenderPass {
                         transients.release(proxy)
                         if keepsFields { record[stage] = fields } else { spent += fields.textures }
                     }
-                    guard case .adaptiveTone(let base, let blurred, let veil) = fields else { throw GPUError.invalid("the adaptive tone's fields are missing") }
+                    guard case .adaptiveTone(let base, let blurred, let veil, let middles) = fields else { throw GPUError.invalid("the adaptive tone's fields are missing") }
                     coarse0 = base
                     coarse1 = blurred ?? nothing
                     coarse2 = veil ?? nothing
+                    fine1 = middles ?? nothing
                     if texture, drawn {
                         fine0 = try blur(input.texture, sigma: tone.textureRadius * longEdge, format: .r32Float, field: .logLuminance, commands: &commands)
                         spent.append(fine0)
                     }
                 case .detail(let detail, let smoothing):
                     guard drawn else { break }
-                    fine0 = try blur(input.texture, sigma: detail.radius * longEdge, format: .r32Float, field: .luminance, commands: &commands)
+                    let sigma = FittedModel.sharpening(detail, longEdge: longEdge).sigma
+                    fine0 = try blur(input.texture, sigma: sigma, format: .r32Float, field: .encodedLuminance, commands: &commands)
                     spent.append(fine0)
                     if smoothing {
                         fine1 = try guided(
@@ -587,7 +590,35 @@ final class RenderPass {
             epsilon: 0.25, commands: &commands)
         let blurred = clarity ? try blur(proxy, sigma: tone.clarityRadius * edge, format: .r32Float, field: .logLuminance, commands: &commands) : nil
         let veil = dehaze ? try blur(proxy, sigma: tone.veilRadius * edge, format: .rg32Float, field: .extremes, commands: &commands) : nil
-        return .adaptiveTone(base: base, clarity: blurred, veil: veil)
+        func needsMiddles(_ a: RenderPlan.AdaptiveTone.Amounts) -> Bool { a.highlights != 0 || a.shadows != 0 }
+        let measure = needsMiddles(tone.amounts) || tone.local.contains { needsMiddles($0.value) }
+        let middles = measure ? try adaptiveMiddles(proxy, commands: &commands) : nil
+        return .adaptiveTone(base: base, clarity: blurred, veil: veil, middles: middles)
+    }
+
+    /// Select the 90th percentile one byte at a time, keeping the rank within the selected
+    /// prefix and the mean of log luminance on the GPU. Every tile reads the same final texel.
+    func adaptiveMiddles(_ proxy: Texture, commands: inout Commands) throws -> Texture {
+        let pixels = proxy.width * proxy.height
+        let bands = (pixels + 8191) / 8192
+        let counts = try transients.texture(width: 256, height: bands, format: .rgba32Float, label: "tone histogram")
+        var state = renderer.nothing
+        for shift in [24, 16, 8, 0] {
+            let next = try transients.texture(width: 1, height: 1, format: .rgba32Float, label: "tone middles")
+            var params = Params()
+            params.uint(pixels)
+            params.uint(bands)
+            params.uint(shift)
+            params.uint(9 * (pixels - 1) / 10)
+            commands.dispatch(try renderer.kernel("middles", "histogram"), width: 256 * bands,
+                              [.params(params), .texture(proxy), .texture(state), .storage(counts)])
+            commands.dispatch(try renderer.kernel("middles", "select_byte"), width: 256,
+                              [.params(params), .texture(counts), .texture(state), .storage(next)])
+            if shift != 24 { transients.release(state) }
+            state = next
+        }
+        transients.release(counts)
+        return state
     }
 
     // MARK: Masks
@@ -982,6 +1013,7 @@ final class RenderPass {
         case coefficients = 5
         /// The picture as it is.
         case asIs = 6
+        case encodedLuminance = 7
     }
 
     func extract(_ source: Texture, _ field: Field, threshold: Double = 0, format: PixelFormat, commands: inout Commands) throws -> Texture {

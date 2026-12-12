@@ -247,16 +247,15 @@ package enum NoiseReduction {
                     [1, 0.4704, 0.9086, 4.1947],
                     [0.9964, -0.7079, 0.4287, 3.7776],
                 ])
-            /// Color Smoothness 0…100 at Color 50: the amount and the coarse levels' bars (logs). The
-            /// knots away from 50 are the moves an earlier fit measured, carried onto the refitted base.
+            /// Color Smoothness 0…100 at Color 50: the amount and the coarse levels' bars (logs).
             static let chromaSmoothness = Curve(
                 knots: [0, 0.25, 0.5, 0.75, 1],
                 values: [
-                    [0.9700, 5.4788, 3.4605, -2.6713, -3.5131, -2.0974],
-                    [1, 1.3368, 5.3576, 0.4725, -3.8620, -0.2500],
+                    [0.9874, 5.6455, 3.6257, -3.9120, -3.8949, -3.9120],
+                    [1, 2.6664, 4.5182, 0.2848, -3.8362, 2.0856],
                     [1, 1.4562, 2.2748, 0.8051, -0.3656, -1.9681],
-                    [1, 1.2325, 1.7284, 3.1650, -0.1443, -0.0333],
-                    [1, 0.8881, 1.8420, 2.1512, 0.1153, 0.1821],
+                    [1, 1.6497, 2.2290, 3.3855, -0.1388, -0.6297],
+                    [1, 1.3714, 2.2109, 2.2527, 0.0444, -0.5043],
                 ])
             static let chromaRanges: (luma: Float, colour: Float, coarseLuma: Float, coarseColour: Float) = (48.633, 17.058, 20.504, 2.7451)
             static let chromaPowers: (fine: Float, coarse: Float) = (1.1891, 1.8594)

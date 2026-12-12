@@ -178,6 +178,16 @@ final class ReferenceRendererTests: XCTestCase {
         }
     }
 
+    func testAdaptiveMiddlesFollowTheMeanAndLowerRankOfTheNinetiethPercentile() {
+        let m = log2(0.18)
+        let flat = ReferenceRenderer.adaptiveMiddles([Float](repeating: Float(m), count: 100))
+        XCTAssertEqual(flat.highlights, m - 1.125, accuracy: 1e-6)
+        XCTAssertEqual(flat.shadows, m, accuracy: 1e-6)
+        let mixed = ReferenceRenderer.adaptiveMiddles([2, -1, -20, -1, 0, -4, -2, -1, -1, -2])
+        XCTAssertEqual(mixed.highlights, m + 0.75 * (0 - m - 1.5), accuracy: 1e-6)
+        XCTAssertEqual(mixed.shadows, (m - 3) / 2, accuracy: 1e-6)
+    }
+
     func testShadowsLiftTheDarkAndLeaveTheBright() {
         let halves = ReferenceImage(width: 40, height: 10) { x, _ in x < 20 ? [0.01, 0.01, 0.01] : [0.9, 0.9, 0.9] }
         var image = halves
@@ -192,6 +202,35 @@ final class ReferenceRendererTests: XCTestCase {
         let imageCoarse = ReferenceRenderer.proxy(image, edge: 1024)
         ReferenceRenderer.adaptiveTone(&image, RenderPlan.AdaptiveTone(amounts: .init(clarity: 1, texture: 1)), weight: { _ in nil }, coarse: imageCoarse)
         XCTAssertEqual(image[15, 10][0], 0.3, accuracy: 1e-6)
+    }
+
+    func testSharpeningFollowsThePresetAndLeavesAFlatFieldAlone() {
+        var detail = RenderPlan.Detail(sharpen: 80.0 / 150, radius: 0.55 / 1024)
+        let preview = FittedModel.sharpening(detail, longEdge: 1024)
+        XCTAssertEqual(preview.gain, 0.494, accuracy: 1e-6)
+        XCTAssertEqual(preview.threshold, 0)
+        detail.sharpenRadius = 3
+        detail.sharpenDetail = 100
+        detail.edgeMasking = 100
+        let full = FittedModel.sharpening(detail, longEdge: 4096)
+        XCTAssertEqual(full.sigma, 1.6, accuracy: 1e-6)
+        XCTAssertGreaterThan(full.threshold, 0)
+        var flat = grey(0.3, width: 40, height: 20)
+        ReferenceRenderer.detail(&flat, detail, weight: { _ in nil })
+        XCTAssertEqual(flat[15, 5][0], 0.3, accuracy: 1e-6)
+    }
+
+    func testHeavyGrainSpreadAndAdjacentPixelCorrelation() {
+        let grain = FittedModel.grain(amount: 92, size: 39, frequency: 40)
+        var field = grey(0.18, width: 1024, height: 48)
+        ReferenceRenderer.grain(&field, grain)
+        let lightness = stride(from: 0, to: field.pixels.count, by: 3).map {
+            116 * (cbrt(Double(field.pixels[$0])) - cbrt(0.18))
+        }
+        let energy = lightness.reduce(0) { $0 + $1 * $1 }
+        let lag = zip(lightness, lightness.dropFirst()).reduce(0.0) { $0 + $1.0 * $1.1 }
+        XCTAssertEqual(sqrt(energy / Double(lightness.count)), 2.3, accuracy: 0.25)
+        XCTAssertEqual(lag / energy, 0.14, accuracy: 0.03)
     }
 
     func testGrainIsTheSameEveryTimeAndCentredOnNothing() {

@@ -492,7 +492,8 @@ extension RenderProgram {
                 let smooth = kept(detail.localSmooth)
                 start(.detail(detail, smoothing: !smooth.isEmpty))
                 let at = offset
-                float(detail.sharpen)
+                let response = FittedModel.sharpening(detail, longEdge: longEdge)
+                floats([response.gain, response.rolloff, response.threshold])
                 flag(!smooth.isEmpty)
                 uint(sharpen.count)
                 for local in sharpen {
@@ -525,9 +526,10 @@ extension RenderProgram {
                 ops.append((Op.halation, at))
             case .grain(let grain):
                 let at = offset
-                float(grain.strength)
-                float(Swift.max(0.5, grain.size * longEdge))
-                float(grain.roughness)
+                let field = grain.field(longEdge: longEdge)
+                float(field.strength)
+                float(field.cell)
+                float(field.roughness)
                 uint(grain.seed)
                 ops.append((Op.grain, at))
             }

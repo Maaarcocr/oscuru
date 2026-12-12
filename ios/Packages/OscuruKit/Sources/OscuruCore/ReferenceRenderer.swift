@@ -959,13 +959,23 @@ public enum ReferenceRenderer {
 
     // MARK: Spatial stages
 
+    /// Highlights follow the bright end of the picture, shadows its key. Measure both before
+    /// the guided filter, on the whole coarse tier (including when rendering only a region).
+    static func adaptiveMiddles(_ coarseL: [Float]) -> (highlights: Double, shadows: Double) {
+        let middle = log2(0.18)
+        let key = coarseL.reduce(0.0) { $0 + Double($1) } / Double(coarseL.count)
+        let p90 = Double(coarseL.sorted()[9 * (coarseL.count - 1) / 10])
+        return (middle + 0.75 * (p90 - middle - 1.5), middle + 0.5 * (key - middle))
+    }
+
     /// Changes to log₂ luminance L (of linear ProPhoto, at least 2⁻²⁰), applied by scaling every
     /// channel by 2^ΔL. With m = log₂ 0.18 and amounts the global ones plus each local one times
     /// its mask's weight:
     /// - base B = A↑ · L + B↑, A and B the guided filter's coefficients of the coarse tier's L
     ///   with itself (radius `baseRadius` of its long edge, rounded, at least 1; ε = 0.25);
-    /// - highlights: ΔL += 1.5 · amount · smoothstep(m − 1, m + 2.5, B);
-    /// - shadows: ΔL += 1.5 · amount · (1 − smoothstep(m − 4, m + 0.5, B));
+    /// - highlights: ΔL += 1.5 · amount · smoothstep(midH − 2, midH + 5, B);
+    /// - shadows: ΔL += 1.5 · amount · (1 − smoothstep(midS − 3, midS + 0.375, B));
+    ///   midH and midS from `adaptiveMiddles`;
     /// - clarity: ΔL += 0.6 · amount · (L − C↑) · (1 − smoothstep(1.5, 4, |B − m|)), C the coarse
     ///   tier's L blurred by σ = `clarityRadius` of its long edge;
     /// - texture: ΔL += 0.5 · amount · (L − G(L)), G a blur of σ = `textureRadius` of the full long edge;
@@ -996,11 +1006,12 @@ public enum ReferenceRenderer {
         let clarityBase = clarity.contains { $0 != 0 } ? up(blur(coarseL, width: coarse.width, height: coarse.height, sigma: tone.clarityRadius * coarseEdge)) : logL
         let textureBase = texture.contains { $0 != 0 } ? blur(logL, width: width, height: height, sigma: tone.textureRadius * Double(image.longEdge)) : logL
         let middle = log2(0.18)
+        let (midH, midS) = adaptiveMiddles(coarseL)
         for index in 0..<count {
             let l = Double(logL[index])
             let base = Double(fullA[index]) * l + Double(fullB[index])
-            var delta = 1.5 * highlights[index] * ColorPipeline.smoothstep(middle - 1, middle + 2.5, base)
-            delta += 1.5 * shadows[index] * (1 - ColorPipeline.smoothstep(middle - 4, middle + 0.5, base))
+            var delta = 1.5 * highlights[index] * ColorPipeline.smoothstep(midH - 2, midH + 5, base)
+            delta += 1.5 * shadows[index] * (1 - ColorPipeline.smoothstep(midS - 3, midS + 0.375, base))
             delta += 0.6 * clarity[index] * (l - Double(clarityBase[index])) * (1 - ColorPipeline.smoothstep(1.5, 4, abs(base - middle)))
             delta += 0.5 * texture[index] * (l - Double(textureBase[index]))
             let gain = Float(pow(2, delta))
@@ -1025,18 +1036,20 @@ public enum ReferenceRenderer {
         }
     }
 
-    /// Detail tier, on ProPhoto luminance Y (display light): sharpening adds t · (Y − G(Y)), G a
-    /// blur of σ = `radius` of the long edge, t = 1.5 · amount above 0 and the amount itself below
-    /// (−1 is fully G); smoothing then moves Y toward A · Y + B, the guided filter of Y with itself
+    /// Sharpen the difference from a Gaussian blur in encoded luminance. The fitted gain falls
+    /// off on strong edges and masking suppresses weaker ones. Local sharpness adds separately
+    /// (−1 softens to the blur). Smoothing moves Y toward the guided filter of Y with itself
     /// (radius 3 × `radius` of the long edge, rounded, at least 1; ε = 0.0025), by the smoothing
     /// amount. The change in Y is added to every channel.
     static func detail(_ image: inout ReferenceImage, _ detail: RenderPlan.Detail, weight: (Int) -> [Float]?) {
         let count = image.width * image.height
         let edge = Double(image.longEdge)
-        let sharpen = localSum(detail.localSharpen, count: count, weight: weight) { $0 }.map { $0 + detail.sharpen }
+        let sharpen = localSum(detail.localSharpen, count: count, weight: weight) { $0 }
         let smooth = localSum(detail.localSmooth, count: count, weight: weight) { $0 }
         let y = channel(image, luminance)
-        let blurred = blur(y, width: image.width, height: image.height, sigma: detail.radius * edge)
+        let response = FittedModel.sharpening(detail, longEdge: edge)
+        let encoded = y.map { Float(ColorPipeline.encode(Swift.max(0, Double($0)))) }
+        let blurred = blur(encoded, width: image.width, height: image.height, sigma: response.sigma)
         var smoothed = y
         if smooth.contains(where: { $0 != 0 }) {
             let (a, b) = guidedCoefficients(y, guide: y, width: image.width, height: image.height, radius: Swift.max(1, Int((3 * detail.radius * edge).rounded())), epsilon: 0.0025)
@@ -1045,7 +1058,11 @@ public enum ReferenceRenderer {
         for index in 0..<count {
             let original = Double(y[index])
             let amount = sharpen[index]
-            var value = original + (amount > 0 ? 1.5 * amount : amount) * (original - Double(blurred[index]))
+            let e = Double(encoded[index]), high = e - Double(blurred[index])
+            let mask = response.threshold > 0 ? Swift.min(1, abs(high) / response.threshold) : 1
+            let gain = response.gain * mask / (1 + response.rolloff * abs(high))
+            let changeE = (gain + (amount > 0 ? 1.5 * amount : amount)) * high
+            var value = original + (ColorPipeline.decode(Swift.max(0, e + changeE)) - ColorPipeline.decode(e))
             value += (Double(smoothed[index]) - value) * Swift.min(1, smooth[index])
             let change = Float(value - original)
             for c in 0..<3 { image.pixels[index * 3 + c] += change }
@@ -1090,16 +1107,20 @@ public enum ReferenceRenderer {
         }
     }
 
-    /// Grain on sRGB-encoded values: every channel gains strength · 4e(1 − e) · noise, e the
+    /// Grain on sRGB-encoded values: a broad luminance envelope with a gentle highlight taper, e the
     /// encoded luminance (clamped to 0…1), noise from `grainNoise` at the pixel's centre with a cell
     /// of `size` of the long edge (at least half a pixel); the result decoded, clamped at 0.
     static func grain(_ image: inout ReferenceImage, _ grain: RenderPlan.Grain) {
-        let cell = Swift.max(0.5, grain.size * Double(image.longEdge))
+        let (strength, cell, roughness) = grain.field(longEdge: Double(image.longEdge))
         for y in 0..<image.height {
             for x in 0..<image.width {
                 let p = image[x, y]
                 let e = ColorPipeline.encode(Swift.min(1, Swift.max(0, luminance(p[0], p[1], p[2]))))
-                let shift = grain.strength * 4 * e * (1 - e) * grainNoise(Double(x) + 0.5, Double(y) + 0.5, cell: cell, roughness: grain.roughness, seed: grain.seed)
+                // Continue linearly at the ends. A fractional power alone would amplify the
+                // last bit of the transfer function into visible grain on a clipped white.
+                let w = 4 * e * (1 - e)
+                let envelope = (1.10 - 0.20 * e) * w / pow(Swift.max(0.06, w), 0.83)
+                let shift = strength * envelope * grainNoise(Double(x) + 0.5, Double(y) + 0.5, cell: cell, roughness: roughness, seed: grain.seed)
                 image[x, y] = p.map { ColorPipeline.decode(Swift.max(0, ColorPipeline.encode(Swift.max(0, $0)) + shift)) }
             }
         }

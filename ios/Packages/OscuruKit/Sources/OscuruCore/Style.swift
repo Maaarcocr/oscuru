@@ -24,6 +24,7 @@ public struct Look: Codable, Equatable, Sendable {
     /// The photo's own: what a look saved from a photo leaves as it is.
     public static let ownSettings: Set<String> = [
         "Exposure2012", "Temperature", "Tint", "Sharpness", "LuminanceSmoothing", "ColorNoiseReduction",
+        "SharpenRadius", "SharpenDetail", "SharpenEdgeMasking",
         "LuminanceNoiseReductionDetail", "LuminanceNoiseReductionContrast", "ColorNoiseReductionDetail", "ColorNoiseReductionSmoothness",
         // Perspective is how one photo was framed, like its crop.
         "PerspectiveVertical", "PerspectiveHorizontal", "PerspectiveRotate", "PerspectiveScale", "PerspectiveAspect", "PerspectiveX", "PerspectiveY",

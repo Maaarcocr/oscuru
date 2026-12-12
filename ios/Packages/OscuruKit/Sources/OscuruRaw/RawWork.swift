@@ -153,7 +153,7 @@ final class RawWork {
     let reducesChroma: Bool
     /// The development's scale, 1 / k.
     let k: Int
-    /// The scale the noise reduction works at (NoiseReduction.workingScale(k); 1 without one), where
+    /// The scale the noise reduction works at (developer.noiseScale(k); 1 without one), where
     /// its first block starts on the active area (RawDeveloper.blockOrigin), and the active area in
     /// those blocks (the active area itself at 1).
     let workingScale: Int
@@ -201,7 +201,7 @@ final class RawWork {
         field = RawField(developer: developer, values: values)
         self.k = k
         let reduces = reducesLuma || reducesChroma
-        let w = reduces ? NoiseReduction.workingScale(k) : 1
+        let w = reduces ? developer.noiseScale(k) : 1
         workingScale = w
         blockOrigin = w > 1 ? developer.blockOrigin(k, scale: w) : (0, 0)
         working = ((area.width - blockOrigin.x + w - 1) / w, (area.height - blockOrigin.y + w - 1) / w)
@@ -636,7 +636,8 @@ final class RawWork {
             try RawKernels.kernel(gpu, "noise_start", format: RawWork.noiseStates), width: size.0, height: size.1,
             [.params(noiseParams(size: size, origin: origin, NoiseStep(), work: work)), .texture(t.picture), .storage(start)])
         let (luma, colours) = try recordLevels(fineScale, start: start, t, size: size, origin: origin, commands: &commands)
-        let end = noiseParams(size: size, origin: origin, NoiseStep(flags: (reducesLuma ? 1 : 0) | (correction != nil ? 2 : 0)), work: work)
+        let flags = (reducesLuma ? 1 : 0) | (correction != nil ? 2 : 0) | (reducesChroma ? 4 : 0)
+        let end = noiseParams(size: size, origin: origin, NoiseStep(flags: flags), work: work)
         if workingScale == 1 {
             commands.dispatch(
                 try RawKernels.kernel(gpu, "noise_end"), width: size.0, height: size.1,
@@ -687,14 +688,14 @@ final class RawWork {
         let (luma, colours) = try recordLevels(coarseScale, start: small, t, size: size, origin: origin, commands: &commands)
         commands.dispatch(
             try RawKernels.kernel(gpu, "noise_correction"), width: size.0, height: size.1,
-            [.params(noiseParams(size: size, origin: origin, NoiseStep(flags: reducesLuma ? 1 : 0))), .texture(small), .texture(luma), .texture(colours),
+            [.params(noiseParams(size: size, origin: origin, NoiseStep(flags: (reducesLuma ? 1 : 0) | (reducesChroma ? 4 : 0)))), .texture(small), .texture(luma), .texture(colours),
              .storage(correction)])
     }
 
     /// One scale's levels on a picture as luminance and colour differences (`start`), `size` pixels
     /// from `origin` of the active area: the luminance's levels, then the colour's. Returns the last
     /// luminance state (its level and the details kept; `start` when the luminance is not reduced)
-    /// and the last colour state (the differences' level and the details kept).
+    /// and the last colour state (the differences' level and the details kept, or `start`).
     private func recordLevels(
         _ scale: NoiseScale, start: Texture, _ t: RawTextures, size: (Int, Int), origin: (Int, Int), commands: inout Commands
     ) throws -> (luma: Texture, colours: Texture) {
@@ -765,20 +766,18 @@ final class RawWork {
             }
             luma = state
         }
-        // The colour levels' start (the denoised luminance with the colour differences) and their
-        // state (the differences, no details kept yet).
-        try dispatch(
-            "noise_luma_end", format: levels, second: states, NoiseStep(flags: reducesLuma ? 1 : 0), [.texture(start), .texture(luma), .storage(meansA), .storage(chromaA)])
-        var colours = chromaA
+        // The first colour step reads the differences from the start and the luminance from
+        // its last state. This saves writing and reading two whole pictures between the chains.
+        var colours = start
         if reducesChroma {
-            // The chain K′₀ (in meansA), K′₁, …: K′_j guides level j, K′_{j+1} is its local level,
+            // The chain K′₀, K′₁, …: K′_j guides level j, K′_{j+1} is its local level,
             // which its step works out from K′_j's taps and writes on to guide the next level.
-            var state = chromaA
             for j in 0..<scale.levels {
                 let spacing = 1 << j
-                let guide = j % 2 == 0 ? meansA : meansB
+                let guide = j == 0 ? luma : (j % 2 == 0 ? meansA : meansB)
                 let local = j % 2 == 0 ? meansB : meansA
                 var edge = NoiseStep(spacing: spacing, flags: j + 1 < scale.levels ? 1 : 0)
+                if j == 0 { edge.flags |= 2 | (reducesLuma ? 4 : 0) }
                 edge.range = -1 / (2 * scale.chromaRangeLuma * scale.chromaRangeLuma)
                 edge.colourRange = -1 / (4 * scale.chromaRangeColour * scale.chromaRangeColour)
                 edge.a = RawWork.vector(scale.difference[j][0])
@@ -786,17 +785,16 @@ final class RawWork {
                 edge.c = RawWork.vector(scale.difference[j][2])
                 edge.d = RawWork.vector(scale.detail[j][1])
                 edge.e = RawWork.vector(scale.detail[j][2])
-                try dispatch("noise_chroma_edge", format: states, second: levels, edge, [.texture(state), .texture(guide), .storage(chromaLevel), .storage(local)])
+                try dispatch("noise_chroma_edge", format: states, second: levels, edge, [.texture(colours), .texture(guide), .storage(chromaLevel), .storage(local)])
                 let bar = scale.chromaBars[j]
-                var keep = NoiseStep(spacing: spacing)
+                var keep = NoiseStep(spacing: spacing, flags: j == 0 ? 1 : 0)
                 keep.bar = pow(bar * bar, scale.chromaPower)
                 keep.power = scale.chromaPower
                 keep.amount = r.chromaAmount
-                let next = state === chromaA ? chromaB : chromaA
-                try dispatch("noise_chroma_keep", format: states, keep, [.texture(state), .texture(chromaLevel), .storage(next)])
-                state = next
+                let next = colours === chromaA ? chromaB : chromaA
+                try dispatch("noise_chroma_keep", format: states, keep, [.texture(colours), .texture(chromaLevel), .storage(next)])
+                colours = next
             }
-            colours = state
         }
         return (luma, colours)
     }

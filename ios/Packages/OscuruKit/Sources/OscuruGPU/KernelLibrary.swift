@@ -35,7 +35,7 @@ enum KernelLibrary {
     private static func resolve(_ source: String, included: inout Set<String>) throws -> String {
         guard source.contains("//! include") else { return source }
         var lines: [String] = []
-        for line in source.split(separator: "\n", omittingEmptySubsequences: false) {
+        for line in source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard trimmed.hasPrefix("//! include") else {
                 lines.append(String(line))

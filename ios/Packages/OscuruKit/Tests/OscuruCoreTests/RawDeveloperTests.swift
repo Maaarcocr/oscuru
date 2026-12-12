@@ -92,6 +92,21 @@ final class RawDeveloperTests: XCTestCase {
 
     // MARK: Developing at 1/k
 
+    func testDarkNoisyPreviewsKeepTheFineLevels() throws {
+        let width = 128, height = 96
+        let samples = TestRaw.mosaic(width: width, height: height) { _, _ in SIMD3(repeating: 0.006) }
+        let developer = try RawDeveloper(data: TestRaw(width: width, height: height, samples: samples).data())
+        XCTAssertEqual(developer.noiseScale(2), 1)
+        XCTAssertEqual(developer.noiseScale(4), 1)
+        XCTAssertEqual(developer.noiseScale(8), 4)
+        let settings = NoiseReductionTests.settings(luminance: 50, color: 25)
+        let full = try developer.develop(settings)
+        XCTAssertEqual(try developer.develop(settings, k: 2), ReferenceRenderer.blockAverage(full, 2))
+        let bright = try RawDeveloper(data: noisyScene().data())
+        XCTAssertEqual(bright.noiseScale(2), 2)
+        XCTAssertEqual(bright.noiseScale(4), 4)
+    }
+
     /// A noisy made-up scene: colour patches, a diagonal edge and a ramp, with a sensor's noise at a
     /// high ISO (shot noise and read noise), cropped at odd places so the blocks of a development at
     /// 1/k start at odd places of the active area.

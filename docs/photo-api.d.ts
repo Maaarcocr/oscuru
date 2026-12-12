@@ -340,17 +340,23 @@ interface DevelopSettings {
   ShadowTint: number;
   /** Sharpening amount. Range 0 to 150. Starts at the RAW decoder's own value. */
   Sharpness: number;
+  /** Width of the edges sharpening affects, in pixels at full size. Range 0.5 to 3. Default 1. */
+  SharpenRadius: number;
+  /** How much fine texture sharpening brings out. Range 0 to 100. Default 25. */
+  SharpenDetail: number;
+  /** Restricts sharpening to progressively stronger edges, leaving smooth areas alone. Range 0 to 100. Default 0. */
+  SharpenEdgeMasking: number;
   /** Luminance noise reduction. Range 0 to 100. Starts at the RAW decoder's own value. */
   LuminanceSmoothing: number;
   /** Colour noise reduction (RAW files only). Range 0 to 100. Starts at the RAW decoder's own value. */
   ColorNoiseReduction: number;
-  /** How much fine detail luminance noise reduction keeps. Higher keeps more, and more noise. Range 0 to 100. Starts at the RAW decoder's own value. */
+  /** How much fine detail luminance noise reduction keeps. Higher keeps more, and more noise. Range 0 to 100. Default 50. */
   LuminanceNoiseReductionDetail: number;
-  /** How much local contrast luminance noise reduction keeps. Higher keeps more, with a blotchier result. Range 0 to 100. Starts at the RAW decoder's own value. */
+  /** How much local contrast luminance noise reduction keeps. Higher keeps more, with a blotchier result. Range 0 to 100. Default 0. */
   LuminanceNoiseReductionContrast: number;
-  /** How much colour detail colour noise reduction keeps at small edges. Higher keeps more, and more colour specks. Range 0 to 100. Starts at the RAW decoder's own value. */
+  /** How much colour detail colour noise reduction keeps at small edges. Higher keeps more, and more colour specks. Range 0 to 100. Default 50. */
   ColorNoiseReductionDetail: number;
-  /** How evenly colour noise reduction smooths large blotches of colour noise. Range 0 to 100. Starts at the RAW decoder's own value. */
+  /** How evenly colour noise reduction smooths large blotches of colour noise. Range 0 to 100. Default 50. */
   ColorNoiseReductionSmoothness: number;
   /** 1 applies the lens corrections the file carries (distortion, vignetting, colour fringes at the edges); 0 shows the lens as it drew. Range 0 to 1. Default 1. */
   LensProfileEnable: number;
@@ -408,7 +414,7 @@ interface DevelopSettings {
   HalationThreshold: number;
 }
 
-/** Relative to the rest of the photo; 0 is no change. Texture, sharpening, noise reduction and grain are not here: they apply to the whole photo. */
+/** Relative to the rest of the photo. 0 is no change. Grain applies to the whole photo. */
 interface LocalSettings {
   /** Brightness of the area, in stops. Range -4 to 4 stops. Default 0. */
   LocalExposure2012: number;
@@ -822,11 +828,8 @@ interface ImageStatistics {
  * e.g. "set.Exposure2012 must be between -5 and 5, got 9". Unknown setting names throw too.
  * An uncaught error discards everything the script changed.
  *
- * Rendering order. Exposure, white balance, noise reduction and sharpening act on linear scene
- * data (inside the RAW decoder for RAW files). RAW files then get Oscuru's base curve: the light
- * as measured up to 0.75 of white, then a smooth roll-off so highlights compress instead of
- * clipping. No other tone curve, contrast or local tone mapping is applied for you, so an
- * unedited RAW looks flat and true to the scene. Then: local highlight/shadow recovery, clarity and
- * texture, the tone stage (dehaze, blacks/whites, contrast, curves), the colour stage (HSL,
- * vibrance, saturation, grading), halation, geometry, local adjustments, vignette, grain.
+ * White balance and RAW noise reduction come first. After framing, exposure and the camera
+ * profile, highlights and shadows follow the light in the photo. Clarity, texture and dehaze
+ * also act before the base tone curve. Levels, colour adjustments and curves follow. Sharpening
+ * acts on display luminance before the post-crop vignette, halation and grain.
  */

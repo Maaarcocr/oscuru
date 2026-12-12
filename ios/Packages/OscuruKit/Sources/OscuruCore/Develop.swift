@@ -90,6 +90,9 @@ public enum DevelopSpecs {
 
     public static let detail: [ParamSpec] = [
         spec("Sharpness", 0, 150, "Sharpening amount."),
+        spec("SharpenRadius", 0.5, 3, start: 1, "Width of the edges sharpening affects, in pixels at full size."),
+        spec("SharpenDetail", 0, 100, start: 25, "How much fine texture sharpening brings out."),
+        spec("SharpenEdgeMasking", 0, 100, "Restricts sharpening to progressively stronger edges, leaving smooth areas alone."),
         spec("LuminanceSmoothing", 0, 100, "Luminance noise reduction."),
         spec("ColorNoiseReduction", 0, 100, "Colour noise reduction (RAW files only)."),
         spec("LuminanceNoiseReductionDetail", 0, 100, start: 50, "How much fine detail luminance noise reduction keeps. Higher keeps more, and more noise."),

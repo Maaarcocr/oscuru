@@ -32,6 +32,7 @@ struct RendererTests {
             ("morph_query", "morph_query", nil), ("mask_evaluate", "mask_evaluate", nil), ("mask_compose", "mask_compose", nil),
             ("overlay", "paint", nil), ("cover", "cover", nil), ("ranks", "rank_histogram", nil), ("ranks", "rank_table", nil),
             ("levels_blocks", "levels_blocks", nil), ("levels_rank", "levels_rank", nil), ("levels_finish", "levels_finish", nil),
+            ("middles", "histogram", nil), ("middles", "select_byte", nil),
         ]
         for (file, entry, format) in kernels {
             do { _ = try renderer.kernel(file, entry, format: format) } catch { Issue.record("\(file).\(entry): \(error)") }
@@ -191,6 +192,11 @@ struct RendererTests {
 
     @Test func detail() throws {
         try spatial([.detail(RenderPlan.Detail(sharpen: 0.8, radius: 0.006))], proxyEdges: [1024])
+        var masked = RenderPlan.Detail(sharpen: 0.7, radius: 0.004)
+        masked.sharpenRadius = 1.8
+        masked.sharpenDetail = 65
+        masked.edgeMasking = 80
+        try spatial([.detail(masked)], proxyEdges: [1024])
         try spatial([.detail(RenderPlan.Detail(sharpen: -0.6, radius: 0.012))], proxyEdges: [1024])
         // Smoothing comes only through a mask.
         let everywhere = Mask(area: MaskArea(type: "frame"))

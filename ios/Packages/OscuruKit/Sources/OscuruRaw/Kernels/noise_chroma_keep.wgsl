@@ -27,7 +27,9 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: 
         }
     }
     let here = textureLoad(level, p, 0);
-    let current = textureLoad(state, p, 0);
+    let s = textureLoad(state, p, 0);
+    // On the first level the two differences are in the start, with no details kept yet.
+    let current = select(s, vec4f(s.yz, 0.0, 0.0), params.flags != 0);
     let next = vec2f(here.x, here.z);
     textureStore(output, p, vec4f(next, current.zw + (current.xy - next) * keep(e, here.y)));
 }

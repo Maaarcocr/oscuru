@@ -470,10 +470,14 @@ public struct RenderPlan: Codable, Equatable, Sendable {
     }
 
     /// Sharpening and smoothing on luminance, display light. Amounts 0…1 for sharpening (by mask:
-    /// −1 softens to 1 sharpens), 0…1 for smoothing; radius a fraction of the long edge.
+    /// −1 softens to 1 sharpens), 0…1 for smoothing. The preview blur radius is a fraction of
+    /// the long edge. SharpenRadius, Detail and Edge Masking use Camera Raw's units.
     public struct Detail: Codable, Equatable, Sendable {
         public var sharpen: Double
         public var radius: Double
+        public var sharpenRadius: Double = 1
+        public var sharpenDetail: Double = 25
+        public var edgeMasking: Double = 0
         public var localSharpen: [Local<Double>] = []
         public var localSmooth: [Local<Double>] = []
 
@@ -539,12 +543,27 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         public var size: Double
         public var roughness: Double
         public var seed: UInt32
+        struct Field: Codable, Equatable, Sendable {
+            var strength: Double
+            var cell: Double
+            var roughness: Double
+        }
+        var native: Field?
 
         public init(strength: Double, size: Double, roughness: Double, seed: UInt32 = 0x6F73_6375) {
             self.strength = strength
             self.size = size
             self.roughness = roughness
             self.seed = seed
+        }
+
+        /// A preview averages away part of the grain. Interpolate up to a full-size frame,
+        /// keeping the fine layer visible in a thumbnail and the cell bounded on a large export.
+        package func field(longEdge: Double) -> (strength: Double, cell: Double, roughness: Double) {
+            guard let native else { return (strength, Swift.max(0.5, size * longEdge), roughness) }
+            let scale = Swift.min(1, Swift.max(0, (longEdge - 1024) / 3072))
+            func mix(_ preview: Double, _ full: Double) -> Double { preview + scale * (full - preview) }
+            return (mix(strength, native.strength), mix(size * 1024, native.cell), mix(roughness, native.roughness))
         }
     }
 
@@ -701,7 +720,12 @@ extension RenderPlan {
             a.develop["LocalLuminanceNoise"] <= 0 ? nil : Local(mask: index, value: a.develop["LocalLuminanceNoise"] / 100)
         }
         if sharpen != 0 || !localSharpen.isEmpty || !localSmooth.isEmpty {
-            stages.append(.detail(Detail(sharpen: sharpen, localSharpen: localSharpen, localSmooth: localSmooth)))
+            var detail = Detail(sharpen: sharpen, localSharpen: localSharpen, localSmooth: localSmooth)
+            if sharpen > 0 { detail.radius = 0.55 / 1024 }
+            detail.sharpenRadius = d["SharpenRadius"]
+            detail.sharpenDetail = d["SharpenDetail"]
+            detail.edgeMasking = d["SharpenEdgeMasking"]
+            stages.append(.detail(detail))
         }
 
         if d["PostCropVignetteAmount"] != 0 {
@@ -717,8 +741,7 @@ extension RenderPlan {
                         threshold: ColorPipeline.decode(0.5 + d["HalationThreshold"] / 100 * 0.45), color: [1, 0.22, 0.06])))
         }
         if d["GrainAmount"] > 0 {
-            let size = d["GrainSize"] / 100
-            stages.append(.grain(Grain(strength: d["GrainAmount"] / 100 * 0.12, size: 0.00025 + pow(size, 1.5) * 0.0025, roughness: d["GrainFrequency"] / 100)))
+            stages.append(.grain(FittedModel.grain(amount: d["GrainAmount"], size: d["GrainSize"], frequency: d["GrainFrequency"])))
         }
         self.stages = stages
     }

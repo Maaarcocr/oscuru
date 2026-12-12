@@ -177,7 +177,7 @@ const MIDDLE = -2.4739311883324122; // log₂ 0.18
 
 // [highlights, shadows, clarity, texture, dehaze, fields, count, (mask, five amounts)…]; fields: 1
 // clarity's blur (coarse1), 2 texture's blur (fine0), 4 dehaze's veil and white (coarse2). The base
-// is coarse0's A and B.
+// is coarse0's A and B. The two middles are in fine1's single texel.
 fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var local = array<f32, 5>(0.0, 0.0, 0.0, 0.0, 0.0);
     let count = data[o + 6u];
@@ -195,8 +195,9 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     let l = log_luminance(p);
     let ab = field_at(coarse0, position, params.frame);
     let base = ab.x * l + ab.y;
-    var delta = 1.5 * highlights * smooth01(MIDDLE - 1.0, MIDDLE + 2.5, base);
-    delta += 1.5 * shadows * (1.0 - smooth01(MIDDLE - 4.0, MIDDLE + 0.5, base));
+    let mid = textureLoad(fine1, vec2i(0), 0).xy;
+    var delta = 1.5 * highlights * smooth01(mid.x - 2.0, mid.x + 5.0, base);
+    delta += 1.5 * shadows * (1.0 - smooth01(mid.y - 3.0, mid.y + 0.375, base));
     if ((fields & 1u) != 0u) {
         let blurred = field_at(coarse1, position, params.frame).x;
         delta += 0.6 * clarity * (l - blurred) * (1.0 - smooth01(1.5, 4.0, abs(base - MIDDLE)));
@@ -331,17 +332,16 @@ fn local_cubes(p: vec3f, o: u32, position: vec2i) -> vec3f {
     return c;
 }
 
-// [sharpen, smoothing (0 or 1), sharpen count, (mask, amount)…, smooth count, (mask, amount)…];
-// fine0 is Y blurred, fine1 the guided filter's A and B of Y.
+// [gain, rolloff, threshold, smoothing, sharpen count, (mask, amount)…, smooth count, (mask, amount)…].
+// fine0 is encoded Y blurred, fine1 the guided filter's A and B of linear Y.
 fn detail(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var sharpen = 0.0;
-    let sharpens = data[o + 2u];
+    let sharpens = data[o + 4u];
     for (var l = 0u; l < sharpens; l++) {
-        let at = o + 3u + 2u * l;
+        let at = o + 5u + 2u * l;
         sharpen += mask_weight(data[at], position) * real(at + 1u);
     }
-    sharpen += real(o);
-    let smooths_at = o + 3u + 2u * sharpens;
+    let smooths_at = o + 5u + 2u * sharpens;
     var smoothing = 0.0;
     let smooths = data[smooths_at];
     for (var l = 0u; l < smooths; l++) {
@@ -349,9 +349,15 @@ fn detail(p: vec3f, o: u32, position: vec2i) -> vec3f {
         smoothing += mask_weight(data[at], position) * real(at + 1u);
     }
     let y = luminance(p);
-    let blurred = fine_at(fine0, position).x;
-    var value = y + select(sharpen, 1.5 * sharpen, sharpen > 0.0) * (y - blurred);
-    if (data[o + 1u] != 0u) {
+    let e = srgb_encode(max(0.0, y));
+    let high = e - fine_at(fine0, position).x;
+    let threshold = real(o + 2u);
+    var mask = 1.0;
+    if (threshold > 0.0) { mask = min(1.0, abs(high) / threshold); }
+    let gain = real(o) * mask / (1.0 + real(o + 1u) * abs(high));
+    let change = (gain + select(sharpen, 1.5 * sharpen, sharpen > 0.0)) * high;
+    var value = y + (srgb_decode(max(0.0, e + change)) - srgb_decode(e));
+    if (data[o + 3u] != 0u) {
         let ab = fine_at(fine1, position);
         let smoothed = ab.x * y + ab.y;
         value += (smoothed - value) * min(1.0, smoothing);
@@ -426,7 +432,9 @@ fn grain_noise(x: f32, y: f32, cell: f32, roughness: f32, seed: u32) -> f32 {
 fn grain(p: vec3f, o: u32, position: vec2i) -> vec3f {
     let e = srgb_encode(clamp(luminance(p), 0.0, 1.0));
     let noise = grain_noise(f32(position.x) + 0.5, f32(position.y) + 0.5, real(o + 1u), real(o + 2u), data[o + 3u]);
-    let shift = real(o) * 4.0 * e * (1.0 - e) * noise;
+    let w = 4.0 * e * (1.0 - e);
+    let envelope = (1.10 - 0.20 * e) * w / pow(max(0.06, w), 0.83);
+    let shift = real(o) * envelope * noise;
     return vec3f(
         srgb_decode(max(0.0, srgb_encode(max(0.0, p.r)) + shift)),
         srgb_decode(max(0.0, srgb_encode(max(0.0, p.g)) + shift)),

@@ -39,7 +39,7 @@ enum RawKernels {
         else { throw GPUError.invalid("there is no RAW kernel file \(name).wgsl") }
         included.insert(name)
         var lines: [String] = []
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard trimmed.hasPrefix("//! raw ") else {
                 lines.append(String(line))

@@ -22,9 +22,18 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: 
     let first = tile_first(group);
     for (var i = i32(index); i < tile_places; i += tile_pixels) {
         let q = tile_place(first, i);
-        let c = textureLoad(state, q, 0).xy;
-        places[i] = vec4f(textureLoad(guide, q, 0).xyz, c.x);
-        colours[i] = c.y;
+        let c = textureLoad(state, q, 0);
+        let g = textureLoad(guide, q, 0);
+        if ((params.flags & 2) != 0) {
+            // First level: state holds (Y, R − G, B − G). If luminance was reduced,
+            // guide holds its last level and the sum of the details it kept.
+            let y = select(c.x, g.x + g.y, (params.flags & 4) != 0);
+            places[i] = vec4f(y, c.yz, c.y);
+            colours[i] = c.z;
+        } else {
+            places[i] = vec4f(g.xyz, c.x);
+            colours[i] = c.y;
+        }
     }
     workgroupBarrier();
     let l = vec2i(lid.xy);

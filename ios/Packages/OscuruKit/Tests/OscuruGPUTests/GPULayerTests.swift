@@ -38,7 +38,7 @@ struct GPULayerTests {
     }
 
     @Test func includesSharedWGSLOnce() throws {
-        let resolved = try KernelLibrary.resolveIncludes("//! include \"common\"\n//! include \"common\"\nfn x() {}")
+        let resolved = try KernelLibrary.resolveIncludes("//! include \"common\"\r\n//! include \"common\"\nfn x() {}")
         #expect(resolved.components(separatedBy: "fn in_rect(").count == 2)
         #expect(resolved.hasSuffix("fn x() {}"))
     }

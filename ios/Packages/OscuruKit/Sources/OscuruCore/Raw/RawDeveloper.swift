@@ -52,6 +52,7 @@ public final class RawDeveloper: Sendable {
     package let clipLevels: [Float]
     /// The sensor's noise per colour, in linear raw units (`NoiseReduction.estimate`).
     package let noise: NoiseReduction.Model
+    private let medianGreen: Float?
     /// The file's crop, in pixels of the active area.
     package let crop: RawRect
     /// The file's own lens warp, split between this stage and the geometry stage; nil when it has
@@ -76,7 +77,7 @@ public final class RawDeveloper: Sendable {
         facts = layout.facts
         let stored = try file.stored(codecs: codecs)
         picture = Picture(file: file, codecs: codecs, stored: stored)
-        (clipLevels, noise) = RawDeveloper.survey(n, stored)
+        (clipLevels, noise, medianGreen) = RawDeveloper.survey(n, stored)
     }
 
     /// Lets go of the stored picture, for when a graphics processor holds what it needs of it: the
@@ -110,7 +111,9 @@ public final class RawDeveloper: Sendable {
 
     /// The sensor's clip levels (`Highlights.clipLevels`) and noise (`NoiseReduction.estimate`),
     /// found in one pass over its linearized samples, a band of about `bandSamples` at a time.
-    static func survey(_ n: RawNegative, _ picture: StoredPicture, bandSamples: Int = 1 << 22) -> (clipLevels: [Float], noise: NoiseReduction.Model) {
+    static func survey(_ n: RawNegative, _ picture: StoredPicture, bandSamples: Int = 1 << 22)
+        -> (clipLevels: [Float], noise: NoiseReduction.Model, medianGreen: Float?)
+    {
         let w = n.activeArea.width, h = n.activeArea.height, planes = n.planes
         var histograms = picture.isFloat ? nil : Highlights.ClipHistograms(positions: n.cfa != nil ? 4 : planes)
         var blocks = NoiseReduction.NoiseBlocks(width: w, height: h, planes: planes, cfa: n.cfa)
@@ -133,7 +136,16 @@ public final class RawDeveloper: Sendable {
             } while first < blockRows
         }
         let levels = histograms?.levels ?? [Float](repeating: .infinity, count: n.cfa != nil ? 4 : planes)
-        return (levels, NoiseReduction.model(blocks.points, profile: n.noiseProfile))
+        return (levels, NoiseReduction.model(blocks.points, profile: n.noiseProfile), blocks.medianGreen)
+    }
+
+    /// On a dark, noisy photo, averaging before reduction loses the fine levels that account
+    /// for much of the correction. Keep them for large previews below a signal-to-noise ratio
+    /// of eight in green. The decision belongs to the whole negative, including for tiles.
+    package func noiseScale(_ k: Int) -> Int {
+        if (k == 2 || k == 4), let signal = medianGreen,
+           signal * signal < 64 * (noise.scale.y * signal + noise.offset.y) { return 1 }
+        return NoiseReduction.workingScale(k)
     }
 
     /// What a file's development is, known before its picture is decoded: whether it can be
@@ -316,7 +328,7 @@ public final class RawDeveloper: Sendable {
 
     /// The developed picture for `settings` at 1/k: the full-size development averaged over k × k
     /// blocks (`ReferenceRenderer.blockAverage`), except for its noise reduction, which a development
-    /// at 1/k makes at `NoiseReduction.workingScale(k)` on blocks nested in k's (docs/pipeline.md,
+    /// at 1/k makes at `noiseScale(k)` on blocks nested in k's (docs/pipeline.md,
     /// stage 1). At k = 1 every step is made on the picture's own pixels.
     public func develop(_ settings: RenderPlan.RawDevelopment, k: Int = 1) throws -> ReferenceImage {
         let v = try values(settings)
@@ -325,7 +337,7 @@ public final class RawDeveloper: Sendable {
         let bounds = (width: area.width, height: area.height)
         var rgb = try demosaiced(v)
         // Noise reduction, on the white-balanced camera colours.
-        let w = NoiseReduction.workingScale(k)
+        let w = noiseScale(k)
         if w == 1 {
             NoiseReduction.apply(&rgb.samples, width: rgb.width, height: rgb.height, cfa: n.cfa, model: v.noise, parameters: v.reduction)
         } else {

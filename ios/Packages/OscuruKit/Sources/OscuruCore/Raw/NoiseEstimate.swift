@@ -161,6 +161,22 @@ extension NoiseReduction {
             }
         }
 
+        /// The typical signal for deciding whether a block can stand in for its pixels in a
+        /// preview. Use the existing green bins, independent of the chosen white balance.
+        var medianGreen: Float? {
+            let green = positions.filter { p in (cfa.map { $0.color(p & 1, p >> 1) } ?? p) == 1 }
+            let counts = (0..<21).map { b in green.reduce(0) { $0 + variances[$1][b].count } }
+            let total = counts.reduce(0, +)
+            var below = 0
+            for b in counts.indices {
+                below += counts[b]
+                if below > total / 2 {
+                    return Float(green.reduce(0.0) { $0 + means[$1][b] } / Double(counts[b]))
+                }
+            }
+            return nil
+        }
+
         /// Each colour's (level, noise variance) points: per position, a point for each level bin
         /// with enough blocks.
         var points: [[(level: Double, variance: Double)]] {

@@ -218,12 +218,12 @@ public enum PhotoAPI {
         \(fields(DevelopSpecs.grayMixer))
         \(fields(DevelopSpecs.grading))
         \(fields(DevelopSpecs.calibration))
-        \(fields(DevelopSpecs.detail) { _ in "Starts at the RAW decoder's own value." })
+        \(fields(DevelopSpecs.detail) { ["Sharpness", "LuminanceSmoothing", "ColorNoiseReduction"].contains($0.name) ? "Starts at the RAW decoder's own value." : nil })
         \(fields(DevelopSpecs.lens))
         \(fields(DevelopSpecs.effects))
         }
 
-        /** Relative to the rest of the photo; 0 is no change. Texture, sharpening, noise reduction and grain are not here: they apply to the whole photo. */
+        /** Relative to the rest of the photo. 0 is no change. Grain applies to the whole photo. */
         interface LocalSettings {
         \(fields(DevelopSpecs.localAdjustments))
         }
@@ -602,13 +602,10 @@ public enum PhotoAPI {
          * e.g. "set.Exposure2012 must be between -5 and 5, got 9". Unknown setting names throw too.
          * An uncaught error discards everything the script changed.
          *
-         * Rendering order. Exposure, white balance, noise reduction and sharpening act on linear scene
-         * data (inside the RAW decoder for RAW files). RAW files then get Oscuru's base curve: the light
-         * as measured up to 0.75 of white, then a smooth roll-off so highlights compress instead of
-         * clipping. No other tone curve, contrast or local tone mapping is applied for you, so an
-         * unedited RAW looks flat and true to the scene. Then: local highlight/shadow recovery, clarity and
-         * texture, the tone stage (dehaze, blacks/whites, contrast, curves), the colour stage (HSL,
-         * vibrance, saturation, grading), halation, geometry, local adjustments, vignette, grain.
+         * White balance and RAW noise reduction come first. After framing, exposure and the camera
+         * profile, highlights and shadows follow the light in the photo. Clarity, texture and dehaze
+         * also act before the base tone curve. Levels, colour adjustments and curves follow. Sharpening
+         * acts on display luminance before the post-crop vignette, halation and grain.
          */
 
         """

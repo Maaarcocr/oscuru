@@ -25,7 +25,10 @@ final class PresetImportTests: XCTestCase {
             crs:SplitToningShadowSaturation="18"
             crs:ColorGradeBlending="70"
             crs:LensProfileEnable="1"
-            crs:SharpenRadius="+1.0"
+            crs:Sharpness="75"
+            crs:SharpenRadius="+1.5"
+            crs:SharpenDetail="42"
+            crs:SharpenEdgeMasking="68"
             crs:HasSettings="True">
            <crs:Name>
             <rdf:Alt>
@@ -102,7 +105,12 @@ final class PresetImportTests: XCTestCase {
         XCTAssertEqual(preset.name, "Soft Teal")
         XCTAssertEqual(preset.profile, "Adobe Monochrome")
         XCTAssertEqual(preset.localAdjustments, 2)
-        XCTAssertEqual(preset.unsupported, ["SharpenRadius", "mask \"Dark sky\": LocalMoire", "mask \"Lips\": image 3"])
+        XCTAssertEqual(preset.unsupported, ["mask \"Dark sky\": LocalMoire", "mask \"Lips\": image 3"])
+        let developed = preset.look.applied(to: EditingState(), defaults: PhotoDefaults()).develop
+        XCTAssertEqual(developed["Sharpness"], 75)
+        XCTAssertEqual(developed["SharpenRadius"], 1.5)
+        XCTAssertEqual(developed["SharpenDetail"], 42)
+        XCTAssertEqual(developed["SharpenEdgeMasking"], 68)
         let sky = try XCTUnwrap(preset.look.local.first { $0.name == "Dark sky" })
         XCTAssertEqual(sky.mask.area.type, "sky")
         XCTAssertEqual(sky.mask.subtract.first?.from, [0.5, 0.7])

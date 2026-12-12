@@ -29,6 +29,48 @@ public enum FittedModel {
     static let colourNames = ["Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"]
     static let prophotoY = RGB(0.2880402, 0.7118741, 0.0000857)
 
+    /// Sharpening fitted on the same scenes exported at 1024 pixels and at native size. Between
+    /// them interpolate in stops of resolution. The gain falls off with edge contrast, and the
+    /// mask fades it out below a threshold in encoded luminance. Local softening and smoothing
+    /// retain their own radius when there is no global sharpening.
+    package static func sharpening(_ d: RenderPlan.Detail, longEdge: Double, _ P: Parameters = .fitted)
+        -> (sigma: Double, gain: Double, rolloff: Double, threshold: Double)
+    {
+        guard d.sharpen > 0 else { return (d.radius * longEdge, d.sharpen, 0, 0) }
+        let p = P.sharpening
+        let a = d.sharpen * 150, r = d.sharpenRadius, t = d.sharpenDetail, m = d.edgeMasking
+        let scale = clip(log2(longEdge / 1024) / 2, 0, 1)
+        func mix(_ preview: Double, _ full: Double) -> Double { preview + scale * (full - preview) }
+        let gain = interp(a, p.amount, p.gain) * interp(r, p.radius, p.radiusGain)
+            * interp(t, p.detail, p.detailGain) * interp(m, p.masking, p.maskGain)
+        let fullGain = interp(a, p.fullAmount, p.fullGain) * interp(r, p.fullRadius, p.fullRadiusGain)
+            * interp(t, p.fullDetail, p.fullDetailGain) * interp(m, p.fullMasking, p.fullMaskGain)
+        let rolloff = interp(a, p.amount, p.rolloff) * interp(r, p.radius, p.radiusRolloff) * interp(t, p.detail, p.detailRolloff)
+        let fullRolloff = interp(a, p.fullAmount, p.fullRolloff) * interp(r, p.fullRadius, p.fullRadiusRolloff)
+            * interp(t, p.fullDetail, p.fullDetailRolloff)
+        let sigma = mix(max(0.35, d.radius * min(longEdge, 1024)), interp(r, p.fullRadius, [0.55, 1, 1.6]))
+        return (sigma, mix(gain, fullGain), mix(rolloff, fullRolloff), mix(interp(m, p.masking, p.threshold), interp(m, p.fullMasking, p.fullThreshold)))
+    }
+
+    /// Grain measured by its spread in L* bands and correlation between adjacent pixels.
+    /// Both size and frequency change the spread. Roughness is the share of the finer layer.
+    static func grain(amount: Double, size: Double, frequency: Double) -> RenderPlan.Grain {
+        let sizes: [Double] = [0, 10, 25, 40, 50, 75, 100]
+        let frequencies: [Double] = [0, 25, 50, 75, 100]
+        let spread = interp(size, sizes, [0.84, 0.89, 1, 1.15, 1.35, 1.73, 2.11])
+            * interp(frequency, frequencies, [0.54, 0.63, 1, 1.45, 1.92])
+            * interp(amount, [25, 50, 100], [0.98, 1, 1.09])
+        let cell = interp(size, sizes, [1.50, 1.52, 1.58, 1.64, 1.69, 1.85, 2.04])
+        var grain = RenderPlan.Grain(strength: 0.031 * amount / 100 * spread, size: cell / 1024,
+                                     roughness: interp(frequency, frequencies, [1, 0.80, 0.61, 0.59, 0.58]))
+        // Full-size crops preserve the fine grain that a reduced export averages away.
+        let nativeSpread = interp(size, [0, 25, 50, 100], [2.15, 1, 1, 1.05]) * interp(frequency, [0, 50, 100], [1.55, 1, 1.22])
+        grain.native = .init(strength: 0.11 * amount / 100 * nativeSpread,
+                             cell: interp(size, [0, 25, 50, 100], [0.75, 2.25, 3.5, 6]),
+                             roughness: interp(frequency, [0, 50, 100], [0.84, 0.56, 0.32]))
+        return grain
+    }
+
     // MARK: - Helpers
 
     /// Python's / numpy's float modulo: the result takes the sign of the divisor.
@@ -835,30 +877,11 @@ public enum FittedModel {
         return rgb(h + acc.x, clip(s * exp(acc.y), 0, 1), v * exp(acc.z))
     }
 
-    /// Clipped highlights, on camera RGB (1 = the sensor clip): in white-balanced camera space
-    /// (camera / neutral) each channel near the clip is raised toward the pixel's largest channel, by
-    /// smoothstep(camera; highlightClipStart, 1), so a pixel with clipped channels goes toward neutral
-    /// white instead of the cast of its unclipped ones. `neutral`: the white balance being rendered.
-    public static func reconstructHighlights(_ cameraRGB: RGB, neutral: [Double], _ P: Parameters = .fitted) -> RGB {
-        let start = P.profile.highlightClipStart
-        guard start < 1, cameraRGB.max() > start else { return cameraRGB }
-        let n = RGB(neutral[0], neutral[1], neutral[2])
-        let w = cameraRGB / n
-        let big = w.max()
-        var out = w
-        for i in 0..<3 {
-            var t = clip((cameraRGB[i] - start) / (1 - start), 0, 1)
-            t = t * t * (3 - 2 * t)
-            out[i] = w[i] + t * (max(big, w[i]) - w[i])
-        }
-        return out * n
-    }
-
-    /// Camera RGB (black- and white-levelled, the DNG's vignetting fix applied) → linear ProPhoto,
+    /// Camera RGB (highlights already reconstructed by the RAW developer) → linear ProPhoto,
     /// display-referred, with exposure before the profile.
     public static func profile(_ settings: FittedProfileSettings, _ cameraRGB: RGB, _ P: Parameters = .fitted) -> RGB {
         let M = cameraToProPhoto(settings.tags)
-        var lin = M * reconstructHighlights(cameraRGB, neutral: settings.tags.asShotNeutral, P)
+        var lin = M * cameraRGB
         let ev = (settings.tags.baselineExposure ?? 0) + settings.exposure + settings.offset
         lin = hueSatMap(lin, P.profile.standard) * pow(2, ev)
         let curve: [Double]

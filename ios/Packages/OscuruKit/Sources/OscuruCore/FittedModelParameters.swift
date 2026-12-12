@@ -111,8 +111,6 @@ public struct FittedModelParameters: Sendable {
         public var curveKnots: [Double]
         public var standard: ProfileMap
         public var colorLook: ProfileMap
-        /// Camera value from which a channel near the sensor clip is reconstructed (see reconstructHighlights).
-        public var highlightClipStart: Double
     }
 
     public struct Lens: Sendable {
@@ -213,6 +211,34 @@ public struct FittedModelParameters: Sendable {
     public var toneLevels: ToneLevels
     public var locals: Locals
     public var postCropVignette: PostCropVignette
+    public var sharpening: Sharpening
+
+    public struct Sharpening: Sendable {
+        public var amount: [Double]
+        public var gain: [Double]
+        public var rolloff: [Double]
+        public var radius: [Double]
+        public var radiusGain: [Double]
+        public var radiusRolloff: [Double]
+        public var detail: [Double]
+        public var detailGain: [Double]
+        public var detailRolloff: [Double]
+        public var masking: [Double]
+        public var maskGain: [Double]
+        public var threshold: [Double]
+        public var fullAmount: [Double]
+        public var fullGain: [Double]
+        public var fullRolloff: [Double]
+        public var fullRadius: [Double]
+        public var fullRadiusGain: [Double]
+        public var fullRadiusRolloff: [Double]
+        public var fullDetail: [Double]
+        public var fullDetailGain: [Double]
+        public var fullDetailRolloff: [Double]
+        public var fullMasking: [Double]
+        public var fullMaskGain: [Double]
+        public var fullThreshold: [Double]
+    }
 }
 
 extension FittedModelParameters {
@@ -253,14 +279,39 @@ extension FittedModelParameters {
         highlight: GradeRange(base: Self.a218, q: 0.8013935639339341, luminance: [-100: Self.a219, -50: Self.a220, 50: Self.a221, 100: Self.a222], blending: [0.0: Self.a223, 25.0: Self.a224, 50.0: Self.a225, 75.0: Self.a226, 100.0: Self.a227], balance: [-100.0: Self.a228, -50.0: Self.a229, 0.0: Self.a230, 50.0: Self.a231, 100.0: Self.a232], levels: [25: GradeLevel(W: Self.a206, P: [Self.a207, Self.a208, Self.a209]), 50: GradeLevel(W: Self.a210, P: [Self.a211, Self.a212, Self.a213]), 100: GradeLevel(W: Self.a214, P: [Self.a215, Self.a216, Self.a217])])),
         blackAndWhite: BlackAndWhite(base: Self.a249, windows: HueWindows(centres: Self.a250, power: 1.5362910967067587, shiftFraction: 0.9012569233070683, shiftMinimum: 30.020327317736403, roundChroma: 0.6593261864238907), mixer: [MixerPair(negative: Self.a233, positive: Self.a234), MixerPair(negative: Self.a235, positive: Self.a236), MixerPair(negative: Self.a237, positive: Self.a238), MixerPair(negative: Self.a239, positive: Self.a240), MixerPair(negative: Self.a241, positive: Self.a242), MixerPair(negative: Self.a243, positive: Self.a244), MixerPair(negative: Self.a245, positive: Self.a246), MixerPair(negative: Self.a247, positive: Self.a248)]),
         exposure: Exposure(knots: Self.a251, displayToScene: Self.a252),
-        profile: Profile(curveKnots: Self.a253, standard: ProfileMap(hueNodes: 18, satNodes: 4, map: [Self.a254, Self.a255, Self.a256], curve: Self.a257), colorLook: ProfileMap(hueNodes: 12, satNodes: 4, map: [Self.a258, Self.a259, Self.a260], curve: Self.a261), highlightClipStart: 0.99),
+        profile: Profile(curveKnots: Self.a253, standard: ProfileMap(hueNodes: 18, satNodes: 4, map: [Self.a254, Self.a255, Self.a256], curve: Self.a257), colorLook: ProfileMap(hueNodes: 12, satNodes: 4, map: [Self.a258, Self.a259, Self.a260], curve: Self.a261)),
         lens: Lens(vignetteAmounts: Self.a271, vignetteMidpoints: Self.a272, vignetteCoefficients: [[Self.a262, Self.a263, Self.a264], [Self.a265, Self.a266, Self.a267], [Self.a268, Self.a269, Self.a270]], distortionPositive: 0.00399703474093581, distortionNegative: 0.005006874953599965, keystoneValues: Self.a273, keystone: Self.a274, aspectValues: Self.a275, aspectLog: Self.a276, offsetX: -0.013495066392357237, offsetY: 0.009002145425721312),
         monochrome: Monochrome(base: Self.a331, curveKnots: Self.a332, curve: Self.a333, settings: ["Clarity2012": 8.0], mixer: [MixerPair(negative: Self.a315, positive: Self.a316), MixerPair(negative: Self.a317, positive: Self.a318), MixerPair(negative: Self.a319, positive: Self.a320), MixerPair(negative: Self.a321, positive: Self.a322), MixerPair(negative: Self.a323, positive: Self.a324), MixerPair(negative: Self.a325, positive: Self.a326), MixerPair(negative: Self.a327, positive: Self.a328), MixerPair(negative: Self.a329, positive: Self.a330)], looks: ["B&W 01": .init(base: Self.a277, curve: Self.a278, settings: ["Blacks2012": -10.0, "Clarity2012": 8.0, "Contrast2012": 33.0, "Highlights2012": -40.0, "Shadows2012": 45.0]), "B&W 02": .init(base: Self.a279, curve: Self.a280, settings: ["Clarity2012": 25.0, "Contrast2012": 25.0]), "B&W 03": .init(base: Self.a281, curve: Self.a282, settings: ["Clarity2012": 8.0, "Contrast2012": 57.0]), "B&W 04": .init(base: Self.a283, curve: Self.a284, settings: ["Clarity2012": 8.0, "Contrast2012": 8.0]), "B&W 05": .init(base: Self.a285, curve: Self.a286, settings: ["Contrast2012": 33.0]), "B&W 06": .init(base: Self.a287, curve: Self.a288, settings: ["Contrast2012": 33.0]), "B&W 07": .init(base: Self.a289, curve: Self.a290, settings: ["Contrast2012": 8.0]), "B&W 08": .init(base: Self.a291, curve: Self.a292, settings: ["Clarity2012": 8.0, "Contrast2012": 33.0]), "B&W 09": .init(base: Self.a293, curve: Self.a294, settings: ["Clarity2012": 8.0, "Contrast2012": 55.0]), "B&W 10": .init(base: Self.a295, curve: Self.a296, settings: ["Clarity2012": 8.0, "Contrast2012": 8.0]), "B&W 11": .init(base: Self.a297, curve: Self.a298, settings: ["Clarity2012": 18.0, "Contrast2012": 8.0, "Highlights2012": -50.0, "Shadows2012": 20.0]), "B&W 12": .init(base: Self.a299, curve: Self.a300, settings: ["Clarity2012": 8.0, "Contrast2012": 8.0]), "B&W Blue Filter": .init(base: Self.a301, curve: Self.a302, settings: ["Clarity2012": 8.0, "Contrast2012": 8.0]), "B&W Blue Filter v2": .init(base: Self.a303, curve: Self.a304, settings: ["Clarity2012": 8.0]), "B&W Green Filter": .init(base: Self.a305, curve: Self.a306, settings: ["Clarity2012": 8.0, "Contrast2012": 8.0]), "B&W Green Filter v2": .init(base: Self.a307, curve: Self.a308, settings: ["Clarity2012": 8.0]), "B&W Orange Filter": .init(base: Self.a309, curve: Self.a310, settings: ["Clarity2012": 8.0, "Contrast2012": 8.0]), "B&W Red Filter": .init(base: Self.a311, curve: Self.a312, settings: ["Clarity2012": 8.0, "Contrast2012": 8.0]), "B&W Yellow Filter": .init(base: Self.a313, curve: Self.a314, settings: ["Clarity2012": 8.0, "Contrast2012": 8.0])]),
         defaultExposure: DefaultExposure(byMake: ["Apple": -0.2694307973227867, "SONY": 0.14587946865965784], other: -0.26705785374531815),
         masks: Masks(t: Self.a334, linear: Self.a335, d: Self.a336, feathers: Self.a337, radial: [Self.a338, Self.a339, Self.a340, Self.a341], rankShift: -0.05),
         toneLevels: ToneLevels(knots: Self.a342, blackKnots: Self.a343, whiteKnots: Self.a344, contrastKnots: Self.a345, whites: [Self.a346, Self.a347, Self.a348, Self.a349], blacks: [Self.a350, Self.a351, Self.a352, Self.a353], contrast: [Self.a354, Self.a355, Self.a356, Self.a357]),
         locals: Locals(knots: Self.a358, whites: [Self.a359, Self.a360, Self.a361, Self.a362], blacks: [Self.a363, Self.a364, Self.a365, Self.a366], contrast: [Self.a367, Self.a368, Self.a369, Self.a370], temperatureLog2Gains: [Self.a371, Self.a372, Self.a373, Self.a374], tintLog2Gains: [Self.a375, Self.a376, Self.a377, Self.a378], saturation: Self.a379, dehazeScale: 1.35),
-        postCropVignette: PostCropVignette(k: 2.6, kLight: 1.0, grid: Self.a380, levels: Self.a381, radii: [[Self.a382, Self.a383, Self.a384, Self.a385, Self.a386], [Self.a387, Self.a388, Self.a389, Self.a390, Self.a391], [Self.a392, Self.a393, Self.a394, Self.a395, Self.a396], [Self.a397, Self.a398, Self.a399, Self.a400, Self.a401], [Self.a402, Self.a403, Self.a404, Self.a405, Self.a406]], roundnessPower: 1.3))
+        postCropVignette: PostCropVignette(k: 2.6, kLight: 1.0, grid: Self.a380, levels: Self.a381, radii: [[Self.a382, Self.a383, Self.a384, Self.a385, Self.a386], [Self.a387, Self.a388, Self.a389, Self.a390, Self.a391], [Self.a392, Self.a393, Self.a394, Self.a395, Self.a396], [Self.a397, Self.a398, Self.a399, Self.a400, Self.a401], [Self.a402, Self.a403, Self.a404, Self.a405, Self.a406]], roundnessPower: 1.3),
+        sharpening: Sharpening(
+            amount: [0, 20, 40, 60, 80, 100, 125, 150],
+            gain: [0, 0.137, 0.275, 0.398, 0.494, 0.55, 0.569, 0.549],
+            rolloff: [0, 2.4, 4.5, 6.5, 8.6, 10.5, 13, 15.1],
+            radius: [0.5, 0.8, 1, 1.5, 2, 2.5, 3],
+            radiusGain: [0.53, 0.8, 1, 1.5, 1.92, 2.31, 2.65],
+            radiusRolloff: [0.8, 0.9, 1, 1.2, 1.31, 1.43, 1.55],
+            detail: [0, 10, 25, 50, 75, 100],
+            detailGain: [0.63, 0.88, 1, 1.055, 1.077, 1.1],
+            detailRolloff: [0.47, 0.69, 1, 1.45, 1.95, 2.63],
+            masking: [0, 10, 25, 50, 75, 100],
+            maskGain: [1, 0.98, 0.96, 0.95, 0.9, 0.66],
+            threshold: [0, 0.00152, 0.00537, 0.01566, 0.02773, 0.05011],
+            fullAmount: [0, 40, 80, 150],
+            fullGain: [0, 1.078, 2.616, 6],
+            fullRolloff: [0, 3, 12.8, 36.1],
+            fullRadius: [0.5, 1, 3],
+            fullRadiusGain: [1.265, 1, 0.61],
+            fullRadiusRolloff: [0.75, 1, 0.7],
+            fullDetail: [0, 25, 100],
+            fullDetailGain: [0.41, 1, 2.14],
+            fullDetailRolloff: [0.45, 1, 2.4],
+            fullMasking: [0, 50, 100],
+            fullMaskGain: [1, 0.968, 0.45],
+            fullThreshold: [0, 0.01613, 0.0377]))
 
     private static let a1: [Double] = [0.2667968557571054, -1.545234527092002, 2.4950230308271206, 0.12260687957096622, -0.5023988909941125, 0.2183096203531855, -0.01661607714906904, -0.3414668714593509, 0.6440373918473978, -1.4746339566936404, 0.3258851345374609, -2.231882527221286, 3.419355921673962, 0.2985354044429748, -0.6374332793752233, 0.2656995218061585, -0.11632609151232402, -0.4268494736183023, 0.9011160303744863, -2.037749365773269]
     private static let a2: [Double] = [0.4886002823974525, 5.074056553558596, -5.090288097787888, -2.957428311362693, -0.15612442977170368, -0.0454677576618978, -0.7942381568642621, 0.26805125841373806, 0.6769274596859913, 2.7963717819940728, 0.463181212111893, 5.144196159438252, -5.007018329567407, -2.954316927516373, -0.08124082678537985, -0.10703219725732067, -0.9378116981644146, 0.36674086653412347, 0.7016530194853189, 2.745286629230963]
