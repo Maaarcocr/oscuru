@@ -141,28 +141,125 @@ package enum NoiseReduction {
             if c > 0 { self.chroma(c, detail: cd, smoothness: cs) }
         }
 
-        /// Luminance (0…1, with its Detail and Contrast) onto the method (fitted to Lightroom).
+        /// Luminance (0…1, with its Detail and Contrast) onto the method: `Fitted.luma`, the
+        /// sliders' moves from the fit at 50 added (the bars in logs, the amount as a factor).
         mutating func luma(_ l: Float, detail: Float, contrast: Float) {
-            lumaAmount = min(l / 0.4, 1)
-            let bar = 0.4 + 2.5 * l
-            for j in 0..<NoiseReduction.levels {
-                lumaBars[j] = j < 2 ? bar * (1.6 - 1.2 * detail).squareRoot() : bar * (1 - 0.9 * contrast) * (1 + 0.5 * Float(j - 1))
-            }
-            lumaRange = 4 - 2 * detail
-            lumaCoarseRange = 4 - 2 * detail
+            let f = Fitted.self
+            let strength = f.along(f.lumaStrength, l), details = f.along(f.lumaDetail, detail), contrasts = f.along(f.lumaContrast, contrast)
+            let base = f.lumaDetail.values[2], coarseBase = f.lumaContrast.values[0]
+            // Below the first fit, less of the same.
+            let fade = min(l / f.lumaStrength.knots[0], 1)
+            lumaAmount = min(max(fade * strength[0] * (details[0] / base[0]) * (contrasts[0] / coarseBase[0]), 0), 1)
+            for j in 0..<NoiseReduction.fineLevels { lumaBars[j] = exp(strength[1 + j] + details[1 + j] - base[1 + j]) }
+            for j in 0..<NoiseReduction.coarseLevels { lumaBars[NoiseReduction.fineLevels + j] = exp(contrasts[1 + j]) }
+            lumaRange = f.lumaRanges.fine
+            lumaCoarseRange = f.lumaRanges.coarse
+            lumaPower = f.lumaPowers.fine
+            lumaCoarsePower = f.lumaPowers.coarse
         }
 
-        /// Color (0…1, with its Detail and Smoothness) onto the method (fitted to Lightroom).
+        /// Color (0…1, with its Detail and Smoothness) onto the method: `Fitted.chroma`, the
+        /// sliders' moves from the fit at 50 added (the bars in logs, the amount as a factor).
         mutating func chroma(_ c: Float, detail: Float, smoothness: Float) {
-            chromaAmount = min(c / 0.25, 1)
-            let fitted: [Float] = [2.81, 5.76, 15.8, 3.88, 6.88, 1.96, 0.725, 0.0924]
-            chromaBars = fitted
-            chromaRangeLuma = 50
-            chromaRangeColour = 12.7
-            chromaCoarseRangeLuma = 20.8
-            chromaCoarseRangeColour = 2.83
-            chromaPower = 1.09
-            chromaCoarsePower = 1.71
+            let f = Fitted.self
+            let strength = f.along(f.chromaStrength, c), details = f.along(f.chromaDetail, detail), smooth = f.along(f.chromaSmoothness, smoothness)
+            let base = f.chromaStrength.values[2]
+            let fade = min(c / f.chromaStrength.knots[0], 1)
+            chromaAmount = min(max(fade * strength[0] * (details[0] / base[0]) * (smooth[0] / base[0]), 0), 1)
+            for j in 0..<NoiseReduction.fineLevels { chromaBars[j] = exp(strength[1 + j] + details[1 + j] - base[1 + j]) }
+            for j in 0..<NoiseReduction.coarseLevels {
+                let i = NoiseReduction.fineLevels + j
+                chromaBars[i] = exp(strength[1 + i] + smooth[1 + j] - base[1 + i])
+            }
+            chromaRangeLuma = f.chromaRanges.luma
+            chromaRangeColour = f.chromaRanges.colour
+            chromaCoarseRangeLuma = f.chromaRanges.coarseLuma
+            chromaCoarseRangeColour = f.chromaRanges.coarseColour
+            chromaPower = f.chromaPowers.fine
+            chromaCoarsePower = f.chromaPowers.coarse
+        }
+
+        /// The method's numbers fitted to Lightroom Classic's renders of three iPhone DNGs (a dark
+        /// room at ISO 3200, a room in daylight at ISO 640, a window at ISO 200): per square of
+        /// flat and busy places, the energy of six bands of luminance or of colour against the
+        /// render without noise reduction. Each slider was rendered at a few places with the others
+        /// at Camera Raw's defaults (Luminance and Color at 50 for their sides), and each fit moved
+        /// only what the slider acts on; between the places the numbers go linearly (bars as
+        /// logs), and beyond the last they stay.
+        enum Fitted {
+            /// Knots along a slider (0…1) and the fitted numbers there.
+            struct Curve {
+                var knots: [Float]
+                var values: [[Float]]
+            }
+
+            static func along(_ curve: Curve, _ t: Float) -> [Float] {
+                let k = curve.knots, v = curve.values
+                if t <= k[0] { return v[0] }
+                for i in 1..<k.count where t <= k[i] {
+                    let u = (t - k[i - 1]) / (k[i] - k[i - 1])
+                    return zip(v[i - 1], v[i]).map { $0 + u * ($1 - $0) }
+                }
+                return v[v.count - 1]
+            }
+
+            /// Luminance 10…100 (Detail 50, Contrast 0): the amount and the fine levels' bars (logs).
+            static let lumaStrength = Curve(
+                knots: [0.1, 0.25, 0.5, 0.75, 1],
+                values: [
+                    [0.2200, 0.0974, 1.7998, -3.0291], [0.6751, -0.6250, -1.6756, -1.0329], [0.8204, -0.2715, -0.9259, 0.0720],
+                    [0.9156, 0.1539, -0.4725, 0.0380], [0.9368, 0.2521, -0.4314, 0.2348],
+                ])
+            /// Luminance Detail 0…100 at Luminance 50: the amount and the fine levels' bars (logs).
+            static let lumaDetail = Curve(
+                knots: [0, 0.25, 0.5, 0.75, 1],
+                values: [
+                    [0.8430, -0.3321, -1.2745, 0.4526], [0.8406, -0.3333, -1.2888, 0.3668], [0.8204, -0.2715, -0.9259, 0.0720],
+                    [0.6993, 0.4508, -0.8950, -0.7483], [0.5527, 5.7038, -0.7534, -3.9120],
+                ])
+            /// Luminance Contrast 0…100 at Luminance 50: the amount and the coarse levels' bars (logs).
+            static let lumaContrast = Curve(
+                knots: [0, 0.25, 0.5, 1],
+                values: [
+                    [0.8204, -0.5453, 2.4501, -3.9120, 0.3393, -3.5603], [0.7973, -2.7356, 2.6270, -2.6683, -0.5959, -2.3997],
+                    [0.7860, -2.5210, 3.8266, -2.8802, -2.4129, -2.7533], [0.7562, -2.3328, 4.2243, -2.6675, -2.3922, -2.6001],
+                ])
+            static let lumaRanges: (fine: Float, coarse: Float) = (2.6167, 10.268)
+            static let lumaPowers: (fine: Float, coarse: Float) = (0.8907, 1.9052)
+
+            /// Color 10…100 (Detail and Smoothness 50): the amount and all eight bars (logs).
+            static let chromaStrength = Curve(
+                knots: [0.1, 0.25, 0.5, 0.75, 1],
+                values: [
+                    [0.8559, 1.8490, 1.5668, 2.7857, 1.2316, 2.9427, -0.5824, -1.6650, -1.6815],
+                    [1, 0.6944, 1.0155, 3.1851, 1.7591, 2.7438, 0.0432, -0.3897, -1.3508],
+                    [1, 0.6810, 1.4854, 2.9385, 1.4562, 2.2748, 0.8051, -0.3656, -1.9681],
+                    [1, 0.6866, 1.5139, 3.5450, 1.2390, 1.6447, 0.9796, -0.4403, -0.5022],
+                    [1, 0.6618, 1.7847, 3.4740, 1.2162, 2.0726, 0.6286, -0.3541, -0.4985],
+                ])
+            /// Color Detail 0…100 at Color 50: the amount and the fine levels' bars (logs).
+            static let chromaDetail = Curve(
+                knots: [0, 0.25, 0.5, 0.75, 1],
+                values: [
+                    [1, 0.7582, 1.6993, 4.3415],
+                    [1, 0.7345, 1.5921, 4.1624],
+                    [1, 0.6810, 1.4854, 2.9385],
+                    [1, 0.4704, 0.9086, 4.1947],
+                    [0.9964, -0.7079, 0.4287, 3.7776],
+                ])
+            /// Color Smoothness 0…100 at Color 50: the amount and the coarse levels' bars (logs). The
+            /// knots away from 50 are the moves an earlier fit measured, carried onto the refitted base.
+            static let chromaSmoothness = Curve(
+                knots: [0, 0.25, 0.5, 0.75, 1],
+                values: [
+                    [0.9700, 5.4788, 3.4605, -2.6713, -3.5131, -2.0974],
+                    [1, 1.3368, 5.3576, 0.4725, -3.8620, -0.2500],
+                    [1, 1.4562, 2.2748, 0.8051, -0.3656, -1.9681],
+                    [1, 1.2325, 1.7284, 3.1650, -0.1443, -0.0333],
+                    [1, 0.8881, 1.8420, 2.1512, 0.1153, 0.1821],
+                ])
+            static let chromaRanges: (luma: Float, colour: Float, coarseLuma: Float, coarseColour: Float) = (48.633, 17.058, 20.504, 2.7451)
+            static let chromaPowers: (fine: Float, coarse: Float) = (1.1891, 1.8594)
         }
 
         var reducesLuma: Bool { lumaAmount > 0 }

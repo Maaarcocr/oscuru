@@ -98,10 +98,12 @@ final class NoiseReductionTests: XCTestCase {
             NoiseReduction.apply(&out, width: side, height: side, cfa: NoiseCalibration.rggb, model: model, settings: Self.settings(luminance: strength, color: strength))
             let after = Self.deviation(out, side: side)
             XCTAssertLessThan(after.y, previous.y, "luminance at \(strength)")
-            XCTAssertLessThan(after.chroma, previous.chroma, "colour at \(strength)")
+            // Colour: as Lightroom (the fit), what is left past 50 stays about where 50 left it.
+            XCTAssertLessThan(after.chroma, strength <= 50 ? previous.chroma : 0.1 * before.chroma, "colour at \(strength)")
             if strength == 50 {
-                // At 50 most of it is gone.
-                XCTAssertLessThan(after.y, 0.2 * before.y)
+                // At 50 most of it is gone: as Lightroom (the fit), a third of flat luminance noise's
+                // deviation stays, and hardly any colour noise.
+                XCTAssertLessThan(after.y, 0.4 * before.y)
                 XCTAssertLessThan(after.chroma, 0.1 * before.chroma)
             }
             previous = after
