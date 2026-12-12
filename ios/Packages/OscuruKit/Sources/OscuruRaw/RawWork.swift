@@ -8,7 +8,9 @@ import OscuruGPU
 /// the cores join without seams. The steps, as `RawDeveloper.develop` does them: white balance and
 /// highlight reconstruction, demosaic, noise reduction, list 3's gains (and with lens corrections
 /// on, each colour's own warp), camera colours to ProPhoto, the profile's gain table map, the crop,
-/// upright, k × k blocks averaged.
+/// upright, k × k blocks averaged. With k even the noise reduction works on the picture averaged
+/// over blocks of 2 × 2 or 4 × 4 nested in k's (`workingScale`), and work areas are made of whole
+/// blocks.
 ///
 /// The textures a work area needs are made once, at the largest work area's size, and kept by the
 /// upload for later developments; the work areas of one development, and developments recorded one
@@ -124,8 +126,11 @@ final class RawWork {
         var region: PixelRect
         /// The active-area pixels the developed pixels of `region` come from.
         var active: RawRect
-        /// `active` with the margin the steps need, inside the active area.
+        /// `active` with the margin the steps need, inside the active area: whole blocks of the
+        /// noise reduction's working scale (cut at the active area's edges).
         var work: RawRect
+        /// The work area in those blocks (`work` itself at scale 1).
+        var blocks: RawRect
     }
 
     /// How far the demosaic's result reaches into the steps after it, in pixels (its widest chain of
@@ -146,6 +151,19 @@ final class RawWork {
     let bayer: Bool
     let reducesLuma: Bool
     let reducesChroma: Bool
+    /// The development's scale, 1 / k.
+    let k: Int
+    /// The scale the noise reduction works at (NoiseReduction.workingScale(k); 1 without one), where
+    /// its first block starts on the active area (RawDeveloper.blockOrigin), and the active area in
+    /// those blocks (the active area itself at 1).
+    let workingScale: Int
+    let blockOrigin: (x: Int, y: Int)
+    let working: (width: Int, height: Int)
+    /// How far the steps before the last reach around the pixels it reads, in working blocks, and
+    /// how far the last one reads around the pixels it writes (the colours' own warps), in pixels.
+    let blockMargin: Int
+    let lensReach: Int
+    /// The most a work area holds beyond the pixels it writes, in pixels.
     let halo: Int
     let area: (width: Int, height: Int)
     let cells: (width: Int, height: Int)
@@ -161,7 +179,7 @@ final class RawWork {
     /// its size (NoiseReduction.Correction); nil when there is no noise reduction.
     private var correction: Texture?
 
-    init(gpu: GPU, upload: RawUpload, developer: RawDeveloper, values: RawDeveloper.Values, plan: Plan) throws {
+    init(gpu: GPU, upload: RawUpload, developer: RawDeveloper, values: RawDeveloper.Values, plan: Plan, k: Int) throws {
         self.gpu = gpu
         self.upload = upload
         self.developer = developer
@@ -181,7 +199,15 @@ final class RawWork {
             sites = [0, 0, 0, 0]
         }
         field = RawField(developer: developer, values: values)
-        halo = (bayer ? RawWork.demosaicReach : 0) + (reducesLuma || reducesChroma ? NoiseReduction.fineReach : 0) + (plan.lens != nil ? plan.reach : 0)
+        self.k = k
+        let reduces = reducesLuma || reducesChroma
+        let w = reduces ? NoiseReduction.workingScale(k) : 1
+        workingScale = w
+        blockOrigin = w > 1 ? developer.blockOrigin(k, scale: w) : (0, 0)
+        working = ((area.width - blockOrigin.x + w - 1) / w, (area.height - blockOrigin.y + w - 1) / w)
+        blockMargin = (reduces ? NoiseReduction.fineReach(w) : 0) + ((bayer ? RawWork.demosaicReach : 0) + w - 1) / w
+        lensReach = plan.lens != nil ? plan.reach : 0
+        halo = lensReach + blockMargin * w + w - 1
         let opWords = plan.ops.isEmpty ? [Int32](repeating: 0, count: 16) : plan.ops
         let opBuffer = try gpu.buffer(bytes: opWords.count * 4, label: "raw list 3")
         try opWords.withUnsafeBytes { try gpu.write($0, to: opBuffer) }
@@ -218,7 +244,7 @@ final class RawWork {
 
     /// `region` (in the development at 1 / k) cut into cores whose work areas hold at most about
     /// `mostPixels` pixels each.
-    func cores(_ region: PixelRect, k: Int, mostPixels: Int) -> [Core] {
+    func cores(_ region: PixelRect, mostPixels: Int) -> [Core] {
         let facts = developer.facts
         let side = max(Int(Double(mostPixels).squareRoot()) - 2 * halo, 256)
         let texels = max(1, side / k)
@@ -231,12 +257,26 @@ final class RawWork {
                 let part = PixelRect(x: x, y: y, width: min(tw, region.maxX - x), height: min(th, region.maxY - y))
                 guard part.width > 0, part.height > 0 else { continue }
                 let active = active(x0: part.x * k, y0: part.y * k, x1: min(part.maxX * k, facts.width), y1: min(part.maxY * k, facts.height))
-                let left = max(0, active.x - halo), top = max(0, active.y - halo)
-                let work = RawRect(x: left, y: top, width: min(area.width, active.maxX + halo) - left, height: min(area.height, active.maxY + halo) - top)
-                out.append(Core(region: part, active: active, work: work))
+                // The blocks covering what the last step reads, and the margin the steps before
+                // it need.
+                let x0 = max(0, active.x - lensReach), y0 = max(0, active.y - lensReach)
+                let x1 = min(area.width, active.maxX + lensReach), y1 = min(area.height, active.maxY + lensReach)
+                let w = workingScale, o = blockOrigin
+                let bx0 = max(0, (x0 - o.x) / w - blockMargin), by0 = max(0, (y0 - o.y) / w - blockMargin)
+                let bx1 = min(working.width, (x1 - o.x + w - 1) / w + blockMargin), by1 = min(working.height, (y1 - o.y + w - 1) / w + blockMargin)
+                let blocks = RawRect(x: bx0, y: by0, width: bx1 - bx0, height: by1 - by0)
+                out.append(Core(region: part, active: active, work: pixels(of: blocks), blocks: blocks))
             }
         }
         return out
+    }
+
+    /// The active-area pixels of working blocks `blocks` (cut at the active area's edges).
+    func pixels(of blocks: RawRect) -> RawRect {
+        let w = workingScale, o = blockOrigin
+        let left = max(0, o.x + blocks.x * w), top = max(0, o.y + blocks.y * w)
+        let right = min(area.width, o.x + blocks.maxX * w), bottom = min(area.height, o.y + blocks.maxY * w)
+        return RawRect(x: left, y: top, width: right - left, height: bottom - top)
     }
 
     /// The field's cells a work area's highlights read, and the cells their fine sums need.
@@ -275,14 +315,14 @@ final class RawWork {
 
     // MARK: Recording
 
-    func record(_ core: Core, region: PixelRect, k: Int, into target: Texture, at origin: (x: Int, y: Int), commands: inout Commands) throws {
+    func record(_ core: Core, region: PixelRect, into target: Texture, at origin: (x: Int, y: Int), commands: inout Commands) throws {
         guard let t = textures else { throw GPUError.invalid("a raw development recorded before its textures were made") }
         let work = core.work
         let w = work.width, h = work.height
         try recordDevelop(work, t, commands: &commands)
 
         // Noise reduction.
-        if reducesLuma || reducesChroma { try recordNoise(work, t, commands: &commands) }
+        let developed = reducesLuma || reducesChroma ? try recordNoise(core, t, commands: &commands) : t.picture
 
         // List 3, colours, crop, upright, blocks.
         var f = Params()
@@ -333,7 +373,7 @@ final class RawWork {
         }
         commands.dispatch(
             try RawKernels.kernel(gpu, "finish"), width: core.region.width, height: core.region.height,
-            [.params(f), .texture(t.picture), .buffer(ops), .buffer(numbers), .storage(target)])
+            [.params(f), .texture(developed), .buffer(ops), .buffer(numbers), .storage(target)])
     }
 
     /// The work area's picture as it reaches the noise reduction, into `t.picture`: white balanced,
@@ -413,26 +453,30 @@ final class RawWork {
 
     // MARK: Noise reduction
 
-    /// A part of the noise reduction's small picture (NoiseReductionPicture.small): whole 4 × 4
-    /// blocks of the active area, and the work area they are made from.
+    /// A part of the noise reduction's small picture (NoiseReductionPicture.small): whole blocks of
+    /// it, the work area they are made from, and that in working blocks.
     struct SmallPart {
         var blocks: RawRect
         var work: RawRect
+        var working: RawRect
     }
 
-    /// The small picture's size: the active area in 4 × 4 blocks.
+    /// The small picture's blocks, in working blocks: 4 / w, so 4 × 4 pixels of the active area.
+    var smallFactor: Int { NoiseReduction.coarseFactor / workingScale }
+
+    /// The small picture's size: the working picture in blocks of `smallFactor`.
     var smallSize: (width: Int, height: Int) {
-        let f = NoiseReduction.coarseFactor
-        return ((area.width + f - 1) / f, (area.height + f - 1) / f)
+        let f = smallFactor
+        return ((working.width + f - 1) / f, (working.height + f - 1) / f)
     }
 
     /// The small picture cut into parts whose work areas hold at most about `mostPixels` pixels each.
     func smallParts(mostPixels: Int) -> [SmallPart] {
-        let f = NoiseReduction.coarseFactor
-        let margin = (bayer ? RawWork.demosaicReach : 0) + NoiseReduction.smallReach
-        let side = max(Int(Double(mostPixels).squareRoot()) - 2 * margin, 256)
+        let f = smallFactor, w = workingScale
+        let margin = NoiseReduction.smallReach(w) + ((bayer ? RawWork.demosaicReach : 0) + w - 1) / w
+        let side = max(Int(Double(mostPixels).squareRoot()) - 2 * margin * w, 256)
         let small = smallSize
-        let blocks = max(1, side / f)
+        let blocks = max(1, side / NoiseReduction.coarseFactor)
         let across = (small.width + blocks - 1) / blocks, down = (small.height + blocks - 1) / blocks
         let bw = (small.width + across - 1) / across, bh = (small.height + down - 1) / down
         var out: [SmallPart] = []
@@ -442,8 +486,9 @@ final class RawWork {
                 let part = RawRect(x: x, y: y, width: min(bw, small.width - x), height: min(bh, small.height - y))
                 guard part.width > 0, part.height > 0 else { continue }
                 let left = max(0, x * f - margin), top = max(0, y * f - margin)
-                let right = min(area.width, part.maxX * f + margin), bottom = min(area.height, part.maxY * f + margin)
-                out.append(SmallPart(blocks: part, work: RawRect(x: left, y: top, width: right - left, height: bottom - top)))
+                let right = min(working.width, part.maxX * f + margin), bottom = min(working.height, part.maxY * f + margin)
+                let used = RawRect(x: left, y: top, width: right - left, height: bottom - top)
+                out.append(SmallPart(blocks: part, work: pixels(of: used), working: used))
             }
         }
         return out
@@ -455,7 +500,8 @@ final class RawWork {
     func prepare(for cores: [Core], mostPixels: Int, commands: inout Commands) throws {
         let works = cores.map(\.work)
         guard reducesLuma || reducesChroma else { return try makeTextures(for: works) }
-        let smallKey = RawUpload.NoiseKey(balance: values.balance, knee: values.knee, reduction: nil)
+        let smallKey = RawUpload.NoiseKey(
+            balance: values.balance, knee: values.knee, reduction: nil, scale: workingScale, origin: [blockOrigin.x, blockOrigin.y])
         var key = smallKey
         key.reduction = values.reduction
         if let found = upload.kept(key) {
@@ -514,25 +560,29 @@ final class RawWork {
         var finest: Bool
     }
 
-    /// NoiseReductionPicture.reduceFine's numbers.
+    /// NoiseReductionPicture.reduceFine's numbers at the working scale: the fine levels from
+    /// NoiseReduction.firstLevel on.
     private var fineScale: NoiseScale {
-        let r = values.reduction, tables = NoiseReduction.Tables.for(bayer: bayer), n = NoiseReduction.fineLevels
+        let r = values.reduction, tables = NoiseReduction.Tables.for(bayer: bayer, scale: workingScale), n = NoiseReduction.fineLevels
+        let first = NoiseReduction.firstLevel(workingScale)
         return NoiseScale(
-            levels: n, detail: tables.detail, difference: tables.difference, lumaBars: Array(r.lumaBars[0..<n]), lumaRange: r.lumaRange,
-            lumaPower: r.lumaPower, chromaBars: Array(r.chromaBars[0..<n]), chromaRangeLuma: r.chromaRangeLuma, chromaRangeColour: r.chromaRangeColour,
-            chromaPower: r.chromaPower, finest: bayer)
+            levels: n - first, detail: tables.detail, difference: tables.difference, lumaBars: Array(r.lumaBars[first..<n]), lumaRange: r.lumaRange,
+            lumaPower: r.lumaPower, chromaBars: Array(r.chromaBars[first..<n]), chromaRangeLuma: r.chromaRangeLuma, chromaRangeColour: r.chromaRangeColour,
+            chromaPower: r.chromaPower, finest: bayer && first == 0)
     }
 
     /// NoiseReductionPicture.coarse's numbers.
     private var coarseScale: NoiseScale {
-        let r = values.reduction, tables = NoiseReduction.Tables.for(bayer: bayer), n = NoiseReduction.fineLevels
+        let r = values.reduction, tables = NoiseReduction.Tables.for(bayer: bayer, scale: workingScale), n = NoiseReduction.fineLevels
         return NoiseScale(
             levels: NoiseReduction.coarseLevels, detail: tables.coarseDetail, difference: tables.coarseDifference, lumaBars: Array(r.lumaBars[n...]),
             lumaRange: r.lumaCoarseRange, lumaPower: r.lumaCoarsePower, chromaBars: Array(r.chromaBars[n...]), chromaRangeLuma: r.chromaCoarseRangeLuma,
             chromaRangeColour: r.chromaCoarseRangeColour, chromaPower: r.chromaCoarsePower, finest: false)
     }
 
-    private func noiseParams(size: (Int, Int), origin: (Int, Int), _ s: NoiseStep) -> Params {
+    /// `work`: the work area the step's picture comes from (pixels), for the steps that read or
+    /// write its pixels; `origin` is then its first working block.
+    private func noiseParams(size: (Int, Int), origin: (Int, Int), _ s: NoiseStep, work: RawRect? = nil) -> Params {
         var p = Params()
         p.ivec2(size.0, size.1)
         p.ivec2(origin.0, origin.1)
@@ -548,39 +598,58 @@ final class RawWork {
         p.vec4(model.scale.x, model.scale.y, model.scale.z, 0)
         p.vec4(model.offset.x, model.offset.y, model.offset.z, 0)
         for v in [s.a, s.b, s.c, s.d, s.e, s.f] { p.vec4(v.x, v.y, v.z, v.w) }
+        let w = workingScale
+        if let work {
+            p.ivec4(w, blockOrigin.x + origin.0 * w - work.x, blockOrigin.y + origin.1 * w - work.y, 0)
+            p.ivec2(work.width, work.height)
+        } else {
+            p.ivec4(w, 0, 0, 0)
+            p.ivec2(size.0, size.1)
+        }
         return p
     }
 
     private static func vector(_ v: SIMD3<Float>) -> SIMD4<Float> { SIMD4(v.x, v.y, v.z, 0) }
 
-    /// The fine levels of NoiseReduction.apply on the work area's picture (in `t.picture`, written
-    /// back there), and the coarse levels' correction added.
-    private func recordNoise(_ work: RawRect, _ t: RawTextures, commands: inout Commands) throws {
-        let size = (work.width, work.height), origin = (work.x, work.y)
+    /// The fine levels of NoiseReduction.apply on the work area's picture (in `t.picture`) at the
+    /// working scale, and the coarse levels' correction added: written back into `t.picture` at
+    /// scale 1; at a working scale, what goes from each block taken from each of its pixels, into
+    /// the colour level's texture (free once the levels are done). Returns where it went.
+    private func recordNoise(_ core: Core, _ t: RawTextures, commands: inout Commands) throws -> Texture {
+        let work = core.work
+        let size = (core.blocks.width, core.blocks.height), origin = (core.blocks.x, core.blocks.y)
         let start = t.start!
         commands.dispatch(
             try RawKernels.kernel(gpu, "noise_start", format: RawWork.noiseStates), width: size.0, height: size.1,
-            [.params(noiseParams(size: size, origin: origin, NoiseStep())), .texture(t.picture), .storage(start)])
+            [.params(noiseParams(size: size, origin: origin, NoiseStep(), work: work)), .texture(t.picture), .storage(start)])
         let (luma, colours) = try recordLevels(fineScale, start: start, t, size: size, origin: origin, commands: &commands)
-        let flags = (reducesLuma ? 1 : 0) | (correction != nil ? 2 : 0)
+        let end = noiseParams(size: size, origin: origin, NoiseStep(flags: (reducesLuma ? 1 : 0) | (correction != nil ? 2 : 0)), work: work)
+        if workingScale == 1 {
+            commands.dispatch(
+                try RawKernels.kernel(gpu, "noise_end"), width: size.0, height: size.1,
+                [.params(end), .texture(luma), .texture(colours), .texture(correction ?? t.dummy), .storage(t.picture)])
+            return t.picture
+        }
+        let spread = t.chromaLevel!
         commands.dispatch(
-            try RawKernels.kernel(gpu, "noise_end"), width: size.0, height: size.1,
-            [.params(noiseParams(size: size, origin: origin, NoiseStep(flags: flags))), .texture(luma), .texture(colours), .texture(correction ?? t.dummy), .storage(t.picture)])
+            try RawKernels.kernel(gpu, "noise_end", entry: "spread"), width: work.width, height: work.height,
+            [.params(end), .texture(luma), .texture(colours), .texture(correction ?? t.dummy), .storage(spread), .texture(t.picture), .texture(start)])
+        return spread
     }
 
     /// A part of the small picture: the plain à trous after the fine levels of its work area's
-    /// picture, averaged over its blocks.
+    /// picture at the working scale, averaged over its blocks.
     private func recordSmall(_ part: SmallPart, into small: Texture, _ t: RawTextures, commands: inout Commands) throws {
         let work = part.work
         try recordDevelop(work, t, commands: &commands)
-        let size = (work.width, work.height), origin = (work.x, work.y)
+        let size = (part.working.width, part.working.height), origin = (part.working.x, part.working.y)
         let states = RawWork.noiseStates
         let start = t.start!, a = t.chromaA!, b = t.chromaB!
         commands.dispatch(
             try RawKernels.kernel(gpu, "noise_start", format: states), width: size.0, height: size.1,
-            [.params(noiseParams(size: size, origin: origin, NoiseStep())), .texture(t.picture), .storage(start)])
+            [.params(noiseParams(size: size, origin: origin, NoiseStep(), work: work)), .texture(t.picture), .storage(start)])
         var source = start
-        for j in 0..<NoiseReduction.fineLevels {
+        for j in 0..<(NoiseReduction.fineLevels - NoiseReduction.firstLevel(workingScale)) {
             let output = j % 2 == 0 ? a : b
             commands.dispatch(
                 try RawKernels.kernel(gpu, "noise_smooth", format: states), width: size.0, height: size.1,
@@ -589,9 +658,10 @@ final class RawWork {
         }
         var p = Params()
         p.ivec2(origin.0, origin.1)
-        p.ivec2(area.width, area.height)
+        p.ivec2(working.width, working.height)
         p.ivec2(part.blocks.x, part.blocks.y)
         p.ivec2(part.blocks.width, part.blocks.height)
+        p.int(smallFactor)
         commands.dispatch(
             try RawKernels.kernel(gpu, "noise_small"), width: part.blocks.width, height: part.blocks.height, [.params(p), .texture(source), .storage(small)])
     }

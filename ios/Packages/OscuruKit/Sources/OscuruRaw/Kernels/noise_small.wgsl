@@ -1,14 +1,17 @@
 // Noise reduction, the coarse levels' picture (NoiseReductionPicture.small): the plain à trous
-// approximation after the fine levels, averaged over 4 × 4 blocks of the active area (the last row
-// and column of blocks over the pixels there are), for one part of the whole picture's blocks.
+// approximation after the fine levels of the picture at its working scale w, averaged over blocks
+// of 4 / w of its pixels (4 × 4 of the active area's; the last row and column of blocks over the
+// pixels there are), for one part of the whole picture's blocks.
 
 struct Params {
-    // The work area's origin in the active area, and the active area's size.
+    // The work area's origin in the picture at its working scale, and that picture's size.
     origin: vec2i,
     area: vec2i,
     // The first block written, and how many across and down.
     first: vec2i,
     count: vec2i,
+    // The blocks' side in the working picture's pixels: 4 / w.
+    factor: i32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -22,8 +25,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let b = vec2i(id.xy);
     if (b.x >= params.count.x || b.y >= params.count.y) { return; }
     let block = params.first + b;
-    let low = block * 4;
-    let high = min(low + 4, params.area);
+    let low = block * params.factor;
+    let high = min(low + params.factor, params.area);
     var sum = vec3f(0.0);
     for (var y = low.y; y < high.y; y++) {
         for (var x = low.x; x < high.x; x++) {

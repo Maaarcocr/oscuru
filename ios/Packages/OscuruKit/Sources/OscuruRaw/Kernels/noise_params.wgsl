@@ -1,10 +1,13 @@
 // What every step of the noise reduction (NoiseReduction) is given, over a work area's luminance
 // and colour differences, edges mirrored about the work area's edge pixels. The vectors a…f carry
-// each step's own factors (see RawWork.recordNoise).
+// each step's own factors (see RawWork.recordNoise). At a working scale w (NoiseReduction.apply's
+// blocks) the steps run on the work area's pixels averaged over w × w blocks, and `size` and
+// `origin` count blocks.
 
 struct Params {
     size: vec2i,
-    // The work area's origin in the active area (where the pattern's phase comes from).
+    // The work area's origin in the active area (where the pattern's phase comes from), or at a
+    // working scale its first block's place among the whole picture's blocks.
     origin: vec2i,
     // Each place of the 2 × 2 pattern's Bayer site: 0 red, 1 green on a red row, 2 green on a blue
     // row, 3 blue.
@@ -29,6 +32,10 @@ struct Params {
     d: vec4f,
     e: vec4f,
     f: vec4f,
+    // The working scale w, and where the work area's first block starts in its pixels (1 − w … 0).
+    blocks: vec4i,
+    // The work area's size in pixels.
+    pixels: vec2i,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;

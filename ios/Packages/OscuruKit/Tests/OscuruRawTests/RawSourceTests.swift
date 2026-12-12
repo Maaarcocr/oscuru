@@ -169,6 +169,43 @@ import Testing
         try compare(planes, settings: settings, tolerance: 4e-3, "three planes, both")
     }
 
+    /// At 1/k with k even the reduction works on 2 × 2 or 4 × 4 blocks nested in k's
+    /// (docs/pipeline.md, stage 1), as the reference's development at 1/k does: whole and in parts,
+    /// turned and cropped at odd places (so the blocks start at odd places of the active area),
+    /// three planes too.
+    @Test func noiseReductionAtAWorkingScaleDevelopsAsTheReferenceDoes() throws {
+        var raw = Self.bayer(width: 160, height: 120, noise: 0.03)
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        settings.luminanceSmoothing = 60
+        settings.colorNoiseReduction = 50
+        for k in [2, 4, 8] { try compare(raw, k: k, settings: settings, tolerance: 4e-3, "whole at 1/\(k)") }
+        try compare(raw, region: PixelRect(x: 5, y: 3, width: 11, height: 9), k: 4, settings: settings, tolerance: 4e-3, "a part at 1/4")
+        for orientation in [6, 3] {
+            raw.orientation = orientation
+            raw.defaultCrop = (3, 5, 151, 109)
+            for k in [2, 4] { try compare(raw, k: k, settings: settings, tolerance: 4e-3, "orientation \(orientation), cropped, at 1/\(k)") }
+        }
+        settings.luminanceSmoothing = 0
+        try compare(raw, k: 2, settings: settings, tolerance: 4e-3, "colour alone at 1/2")
+        settings.luminanceSmoothing = 70
+        settings.colorNoiseReduction = 0
+        try compare(raw, k: 4, settings: settings, tolerance: 4e-3, "luminance alone at 1/4")
+        let w = 80, h = 64
+        let planes = TestRaw(width: w, height: h, samples: TestRaw.planes(width: w, height: h, light: Self.scene(width: w, height: h, noise: 0.03)), planes: 3, white: 65535)
+        settings.colorNoiseReduction = 60
+        try compare(planes, k: 2, settings: settings, tolerance: 4e-3, "three planes at 1/2")
+    }
+
+    @Test func noiseReductionAtAWorkingScaleInWorkAreasJoinsWithoutSeams() throws {
+        var raw = Self.bayer(width: 900, height: 640, noise: 0.03)
+        raw.orientation = 8
+        raw.defaultCrop = (5, 3, 887, 631)
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        settings.luminanceSmoothing = 60
+        settings.colorNoiseReduction = 60
+        for k in [2, 4] { try compare(raw, k: k, settings: settings, mostWorkPixels: 1, tolerance: 4e-3, "in work areas at 1/\(k)") }
+    }
+
     @Test func noiseReductionInWorkAreasJoinsWithoutSeams() throws {
         let raw = Self.bayer(width: 900, height: 640, noise: 0.03)
         var settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
@@ -215,6 +252,13 @@ import Testing
         settings.luminanceSmoothing = 0
         settings.colorNoiseReduction = 0
         #expect(try developOnGPU(source, region, k: 1, settings) == developOnGPU(RawSource(data: data), region, k: 1, settings), "none")
+        // Each working scale keeps its own: previews at 1/2 and 1/4 and the photo's own size taking
+        // turns develop as new sources do.
+        settings.colorNoiseReduction = 40
+        for k in [2, 4, 1, 2, 8, 1] {
+            let size = try source.developedSize(at: 1 / Double(k)).size
+            #expect(try developOnGPU(source, size, k: k, settings) == developOnGPU(RawSource(data: data), size, k: k, settings), "at 1/\(k)")
+        }
     }
 
     @Test func listThreesGainsAndTheLensDevelopAsTheReferenceDoes() throws {

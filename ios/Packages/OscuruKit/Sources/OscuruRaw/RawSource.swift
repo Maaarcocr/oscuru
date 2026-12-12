@@ -102,12 +102,12 @@ public final class RawSource: SceneSource, @unchecked Sendable {
             return
         }
         let upload = try upload(for: gpu, developer: developer, values: values)
-        let work = try RawWork(gpu: gpu, upload: upload, developer: developer, values: values, plan: plan)
-        let cores = work.cores(region, k: k, mostPixels: mostWorkPixels)
+        let work = try RawWork(gpu: gpu, upload: upload, developer: developer, values: values, plan: plan, k: k)
+        let cores = work.cores(region, mostPixels: mostWorkPixels)
         do {
             try work.prepare(for: cores, mostPixels: mostWorkPixels, commands: &commands)
             for core in cores {
-                try work.record(core, region: region, k: k, into: texture, at: origin, commands: &commands)
+                try work.record(core, region: region, into: texture, at: origin, commands: &commands)
             }
         } catch {
             // What the upload kept for these settings is made by work that won't run.
@@ -146,14 +146,18 @@ public final class RawSource: SceneSource, @unchecked Sendable {
 /// A file's picture on one graphics processor: the sensor's samples linearized with list 2 applied,
 /// which samples clipped (one bit each, found before list 2), the highlight field's coarse sums
 /// (they don't depend on the white balance), the textures developments take turns with, and the
-/// noise reduction's small picture and coarse correction for the last settings.
+/// noise reduction's small picture and coarse correction for the last settings at each working
+/// scale.
 final class RawUpload: @unchecked Sendable {
     /// What the noise reduction's small picture (no `reduction`) or its coarse correction were made
-    /// for.
+    /// for: at the working scale `scale`, its blocks starting at `origin` (RawWork.workingScale and
+    /// blockOrigin).
     struct NoiseKey: Equatable {
         var balance: [Float]
         var knee: Float
         var reduction: NoiseReduction.Parameters?
+        var scale: Int
+        var origin: [Int]
     }
 
     /// r16Float for a Bayer mosaic, rgba16Float (three planes) otherwise, over the active area.
@@ -165,10 +169,11 @@ final class RawUpload: @unchecked Sendable {
     private(set) var coarse: Texture?
     private let lock = NSLock()
     private var kept: RawTextures?
-    /// The small picture and the correction for the last settings, made into the commands of the
+    /// The small picture and the correction for the last settings at each working scale (previews
+    /// at two scales and an export at the photo's own take turns), made into the commands of the
     /// development that first needed them (which run before any later development's).
-    private var small: (key: NoiseKey, texture: Texture)?
-    private var correction: (key: NoiseKey, texture: Texture)?
+    private var small: [Int: (key: NoiseKey, texture: Texture)] = [:]
+    private var correction: [Int: (key: NoiseKey, texture: Texture)] = [:]
 
     init(gpu: GPU, developer: RawDeveloper, values: RawDeveloper.Values) throws {
         let n = developer.negative
@@ -191,22 +196,22 @@ final class RawUpload: @unchecked Sendable {
     /// The small picture (`key.reduction` nil) or the correction kept for `key`.
     func kept(_ key: NoiseKey) -> Texture? {
         lock.withLock {
-            let found = key.reduction == nil ? small : correction
+            let found = key.reduction == nil ? small[key.scale] : correction[key.scale]
             return found?.key == key ? found?.texture : nil
         }
     }
 
     func keep(_ texture: Texture, for key: NoiseKey) {
         lock.withLock {
-            if key.reduction == nil { small = (key, texture) } else { correction = (key, texture) }
+            if key.reduction == nil { small[key.scale] = (key, texture) } else { correction[key.scale] = (key, texture) }
         }
     }
 
-    /// Lets go of the small picture and the correction (the work that makes them won't run).
+    /// Lets go of the small pictures and the corrections (the work that makes one won't run).
     func forgetNoise() {
         lock.withLock {
-            small = nil
-            correction = nil
+            small = [:]
+            correction = [:]
         }
     }
 
