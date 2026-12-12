@@ -3,7 +3,7 @@ import OscuruCore
 
 /// What scripts need from the app while they run. Every method is called on the script's own
 /// thread and may block while the engine renders.
-public protocol ScriptHost: AnyObject {
+public protocol ScriptHost: AnyObject, Sendable {
     /// Measurements of the photo rendered with these settings.
     func analysis(of state: EditingState) -> ImageAnalysis?
     /// An sRGB JPEG of the photo rendered with these settings. `region` is part of the frame, as
@@ -58,7 +58,7 @@ public struct ScriptRequest: Sendable {
     }
 }
 
-public struct ScriptFailure: Equatable, Sendable {
+public struct ScriptFailure: Error, Equatable, Sendable {
     /// The JavaScript error's name: SyntaxError, RangeError, TypeError, Error, or Cancelled.
     public var name: String
     public var message: String

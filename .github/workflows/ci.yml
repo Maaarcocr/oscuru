@@ -61,7 +61,7 @@ jobs:
         run: npx cf deploy --dry-run
 
   core:
-    name: Core and GPU renderer tests (Linux)
+    name: Core, scripting and GPU renderer tests (Linux)
     runs-on: ubuntu-latest
     container: swift:6.2
     timeout-minutes: 25
@@ -71,14 +71,14 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl python3 mesa-vulkan-drivers
-      - name: WebGPU library
+      - name: WebGPU, LibRaw and QuickJS-ng
         run: ./scripts/fetch-webgpu.sh
       - name: Editing state, colour pipeline, styles, transcript, agent loop, server client, GPU renderer and stage 1 against the reference
         run: swift test --package-path ios/Packages/OscuruKit
       # What ships is optimised, and code that leans on undefined behaviour can work in a debug
       # build and fail in an optimised one (a shader's source once went missing that way).
-      - name: GPU renderer and stage 1 (raw files developed on the GPU) in an optimised build, as they ship
-        run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter "OscuruGPUTests|OscuruRawTests"
+      - name: Scripting, GPU renderer and RAW development in an optimised build
+        run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter "OscuruScriptingTests|OscuruGPUTests|OscuruRawTests"
 
   kit:
     name: Engine and scripting tests (macOS)
@@ -92,11 +92,11 @@ jobs:
           swift --version
       - name: On-device models
         run: ./scripts/fetch-models.sh
-      - name: WebGPU library
+      - name: WebGPU, LibRaw and QuickJS-ng
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: ./scripts/fetch-webgpu.sh
-      - name: Core, GPU renderer on Metal, engine (sizes, colour, geometry, masks, segmentation, depth, exports, RAW decoding) and JavaScriptCore runtime
+      - name: Core, GPU renderer on Metal, engine (sizes, colour, geometry, masks, segmentation, depth, exports, RAW decoding) and QuickJS-ng runtime
         run: swift test --package-path ios/Packages/OscuruKit
 
   ios:

@@ -6,7 +6,6 @@ import OscuruCore
 final class ScriptSession {
     let request: ScriptRequest
     let host: ScriptHost
-    let isCancelled: () -> Bool
 
     var draft: EditingState
     var logs: [String] = []
@@ -16,14 +15,12 @@ final class ScriptSession {
     static let maxLogLines = 200
     static let maxLogLineLength = 2000
 
-    init(request: ScriptRequest, host: ScriptHost, isCancelled: @escaping () -> Bool) {
+    init(request: ScriptRequest, host: ScriptHost) {
         self.request = request
         self.host = host
-        self.isCancelled = isCancelled
         draft = request.state
     }
 
-    struct Cancelled: Error {}
     struct Failure: Error {
         let message: String
     }
@@ -37,9 +34,8 @@ final class ScriptSession {
         return analysis
     }
 
-    /// Carries out one API call from a script. Arguments arrive as JSON; `null` stands for "not given".
+    /// Arguments arrive as JSON. `null` stands for "not given".
     func call(_ name: String, _ arguments: [JSONValue]) throws -> JSONValue {
-        if isCancelled() { throw Cancelled() }
         func argument(_ index: Int) -> JSONValue { index < arguments.count ? arguments[index] : .null }
         switch name {
         case "getState": return draft.json

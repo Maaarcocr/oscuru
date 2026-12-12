@@ -14,7 +14,7 @@ Agent.run (OscuruCore)  ── HTTPS ──▶  Oscuru's server ──▶ Cloudf
    │          the photo (and the original, when it has been edited)
    │   receives: execute_edit_script({ code })
    ▼
-ScriptRuntime (JavaScriptCore)  runs the script in this photo's REPL context;
+ScriptRuntime (QuickJS-ng)      runs the script in this photo’s REPL context
    │                            photo.current.adjust(…), curves.set(…), getStatistics(), photo.show(…)
    ▼
 PhotoEditor.set (app)           the result becomes the photo's settings, and goes into the
@@ -62,11 +62,13 @@ Photos render at the same time as each other; each photo renders one thing at a 
 
 ## Scripting
 
-Each open photo has one JavaScriptCore context, kept between scripts: a REPL. `var`, functions and `globalThis` persist; each script is wrapped in a block so `let`/`const` do not collide between calls. The context gets two globals, `photo` and `console`, built in a small prelude over a single native function. Nothing else from the app is reachable.
+Each open photo gets its own [QuickJS-ng](https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0) interpreter on first use. SwiftPM builds the pinned C interpreter on iPhone, Mac and Linux. The build omits the shell, module loader and OS helpers. A private function passed to the prelude connects `photo` and `console` to `ScriptSession.call`. The app and any future headless host use the same `ScriptHost` protocol.
+
+The REPL keeps `var`, functions and `globalThis` between calls. A block keeps `let` and `const` local. QuickJS compiles the block first and can try a function body for a top-level `return` before executing any code. Only one compiled form runs. Promise reactions drain against the same draft.
 
 A script works on a draft of the settings. Statistics inside a script reflect its own changes so far (rendered on demand), and `photo.show()` queues pictures — current, before this request, or the original, optionally zoomed into a region. When the script ends normally its draft becomes the photo's settings; if it throws, nothing changes.
 
-There is no time limit. When the person stops the assistant, every API call throws at once; a script stuck in a loop that never calls the API is abandoned with its context, and the next script starts with a fresh one.
+There is no script time limit. A per-photo actor runs the caller’s task on a serial dispatch queue. QuickJS checks that task’s cancellation flag through its interrupt handler, including in loops without API calls. The bridge checks Stop before and after synchronous native work. A render already running can finish before the script unwinds. Stop discards the interrupted context, and the next call creates a clean one. Each interpreter has a 64 MiB JS heap budget and a 256 KiB stack budget. The photos and renderer live outside those budgets.
 
 ## Agent
 
@@ -156,5 +158,5 @@ Each photo has a folder in the app's documents: the copied original, `doc.json` 
 - `server/` (Node): metering, the gateway's errors and purchases, and an end-to-end run against a local Worker with fake App Store data and a fake gateway (`server/README.md`).
 - `OscuruGPUTests` (Linux on Vulkan, macOS on Metal): every stage and mask of the renderer against the reference renderer, regions and tiles against the whole picture.
 - `OscuruEngineTests` (macOS): the engine as the app uses it — sizes and regions, colour spaces, rotation and white-balance directions, masks through Vision and the depth model, exports in tiles, RAW files through the decoder, and a shot's frames.
-- `OscuruScriptingTests` (macOS): the JavaScriptCore environment — the API, the REPL, `photo.show`, styles, errors, cancellation, abandoned loops.
+- `OscuruScriptingTests` (Linux and macOS) cover the photo API, guide examples, the REPL, error locations, resource limits, Stop and recovery. Linux repeats the suite with optimisations on.
 - `OscuruUITests` (simulator, English and Italian): choosing photos on Home, against sample photos, and opening a Lightroom preset. The flow with the assistant (an edit, a version, a style, the camera, Settings and Credits, Share) was taken out for now: on CI's simulator it timed out reaching the app, now and then, with nothing wrong in the app.

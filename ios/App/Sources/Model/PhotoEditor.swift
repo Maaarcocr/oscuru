@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import Observation
-import os
 import OscuruCore
 import OscuruEngine
 import OscuruScripting
@@ -48,7 +47,7 @@ final class PhotoEditor {
     /// Called when the assistant stops working, so a photo closed meanwhile can be let go.
     var onIdle: (() -> Void)?
 
-    private let runtime: ScriptRuntime
+    fileprivate nonisolated let runtime: ScriptRuntime
     private let library: Library
     private let account: Account
     private let modelClient: @MainActor () -> ModelClient
@@ -400,10 +399,6 @@ final class PhotoEditor {
     fileprivate func snapshot() -> (state: EditingState, before: EditingState) {
         (state, conversation.stateBeforeRun ?? state)
     }
-
-    fileprivate func run(_ request: ScriptRequest, isCancelled: @escaping @Sendable () -> Bool) async -> ScriptOutcome {
-        await runtime.run(request, isCancelled: isCancelled)
-    }
 }
 
 /// What the agent can learn about the photo and do to it: the phone's side of `execute_edit_script`.
@@ -451,13 +446,8 @@ private actor EditorPort: AgentPort {
         }
         let renderer = editor.renderer
         let (state, before) = await editor.snapshot()
-        let cancelled = OSAllocatedUnfairLock(initialState: false)
         let request = ScriptRequest(code: code, state: state, info: renderer.info, before: before)
-        let outcome = await withTaskCancellationHandler {
-            await editor.run(request, isCancelled: { cancelled.withLock { $0 } })
-        } onCancel: {
-            cancelled.withLock { $0 = true }
-        }
+        let outcome = await editor.runtime.run(request)
 
         var payload: [String: JSONValue] = [
             "logs": .array(outcome.logs.map { .string($0) }),

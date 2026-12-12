@@ -1,215 +1,182 @@
+import CQuickJS
 import Foundation
-import JavaScriptCore
 import OscuruCore
 
-/// Runs edit scripts in JavaScriptCore.
-///
-/// One runtime belongs to one open photo and keeps one JavaScript context alive between scripts,
-/// so the agent can work as in a REPL. The context contains standard JavaScript and two globals,
-/// `photo` and `console`; it has no way to reach the network, files or the rest of the app.
-///
-/// Scripts are not given a time limit. They stop when they end, or when the caller cancels:
-/// every API call then throws, and a script that never calls the API (a bare endless loop) is
-/// abandoned along with its context, so the app carries on with a fresh one.
-public final class ScriptRuntime: @unchecked Sendable {
-    private weak var host: ScriptHost?
-    private let lock = NSLock()
-    private var engine: Engine?
+/// Scripts can spend a long time in JavaScript or waiting for the renderer. Keep that
+/// work off Swift's cooperative pool, without detaching it from the caller's task.
+private final class ScriptQueue: SerialExecutor {
+    private let queue = DispatchQueue(label: "app.oscuru.script", qos: .userInitiated)
 
-    /// How long a cancelled script gets to notice before its context is abandoned.
-    public var abandonAfter: TimeInterval = 2
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.async { job.runSynchronously(on: self.asUnownedSerialExecutor()) }
+    }
+}
+
+/// One REPL per photo. The actor never suspends with a script in progress.
+public actor ScriptRuntime {
+    private nonisolated let queue = ScriptQueue()
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
+    private weak var host: ScriptHost?
+    private var context: Context?
+    nonisolated static let maxReturnLength = 20000
 
     public init(host: ScriptHost) {
         self.host = host
     }
 
-    /// One JavaScript context and the thread it runs on.
-    private final class Engine {
-        let queue = DispatchQueue(label: "app.oscuru.script", qos: .userInitiated)
-        let context: JSContext
-        var session: ScriptSession?
-        var abandoned = false
-
-        init() {
-            context = JSContext()!
-            context.name = "Oscuru edit scripts"
-            let native: @convention(block) (String, String) -> String = { [weak self] name, argumentsJSON in
-                self?.dispatch(name, argumentsJSON) ?? #"{"error":{"name":"Error","message":"The script environment has gone away."}}"#
-            }
-            context.setObject(native, forKeyedSubscript: "__oscuruNative" as NSString)
-            context.evaluateScript(ScriptRuntime.prelude, withSourceURL: URL(string: "oscuru-prelude.js"))?
-                .call(withArguments: [context.objectForKeyedSubscript("__oscuruNative") as Any])
-            context.evaluateScript("delete globalThis.__oscuruNative")
-        }
-
-        /// The single bridge function: a name and JSON arguments in, JSON out.
-        func dispatch(_ name: String, _ argumentsJSON: String) -> String {
-            func failure(_ name: String, _ message: String) -> String {
-                JSONValue.object(["error": ["name": .string(name), "message": .string(message)]]).text()
-            }
-            guard let session, !abandoned else { return failure("Cancelled", "The script was stopped.") }
-            let arguments = JSONValue(text: argumentsJSON)?.arrayValue ?? []
-            do {
-                return JSONValue.object(["ok": try session.call(name, arguments)]).text()
-            } catch let error as StateError {
-                return failure("RangeError", error.message)
-            } catch is ScriptSession.Cancelled {
-                return failure("Cancelled", "The script was stopped.")
-            } catch let error as ScriptSession.Failure {
-                return failure("Error", error.message)
-            } catch {
-                return failure("Error", String(describing: error))
-            }
-        }
-
-        func run(_ request: ScriptRequest, host: ScriptHost, isCancelled: @escaping () -> Bool) -> ScriptOutcome {
-            let started = Date()
-            let session = ScriptSession(request: request, host: host, isCancelled: isCancelled)
-            self.session = session
-            defer { self.session = nil }
-
-            var thrown: JSValue?
-            context.exceptionHandler = { _, exception in thrown = exception }
-            // A block keeps `let` and `const` to this call, so a script can declare the same names
-            // again next time, while `var` and functions stay in the context.
-            let lineOffset = 1
-            var result = context.evaluateScript("{\n\(request.code)\n}", withSourceURL: ScriptRuntime.scriptURL)
-            if let exception = thrown, exception.forProperty("name")?.toString() == "SyntaxError",
-                (exception.forProperty("message")?.toString() ?? "").contains("Return statements are only valid inside functions")
-            {
-                // Written as a function body, with `return`: run it as one.
-                thrown = nil
-                result = context.evaluateScript("(function () {\n\(request.code)\n}).call(undefined)", withSourceURL: ScriptRuntime.scriptURL)
-            }
-            context.exceptionHandler = nil
-
-            var outcome = ScriptOutcome(
-                error: nil, state: session.draft, changes: [], logs: session.logs, returnValue: nil, shown: session.shown,
-                durationMs: Int(Date().timeIntervalSince(started) * 1000))
-            if let exception = thrown {
-                // Errors raised by the API are created inside the prelude, so the place in the person's
-                // script comes from the call stack; syntax errors carry it themselves.
-                var line: Int?
-                var column: Int?
-                if exception.isObject {
-                    let stack = exception.forProperty("stack")?.toString() ?? ""
-                    if let match = stack.firstMatch(of: #/oscuru-script\.js:(\d+):(\d+)/#) {
-                        line = Int(match.1)
-                        column = Int(match.2)
-                    } else if (exception.forProperty("sourceURL")?.toString() ?? "").hasSuffix("oscuru-script.js") {
-                        line = exception.forProperty("line").flatMap { $0.isNumber ? Int($0.toInt32()) : nil }
-                        column = exception.forProperty("column").flatMap { $0.isNumber ? Int($0.toInt32()) : nil }
-                    }
-                }
-                line = line.map { $0 - lineOffset }
-                var name = exception.isObject ? (exception.forProperty("name")?.toString() ?? "Error") : "Error"
-                var message = exception.isObject ? (exception.forProperty("message")?.toString() ?? exception.toString() ?? "") : (exception.toString() ?? "")
-                if isCancelled() {
-                    name = "Cancelled"
-                    message = "The script was stopped."
-                }
-                outcome.error = ScriptFailure(name: name, message: message, line: line.flatMap { $0 > 0 ? $0 : nil }, column: column)
-                outcome.state = request.state
-                return outcome
-            }
-            outcome.changes = session.draft.changes(from: request.state)
-            if let result, !result.isUndefined {
-                var text: String?
-                if let stringify = context.objectForKeyedSubscript("JSON")?.forProperty("stringify"), let json = stringify.call(withArguments: [result]), json.isString {
-                    text = json.toString()
-                }
-                context.exception = nil
-                let described = text ?? result.toString() ?? ""
-                outcome.returnValue = described.count > ScriptRuntime.maxReturnLength ? String(described.prefix(ScriptRuntime.maxReturnLength)) + "…" : described
-            }
+    public func run(_ request: ScriptRequest) -> ScriptOutcome {
+        let started = Date()
+        var outcome = ScriptOutcome(error: nil, state: request.state, changes: [], logs: [], returnValue: nil, shown: [], durationMs: 0)
+        guard let host else {
+            outcome.error = ScriptFailure(name: "Error", message: "The photo is no longer open.")
             return outcome
         }
-    }
-
-    static let maxReturnLength = 20000
-    static let scriptURL = URL(string: "oscuru-script.js")
-
-    private func currentEngine() -> Engine {
-        lock.lock()
-        defer { lock.unlock() }
-        if let engine, !engine.abandoned { return engine }
-        let fresh = Engine()
-        engine = fresh
-        return fresh
-    }
-
-    /// Runs one script as a transaction. Returns when the script has ended, or shortly after
-    /// `isCancelled` starts returning true.
-    public func run(_ request: ScriptRequest, isCancelled: @escaping @Sendable () -> Bool) async -> ScriptOutcome {
-        guard let host else {
-            return ScriptOutcome(
-                error: ScriptFailure(name: "Error", message: "The photo is no longer open."), state: request.state, changes: [], logs: [], returnValue: nil,
-                shown: [], durationMs: 0)
-        }
-        let engine = currentEngine()
-        let abandonAfter = abandonAfter
-        return await withCheckedContinuation { (continuation: CheckedContinuation<ScriptOutcome, Never>) in
-            let finish = Finish(continuation)
-            engine.queue.async {
-                let outcome = engine.run(request, host: host, isCancelled: isCancelled)
-                finish.resume(outcome)
+        let session = ScriptSession(request: request, host: host)
+        let startedScript = !Task.isCancelled
+        if startedScript {
+            if context == nil { context = Context() }
+            do throws(ScriptFailure) {
+                guard let context else { throw ScriptFailure(name: "Error", message: "Could not start JavaScript.") }
+                outcome.returnValue = try context.evaluate(session)
+            } catch {
+                outcome.error = error
             }
-            // Watches for a cancelled script that does not come back.
-            DispatchQueue.global(qos: .utility).async {
-                var cancelledAt: Date?
-                while !finish.isDone {
-                    Thread.sleep(forTimeInterval: 0.1)
-                    guard isCancelled() else { continue }
-                    if cancelledAt == nil { cancelledAt = Date() }
-                    if let cancelledAt, Date().timeIntervalSince(cancelledAt) >= abandonAfter {
-                        engine.abandoned = true
-                        finish.resume(
-                            ScriptOutcome(
-                                error: ScriptFailure(name: "Cancelled", message: "The script was stopped."), state: request.state, changes: [], logs: [],
-                                returnValue: nil, shown: [], durationMs: 0))
-                    }
+        }
+        if Task.isCancelled {
+            if startedScript { context = nil }
+            outcome.error = ScriptFailure(name: "Cancelled", message: "The script was stopped.")
+            outcome.returnValue = nil
+        } else if outcome.error == nil {
+            outcome.state = session.draft
+            outcome.changes = session.draft.changes(from: request.state)
+        }
+        outcome.logs = session.logs
+        outcome.shown = session.shown
+        outcome.durationMs = Int(Date().timeIntervalSince(started) * 1000)
+        return outcome
+    }
+
+    private final class Context {
+        let rt: OpaquePointer
+        let js: OpaquePointer
+
+        init?() {
+            guard let rt = JS_NewRuntime() else { return nil }
+            self.rt = rt
+            // Leave room on a dispatch worker's stack for the native photo calls. The
+            // heap belongs to JS alone. Images and the renderer stay outside it.
+            JS_SetMaxStackSize(rt, 256 * 1024)
+            JS_SetMemoryLimit(rt, 64 * 1024 * 1024)
+            JS_SetCanBlock(rt, false)
+            JS_SetInterruptHandler(rt, { _, _ in Task.isCancelled ? 1 : 0 }, nil)
+            guard let js = JS_NewContext(rt) else {
+                JS_FreeRuntime(rt)
+                return nil
+            }
+            self.js = js
+            let setup = JS_Eval(js, prelude, prelude.utf8.count, "oscuru-prelude.js", JS_EVAL_TYPE_GLOBAL)
+            defer { JS_FreeValue(js, setup) }
+            guard !JS_IsException(setup) else { return nil }
+            var native = JS_NewCFunction(js, callPhoto, "native", 2)
+            defer { JS_FreeValue(js, native) }
+            guard !JS_IsException(native) else { return nil }
+            let installed = JS_Call(js, setup, jsUndefined(), 1, &native)
+            defer { JS_FreeValue(js, installed) }
+            guard !JS_IsException(installed) else { return nil }
+        }
+
+        deinit {
+            JS_FreeContext(js)
+            JS_FreeRuntime(rt)
+        }
+
+        func evaluate(_ session: ScriptSession) throws(ScriptFailure) -> String? {
+            // A serial dispatch queue can move between worker threads.
+            JS_UpdateStackTop(rt)
+            JS_SetContextOpaque(js, Unmanaged.passUnretained(session).toOpaque())
+            defer {
+                JS_SetContextOpaque(js, nil)
+                withExtendedLifetime(session) {}
+            }
+
+            let result = JS_EvalFunction(js, try compile(session.request.code))
+            defer { JS_FreeValue(js, result) }
+            var failure = JS_IsException(result) ? exception() : nil
+            // Finish promise reactions in this transaction. Never run one with the
+            // next script's draft, even if the script that queued it threw.
+            let value = failure == nil ? describe(result) : nil
+            var jobContext: OpaquePointer?
+            while !Task.isCancelled && JS_IsJobPending(rt) {
+                if JS_ExecutePendingJob(rt, &jobContext) < 0 {
+                    let error = exception()
+                    if failure == nil { failure = error }
                 }
             }
+            if let failure { throw failure }
+            return value
+        }
+
+        /// A block scopes let/const while keeping var and functions in the REPL.
+        /// Try a function body for top-level return only if the block did not compile.
+        /// JS_EvalFunction consumes the winning bytecode exactly once.
+        private func compile(_ code: String) throws(ScriptFailure) -> JSValue {
+            func parse(_ source: String) -> JSValue {
+                JS_Eval(js, source, source.utf8.count, "oscuru-script.js", JS_EVAL_FLAG_COMPILE_ONLY)
+            }
+            let block = parse("{\n\(code)\n}")
+            if !JS_IsException(block) { return block }
+            let failure = exception()
+            guard failure.name == "SyntaxError", !Task.isCancelled else { throw failure }
+            let body = parse("(function () {\n\(code)\n}).call(undefined)")
+            guard !JS_IsException(body) else {
+                JS_FreeValue(js, JS_GetException(js))
+                throw failure
+            }
+            return body
+        }
+
+        private func describe(_ value: JSValue) -> String? {
+            guard !JS_IsUndefined(value), !Task.isCancelled else { return nil }
+            let json = JS_JSONStringify(js, value, jsUndefined(), jsUndefined())
+            defer { JS_FreeValue(js, json) }
+            if JS_IsException(json) { JS_FreeValue(js, JS_GetException(js)) }
+            let text = string(js, JS_IsString(json) ? json : value) ?? ""
+            return text.count > maxReturnLength ? String(text.prefix(maxReturnLength)) + "…" : text
+        }
+
+        private func exception() -> ScriptFailure {
+            let error = JS_GetException(js)
+            defer { JS_FreeValue(js, error) }
+            func property(_ key: String) -> String? {
+                guard JS_IsObject(error) else { return nil }
+                let value = JS_GetPropertyStr(js, error, key)
+                defer { JS_FreeValue(js, value) }
+                if JS_IsException(value) {
+                    JS_FreeValue(js, JS_GetException(js))
+                    return nil
+                }
+                return JS_IsUndefined(value) ? nil : string(js, value)
+            }
+            let stack = property("stack") ?? ""
+            let location = stack.firstMatch(of: #/oscuru-script\.js:(\d+)(?::(\d+))?/#)
+            // Both wrappers add a single line above the script.
+            let line = location.flatMap { Int($0.1) }.flatMap { $0 > 1 ? $0 - 1 : nil }
+            return ScriptFailure(name: property("name") ?? "Error", message: property("message") ?? string(js, error) ?? "",
+                line: line, column: location?.2.flatMap { Int($0) })
         }
     }
 
-    /// Resumes a continuation once, whichever of two threads gets there first.
-    private final class Finish: @unchecked Sendable {
-        private let lock = NSLock()
-        private var continuation: CheckedContinuation<ScriptOutcome, Never>?
-
-        init(_ continuation: CheckedContinuation<ScriptOutcome, Never>) {
-            self.continuation = continuation
-        }
-
-        var isDone: Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return continuation == nil
-        }
-
-        func resume(_ outcome: ScriptOutcome) {
-            lock.lock()
-            let pending = continuation
-            continuation = nil
-            lock.unlock()
-            pending?.resume(returning: outcome)
-        }
-    }
-
-    /// Defines `photo` and `console` from the one native function, then hides that function.
+    /// Only the prelude receives the native function, never the global object.
     static let prelude = #"""
         (function (native) {
           "use strict";
-          const call = (name, ...args) => {
-            const reply = JSON.parse(native(name, JSON.stringify(args)));
-            if (reply.error) {
-              const error = reply.error.name === "RangeError" ? new RangeError(reply.error.message) : new Error(reply.error.message);
-              if (reply.error.name === "Cancelled") error.name = "Cancelled";
-              throw error;
-            }
-            return reply.ok === null ? undefined : reply.ok;
-          };
+          delete globalThis.performance;
+          delete globalThis.atob;
+          delete globalThis.btoa;
+          const stringify = JSON.stringify;
+          const call = (name, ...args) => native(name, stringify(args));
           const bind = (name) => (...args) => call(name, ...args);
           const group = (prefix, names) => Object.freeze(Object.fromEntries(names.map((name) => [name, bind(prefix + "." + name)])));
           const current = Object.freeze({
@@ -229,7 +196,7 @@ public final class ScriptRuntime: @unchecked Sendable {
             if (typeof value === "string") return value;
             if (value instanceof Error) return value.name + ": " + value.message;
             try {
-              const text = JSON.stringify(value);
+              const text = stringify(value);
               return text === undefined ? String(value) : text;
             } catch (error) {
               return String(value);
@@ -241,4 +208,38 @@ public final class ScriptRuntime: @unchecked Sendable {
           define("console", Object.freeze({ log, info: log, warn: log, error: log, debug: log }));
         })
         """#
+}
+
+/// The single native call returns a JS value or throws directly into the script.
+/// Check Stop on both sides of synchronous work such as rendering.
+private func callPhoto(_ context: OpaquePointer?, _: JSValue, _ count: Int32, _ args: UnsafeMutablePointer<JSValue>?) -> JSValue {
+    guard let js = context, let args, count == 2, let opaque = JS_GetContextOpaque(js), !Task.isCancelled,
+        let name = string(js, args[0]), let json = string(js, args[1]) else { return jsInterrupted(context) }
+    let session = Unmanaged<ScriptSession>.fromOpaque(opaque).takeUnretainedValue()
+    do {
+        guard let arguments = JSONValue(text: json)?.arrayValue else {
+            throw ScriptSession.Failure(message: "Invalid arguments for photo.\(name).")
+        }
+        let value = try session.call(name, arguments)
+        if Task.isCancelled { return jsInterrupted(js) }
+        if value == .null { return jsUndefined() }
+        let text = value.text()
+        return JS_ParseJSON(js, text, text.utf8.count, "photo")
+    } catch let error as StateError {
+        return jsFailure(js, true, error.message, error.message.utf8.count)
+    } catch {
+        let message = (error as? ScriptSession.Failure)?.message ?? String(describing: error)
+        return jsFailure(js, false, message, message.utf8.count)
+    }
+}
+
+/// A JavaScript string can contain NULs, including in an exception message.
+private func string(_ js: OpaquePointer, _ value: JSValue) -> String? {
+    var count = 0
+    guard let bytes = JS_ToCStringLen(js, &count, value) else {
+        JS_FreeValue(js, JS_GetException(js))
+        return nil
+    }
+    defer { JS_FreeCString(js, bytes) }
+    return String(decoding: UnsafeRawBufferPointer(start: bytes, count: count), as: UTF8.self)
 }

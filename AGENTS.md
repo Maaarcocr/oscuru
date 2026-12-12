@@ -2,7 +2,7 @@
 
 ## Project summary
 
-Oscuru is a native iPhone RAW photo editor (Swift, SwiftUI, its own renderer on WebGPU, JavaScriptCore; iOS 27+). There are no manual editing controls: the person describes what they want and a remote model edits the photo by writing JavaScript for one tool, `execute_edit_script`. The phone runs the scripts and renders with its own engine. The model is reached through Oscuru's own small server (`server/`: a Cloudflare Worker in front of Cloudflare's AI Gateway), which chooses it, and is paid for with credits the person buys in the app and keeps with their Apple ID.
+Oscuru is a native iPhone RAW photo editor (Swift, SwiftUI, its own renderer on WebGPU, QuickJS-ng; iOS 27+). There are no manual editing controls: the person describes what they want and a remote model edits the photo by writing JavaScript for one tool, `execute_edit_script`. The phone runs the scripts and renders with its own engine. The model is reached through Oscuru's own small server (`server/`: a Cloudflare Worker in front of Cloudflare's AI Gateway), which chooses it, and is paid for with credits the person buys in the app and keeps with their Apple ID.
 
 Status: first prototype (0.1).
 
@@ -25,7 +25,7 @@ Status: first prototype (0.1).
 - **No limits on the assistant.** No cap on scripts per request, no spending limits, no request timeouts, no token caps (an answer may be as long as the model allows). Record what it costs; never stop it for cost or time. Only the person stops it, or their credits running out: the server then refuses the next request, and Continue picks the work up once they buy more.
 - **Credits belong to the Apple ID.** No sign-up, accounts or passwords: the server knows a person by the Apple-signed app transaction StoreKit gives the app, the same on every device. The server keeps purchases and what each Apple ID spent, and nothing else; the app is the source of truth for everything else.
 - **The assistant sees its work.** After every script that changes the photo it gets the picture before and after; scripts can ask for more with `photo.show()`. Keep that.
-- **The scripting environment is a REPL.** One JavaScriptCore context per open photo, kept between scripts.
+- **The scripting environment is a REPL.** One QuickJS-ng context per open photo, kept between scripts. Stop interrupts the running script and clears that context.
 - **No AI image generation.** The assistant never generates, paints or replaces image content with a generative model, and nothing adds what the camera did not record. Any programmatic image processing is fine: development, film grain, halation, masks and local adjustments, on-device image analysis to find a subject or people. Scripts set parameters; the engine renders them.
 - **One tool.** New abilities are new members of the `photo` API (documented in `PhotoAPI.swift`), not new tools.
 
@@ -44,8 +44,8 @@ Status: first prototype (0.1).
 
 ```sh
 ./scripts/fetch-models.sh                               # the on-device depth model (about 25 MB, not in git); builds call it
-./scripts/fetch-webgpu.sh                               # the WebGPU library the renderer runs on (wgpu-native, not in git); builds call it
-swift test --package-path ios/Packages/OscuruKit        # Linux runs OscuruCore and the renderer (on Mesa's Vulkan: mesa-vulkan-drivers); macOS also the engine and scripting
+./scripts/fetch-webgpu.sh                               # pinned wgpu-native, LibRaw and QuickJS-ng sources for the package
+swift test --package-path ios/Packages/OscuruKit        # core, scripting and GPU on Linux and macOS, plus the Apple engine on macOS
 UPDATE_API_DOCS=1 swift test --package-path ios/Packages/OscuruKit   # after changing the photo API
 python3 scripts/check-strings.py
 (cd ios && xcodegen generate)

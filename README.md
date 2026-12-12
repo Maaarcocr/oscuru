@@ -26,15 +26,15 @@ The assistant never uses AI image generation and never invents content. It write
 
 ## How it's built
 
-A native iPhone app: Swift, SwiftUI, Core Image and JavaScriptCore; no web views, no React Native. One small server sells the credits, chooses the model and passes the assistant's requests to it: a Cloudflare Worker in front of Cloudflare's AI Gateway, which keeps only purchases and what each Apple ID spent.
+A native iPhone app built with Swift, SwiftUI, a WebGPU renderer and QuickJS-ng. One small server sells the credits, chooses the model and passes the assistant's requests to it: a Cloudflare Worker in front of Cloudflare's AI Gateway, which keeps only purchases and what each Apple ID spent.
 
 ```
 ios/App                         SwiftUI app: library, the photo screen, styles, camera, settings
 ios/Packages/OscuruKit
   OscuruCore                    editing state, colour pipeline, styles, the transcript, the agent loop,
                                 the client for Oscuru's server, the photo API and prompt (pure Swift, also builds on Linux)
-  OscuruEngine                  RAW decoding and rendering with Core Image
-  OscuruScripting               the JavaScriptCore environment scripts run in
+  OscuruEngine                  photo sessions, Apple codecs and on-device analysis
+  OscuruScripting               the per-photo QuickJS-ng interpreter and photo API bridge
 docs/photo-api.d.ts             the scripting API the assistant is given
 server/                         credits and the assistant's requests: a Cloudflare Worker (server/README.md)
 ```
@@ -44,7 +44,8 @@ Details: **[docs/architecture.md](docs/architecture.md)**. Deploying and releasi
 ## Working on it
 
 ```sh
-swift test --package-path ios/Packages/OscuruKit     # core on any OS; engine and scripting on macOS
+./scripts/fetch-webgpu.sh                            # wgpu-native, LibRaw and QuickJS-ng
+swift test --package-path ios/Packages/OscuruKit     # core, scripting and GPU on Linux and macOS, plus the Apple engine on macOS
 python3 scripts/check-strings.py                      # English and Italian complete
 (cd ios && xcodegen generate) && open ios/Oscuru.xcodeproj
 ./scripts/test-ios.sh                                 # UI tests on a simulator, in English and Italian
