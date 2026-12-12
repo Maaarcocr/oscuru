@@ -76,6 +76,23 @@ final class OscuruUITests: XCTestCase {
         let styles = app.descendants(matching: .any).matching(identifier: "library.style")
         XCTAssertTrue(waitUntil(timeout: 30) { styles.count >= 1 }, "the preset is saved as a style")
         capture("10b-preset-style")
+
+        // Try the imported style on a photo. The strip should leave the photo in reach.
+        element(app, "library.photo").tap()
+        let original = element(app, "thread.original")
+        XCTAssertTrue(original.waitForExistence(timeout: 30))
+        let toggle = element(app, "composer.styles")
+        toggle.tap()
+        let preview = element(app, "styles.item")
+        XCTAssertTrue(preview.waitForExistence(timeout: 30))
+        XCTAssertTrue(waitUntil(timeout: 10) {
+            guard original.isHittable, preview.isHittable else { return false }
+            let gap = toggle.frame.minY - preview.frame.maxY
+            return original.frame.maxY <= preview.frame.minY && gap >= 0 && gap < toggle.frame.height
+        }, "Styles should sit directly above the composer without covering the photo")
+        capture("10c-styles-in-photo")
+        toggle.tap()
+        XCTAssertTrue(waitUntil(timeout: 5) { !preview.exists })
     }
 
     /// Select a DNG in the style composer. Only its embedded preset should be kept.

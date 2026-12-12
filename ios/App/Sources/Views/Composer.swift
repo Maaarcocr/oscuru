@@ -367,6 +367,8 @@ private struct StyleStrip: View {
             }
             .padding(.horizontal, 16)
         }
+        // Reserve just the height of a tile and its caption in the thread's bottom inset.
+        .fixedSize(horizontal: false, vertical: true)
         .styleNameAlert(.stylesSaveLook, isPresented: $naming, name: $name) {
             let wanted = name
             Task { _ = await editor.saveStyle(named: wanted) }
