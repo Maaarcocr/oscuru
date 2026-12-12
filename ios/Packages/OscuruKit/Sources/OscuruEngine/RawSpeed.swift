@@ -7,11 +7,10 @@ import OscuruRaw
 
 /// Stage 1 in the speed test: a raw file developed by Oscuru's RAW developer (`RawSource`) and by
 /// Apple's (`CIRAWFilter`, its looks off as the app had it), each into a half-float picture on the
-/// graphics processor, nothing read back. The files are made up, as the phone's are in size and
-/// kind: its Bayer RAW and ProRAW (a linear picture at the sensor's full size), stored
-/// uncompressed, so opening one times reading its samples, not a decompressor. Each side opens
-/// the file from disk as the app does (`PhotoSession`): Apple's decoder by its name, which is how
-/// it knows the file for a DNG.
+/// graphics processor, nothing read back. The files are made up, as the phone's are in size, kind
+/// and storage: its Bayer RAW and ProRAW (a linear picture at the sensor's full size), in lossless
+/// JPEG tiles. Each side opens the file from disk as the app does (`PhotoSession`): Apple's decoder
+/// by its name, which is how it knows the file for a DNG.
 public enum RawSpeed {
   /// A made-up raw file to time.
   public struct File: Sendable {
@@ -39,10 +38,18 @@ public enum RawSpeed {
     return files
   }
 
-  /// The pictures developed: the full screen's (the long edge at least 2048 pixels, as the
-  /// renderer develops it for a 2048-pixel picture), and an export's tiles.
+  /// The pictures developed: the full screen's (as the renderer develops the file for a picture
+  /// 2048 pixels on its long edge: at 1/k, k its block size), and an export's tiles.
   static let screen = 2048
   static let tile = 2048
+
+  /// The scale the renderer develops `file` at for the full screen (ReferenceRenderer.blockSize).
+  static func screenScale(_ file: File) -> Int {
+    let long = max(file.width, file.height)
+    let width = file.width * screen / long, height = file.height * screen / long
+    let geometry = RenderPlan.Geometry(outputAspect: Double(width) / Double(height), homography: [1, 0, 0, 0, 1, 0, 0, 0, 1])
+    return ReferenceRenderer.blockSize(geometry, sourceWidth: file.width, sourceHeight: file.height, width: width, height: height)
+  }
 
   /// Adds the cases for `files` to `benchmark`: each file opened and developed for the full
   /// screen; developed again for it after a white balance change (as dragging it does), without
@@ -53,7 +60,7 @@ public enum RawSpeed {
     let made = MadeFiles()
     let group = "Developing a RAW file"
     for file in files {
-      let k = max(1, max(file.width, file.height) / screen)
+      let k = screenScale(file)
       let size = (width: (file.width + k - 1) / k, height: (file.height + k - 1) / k)
       let whole = PixelRect(x: 0, y: 0, width: size.width, height: size.height)
       var reduced = RenderPlan.RawDevelopment(whiteBalance: .asShot)
@@ -188,7 +195,7 @@ public enum RawSpeed {
   /// that clips), with a sensor's noise. A mosaic is 12-bit samples with a black level; a linear
   /// picture, 16-bit. Stored as the phone stores its raw files: lossless JPEG tiles, eight across
   /// and four down (the phone's are 528 × 756 pixels for its 12 MP sensor), each side a multiple
-  /// of 16 as TIFF asks (Image I/O finds no picture in a small file whose tiles are 40 × 60).
+  /// of 16 as TIFF asks.
   static func data(_ file: File) -> Data {
     let w = file.width, h = file.height
     var writer = DNGWriter(width: w, height: h)

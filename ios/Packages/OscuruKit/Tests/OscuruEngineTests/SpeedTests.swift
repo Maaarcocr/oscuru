@@ -87,11 +87,13 @@ final class SpeedTests: XCTestCase {
 
   /// Apple's decoder develops the made-up raw files the speed test times (a mosaic and a linear
   /// picture), opened as the speed test opens them, at their size. When it can't, what Image I/O
-  /// makes of the file says why. (It leaves very small files empty, so these are not.)
+  /// makes of the file says why. (Core Image made an empty picture of a 320 × 240 mosaic, its
+  /// tiles 48 × 64 or 40 × 60 with the last column of them partly outside, so the mosaic here is
+  /// larger and its tiles fit it exactly.)
   func testAppleDevelopsTheMadeUpRawFiles() throws {
     let apple = try CoreImageRaw()
     let made = RawSpeed.MadeFiles()
-    for file in RawSpeed.files(sensor: (320, 240), large: (480, 360)) {
+    for file in RawSpeed.files(sensor: (1024, 768), large: (480, 360)) {
       let url = try made.url(file)
       let texture = try apple.texture(width: 160, height: 120)
       do {
