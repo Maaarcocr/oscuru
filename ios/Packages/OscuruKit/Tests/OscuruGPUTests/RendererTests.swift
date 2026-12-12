@@ -75,6 +75,30 @@ struct RendererTests {
         try perPixel([.profile(RenderPlan.Profile(maps: [], shadowTint: -0.8))])
     }
 
+    @Test func fittedRAWProfileAcrossGreyAndTheHueSeam() throws {
+        let profile = FittedModelParameters.fitted.profile
+        let maps = [profile.standard, profile.colorLook].map(RenderPlan.HueSatMap.init)
+        let stages = plan([.profile(RenderPlan.Profile(maps: maps))])
+        let values = [0.002, 0.18, 1, 4]
+        let saturations = [0.0, 0.0005, 0.001, 0.01, 1.0 / 3, 2.0 / 3, 0.9999, 1]
+        // ImageSource uploads half floats. Compare both renderers from the same input bits.
+        let chart = quantized(ReferenceImage(width: 360, height: values.count * saturations.count) { x, y in
+            let p = FittedModel.rgb(Double(x) - 0.0001, saturations[y % saturations.count], values[y / saturations.count])
+            return [p.x, p.y, p.z]
+        })
+        let pixels = try renderOnGPU(renderer, stages, chart, width: chart.width, height: chart.height, encoded: false)
+        let expected = ReferenceRenderer.renderLinear(stages, developed: chart, width: chart.width, height: chart.height)
+        // Check every channel in scene light, including values above display white.
+        var worst: Float = 0
+        for i in pixels.indices {
+            let value = Float(values[i / (3 * chart.width * saturations.count)])
+            let error = abs(pixels[i] - expected.pixels[i]) / value
+            guard error.isFinite else { Issue.record("Non-finite profile output at \(i)"); return }
+            worst = max(worst, error)
+        }
+        #expect(worst < 0.0001)
+    }
+
     @Test func toneCurves() throws {
         let encodings: [RenderPlan.TableEncoding] = [.log2(minEV: -12, maxEV: 4), .linear(min: 0, max: 2), .gamma18, .sRGB]
         for encoding in encodings {
