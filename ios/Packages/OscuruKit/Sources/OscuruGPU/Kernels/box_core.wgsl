@@ -31,6 +31,39 @@ fn box_rows(@builtin(global_invocation_id) id: vec3u) {
     slide(vec2i(along, i32(id.y)), vec2i(1, 0), along, size.x);
 }
 
+// The guided filter can take a logarithm or compute a covariance for every value_at.
+// Share those results across 32 adjacent runs of 16, plus up to 128 pixels either side.
+// Keep slide's summation order, including at the ends of the picture.
+var<workgroup> row: array<vec4f, 768>;
+
+@compute @workgroup_size(32, 1)
+fn box_rows_shared(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_index) index: u32) {
+    let width = picture_size().x;
+    let y = i32(id.y);
+    let r = params.radius;
+    let start = i32(id.x) * params.run;
+    let base = start - i32(index) * params.run;
+    let first = max(0, base - r);
+    let end = min(width, base + 32 * params.run + r);
+    for (var x = first + i32(index); x < end; x += 32) {
+        row[x - first] = value_at(vec2i(x, y));
+    }
+    workgroupBarrier();
+    if (start >= width) { return; }
+    var sum = vec4f(0.0);
+    for (var x = max(0, start - r); x < min(width, start + r + 1); x++) {
+        sum += row[x - first];
+    }
+    let stop = min(width, start + params.run);
+    for (var x = start; x < stop; x++) {
+        let count = min(width, x + r + 1) - max(0, x - r);
+        textureStore(output, vec2i(x, y), sum / f32(count));
+        if (x + 1 == stop) { break; }
+        if (x + r + 1 < width) { sum += row[x + r + 1 - first]; }
+        if (x >= r) { sum -= row[x - r - first]; }
+    }
+}
+
 // One invocation per run of a column: x counts columns, y runs.
 @compute @workgroup_size(16, 16)
 fn box_columns(@builtin(global_invocation_id) id: vec3u) {

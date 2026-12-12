@@ -11,6 +11,7 @@ struct Params {
     run: i32,
     guide_mode: u32,
     values_mode: u32,
+    same_field: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -20,7 +21,10 @@ struct Params {
 
 fn value_at(p: vec2i) -> vec4f {
     let i = field_of(params.guide_mode, textureLoad(guide, p, 0), 0.0).x;
-    let v = field_of(params.values_mode, textureLoad(values, p, 0), 0.0).x;
+    var v = i;
+    if (params.same_field == 0u) {
+        v = field_of(params.values_mode, textureLoad(values, p, 0), 0.0).x;
+    }
     return vec4f(i, v, i * i, i * v);
 }
 

@@ -974,7 +974,8 @@ final class RenderPass {
         } else {
             let run = sliding ? Self.boxRun : 1
             let runs = (x: (width + run - 1) / run, y: (height + run - 1) / run)
-            commands.dispatch(try renderer.kernel(file, "box_rows"), width: runs.x, height: height, [.params(along)] + read + [.storage(rows)])
+            let rowKernel = sliding && radius <= Self.mostTiledReach ? "box_rows_shared" : "box_rows"
+            commands.dispatch(try renderer.kernel(file, rowKernel), width: runs.x, height: height, [.params(along)] + read + [.storage(rows)])
             commands.dispatch(try renderer.kernel("box", "box_columns"), width: width, height: runs.y, [.params(params), .texture(rows), .storage(out)])
         }
         transients.release(rows)
@@ -995,6 +996,7 @@ final class RenderPass {
             extra: {
                 $0.uint(guideField?.rawValue ?? Field.asIs.rawValue)
                 $0.uint(valuesField?.rawValue ?? Field.asIs.rawValue)
+                $0.uint(guide === values && guideField == valuesField ? 1 : 0)
             }, width: width, height: height, radius: radius, sliding: sliding, commands: &commands)
         let smoothed = try boxMean(
             "box_coefficients", reading: [means], extra: { $0.float(epsilon) }, width: width, height: height, radius: radius, sliding: sliding,

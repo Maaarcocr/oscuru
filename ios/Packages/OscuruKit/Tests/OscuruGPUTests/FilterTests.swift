@@ -50,7 +50,8 @@ struct FilterTests {
     }
 
     @Test func boxMeansAreTheReferencesWhateverTheirRadius() throws {
-        for (width, height) in sizes {
+        // Two full workgroups of sliding rows and part of a third.
+        for (width, height) in sizes + [(2 * 32 * RenderPass.boxRun + 7, 3)] {
             let values = noise(width, height, seed: UInt32(width * 31 + height))
             let texture = try upload(values, width, height, format: .rgba32Float)
             // Up to the most a tile holds (128), one past it, and far past it.

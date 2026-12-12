@@ -15,6 +15,7 @@
 // Each place's guide (x: the denoised luminance, y and z: the colour differences, for the means)
 // and its colour differences' level (w and colours).
 var<workgroup> places: array<vec4f, tile_places>;
+//! raw "noise_means"
 var<workgroup> colours: array<f32, tile_places>;
 
 @compute @workgroup_size(16, 16)
@@ -35,18 +36,10 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: 
             colours[i] = c.y;
         }
     }
-    workgroupBarrier();
+    let m = local_mean(index);
     let l = vec2i(lid.xy);
     let p = first + l * params.spacing;
     if (p.x >= params.size.x || p.y >= params.size.y) { return; }
-    var m = vec3f(0.0);
-    for (var ky = 0; ky < 5; ky++) {
-        var row = vec3f(0.0);
-        for (var kx = 0; kx < 5; kx++) {
-            row += b3(kx) * places[tile_tap(l, kx, ky)].xyz;
-        }
-        m += b3(ky) * row;
-    }
     if ((params.flags & 1) != 0) { textureStore(next_guide, p, vec4f(m, 0.0)); }
     let s = variance(m);
     // a, b, c: the variance of differences between taps of Y, R − G and B − G; d, e: of the colour

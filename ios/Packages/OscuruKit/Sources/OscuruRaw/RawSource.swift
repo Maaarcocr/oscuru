@@ -143,6 +143,46 @@ public final class RawSource: SceneSource, @unchecked Sendable {
     }
 }
 
+/// Only clipped photosites read the fine highlight field. Keep a span per sensor row so a
+/// development can skip empty tiles and size the field around the highlights in the others.
+struct ClippedRows {
+    private let spans: [Range<Int>]
+
+    init(bits: [UInt32], width: Int, height: Int, planes: Int) {
+        let stride = width * planes
+        spans = (0..<height).map { y in
+            // Samples are packed continuously, so adjacent rows can share a word.
+            let start = y * stride, end = start + stride
+            let words = (start / 32)...((end - 1) / 32)
+            func marked(_ i: Int) -> UInt32 {
+                var word = bits[i]
+                if i == words.lowerBound { word &= UInt32.max << (start % 32) }
+                if i == words.upperBound { word &= UInt32.max >> (31 - (end - 1) % 32) }
+                return word
+            }
+            guard let first = words.first(where: { marked($0) != 0 }),
+                let last = words.last(where: { marked($0) != 0 }) else { return 0..<0 }
+            let left = first * 32 + marked(first).trailingZeroBitCount
+            let right = last * 32 + 31 - marked(last).leadingZeroBitCount
+            return (left - start) / planes ..< (right - start) / planes + 1
+        }
+    }
+
+    func covering(_ work: RawRect) -> RawRect? {
+        var left = work.maxX, right = work.x, top = work.maxY, bottom = work.y
+        for y in work.y..<work.maxY {
+            let span = spans[y].clamped(to: work.x..<work.maxX)
+            if span.isEmpty { continue }
+            left = min(left, span.lowerBound)
+            right = max(right, span.upperBound)
+            top = min(top, y)
+            bottom = y + 1
+        }
+        guard left < right else { return nil }
+        return RawRect(x: left, y: top, width: right - left, height: bottom - top)
+    }
+}
+
 /// A file's picture on one graphics processor: the sensor's samples linearized with list 2 applied,
 /// which samples clipped (one bit each, found before list 2), the highlight field's coarse sums
 /// (they don't depend on the white balance), the textures developments take turns with, and the
@@ -163,7 +203,7 @@ final class RawUpload: @unchecked Sendable {
     /// r16Float for a Bayer mosaic, rgba16Float (three planes) otherwise, over the active area.
     let sensor: Texture
     let clips: Buffer
-    let anyClipped: Bool
+    let clipped: ClippedRows?
     /// Highlights.fieldSums' coarse part: the cells' votes averaged in blocks and blurred there;
     /// nil when nothing clipped.
     private(set) var coarse: Texture?
@@ -186,7 +226,7 @@ final class RawUpload: @unchecked Sendable {
             try gpu.write(UnsafeRawBufferPointer(halves), rowBytes: w * channels * 2, to: picture, region: PixelRect(x: 0, y: rows.lowerBound, width: w, height: rows.count))
         }
         sensor = picture
-        anyClipped = any
+        clipped = any ? ClippedRows(bits: bits, width: w, height: h, planes: n.planes) : nil
         let flags = try gpu.buffer(bytes: bits.count * 4, label: "raw clipped samples")
         try bits.withUnsafeBytes { try gpu.write($0, to: flags) }
         clips = flags
@@ -218,7 +258,7 @@ final class RawUpload: @unchecked Sendable {
     /// Textures for a development that needs `need`: the ones kept, or larger ones made (and kept).
     func textures(gpu: GPU, _ need: RawTextures.Need) throws -> RawTextures {
         if let kept = lock.withLock({ kept }), kept.need.covers(need) { return kept }
-        let made = try RawTextures(gpu: gpu, lock.withLock { kept?.need.union(need) } ?? need, clipped: anyClipped)
+        let made = try RawTextures(gpu: gpu, lock.withLock { kept?.need.union(need) } ?? need, clipped: clipped != nil)
         lock.withLock { kept = made }
         return made
     }
