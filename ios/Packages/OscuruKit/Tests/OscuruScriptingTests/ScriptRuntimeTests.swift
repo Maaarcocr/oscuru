@@ -12,11 +12,13 @@ private final class FakeHost: ScriptHost, @unchecked Sendable {
     var maskRequests: [Mask] = []
     var maskCoverage = 0.25
     var analysisCount = 0
+    var onAnalysis: (() -> Void)?
     var failRendering = false
 
     func analysis(of state: EditingState) -> ImageAnalysis? {
         if failRendering { return nil }
         analysisCount += 1
+        onAnalysis?()
         let level = UInt8(max(0, min(255, (100 * pow(2, state.value("Exposure2012"))).rounded())))
         var pixels = Data()
         for _ in 0..<16 { pixels.append(contentsOf: [level, level, level, 255]) }
@@ -81,11 +83,11 @@ final class ScriptRuntimeTests: XCTestCase {
     }
 
     private func run(
-        _ code: String, state: EditingState? = nil, before: EditingState? = nil, info: PhotoInfo? = nil, cancelled: @escaping @Sendable () -> Bool = { false }
+        _ code: String, state: EditingState? = nil, before: EditingState? = nil, info: PhotoInfo? = nil
     ) async -> ScriptOutcome {
         let info = info ?? self.info
         let start = state ?? EditingState(defaults: info.defaults)
-        return await runtime.run(ScriptRequest(code: code, state: start, info: info, before: before ?? start), isCancelled: cancelled)
+        return await runtime.run(ScriptRequest(code: code, state: start, info: info, before: before ?? start))
     }
 
     // MARK: Editing
@@ -491,12 +493,61 @@ final class ScriptRuntimeTests: XCTestCase {
         XCTAssertEqual(outcome.state.value("Contrast2012"), 5)
     }
 
+    func testTopLevelReturnAndThrownSyntaxErrorsNeverRepeatSideEffects() async {
+        let body = await run("photo.show(); return 17;")
+        XCTAssertEqual(body.returnValue, "17")
+        XCTAssertEqual(body.shown.map(\.jpeg), [Data("jpeg-1".utf8)])
+        let failed = await run("""
+            photo.show();
+            photo.current.set({Contrast2012: 10});
+            throw new SyntaxError("Return statements are only valid inside functions");
+            """)
+        XCTAssertEqual(failed.error?.name, "SyntaxError")
+        XCTAssertEqual(failed.error?.line, 3)
+        XCTAssertEqual(failed.state.value("Contrast2012"), 0)
+        XCTAssertEqual(failed.shown.map(\.jpeg), [Data("jpeg-2".utf8)])
+        XCTAssertEqual(host.imageRequests.count, 2)
+    }
+
+    func testValuesAndExceptionsSurviveTheBridge() async {
+        let strings = await run(#"console.log('caffè\0📷'); ['北', '🎞️', null, undefined]"#)
+        XCTAssertEqual(strings.logs, ["caffè\0📷"])
+        XCTAssertEqual(strings.returnValue, #"["北","🎞️",null,null]"#)
+        let circular = await run("const x = {}; x.self = x; x")
+        XCTAssertEqual(circular.returnValue, "[object Object]")
+        let big = await run("12345678901234567890n")
+        XCTAssertEqual(big.returnValue, "12345678901234567890")
+        let thrown = await run("throw 'oops'")
+        XCTAssertEqual(thrown.error?.message, "oops")
+        let long = await run("'x'.repeat(25000)")
+        XCTAssertEqual(long.returnValue?.count, ScriptRuntime.maxReturnLength + 1)
+        XCTAssertTrue(long.returnValue?.hasSuffix("…") == true)
+    }
+
+    func testOpeningOtherPhotosDoesNotShareGlobalsOrKeepHostsAlive() async {
+        _ = await run("var id = 'first'")
+        let state = EditingState(defaults: info.defaults)
+        let request = ScriptRequest(code: "typeof id", state: state, info: info, before: state)
+        for _ in 0..<20 {
+            var other: FakeHost? = FakeHost()
+            weak var released = other
+            let second = ScriptRuntime(host: other!)
+            let result = await second.run(request)
+            XCTAssertEqual(result.returnValue, "\"undefined\"")
+            other = nil
+            XCTAssertNil(released)
+        }
+        let original = await run("id")
+        XCTAssertEqual(original.returnValue, "\"first\"")
+    }
+
     func testThereIsNothingToReachBesidesPhotoAndConsole() async {
         let outcome = await run(
             """
-            [typeof fetch, typeof XMLHttpRequest, typeof require, typeof process, typeof setTimeout, typeof __oscuruNative, typeof importScripts]
+            [typeof fetch, typeof XMLHttpRequest, typeof require, typeof process, typeof setTimeout, typeof __oscuruNative, typeof importScripts,
+             typeof native, typeof std, typeof os, typeof loadScript, typeof performance, typeof atob, typeof btoa].every(t => t === 'undefined')
             """)
-        XCTAssertEqual(outcome.returnValue, "[\"undefined\",\"undefined\",\"undefined\",\"undefined\",\"undefined\",\"undefined\",\"undefined\"]")
+        XCTAssertEqual(outcome.returnValue, "true")
         let frozen = await run("photo.current.set = 1; photo.styles.list = 2; [typeof photo.current.set, typeof photo.styles.list]")
         XCTAssertEqual(frozen.returnValue, "[\"function\",\"function\"]")
         let rebound = await run("photo = null; typeof photo.current.set")
@@ -513,29 +564,84 @@ final class ScriptRuntimeTests: XCTestCase {
 
     // MARK: Stopping
 
-    func testACancelledScriptStopsAtItsNextAPICallAndChangesNothing() async {
-        let flag = Flag()
-        let outcome = await run(
-            "photo.current.set({ Contrast2012: 10 }); for (;;) { photo.current.getState(); }",
-            cancelled: {
-                flag.tick()
-                return flag.count > 20
-            })
-        XCTAssertEqual(outcome.error?.name, "Cancelled")
-        XCTAssertEqual(outcome.state.value("Contrast2012"), 0)
+    func testCancellingBeforeExecutionLeavesTheOpenPhotoAlone() async {
+        _ = await run("var kept = 42")
+        let stopped = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await run("photo.styles.save('unwanted'); kept = 0")
+        }.value
+        XCTAssertEqual(stopped.error?.name, "Cancelled")
+        XCTAssertTrue(host.styleNames().isEmpty)
+        let next = await run("kept")
+        XCTAssertEqual(next.returnValue, "42")
     }
 
-    func testAnEndlessLoopIsAbandonedAndTheNextScriptGetsAFreshContext() async {
-        runtime.abandonAfter = 0.3
-        let flag = Flag()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { flag.set() }
-        let started = Date()
-        let stuck = await run("var leftover = 1; while (true) {}", cancelled: { flag.isSet })
-        XCTAssertEqual(stuck.error?.name, "Cancelled")
-        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
-        let next = await run("typeof leftover")
-        XCTAssertNil(next.error)
-        XCTAssertEqual(next.returnValue, "\"undefined\"")
+    func testExcessiveAllocationFailsInTheInterpreter() async {
+        let oversized = await run("photo.current.set({Contrast2012: 12}); new ArrayBuffer(128 * 1024 * 1024)")
+        XCTAssertNotNil(oversized.error)
+        XCTAssertTrue(oversized.changes.isEmpty)
+        let next = await run("photo.current.getState().develop.Contrast2012")
+        XCTAssertEqual(next.returnValue, "0")
+    }
+
+    func testStopDuringANativeCallCannotBeCaughtToCommitTheDraft() async {
+        host.onAnalysis = { withUnsafeCurrentTask { $0?.cancel() } }
+        let outcome = await Task {
+            await run("""
+                photo.current.set({ Contrast2012: 10 });
+                try { photo.current.getStatistics(); } catch (_) {}
+                try { photo.styles.save('Too late'); } catch (_) {}
+                42
+                """)
+        }.value
+        XCTAssertEqual(outcome.error?.name, "Cancelled")
+        XCTAssertEqual(outcome.state.value("Contrast2012"), 0)
+        XCTAssertNil(outcome.returnValue)
+        XCTAssertTrue(host.styleNames().isEmpty)
+    }
+
+    func testStopInterruptsJavaScriptAndTheNextEditStartsClean() async {
+        for loop in ["while (true) {}", "for (;;) { try { for (;;) {} } catch (_) {} }",
+                     "const spin = () => Promise.resolve().then(spin); spin()"] {
+            let ready = expectation(description: "Running script")
+            host.onAnalysis = { ready.fulfill() }
+            let task = Task {
+                await run("var leftover = 1; photo.current.set({ Contrast2012: 10 }); photo.current.getStatistics();\n" + loop)
+            }
+            await fulfillment(of: [ready], timeout: 5)
+            try? await Task.sleep(for: .milliseconds(30))
+            let started = Date()
+            task.cancel()
+            let stopped = await task.value
+            XCTAssertEqual(stopped.error?.name, "Cancelled")
+            XCTAssertEqual(stopped.state.value("Contrast2012"), 0)
+            XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+            let next = await run("photo.current.set({ Contrast2012: 5 }); typeof leftover")
+            XCTAssertNil(next.error)
+            XCTAssertEqual(next.returnValue, "\"undefined\"")
+            XCTAssertEqual(next.state.value("Contrast2012"), 5)
+        }
+    }
+
+    func testPromiseJobsBelongToTheirOwnDraft() async {
+        let ok = await run("Promise.resolve().then(() => photo.current.set({ Contrast2012: 10 }))")
+        XCTAssertEqual(ok.state.value("Contrast2012"), 10)
+        let failed = await run("Promise.resolve().then(() => photo.current.set({ Contrast2012: 20 })); throw 'skip'")
+        XCTAssertEqual(failed.error?.message, "skip")
+        XCTAssertEqual(failed.state.value("Contrast2012"), 0)
+        let next = await run("photo.current.getState().develop.Contrast2012")
+        XCTAssertEqual(next.returnValue, "0")
+        XCTAssertTrue(next.changes.isEmpty)
+    }
+
+    func testStackOverflowIsAScriptErrorAndSyntaxErrorsPointIntoTheScript() async {
+        let recursion = await run("function forever() { return 1 + forever() } forever()")
+        XCTAssertNotNil(recursion.error)
+        let syntax = await run("const ok = 1;\nconst bad = ;")
+        XCTAssertEqual(syntax.error?.name, "SyntaxError")
+        XCTAssertEqual(syntax.error?.line, 2)
+        let next = await run("21 * 2")
+        XCTAssertEqual(next.returnValue, "42")
     }
 
     func testALongScriptIsNotCutShort() async {
@@ -543,28 +649,72 @@ final class ScriptRuntimeTests: XCTestCase {
         XCTAssertNil(outcome.error)
         XCTAssertEqual(outcome.returnValue, "8999994")
     }
-}
 
-private final class Flag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = false
-    private(set) var count = 0
+    func testStopReopenAndContinueReportEachScriptOnce() async throws {
+        struct Port: AgentPort {
+            let runtime: ScriptRuntime
+            let info: PhotoInfo
 
-    var isSet: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
-    }
+            func execute(arguments: JSONValue) async -> ToolExecution {
+                let state = EditingState(defaults: info.defaults)
+                let request = ScriptRequest(code: arguments["code"]!.stringValue!, state: state, info: info, before: state)
+                let result = await runtime.run(request)
+                return result.execution(from: state, comparison: [
+                    LabeledImage(label: "before", jpeg: Data([1])), LabeledImage(label: "after", jpeg: Data([2])),
+                ])
+            }
+        }
+        actor Model: ModelClient {
+            var requests: [ChatRequest] = []
 
-    func set() {
-        lock.lock()
-        value = true
-        lock.unlock()
-    }
-
-    func tick() {
-        lock.lock()
-        count += 1
-        lock.unlock()
+            func chat(_ request: ChatRequest) throws -> ChatResponse {
+                requests.append(request)
+                let output: [JSONValue]
+                switch requests.count {
+                case 1, 2:
+                    let code = requests.count == 1
+                        ? "photo.current.set({Contrast2012: 99}); photo.current.getStatistics()"
+                        : "photo.current.set({Contrast2012: 12}); photo.show(); 42"
+                    let arguments = JSONValue.object(["code": .string(code)]).text()
+                    output = [["type": "function_call", "name": .string(Prompt.toolName),
+                               "call_id": .string("c\(requests.count)"), "arguments": .string(arguments)]]
+                default:
+                    output = TranscriptEntry.Assistant.said("Done").output
+                }
+                return ChatResponse(id: "fixture", model: request.model, output: output, usage: nil)
+            }
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let transcript = try Transcript(folder: folder)
+        try await transcript.append(.user(.init(text: "Edit", prompt: "Edit")))
+        let model = Model()
+        let port = Port(runtime: runtime, info: info)
+        host.onAnalysis = { withUnsafeCurrentTask { $0?.cancel() } }
+        try await Task {
+            try await Agent.run(transcript: transcript, client: model, model: "fixture", contextWindow: nil, port: port, onEvent: { _ in })
+        }.value
+        let reopened = try Transcript(folder: folder)
+        let stopped = Conversation(await reopened.entries)
+        XCTAssertEqual(stopped.halt, .stopped)
+        XCTAssertNil(stopped.state)
+        XCTAssertTrue(stopped.canContinue)
+        try await reopened.append(.resume(automatic: false))
+        try await Agent.run(transcript: reopened, client: model, model: "fixture", contextWindow: nil, port: port, onEvent: { _ in })
+        let finished = Conversation(await reopened.entries)
+        XCTAssertEqual(finished.state?.value("Contrast2012"), 12)
+        XCTAssertEqual(finished.next, .nothing)
+        let requests = await model.requests
+        XCTAssertEqual(requests.count, 3)
+        let input = try XCTUnwrap(requests.last?.input)
+        let reports = input.filter { $0["type"] == "function_call_output" }
+        XCTAssertEqual(reports.compactMap { $0["call_id"]?.stringValue }, ["c1", "c2"])
+        let payloads = reports.compactMap { JSONValue(text: $0["output"]?.stringValue ?? "") }
+        XCTAssertEqual(payloads.first?["error"]?["name"], "Cancelled")
+        XCTAssertEqual(payloads.first?["applied"], false)
+        XCTAssertEqual(payloads.last?["returnValue"], "42")
+        XCTAssertEqual(payloads.last?["applied"], true)
+        let pictures = input.last?["content"]?.arrayValue?.compactMap { $0["image_url"]?.stringValue }
+        XCTAssertEqual(pictures, [Data("jpeg-1".utf8), Data([1]), Data([2])].map { "data:image/jpeg;base64," + $0.base64EncodedString() })
     }
 }

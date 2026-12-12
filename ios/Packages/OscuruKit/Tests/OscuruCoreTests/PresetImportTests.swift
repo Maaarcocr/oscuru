@@ -100,6 +100,60 @@ final class PresetImportTests: XCTestCase {
         </x:xmpmeta>
         """
 
+    private func dng(_ packet: String?) -> Data {
+        var writer = DNGWriter(width: 2, height: 2)
+        if let packet { writer.tags[TIFFTag.xmp] = Array(packet.utf8) + [0] }
+        return writer.data(samples: [0, 100, 100, 200])
+    }
+
+    func testDNGUsesTheNamedPresetRatherThanThePhotosLaterEdits() throws {
+        let packet = """
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/">
+              <rdf:Description crs:Contrast2012="-15" crs:Texture="20" crs:HasSettings="True">
+                <crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012>
+                <crs:Preset><rdf:Description crs:Name="Winter Light" crs:Amount="1">
+                  <crs:Parameters><rdf:Description crs:AsShotTemperature="5300" crs:WhiteBalance="Custom" crs:Temperature="4500"
+                    crs:Tint="+3" crs:Contrast2012="+24" crs:Exposure2012="+0.75">
+                    <crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 12</rdf:li><rdf:li>255, 230</rdf:li></rdf:Seq></crs:ToneCurvePV2012>
+                  </rdf:Description></crs:Parameters>
+                </rdf:Description></crs:Preset>
+              </rdf:Description>
+            </rdf:RDF>
+            """
+        let data = dng(packet)
+        let preset = try PresetImport.read(data, fileName: "IMG_0123.DNG")
+        XCTAssertEqual(preset.name, "Winter Light")
+        XCTAssertTrue(preset.unsupported.isEmpty)
+        XCTAssertNil(preset.look.settings["Texture"])
+        let style = Style(id: "winter", name: preset.name, createdAt: Date(), look: preset.look)
+        let saved = try JSONDecoder().decode(Style.self, from: JSONEncoder().encode(style))
+        let state = saved.applied(to: EditingState(), defaults: PhotoDefaults())
+        XCTAssertEqual(state.value("Temperature"), 4500)
+        XCTAssertEqual(state.value("Tint"), 3)
+        XCTAssertEqual(state.value("Exposure2012"), 0.75)
+        XCTAssertEqual(state.value("Contrast2012"), 24)
+        XCTAssertEqual(state.develop.curve("ToneCurvePV2012"), [[0, 12], [255, 230]])
+        XCTAssertEqual(try DNG.frame(of: data).samples, [0, 100, 100, 200])
+    }
+
+    func testDNGWithOnlyDevelopEditsMatchesTheEquivalentSidecarIncludingMasksAndProfile() throws {
+        let packet = xmp.replacingOccurrences(of: "Soft Teal", with: "")
+        let fromPhoto = try PresetImport.read(dng(packet), fileName: "Lake.dng")
+        XCTAssertEqual(fromPhoto.name, "Lake")
+        XCTAssertEqual(fromPhoto, try PresetImport.read(Data(packet.utf8), fileName: "Lake.xmp"))
+    }
+
+    func testDNGWithNoUsableEditsOrWithDamagedMetadataCannotCreateABlankStyle() throws {
+        let header = #"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" "#
+        let plain = dng(header + #"crs:Version="17"/>"#)
+        let disabled = dng(header + #"crs:HasSettings="False" crs:Contrast2012="0"/>"#)
+        var noPacket = dng(nil)
+        noPacket.append(Data(xmp.utf8))  // An unreferenced packet must never be picked up.
+        for data in [plain, disabled, noPacket, dng("<broken>"), dng(xmp).prefix(800), Data(xmp.utf8)] {
+            XCTAssertThrowsError(try PresetImport.read(data, fileName: "Test.dng"))
+        }
+    }
+
     func testReadsAnXMPPreset() throws {
         let preset = try PresetImport.read(Data(xmp.utf8), fileName: "soft-teal.xmp")
         XCTAssertEqual(preset.name, "Soft Teal")

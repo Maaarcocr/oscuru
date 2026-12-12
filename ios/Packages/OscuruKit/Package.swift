@@ -10,17 +10,21 @@ import PackageDescription
 // RawDeveloper (the CPU reference) defines it, for the renderer. RawTestFiles builds the small DNG
 // files both are tested on.
 // CUnpack only unpacks Bayer samples from supported non-DNG cameras. OscuruRaw develops them.
-// OscuruEngine (ImageIO, Vision, Core ML and the remaining camera fallback) and OscuruScripting
-// (JavaScriptCore) exist only on Apple platforms.
+// OscuruScripting uses the same QuickJS-ng interpreter on every platform.
+// OscuruEngine (ImageIO, Vision, Core ML and the remaining camera fallback) is Apple-only.
 let vendor = Context.packageDirectory + "/Vendor"
 
 var products: [Product] = [
     .library(name: "OscuruCore", targets: ["OscuruCore"]),
+    .library(name: "OscuruScripting", targets: ["OscuruScripting"]),
     .library(name: "OscuruGPU", targets: ["OscuruGPU"]),
     .library(name: "OscuruRaw", targets: ["OscuruRaw"]),
 ]
 var targets: [Target] = [
     .target(name: "OscuruCore"),
+    .target(name: "CQuickJS", cSettings: [.define("QUICKJS_NG_BUILD"), .define("_GNU_SOURCE")], linkerSettings: [.linkedLibrary("m")]),
+    .target(name: "OscuruScripting", dependencies: ["OscuruCore", "CQuickJS"]),
+    .testTarget(name: "OscuruScriptingTests", dependencies: ["OscuruScripting"], swiftSettings: [.swiftLanguageMode(.v5)]),
     .target(name: "RawTestFiles", dependencies: ["OscuruCore"], path: "Tests/RawTestFiles"),
     .testTarget(name: "OscuruCoreTests", dependencies: ["OscuruCore", "RawTestFiles"]),
     .target(name: "OscuruGPU", dependencies: ["OscuruCore", "CWebGPU"], resources: [.copy("Kernels")]),
@@ -48,11 +52,8 @@ targets.append(
             .linkedLibrary("objc"),
         ]))
 products.append(.library(name: "OscuruEngine", targets: ["OscuruEngine"]))
-products.append(.library(name: "OscuruScripting", targets: ["OscuruScripting"]))
 targets.append(.target(name: "OscuruEngine", dependencies: ["OscuruCore", "OscuruGPU", "OscuruRaw"], swiftSettings: [.swiftLanguageMode(.v5)]))
-targets.append(.target(name: "OscuruScripting", dependencies: ["OscuruCore"], swiftSettings: [.swiftLanguageMode(.v5)]))
 targets.append(.testTarget(name: "OscuruEngineTests", dependencies: ["OscuruEngine", "RawTestFiles"], swiftSettings: [.swiftLanguageMode(.v5)]))
-targets.append(.testTarget(name: "OscuruScriptingTests", dependencies: ["OscuruScripting"], swiftSettings: [.swiftLanguageMode(.v5)]))
 #endif
 
 let package = Package(

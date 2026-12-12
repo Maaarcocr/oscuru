@@ -34,23 +34,41 @@ public struct ImportedPreset: Equatable, Sendable {
 }
 
 public enum PresetImport {
-    /// File extensions of the presets it reads.
+    /// Standalone presets opened directly from Files. A DNG is a photo unless explicitly
+    /// chosen in the style composer's Lightroom preset picker.
     public static let fileExtensions = ["xmp", "lrtemplate"]
 
-    /// Reads an .xmp (Lightroom Classic 7.3 and later, Camera Raw, Lightroom) or .lrtemplate
-    /// (older Lightroom Classic) develop preset.
+    /// Reads an .xmp or .lrtemplate develop preset, or Lightroom's settings in a DNG.
     public static func read(_ data: Data, fileName: String) throws -> ImportedPreset {
         let fallbackName = (fileName as NSString).deletingPathExtension
+        let fileExtension = (fileName as NSString).pathExtension.lowercased()
         let raw: RawPreset
-        if (fileName as NSString).pathExtension.lowercased() == "lrtemplate" {
+        switch fileExtension {
+        case "lrtemplate":
             guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
                 throw StateError("\(fileName) is not a text file")
             }
             raw = try readTemplate(text, fileName: fileName)
-        } else {
+        case "dng":
+            let packet = try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Data in
+                let file = try TIFFReader(bytes: bytes)
+                let first = try file.directory(at: file.firstOffset())
+                guard first[TIFFTag.dngVersion] != nil, let xmp = first[TIFFTag.xmp], [1, 2, 7].contains(xmp.type) else {
+                    throw StateError("\(fileName) has no DNG settings")
+                }
+                // Only the checked XMP range in IFD0, never previews or the original pixels.
+                let packet = bytes[xmp.offset..<(xmp.offset + xmp.count)]
+                return Data(packet.prefix { $0 != 0 })
+            }
+            raw = try readXMP(packet, fileName: fileName, fromDNG: true)
+        default:
             raw = try readXMP(data, fileName: fileName)
         }
-        return convert(raw, fallbackName: fallbackName)
+        let preset = convert(raw, fallbackName: fallbackName)
+        if fileExtension == "dng", preset.look.settings.isEmpty, preset.look.local.isEmpty, preset.look.profile == nil {
+            throw StateError("\(fileName) has no usable Lightroom settings")
+        }
+        return preset
     }
 
     // MARK: - Converting Camera Raw settings
@@ -78,7 +96,8 @@ public enum PresetImport {
         "CameraModelRestriction", "Copyright", "ContactInfo", "Version", "ProcessVersion", "HasSettings", "HasCrop",
         "AlreadyApplied", "Name", "ShortName", "SortName", "Group", "Description", "RequiresRGBTables", "ToneCurveName",
         "ToneCurveName2012", "WhiteBalance", "CameraProfile", "CameraProfileDigest", "Look", "LookTable", "Table",
-        "OverrideLookVignette", "PresetAmount", "Amount", "id", "uuid", "internalName", "title", "type", "version",
+        "OverrideLookVignette", "PresetAmount", "Amount", "Preset", "AsShotTemperature", "AsShotTint",
+        "id", "uuid", "internalName", "title", "type", "version",
     ]
 
     /// Keys of local adjustments, each a list of them.
@@ -388,29 +407,53 @@ public enum PresetImport {
 
     // MARK: - XMP
 
-    static func readXMP(_ data: Data, fileName: String) throws -> RawPreset {
-        let reader = XMPReader()
+    static func readXMP(_ data: Data, fileName: String, fromDNG: Bool = false) throws -> RawPreset {
+        let tree = XMPTree()
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
-        parser.delegate = reader
-        guard parser.parse(), reader.sawCameraRaw else {
+        parser.delegate = tree
+        guard parser.parse(), let photo = tree.root.value.objectValue, !photo.isEmpty else {
             throw StateError("\(fileName) is not a Lightroom or Camera Raw preset")
         }
-        var preset = reader.preset
-        let tree = XMPTree()
-        let treeParser = XMLParser(data: data)
-        treeParser.shouldProcessNamespaces = true
-        treeParser.delegate = tree
-        if treeParser.parse() {
-            for element in tree.root.all(where: { $0.namespace == XMPReader.crs && PresetImport.localKeys.contains($0.name) }) {
-                preset.local[element.name, default: []] += element.value.arrayValue ?? []
+
+        // A shared DNG can contain both the photo's current edits and the original named
+        // preset. Its Parameters stand alone, even when the photo was edited further.
+        let embedded = fromDNG ? photo["Preset"] : nil
+        let parameters = embedded?["Parameters"]?.objectValue
+        let settings = parameters ?? photo
+        if fromDNG, parameters == nil, settings["HasSettings"].flatMap(bool) == false {
+            throw StateError("\(fileName) has no Lightroom edits")
+        }
+        func name(_ field: JSONValue?) -> String? {
+            field?.stringValue ?? field?.arrayValue?.first?.stringValue
+        }
+        var preset = RawPreset(name: name(embedded?["Name"]) ?? name(settings["Name"]), settings: settings)
+        for key in localKeys { preset.local[key] = settings[key]?.arrayValue }
+
+        let look = settings["Look"]
+        preset.lookName = name(look?["Name"])
+        preset.lookAmount = look?["Amount"].flatMap(number) ?? 1
+        let profile = look?["Parameters"]?.objectValue ?? [:]
+        preset.lookGrayscale = profile["ConvertToGrayscale"].flatMap(bool) == true
+        for (key, value) in profile {
+            if key == "RGBTable" || key == "LookTable" {
+                preset.lookTables[key] = value.stringValue
+            } else if CreativeProfile.allowsSetting(key) {
+                preset.lookSettings[key] = number(value)
             }
+        }
+        // Referenced tables can live outside the profile, beside the photo's settings.
+        for source in [photo, settings, profile] {
+            for (key, value) in source where key.hasPrefix("Table_") { preset.tables[key] = value.stringValue }
         }
         return preset
     }
 
-    /// An XMP document as a tree, for the nested structures (local adjustments) the flat reader skips.
+    /// One XMP tree for both flat settings and nested masks, profiles and DNG presets.
     final class XMPTree: NSObject, XMLParserDelegate {
+        static let crs = "http://ns.adobe.com/camera-raw-settings/1.0/"
+        static let rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+
         final class Node {
             let namespace: String
             let name: String
@@ -424,27 +467,20 @@ public enum PresetImport {
                 self.attributes = attributes
             }
 
-            func all(where match: (Node) -> Bool) -> [Node] {
-                (match(self) ? [self] : []) + children.flatMap { $0.all(where: match) }
-            }
-
-            /// As JSON: an rdf:Seq, Bag or Alt inside becomes a list of its items; crs: attributes and
-            /// crs: elements (also those inside an rdf:Description) become an object's members; a
-            /// node with neither is its text.
+            /// RDF containers become lists. Only Camera Raw properties become object members.
             var value: JSONValue {
-                if let list = children.first(where: { $0.namespace == XMPReader.rdf && ["Seq", "Bag", "Alt"].contains($0.name) }) {
-                    return .array(list.children.filter { $0.namespace == XMPReader.rdf && $0.name == "li" }.map(\.value))
+                if let list = children.first(where: { $0.namespace == rdf && ["Seq", "Bag", "Alt"].contains($0.name) }) {
+                    return .array(list.children.filter { $0.namespace == rdf && $0.name == "li" }.map(\.value))
                 }
                 var members: [String: JSONValue] = [:]
                 func take(_ node: Node) {
-                    for (key, value) in node.attributes {
-                        let (namespace, local) = XMPReader.split(key)
-                        if namespace == XMPReader.crs || namespace == "crs" { members[local] = .string(value) }
+                    for (key, value) in node.attributes where key.hasPrefix("crs:") {
+                        members[String(key.dropFirst(4))] = .string(value)
                     }
                     for child in node.children {
-                        if child.namespace == XMPReader.crs {
+                        if child.namespace == crs {
                             members[child.name] = child.value
-                        } else if child.namespace == XMPReader.rdf, child.name == "Description" {
+                        } else if (child.namespace == rdf && ["RDF", "Description"].contains(child.name)) || child.name == "xmpmeta" {
                             take(child)
                         }
                     }
@@ -468,94 +504,6 @@ public enum PresetImport {
         func parser(_ parser: XMLParser, foundCharacters string: String) { stack.last?.text += string }
 
         func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) { _ = stack.popLast() }
-    }
-
-    /// Reads the crs: settings of an XMP preset: attributes and simple elements, lists (curves),
-    /// language alternatives (the name), the profile's Look, and local adjustment lists (counted).
-    final class XMPReader: NSObject, XMLParserDelegate {
-        static let crs = "http://ns.adobe.com/camera-raw-settings/1.0/"
-        static let rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
-
-        var preset = RawPreset()
-        var sawCameraRaw = false
-        /// The crs: elements open around the current point.
-        var path: [String] = []
-        var text = ""
-        var items: [JSONValue] = []
-
-        /// The crs: property the parser is in at the top level, if any.
-        var topProperty: String? { path.first }
-        var inLook: Bool { path.first == "Look" }
-        var inLocal: Bool { path.first.map { PresetImport.localKeys.contains($0) } ?? false }
-
-        func parser(
-            _ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String] = [:]
-        ) {
-            text = ""
-            if namespaceURI == XMPReader.crs {
-                sawCameraRaw = true
-                path.append(name)
-                if path.count == 1 { items = [] }
-            }
-            if namespaceURI == XMPReader.rdf, name == "Description" {
-                for (key, value) in attributes {
-                    let (namespace, local) = XMPReader.split(key)
-                    guard namespace == XMPReader.crs || namespace == "crs" || key.hasPrefix("crs:") else { continue }
-                    sawCameraRaw = true
-                    if local.hasPrefix("Table_") {
-                        // Lightroom writes a look's tables at the top level, beside the settings.
-                        preset.tables[local] = value
-                    } else if path.isEmpty {
-                        preset.settings[local] = .string(value)
-                    } else if inLook, path.count == 1, local == "Name" {
-                        preset.lookName = value
-                    } else if inLook, path.count == 1, local == "Amount" {
-                        preset.lookAmount = Double(value) ?? 1
-                    } else if inLook, path.last == "Parameters", local == "ConvertToGrayscale" {
-                        preset.lookGrayscale = value.lowercased() == "true"
-                    } else if inLook, path.last == "Parameters", local == "RGBTable" || local == "LookTable" {
-                        preset.lookTables[local] = value
-                    } else if inLook, path.last == "Parameters", CreativeProfile.allowsSetting(local), let number = Double(value) {
-                        preset.lookSettings[local] = number
-                    }
-                }
-            }
-        }
-
-        /// Splits "crs:Exposure2012" or "{namespace}Exposure2012" into namespace and name.
-        static func split(_ key: String) -> (String, String) {
-            if let colon = key.lastIndex(of: ":"), !key.hasPrefix("http") {
-                return (String(key[..<colon]), String(key[key.index(after: colon)...]))
-            }
-            return ("", key)
-        }
-
-        func parser(_ parser: XMLParser, foundCharacters string: String) { text += string }
-
-        func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
-            let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if namespaceURI == XMPReader.rdf, name == "li", path.count == 1, !inLocal, !inLook {
-                items.append(.string(value))
-            }
-            if namespaceURI == XMPReader.crs, path.last == name {
-                if path.count == 1 {
-                    if name == "Name" {
-                        preset.name = items.first?.stringValue
-                    } else if inLook || inLocal {
-                        // Read through attributes and counted above.
-                    } else if !items.isEmpty {
-                        preset.settings[name] = .array(items)
-                    } else if !value.isEmpty {
-                        preset.settings[name] = .string(value)
-                    }
-                    items = []
-                } else if inLook, path.count == 2, name == "Name", !value.isEmpty {
-                    preset.lookName = value
-                }
-                path.removeLast()
-            }
-            text = ""
-        }
     }
 
     // MARK: - .lrtemplate

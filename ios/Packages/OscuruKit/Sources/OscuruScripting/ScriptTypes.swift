@@ -3,7 +3,7 @@ import OscuruCore
 
 /// What scripts need from the app while they run. Every method is called on the script's own
 /// thread and may block while the engine renders.
-public protocol ScriptHost: AnyObject {
+public protocol ScriptHost: AnyObject, Sendable {
     /// Measurements of the photo rendered with these settings.
     func analysis(of state: EditingState) -> ImageAnalysis?
     /// An sRGB JPEG of the photo rendered with these settings. `region` is part of the frame, as
@@ -58,7 +58,7 @@ public struct ScriptRequest: Sendable {
     }
 }
 
-public struct ScriptFailure: Equatable, Sendable {
+public struct ScriptFailure: Error, Equatable, Sendable {
     /// The JavaScript error's name: SyntaxError, RangeError, TypeError, Error, or Cancelled.
     public var name: String
     public var message: String
@@ -86,4 +86,20 @@ public struct ScriptOutcome: Sendable {
     /// Pictures the script asked for with `photo.show`.
     public var shown: [LabeledImage]
     public var durationMs: Int
+
+    /// What goes into the transcript. Explicit show() requests precede the editor's
+    /// comparison pictures. A failed script can report pictures but never an edit.
+    public func execution(from initial: EditingState, statistics: JSONValue? = nil, comparison: [LabeledImage] = []) -> ToolExecution {
+        let changed = error == nil && state != initial
+        var payload: [String: JSONValue] = [
+            "status": error == nil ? "ok" : "error",
+            "applied": .bool(changed),
+            "changes": .array(changes.map(\.json)),
+            "logs": .array(logs.map { .string($0) }),
+            "durationMs": .number(Double(durationMs)),
+        ]
+        if let returnValue { payload["returnValue"] = .string(returnValue) }
+        if let error { payload["error"] = error.json } else { payload["statistics"] = statistics ?? .null }
+        return ToolExecution(payload: .object(payload), images: changed ? shown + comparison : shown, state: changed ? state : nil)
+    }
 }

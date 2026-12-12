@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import Observation
-import os
 import OscuruCore
 import OscuruEngine
 import OscuruScripting
@@ -48,7 +47,7 @@ final class PhotoEditor {
     /// Called when the assistant stops working, so a photo closed meanwhile can be let go.
     var onIdle: (() -> Void)?
 
-    private let runtime: ScriptRuntime
+    fileprivate nonisolated let runtime: ScriptRuntime
     private let library: Library
     private let account: Account
     private let modelClient: @MainActor () -> ModelClient
@@ -400,10 +399,6 @@ final class PhotoEditor {
     fileprivate func snapshot() -> (state: EditingState, before: EditingState) {
         (state, conversation.stateBeforeRun ?? state)
     }
-
-    fileprivate func run(_ request: ScriptRequest, isCancelled: @escaping @Sendable () -> Bool) async -> ScriptOutcome {
-        await runtime.run(request, isCancelled: isCancelled)
-    }
 }
 
 /// What the agent can learn about the photo and do to it: the phone's side of `execute_edit_script`.
@@ -451,39 +446,20 @@ private actor EditorPort: AgentPort {
         }
         let renderer = editor.renderer
         let (state, before) = await editor.snapshot()
-        let cancelled = OSAllocatedUnfairLock(initialState: false)
         let request = ScriptRequest(code: code, state: state, info: renderer.info, before: before)
-        let outcome = await withTaskCancellationHandler {
-            await editor.run(request, isCancelled: { cancelled.withLock { $0 } })
-        } onCancel: {
-            cancelled.withLock { $0 = true }
-        }
+        let outcome = await editor.runtime.run(request)
 
-        var payload: [String: JSONValue] = [
-            "logs": .array(outcome.logs.map { .string($0) }),
-            "durationMs": .number(Double(outcome.durationMs)),
-        ]
-        if let value = outcome.returnValue { payload["returnValue"] = .string(value) }
-        if let error = outcome.error {
-            payload["status"] = "error"
-            payload["applied"] = false
-            payload["error"] = error.json
-            payload["changes"] = []
-            return ToolExecution(payload: .object(payload), images: outcome.shown)
-        }
+        guard outcome.error == nil else { return outcome.execution(from: state) }
         let after = outcome.state
         let changed = after != state
         if changed { await editor.set(after) }
-        payload["status"] = "ok"
-        payload["applied"] = .bool(changed)
-        payload["changes"] = .array(outcome.changes.map(\.json))
-        payload["statistics"] = await Rendering.value(for: renderer.id) { renderer.analysis(of: after)?.statistics } ?? .null
-        var images = outcome.shown
+        let statistics = await Rendering.value(for: renderer.id) { renderer.analysis(of: after)?.statistics }
+        var comparison: [LabeledImage] = []
         if changed {
             // Always both: the photo before this request's edits, and as it is now.
-            images += await picture(before, "Before your edits for this request:", startingPoint: true)
-            images += await picture(after, "After, as the photo is now:")
+            comparison += await picture(before, "Before your edits for this request:", startingPoint: true)
+            comparison += await picture(after, "After, as the photo is now:")
         }
-        return ToolExecution(payload: .object(payload), images: images, state: changed ? after : nil)
+        return outcome.execution(from: state, statistics: statistics, comparison: comparison)
     }
 }

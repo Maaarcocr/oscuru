@@ -1,10 +1,13 @@
 import Foundation
 
+/// The RAW decoder owns its bytes. Reading a preset can borrow a mapped file's bytes instead.
+typealias TIFFFile = TIFFReader<[UInt8]>
+
 /// A TIFF file's directories and values, read in place: what DNG files (and many cameras' own raw
 /// formats) are built on. Nothing is copied out of the file until a value is asked for, and every
 /// read is checked against the file's end, so a damaged file throws rather than crashes.
-struct TIFFFile {
-    let bytes: [UInt8]
+struct TIFFReader<Bytes: RandomAccessCollection> where Bytes.Element == UInt8, Bytes.Index == Int {
+    let bytes: Bytes
     let bigEndian: Bool
 
     enum Failure: Error, Equatable {
@@ -12,8 +15,8 @@ struct TIFFFile {
         case damaged(String)
     }
 
-    init(bytes: [UInt8]) throws {
-        guard bytes.count >= 8 else { throw Failure.notTIFF }
+    init(bytes: Bytes) throws {
+        guard bytes.startIndex == 0, bytes.count >= 8 else { throw Failure.notTIFF }
         switch (bytes[0], bytes[1]) {
         case (0x4D, 0x4D): bigEndian = true
         case (0x49, 0x49): bigEndian = false
@@ -73,7 +76,9 @@ struct TIFFFile {
         }
         return TIFFDirectory(offset: offset, entries: entries, next: try u32(offset + 2 + count * 12))
     }
+}
 
+extension TIFFReader where Bytes == [UInt8] {
     /// Every directory reachable from the first: the chain from the header, each one's SubIFDs and
     /// their chains, in file order of discovery. The EXIF directory is not among them (it holds no
     /// pictures); `exif(of:)` reads it.

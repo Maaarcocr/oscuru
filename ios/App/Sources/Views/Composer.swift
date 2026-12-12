@@ -17,6 +17,7 @@ struct Composer: View {
     @State private var attached: [Picked] = []
     @State private var choosingPictures = false
     @State private var choosingPreset = false
+    @State private var pickedPreset: URL?
     /// The name of a file chosen as a preset that Oscuru could not read.
     @State private var unreadablePreset: String?
     @State private var showingStyles = false
@@ -101,6 +102,20 @@ struct Composer: View {
         .sheet(isPresented: $showingPrompts) { PromptsView() }
         .onChange(of: items) { _, chosen in load(chosen) }
         .task { await given() }
+        .disabled(pickedPreset != nil)
+        .task(id: pickedPreset) {
+            guard let url = pickedPreset else { return }
+            defer { pickedPreset = nil }
+            // Files may still need to fetch the DNG. Dismissing this conversation cancels
+            // the import, even when the file provider finishes later.
+            let preset = await Task.detached { try? PresetImport.read(from: url) }.value
+            guard !Task.isCancelled else { return }
+            guard let preset else {
+                unreadablePreset = url.lastPathComponent
+                return
+            }
+            await model.put(preset, on: editor)
+        }
     }
 
     /// The pictures going with the words, each with a way to take it off.
@@ -140,14 +155,18 @@ struct Composer: View {
         Menu {
             Button { choosingPictures = true } label: { Label { Text(.composerAttachPictures) } icon: { Image(systemName: "photo.on.rectangle") } }
                 .accessibilityIdentifier("composer.attach.pictures")
-            Button { choosingPreset = true } label: { Label { Text(.composerAttachPreset) } icon: { Image(systemName: "slider.horizontal.3") } }
-                .accessibilityIdentifier("composer.attach.preset")
+            Button {
+                if let url = UITesting.pickedPreset() { pickedPreset = url } else { choosingPreset = true }
+            } label: { Label { Text(.composerAttachPreset) } icon: { Image(systemName: "slider.horizontal.3") } }
+            .accessibilityIdentifier("composer.attach.preset")
         } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(.white)
-                .frame(width: 42, height: 42)
-                .background(Color(white: 0.15), in: Circle())
+            Group {
+                if pickedPreset == nil { Image(systemName: "plus") } else { ProgressView() }
+            }
+            .font(.system(size: 18, weight: .medium))
+            .foregroundStyle(.white)
+            .frame(width: 42, height: 42)
+            .background(Color(white: 0.15), in: Circle())
         }
         .buttonStyle(.plain)
         .disabled(editor.isWorking)
@@ -155,14 +174,7 @@ struct Composer: View {
         .accessibilityIdentifier("composer.attach")
         .photosPicker(isPresented: $choosingPictures, selection: $items, maxSelectionCount: Composer.maxPictures, matching: .images, preferredItemEncoding: .current)
         .fileImporter(isPresented: $choosingPreset, allowedContentTypes: PresetImport.contentTypes) { result in
-            guard case .success(let url) = result else { return }
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url), let preset = try? PresetImport.read(data, fileName: url.lastPathComponent) else {
-                unreadablePreset = url.lastPathComponent
-                return
-            }
-            Task { await model.put(preset, on: editor) }
+            if case .success(let url) = result { pickedPreset = url }
         }
         .alert(.stylePresetUnreadable, isPresented: Binding(get: { unreadablePreset != nil }, set: { if !$0 { unreadablePreset = nil } })) {
             Button(.commonOk, role: .cancel) {}

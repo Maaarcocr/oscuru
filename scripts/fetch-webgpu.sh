@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetches the engine dependencies, including LibRaw for camera files and
+# Fetches the engine dependencies, including QuickJS-ng for scripts, LibRaw for camera files and
 # wgpu-native, the WebGPU implementation Oscuru's renderer runs on (Metal on Apple's
 # devices, Vulkan elsewhere), pinned to one release and checked against known checksums. Its C
 # headers are in the repository (ios/Packages/OscuruKit/Sources/CWebGPU); only the libraries are
@@ -174,7 +174,29 @@ PY
   } > "$notice"
   echo "$sha" > "$out/.sha256"
 }
+# The interpreter only. Leave out quickjs-libc, the CLI, module loaders and OS helpers.
+quickjs() {
+  local version=0.18.0
+  local sha=28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd
+  local archive="quickjs-ng-$version.tar.gz"
+  local out="$ROOT/ios/Packages/OscuruKit/Sources/CQuickJS/QuickJS"
+  local notice="$ROOT/ios/App/Resources/QuickJS.txt"
+  if [[ -f "$out/.sha256" && "$(cat "$out/.sha256")" == "$sha" && -f "$notice" ]]; then return; fi
+  download "$sha" "$archive" "https://codeload.github.com/quickjs-ng/quickjs/tar.gz/refs/tags/v$version"
+  local work
+  work="$(mktemp -d "$CACHE/quickjs.XXXXXX")"
+  tar -xzf "$CACHE/$archive" -C "$work"
+  local source="$work/quickjs-$version"
+  mkdir "$work/core"
+  cp "$source/"{quickjs,dtoa,libregexp,libunicode}.c "$source/"*.h "$work/core/"
+  cp "$source/LICENSE" "$notice"
+  echo "$sha" > "$work/core/.sha256"
+  if [[ -f "$out/.sha256" ]]; then mv "$out" "$work/previous"; fi
+  mv "$work/core" "$out"
+  rm -rf "$work"
+}
 camera_raw
+quickjs
 
 platforms="${WEBGPU_PLATFORMS:-$([[ "$(uname -s)" == "Darwin" ]] && echo apple || echo linux)}"
 for platform in $platforms; do
