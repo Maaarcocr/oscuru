@@ -325,7 +325,7 @@ private struct StyleStrip: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 12) {
+            LazyHStack(alignment: .top, spacing: 12) {
                 Button {
                     name = ""
                     naming = true

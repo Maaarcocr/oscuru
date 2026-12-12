@@ -253,12 +253,6 @@ public struct Conversation: Sendable {
     /// holds is in the next one unchanged, as long as no pictures are let go, so the provider's prompt
     /// cache keeps serving it.
     public func input(system: String, picture: (PictureRef) -> Data?) -> [JSONValue] {
-        var sent: [String: Data] = [:]
-        for entry in placed[min(start, placed.count)...] {
-            for ref in Conversation.pictures(of: entry) where keptPictures.contains(ref.file) {
-                if let jpeg = picture(ref) { sent[ref.file] = jpeg }
-            }
-        }
         var out: [JSONValue] = [Responses.message("system", [Responses.text(system)])]
         if let summary { out.append(Responses.message("user", [Responses.text("\(Conversation.summaryPreface)\n\n\(summary.summary)")])) }
 
@@ -269,7 +263,12 @@ public struct Conversation: Sendable {
             var parts = [Responses.text(text)]
             for ref in pictures {
                 parts.append(Responses.text(ref.label))
-                parts.append(sent[ref.file].map { Responses.picture(jpeg: $0) } ?? Responses.text(Conversation.removedPictureNote))
+                // Read just the JPEG being encoded. The request keeps the base64 data.
+                if keptPictures.contains(ref.file), let jpeg = picture(ref) {
+                    parts.append(Responses.picture(jpeg: jpeg))
+                } else {
+                    parts.append(Responses.text(Conversation.removedPictureNote))
+                }
             }
             return Responses.message("user", parts)
         }
