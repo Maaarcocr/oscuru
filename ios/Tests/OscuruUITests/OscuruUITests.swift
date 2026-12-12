@@ -58,4 +58,23 @@ final class OscuruUITests: XCTestCase {
         XCTAssertTrue(waitUntil(timeout: 10) { chosen() == 7 }, "a run from a chosen photo lets go of what it passes (chose \(chosen()))")
         capture("09c-finger-run-back")
     }
+
+    /// A Lightroom preset opened in the app (as from Files) becomes a style at once: the
+    /// conversation that makes styles opens with it on a copy of a photo, and Home has it.
+    @MainActor
+    func testOpeningALightroomPreset() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-testing", "-ui-testing-preset"]
+        app.launch()
+        let done = element(app, "style.done")
+        XCTAssertTrue(done.waitForExistence(timeout: 120), "the preset opens the conversation that makes styles")
+        XCTAssertTrue(element(app, "composer.field").waitForExistence(timeout: 60), "ready to refine it")
+        sleep(2)
+        capture("10a-preset-imported")
+        done.tap()
+        let styles = app.descendants(matching: .any).matching(identifier: "library.style")
+        XCTAssertTrue(waitUntil(timeout: 30) { styles.count >= 1 }, "the preset is saved as a style")
+        capture("10b-preset-style")
+    }
 }

@@ -137,8 +137,8 @@ final class Library {
                     info.defaults.framing = framing
                     info.frames = frames
                     let start = EditingState(defaults: info.defaults)
-                    let recipe = RenderRecipe(state: start, defaults: info.defaults)
-                    let jpeg = try engine.jpeg(id: session, recipe: recipe, options: RenderOptions(maxEdge: PhotoRenderer.thumbnailEdge), quality: 0.8)
+                    let jpeg = try engine.jpeg(
+                        id: session, state: start, defaults: info.defaults, options: RenderOptions(maxEdge: PhotoRenderer.thumbnailEdge), quality: 0.8)
                     return (originalFile, info, start, jpeg)
                 }
             }

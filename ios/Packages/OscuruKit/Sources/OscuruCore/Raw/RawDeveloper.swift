@@ -1,0 +1,604 @@
+import Dispatch
+import Foundation
+
+/// What stage 1 tells the stages after it about a raw file.
+public struct RawFacts: Equatable, Sendable {
+    /// The developed image's size, upright, at scale 1.
+    public var width: Int
+    public var height: Int
+    /// The file's orientation (TIFF's 1…8), already applied to the developed image.
+    public var orientation: Int
+    /// The shot's white as the file gives it, and as Camera Raw's temperature and tint.
+    public var asShotWhite: Chromaticity
+    public var asShotTemperature: WhiteTemperature
+    /// The file's BaselineExposure (EV), already applied: a neutral at the sensor's clip point is
+    /// 2^baselineExposure in the developed image.
+    public var baselineExposure: Double
+    /// The file's own lens distortion in the upright developed image, for the geometry stage to
+    /// compose into its one resampling when lens corrections are on; nil when it has none.
+    public var lens: RenderPlan.WarpRectilinear?
+    /// The sensor's noise, as the file gives it (variance against signal, 0…1 at the sensor's clip).
+    public var noise: [NoiseModel]
+    /// The file's own profile: its tables, tone curve and DefaultBlackRender reported, not applied;
+    /// its gain table map applied.
+    public var profile: EmbeddedProfile
+    /// The file's ShadowScale (1 normally), for the stage that renders black; not applied here.
+    public var shadowScale: Double
+    public var capture: CaptureDetails
+    public var make: String
+    public var model: String
+}
+
+/// Stage 1 of docs/pipeline.md, as the CPU reference: a raw file developed to scene-linear ProPhoto
+/// (ROMM, D50), unclipped, upright and cropped to the file's own crop, with Y = 1 a neutral at the
+/// sensor's clip point before the file's baseline exposure. Slow and exact; the GPU developer is
+/// checked against it.
+///
+/// The steps, in order: the stored samples (opcode list 1 applied), linearized (linearization
+/// table, black, white) with every photosite that reached the sensor's clip marked; opcode list 2;
+/// white balance; highlight reconstruction (`Highlights`); demosaic; noise reduction
+/// (`NoiseReduction`); opcode list 3 (the lens's vignetting and colour shading, and its warp as
+/// `LensCorrection` splits it); camera colours to ProPhoto with calibration; baseline exposure; the
+/// profile's gain table map; the crop; the orientation.
+public final class RawDeveloper: Sendable {
+    public let negative: RawNegative
+    public let facts: RawFacts
+    package let color: RawColor
+    /// The stored picture (opcode list 1 applied): decoded with the developer, and decoded again
+    /// when something needs it after `letGoOfPicture()`.
+    private let picture: Picture
+    /// For each Bayer position, (y % 2) · 2 + x % 2, or each plane: the linear value from which a
+    /// photosite counts as clipped (`Highlights.clipLevels`).
+    package let clipLevels: [Float]
+    /// The sensor's noise per colour, in linear raw units (`NoiseReduction.estimate`).
+    package let noise: NoiseReduction.Model
+    private let medianGreen: Float?
+    /// The file's crop, in pixels of the active area.
+    package let crop: RawRect
+    /// The file's own lens warp, split between this stage and the geometry stage; nil when it has
+    /// none.
+    package let lens: LensCorrection?
+
+    public convenience init(data: Data, codecs: RawCodecs = RawCodecs()) throws {
+        try self.init(file: RawFile(data: data), codecs: codecs)
+    }
+
+    public convenience init(file: RawFile, codecs: RawCodecs = RawCodecs()) throws {
+        try self.init(file: file, layout: RawDeveloper.layout(file.negative), codecs: codecs)
+    }
+
+    /// Decodes the file whose `layout` this is.
+    package init(file: RawFile, layout: Layout, codecs: RawCodecs = RawCodecs()) throws {
+        let n = file.negative
+        negative = n
+        color = layout.color
+        crop = layout.crop
+        lens = layout.lens
+        facts = layout.facts
+        let stored = try file.stored(codecs: codecs)
+        picture = Picture(file: file, codecs: codecs, stored: stored)
+        (clipLevels, noise, medianGreen) = RawDeveloper.survey(n, stored)
+    }
+
+    /// Lets go of the stored picture, for when a graphics processor holds what it needs of it: the
+    /// next use on the processor decodes it again.
+    package func letGoOfPicture() { picture.letGo() }
+
+    /// A developer's stored picture: kept, or decoded again from the file.
+    private final class Picture: @unchecked Sendable {
+        let file: RawFile
+        let codecs: RawCodecs
+        private let lock = NSLock()
+        private var kept: StoredPicture?
+
+        init(file: RawFile, codecs: RawCodecs, stored: StoredPicture) {
+            self.file = file
+            self.codecs = codecs
+            kept = stored
+        }
+
+        func stored() throws -> StoredPicture {
+            try lock.withLock {
+                if let kept { return kept }
+                let made = try file.stored(codecs: codecs)
+                kept = made
+                return made
+            }
+        }
+
+        func letGo() { lock.withLock { kept = nil } }
+    }
+
+    /// The sensor's clip levels (`Highlights.clipLevels`) and noise (`NoiseReduction.estimate`),
+    /// found in one pass over its linearized samples, a band of about `bandSamples` at a time.
+    static func survey(_ n: RawNegative, _ picture: StoredPicture, bandSamples: Int = 1 << 22)
+        -> (clipLevels: [Float], noise: NoiseReduction.Model, medianGreen: Float?)
+    {
+        let w = n.activeArea.width, h = n.activeArea.height, planes = n.planes
+        var histograms = picture.isFloat ? nil : Highlights.ClipHistograms(positions: n.cfa != nil ? 4 : planes)
+        var blocks = NoiseReduction.NoiseBlocks(width: w, height: h, planes: planes, cfa: n.cfa)
+        let step = blocks.rowsPerBlockRow, margin = blocks.margin, blockRows = blocks.blockRows
+        let perBand = max(1, bandSamples / (step * w * planes))
+        // A band's rows of blocks, the rows above and below their neighbours take, and the last
+        // band's rows past the last row of blocks.
+        var band = [Float](repeating: 0, count: ((perBand + 1) * step + 2 * margin) * w * planes)
+        var first = 0
+        band.withUnsafeMutableBufferPointer { b in
+            let bp = b.baseAddress!
+            repeat {
+                let last = min(first + perBand, blockRows)
+                let end = last == blockRows ? h : last * step
+                let rows = max(first * step - margin, 0)..<min(end + margin, h)
+                linearize(n, picture, rows: rows, into: bp)
+                histograms?.add(bp + (first * step - rows.lowerBound) * w * planes, rows: (first * step)..<end, width: w, planes: planes, bayer: n.cfa != nil)
+                if last > first { blocks.add(first..<last, samples: bp, rows: rows) }
+                first = last
+            } while first < blockRows
+        }
+        let levels = histograms?.levels ?? [Float](repeating: .infinity, count: n.cfa != nil ? 4 : planes)
+        return (levels, NoiseReduction.model(blocks.points, profile: n.noiseProfile), blocks.medianGreen)
+    }
+
+    /// On a dark, noisy photo, averaging before reduction loses the fine levels that account
+    /// for much of the correction. Keep them for large previews below a signal-to-noise ratio
+    /// of eight in green. The decision belongs to the whole negative, including for tiles.
+    package func noiseScale(_ k: Int) -> Int {
+        if (k == 2 || k == 4), let signal = medianGreen,
+           signal * signal < 64 * (noise.scale.y * signal + noise.offset.y) { return 1 }
+        return NoiseReduction.workingScale(k)
+    }
+
+    /// What a file's development is, known before its picture is decoded: whether it can be
+    /// developed at all, its colours, crop, lens warp and facts.
+    package struct Layout: Sendable {
+        package let color: RawColor
+        package let crop: RawRect
+        package let lens: LensCorrection?
+        package let facts: RawFacts
+    }
+
+    package static func layout(_ n: RawNegative) throws -> Layout {
+        guard n.activeArea.width >= 16, n.activeArea.height >= 16 else { throw RawNegative.Failure.damaged("its picture is too small") }
+        if let cfa = n.cfa, !cfa.isBayer { throw RawNegative.Failure.unsupported("its colour filters are not a Bayer pattern") }
+        guard n.planes == 1 || n.planes == 3 else { throw RawNegative.Failure.unsupported("it has \(n.planes) samples a pixel") }
+        guard n.cfa != nil || n.planes == 3 else { throw RawNegative.Failure.unsupported("it is monochrome") }
+        let color = try RawColor(n)
+        guard color.planes == 3 else { throw RawNegative.Failure.unsupported("its camera has \(color.planes) colours") }
+        let crop = RawDeveloper.crop(n)
+        let lens = n.opcodes3.lazy.compactMap(\.warp).first.flatMap {
+            LensCorrection($0, bounds: (n.activeArea.width, n.activeArea.height), crop: crop, pixelAspect: n.defaultScale.h / n.defaultScale.v)
+        }
+        let quarter = [5, 6, 7, 8].contains(n.orientation)
+        let identity = lens?.shared.isIdentity ?? true
+        let facts = RawFacts(
+            width: quarter ? crop.height : crop.width, height: quarter ? crop.width : crop.height, orientation: n.orientation,
+            asShotWhite: color.asShotWhite, asShotTemperature: color.asShotTemperature, baselineExposure: n.baselineExposure,
+            lens: identity ? nil : lens?.shared.upright(crop: crop, orientation: n.orientation),
+            noise: n.noiseProfile, profile: n.profile, shadowScale: n.shadowScale, capture: n.capture, make: n.make, model: n.model)
+        return Layout(color: color, crop: crop, lens: lens, facts: facts)
+    }
+
+    /// What one development's settings come to: the numbers the CPU reference and the GPU developer
+    /// both work with, worked out here only.
+    package struct Values: Sendable {
+        package var transform: RawColor.Transform
+        /// What each colour is multiplied by for the white balance: a neutral of the setting's white
+        /// becomes equal in every channel.
+        package var balance: [Float]
+        /// The sensor's noise after the balance.
+        package var noise: NoiseReduction.Model
+        /// The demosaic's knee for that noise (`Demosaic.knee(for:)`).
+        package var knee: Float
+        /// Each colour's clip level before the balance: the lowest over its Bayer positions, or each
+        /// plane's.
+        package var levels: [Float]
+        /// Balanced camera colours to ProPhoto with the baseline exposure, row-major 3 × 3.
+        package var output: [Float]
+        /// Where list 3's lens warp is, when the lens correction splits it (lens corrections on);
+        /// nil otherwise.
+        package var warpIndex: Int?
+        package var reduction: NoiseReduction.Parameters
+    }
+
+    package func values(_ settings: RenderPlan.RawDevelopment) throws -> Values {
+        let transform = try color.transform(settings)
+        let n = negative
+        let balance = transform.cameraWhite.map { Float(1 / $0) }
+        let balanced = noise.balanced(SIMD3(balance[0], balance[1], balance[2]))
+        let levels: [Float]
+        if let cfa = n.cfa {
+            levels = (0..<3).map { c in (0..<4).filter { cfa.color($0 & 1, $0 >> 1) == c }.map { clipLevels[$0] }.min() ?? .infinity }
+        } else {
+            levels = clipLevels
+        }
+        let exposure = pow(2, n.baselineExposure)
+        var m = [Float](repeating: 0, count: 9)
+        for r in 0..<3 { for c in 0..<3 { m[r * 3 + c] = Float(transform.cameraToProPhoto[r * 3 + c] * transform.cameraWhite[c] * exposure) } }
+        let warpIndex = lens != nil && settings.lensProfileEnable ? n.opcodes3.firstIndex(where: { $0.warp != nil }) : nil
+        return Values(
+            transform: transform, balance: balance, noise: balanced, knee: Demosaic.knee(for: balanced), levels: levels, output: m,
+            warpIndex: warpIndex,
+            reduction: NoiseReduction.Parameters(settings))
+    }
+
+    /// The sensor's samples ready for the white balance: linearized, with every sample that reached
+    /// its clip level marked (found before anything changes the sensor's own levels), then opcode
+    /// list 2, then kept as half floats (as the graphics processor holds them: 11 bits of precision,
+    /// finer than any sensor's noise).
+    package func sensor() throws -> (samples: RawImage, clipped: [Bool]) {
+        let area = negative.activeArea
+        var sensor = try linearized()
+        let clipped = clippedSamples(sensor)
+        apply(negative.opcodes2, to: &sensor, bounds: (area.width, area.height), stage: 2)
+        let row = sensor.width * sensor.planes
+        sensor.samples.withUnsafeMutableBufferPointer { s in
+            let base = s.baseAddress!
+            Demosaic.rows(sensor.height) { y in
+                for i in (y * row)..<((y + 1) * row) { base[i] = Float(Float16(base[i])) }
+            }
+        }
+        return (sensor, clipped)
+    }
+
+    /// `sensor()` as half floats, `channels` a pixel (the ones past the planes zero), handed to
+    /// `body` a strip of rows (about `stripSamples` samples) at a time; and which samples reached
+    /// their clip level, a bit each in order, and whether any did. Only a strip is held at a time on
+    /// top of the stored picture, unless the file has an opcode list 2, which works on the whole
+    /// picture.
+    package func halfSensor(
+        channels: Int, stripSamples: Int = 1 << 22, _ body: (Range<Int>, UnsafeBufferPointer<UInt16>) throws -> Void
+    ) throws -> (clipped: [UInt32], any: Bool) {
+        let n = negative
+        let w = n.activeArea.width, h = n.activeArea.height, planes = n.planes
+        let rowsPerStrip = max(1, stripSamples / (w * planes))
+        let whole: (samples: RawImage, clipped: [Bool])? = n.opcodes2.isEmpty ? nil : try sensor()
+        let stored = try picture.stored()
+        var bits = [UInt32](repeating: 0, count: (w * h * planes + 31) / 32)
+        var linear = [Float](repeating: 0, count: whole == nil ? rowsPerStrip * w * planes : 0)
+        var halves = [UInt16](repeating: 0, count: rowsPerStrip * w * channels)
+        var any = false
+        let levels = clipLevels, bayer = n.cfa != nil
+        let lowest = levels.min() ?? .infinity
+        for top in stride(from: 0, to: h, by: rowsPerStrip) {
+            let rows = top..<min(top + rowsPerStrip, h)
+            let first = top * w * planes, count = rows.count * w * planes
+            bits.withUnsafeMutableBufferPointer { b in
+                halves.withUnsafeMutableBufferPointer { out in
+                    if let whole {
+                        whole.samples.samples.withUnsafeBufferPointer { s in
+                            whole.clipped.withUnsafeBufferPointer { c in
+                                if RawDeveloper.mark(first: first, count: count, into: b.baseAddress!, { c[$0] }) { any = true }
+                                RawDeveloper.halve(s.baseAddress! + first, rows: rows.count, width: w, planes: planes, channels: channels, into: out.baseAddress!)
+                            }
+                        }
+                    } else {
+                        linear.withUnsafeMutableBufferPointer { l in
+                            let lp = l.baseAddress!
+                            RawDeveloper.linearize(n, stored, rows: rows, into: lp)
+                            let marked = RawDeveloper.mark(first: first, count: count, into: b.baseAddress!) { i in
+                                // Where the sample is only matters for the few that reach the lowest level.
+                                let v = lp[i - first]
+                                guard v >= lowest else { return false }
+                                let pixel = i / planes
+                                return v >= levels[bayer ? (pixel / w & 1) * 2 + (pixel % w & 1) : i % planes]
+                            }
+                            if marked { any = true }
+                            RawDeveloper.halve(lp, rows: rows.count, width: w, planes: planes, channels: channels, into: out.baseAddress!)
+                        }
+                    }
+                }
+            }
+            try halves.withUnsafeBufferPointer { try body(rows, UnsafeBufferPointer(rebasing: $0[0..<(rows.count * w * channels)])) }
+        }
+        return (bits, any)
+    }
+
+    /// Sets the bits (a bit a sample, over the whole picture) of samples `first` to `first +
+    /// count` that `clipped` says reached their clip level; says whether any did.
+    private static func mark(first: Int, count: Int, into bits: UnsafeMutablePointer<UInt32>, _ clipped: (Int) -> Bool) -> Bool {
+        // Bands of whole 32-sample words (but the first), so that no two share a word; as many as
+        // `Demosaic.rows` spreads over the processor's cores.
+        let words = 32
+        let firstWord = first >> 5, lastWord = (first + count - 1) >> 5
+        let bands = (lastWord - firstWord) / words + 1
+        var found = [Bool](repeating: false, count: bands)
+        found.withUnsafeMutableBufferPointer { f in
+            let fp = f.baseAddress!
+            Demosaic.rows(bands) { band in
+                let start = max(first, (firstWord + band * words) << 5), end = min(first + count, (firstWord + (band + 1) * words) << 5)
+                var any = false
+                for i in start..<end where clipped(i) {
+                    bits[i >> 5] |= 1 << UInt32(i & 31)
+                    any = true
+                }
+                fp[band] = any
+            }
+        }
+        return found.contains(true)
+    }
+
+    /// `rows` rows of `width` pixels of `planes` floats as half floats, `channels` a pixel.
+    private static func halve(_ source: UnsafePointer<Float>, rows: Int, width: Int, planes: Int, channels: Int, into out: UnsafeMutablePointer<UInt16>) {
+        Demosaic.rows(rows) { row in
+            for pixel in (row * width)..<((row + 1) * width) {
+                for c in 0..<channels { out[pixel * channels + c] = c < planes ? Float16(source[pixel * planes + c]).bitPattern : 0 }
+            }
+        }
+    }
+
+    /// The developed picture for `settings` at 1/k: the full-size development averaged over k × k
+    /// blocks (`ReferenceRenderer.blockAverage`), except for its noise reduction, which a development
+    /// at 1/k makes at `noiseScale(k)` on blocks nested in k's (docs/pipeline.md,
+    /// stage 1). At k = 1 every step is made on the picture's own pixels.
+    public func develop(_ settings: RenderPlan.RawDevelopment, k: Int = 1) throws -> ReferenceImage {
+        let v = try values(settings)
+        let n = negative
+        let area = n.activeArea
+        let bounds = (width: area.width, height: area.height)
+        var rgb = try demosaiced(v)
+        // Noise reduction, on the white-balanced camera colours.
+        let w = noiseScale(k)
+        if w == 1 {
+            NoiseReduction.apply(&rgb.samples, width: rgb.width, height: rgb.height, cfa: n.cfa, model: v.noise, parameters: v.reduction)
+        } else {
+            NoiseReduction.apply(
+                &rgb.samples, width: rgb.width, height: rgb.height, bayer: n.cfa != nil, model: v.noise, parameters: v.reduction, scale: w,
+                origin: blockOrigin(k, scale: w))
+        }
+        // Opcode list 3, on the demosaiced picture (per-plane gains commute with the balance). With
+        // lens corrections on, the colours' own warps and what comes after the warp are the lens
+        // correction's; the shared warp is the geometry stage's.
+        if let lens, let w = v.warpIndex {
+            apply(Array(n.opcodes3[..<w]), to: &rgb, bounds: bounds, stage: 3)
+            let after = (w + 1)..<n.opcodes3.count
+            let kept = after.filter { i in
+                switch n.opcodes3[i].operation {
+                case .warpRectilinear, .warpFisheye, .trimBounds: return false
+                default: return true
+                }
+            }
+            lens.apply(to: &rgb, crop: crop, after: kept.map { n.opcodes3[$0] }, cfa: n.cfa)
+        } else {
+            apply(n.opcodes3, to: &rgb, bounds: bounds, stage: 3)
+        }
+        // Camera colours (balanced) to ProPhoto, with the baseline exposure; then the profile's
+        // gain table map, which lies on the picture as the file's warp corrects it.
+        let m = v.output
+        let map = n.profile.gainTableMap
+        let shared = lens?.shared
+        // The crop, then upright.
+        let cropped = RawImage(width: crop.width, height: crop.height, planes: 3)
+        var out = cropped.samples
+        rgb.samples.withUnsafeBufferPointer { s in
+            out.withUnsafeMutableBufferPointer { o in
+                let op = o.baseAddress!
+                let w = rgb.width
+                Demosaic.rows(crop.height) { y in
+                    for x in 0..<crop.width {
+                        let i = ((y + crop.y) * w + x + crop.x) * 3
+                        let r = s[i], g = s[i + 1], b = s[i + 2]
+                        var p = SIMD3(m[0] * r + m[1] * g + m[2] * b, m[3] * r + m[4] * g + m[5] * b, m[6] * r + m[7] * g + m[8] * b)
+                        if let map {
+                            let at = RawDeveloper.mapPlace(x + crop.x, y + crop.y, shared: shared)
+                            p *= map.gain(p.x, p.y, p.z, u: Float((at.x + 0.5) / Double(area.width)), v: Float((at.y + 0.5) / Double(area.height)))
+                        }
+                        let j = (y * crop.width + x) * 3
+                        op[j] = p.x
+                        op[j + 1] = p.y
+                        op[j + 2] = p.z
+                    }
+                }
+            }
+        }
+        let upright = RawDeveloper.oriented(ReferenceImage(width: crop.width, height: crop.height, pixels: out), n.orientation)
+        return k == 1 ? upright : ReferenceRenderer.blockAverage(upright, k)
+    }
+
+    /// Where the w × w blocks nested in the blocks of a development at 1/k start on the active
+    /// area: the first block covering its pixel (0, 0) starts at the returned place, each coordinate
+    /// in 1 − w … 0. (The development's blocks start at the upright picture's corner, and so, on the
+    /// stored picture, at whichever corner the orientation puts there.)
+    package func blockOrigin(_ k: Int, scale w: Int) -> (x: Int, y: Int) {
+        let o = facts.orientation
+        let a = RawDeveloper.stored(0, 0, orientation: o, width: crop.width, height: crop.height)
+        let b = RawDeveloper.stored(k - 1, k - 1, orientation: o, width: crop.width, height: crop.height)
+        func first(_ v: Int) -> Int {
+            let phase = (v % w + w) % w
+            return phase == 0 ? 0 : phase - w
+        }
+        return (first(min(a.x, b.x) + crop.x), first(min(a.y, b.y) + crop.y))
+    }
+
+    /// The picture as it reaches the noise reduction: white balanced, its clipped photosites
+    /// reconstructed, demosaiced. White-balanced camera colours, three planes over the active area.
+    package func demosaiced(_ v: Values) throws -> RawImage {
+        let n = negative
+        let (sensor, clipped) = try self.sensor()
+        let balance = v.balance
+        guard let cfa = n.cfa else {
+            var rgb = sensor
+            for i in 0..<(rgb.width * rgb.height) { for c in 0..<3 { rgb.samples[i * 3 + c] *= balance[c] } }
+            Highlights.reconstruct(&rgb, clipped: clipped, cfa: nil, balance: balance, levels: v.levels)
+            return rgb
+        }
+        var mosaic = sensor
+        mosaic.samples.withUnsafeMutableBufferPointer { m in
+            let mp = m.baseAddress!
+            let width = sensor.width
+            Demosaic.rows(sensor.height) { y in
+                for x in 0..<width { mp[y * width + x] *= balance[cfa.color(x, y)] }
+            }
+        }
+        Highlights.reconstruct(&mosaic, clipped: clipped, cfa: cfa, balance: balance, levels: v.levels)
+        let planes = Demosaic.bayer(mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa, knee: v.knee)
+        return RawImage(width: sensor.width, height: sensor.height, planes: 3, samples: planes)
+    }
+
+    // MARK: Linearization
+
+    /// The stored picture's active area as linear light: the linearization table, then black
+    /// subtracted and divided by white minus the largest black (as the DNG SDK does), unclipped.
+    package func linearized() throws -> RawImage { RawDeveloper.linearized(negative, try picture.stored()) }
+
+    static func linearized(_ n: RawNegative, _ picture: StoredPicture) -> RawImage {
+        let area = n.activeArea
+        var image = RawImage(width: area.width, height: area.height, planes: n.planes)
+        image.samples.withUnsafeMutableBufferPointer { linearize(n, picture, rows: 0..<area.height, into: $0.baseAddress!) }
+        return image
+    }
+
+    static func linearize(_ n: RawNegative, _ picture: StoredPicture, rows: Range<Int>, into op: UnsafeMutablePointer<Float>) {
+        let area = n.activeArea
+        let planes = n.planes, width = area.width
+        let table = picture.isFloat ? [] : n.linearizationTable.map(Float.init)
+        let scales = (0..<planes).map { p -> Float in
+            let white = p < n.whiteLevels.count ? n.whiteLevels[p] : (n.whiteLevels.last ?? 65535)
+            return Float(1 / max(white - n.black.maximum(plane: p, planes: planes), 1e-9))
+        }
+        let black = n.black
+        let pattern = black.repeatColumns
+        // Whole numbers with neither a table nor column deltas, as phones store them: a row at a
+        // time with its blacks worked out once. Anything else sample by sample.
+        let plain = !picture.isFloat && table.isEmpty && black.deltaH.isEmpty && picture.planes == planes
+        Demosaic.rows(rows.count) { row in
+            let y = rows.lowerBound + row
+            let out = op + row * width * planes
+            let first = ((y + area.y) * picture.width + area.x) * planes
+            guard plain else {
+                for x in 0..<width {
+                    for p in 0..<planes {
+                        var v = picture.value(x + area.x, y + area.y, p)
+                        if !table.isEmpty { v = table[min(Int(v), table.count - 1)] }
+                        out[x * planes + p] = (v - Float(black.level(x, y, plane: p, planes: planes))) * scales[p]
+                    }
+                }
+                return
+            }
+            // The row's black for each column of the pattern and each plane, summed as
+            // `BlackLevels.level` sums it.
+            withUnsafeTemporaryAllocation(of: Float.self, capacity: pattern * planes) { blacks in
+                for c in 0..<pattern {
+                    for p in 0..<planes { blacks[c * planes + p] = Float(black.level(c, y, plane: p, planes: planes)) }
+                }
+                scales.withUnsafeBufferPointer { scale in
+                    picture.integers.withUnsafeBufferPointer { stored in
+                        let source = stored.baseAddress! + first
+                        // b: where column x's blacks start (its place in the pattern).
+                        var b = 0
+                        for x in 0..<width {
+                            for p in 0..<planes {
+                                let i = x * planes + p
+                                out[i] = (Float(source[i]) - blacks[b + p]) * scale[p]
+                            }
+                            b += planes
+                            if b == pattern * planes { b = 0 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Which samples of the linearized picture reached their clip level.
+    func clippedSamples(_ sensor: RawImage) -> [Bool] {
+        var flags = [Bool](repeating: false, count: sensor.samples.count)
+        let levels = clipLevels
+        let bayer = negative.cfa != nil
+        flags.withUnsafeMutableBufferPointer { f in
+            let fp = f.baseAddress!
+            sensor.samples.withUnsafeBufferPointer { s in
+                Demosaic.rows(sensor.height) { y in
+                    for x in 0..<sensor.width {
+                        for p in 0..<sensor.planes {
+                            let i = (y * sensor.width + x) * sensor.planes + p
+                            fp[i] = s[i] >= levels[bayer ? (y & 1) * 2 + (x & 1) : p]
+                        }
+                    }
+                }
+            }
+        }
+        return flags
+    }
+
+    /// Where pixel (x, y) of the active area lies on the picture the profile's gain table map is laid
+    /// on (pixel indices): the picture after all of list 3, so after the file's warp when it has
+    /// one (DNG 1.6), whether or not the warp is applied. The map follows what the pixel shows.
+    package static func mapPlace(_ x: Int, _ y: Int, shared: LensCorrection.Rectilinear?) -> (x: Double, y: Double) {
+        guard let shared else { return (Double(x), Double(y)) }
+        return shared.place(Double(x), Double(y))
+    }
+
+    // MARK: Opcodes
+
+    /// Applies an opcode list. The file's own vignetting (gain maps, FixVignetteRadial) applies in
+    /// full, always: Lightroom does so whatever its lens profile settings, on or off and at any
+    /// vignetting scale (measured on iPhone DNGs). Warps and trims are skipped: the lens
+    /// corrections stage handles them.
+    package func apply(_ list: [RawOpcode], to image: inout RawImage, bounds: (width: Int, height: Int), stage: Int) {
+        for opcode in list {
+            switch opcode.operation {
+            case .warpRectilinear, .warpFisheye, .trimBounds:
+                continue
+            default:
+                break
+            }
+            opcode.apply(to: &image, bounds: bounds, cfa: negative.cfa, stage: stage, pixelAspect: negative.defaultScale.h / negative.defaultScale.v)
+        }
+    }
+
+    // MARK: Geometry
+
+    /// DefaultCropOrigin and DefaultCropSize rounded as the DNG SDK rounds them, kept inside the
+    /// active area.
+    package static func crop(_ n: RawNegative) -> RawRect {
+        let area = n.activeArea
+        var x = Int(n.defaultCrop.x.rounded()), y = Int(n.defaultCrop.y.rounded())
+        var width = Int(n.defaultCrop.width.rounded()), height = Int(n.defaultCrop.height.rounded())
+        if width <= 0 || height <= 0 { (x, y, width, height) = (0, 0, area.width, area.height) }
+        x = min(max(x, 0), area.width - 1)
+        y = min(max(y, 0), area.height - 1)
+        width = min(width, area.width - x)
+        height = min(height, area.height - y)
+        return RawRect(x: x, y: y, width: width, height: height)
+    }
+
+    /// Where upright pixel (x, y) is in a stored picture of `width` × `height` turned upright by
+    /// TIFF orientation `orientation`: 1 as it is, 2 mirrored, 3 half a turn, 4 flipped,
+    /// 5 transposed, 6 a quarter turn clockwise, 7 transversed, 8 a quarter turn anticlockwise.
+    package static func stored(_ x: Int, _ y: Int, orientation: Int, width w: Int, height h: Int) -> (x: Int, y: Int) {
+        switch orientation {
+        case 2: return (w - 1 - x, y)
+        case 3: return (w - 1 - x, h - 1 - y)
+        case 4: return (x, h - 1 - y)
+        case 5: return (y, x)
+        case 6: return (y, h - 1 - x)
+        case 7: return (w - 1 - y, h - 1 - x)
+        case 8: return (w - 1 - y, x)
+        default: return (x, y)
+        }
+    }
+
+    /// `image` turned upright by TIFF orientation `orientation` (`stored`).
+    static func oriented(_ image: ReferenceImage, _ orientation: Int) -> ReferenceImage {
+        guard orientation != 1, (2...8).contains(orientation) else { return image }
+        let w = image.width, h = image.height
+        let quarter = orientation >= 5
+        let ow = quarter ? h : w, oh = quarter ? w : h
+        var out = [Float](repeating: 0, count: ow * oh * 3)
+        image.pixels.withUnsafeBufferPointer { s in
+            out.withUnsafeMutableBufferPointer { o in
+                let op = o.baseAddress!
+                Demosaic.rows(oh) { y in
+                    for x in 0..<ow {
+                        let (sx, sy) = stored(x, y, orientation: orientation, width: w, height: h)
+                        let i = (sy * w + sx) * 3, j = (y * ow + x) * 3
+                        op[j] = s[i]
+                        op[j + 1] = s[i + 1]
+                        op[j + 2] = s[i + 2]
+                    }
+                }
+            }
+        }
+        return ReferenceImage(width: ow, height: oh, pixels: out)
+    }
+}

@@ -8,43 +8,31 @@ final class CalibrationTests: XCTestCase {
 
     // MARK: State
 
-    func testEveryPhotoOpensWithNoCalibration() {
-        let state = EditingState()
-        XCTAssertEqual(state.calibration.count, Specs.calibration.count)
-        XCTAssertTrue(state.calibration.values.allSatisfy { $0 == 0 })
-        XCTAssertNil(ColorPipeline.toneTables(state))
-        XCTAssertNil(ColorPipeline.colorCube(state))
-        XCTAssertNil(RenderRecipe(state: state, defaults: PhotoDefaults()).colorMatrix)
-    }
-
     func testZeroCalibrationIsTheUntouchedState() throws {
-        XCTAssertEqual(try edited { try $0.setCalibration(["redHue": 20]); try $0.setCalibration(["redHue": 0]) }, EditingState())
+        XCTAssertEqual(try edited { try $0.set(["RedHue": 20]); try $0.set(["RedHue": 0]) }, EditingState())
     }
 
     func testCalibrationIsChecked() throws {
-        assertStateError(try edited { try $0.setCalibration(["redHue": 101]) }, "calibration.redHue must be between -100 and 100, got 101")
-        assertStateError(try edited { try $0.setCalibration(["yellowHue": 10]) }, contains: "calibration has no setting \"yellowHue\"")
+        assertStateError(try edited { try $0.set(["RedHue": 101]) }, "set.RedHue must be between -100 and 100, got 101")
+        assertStateError(try edited { try $0.set(["yellowHue": 10]) }, contains: "set has no setting \"yellowHue\"")
     }
 
     func testCalibrationRoundTripsAndOldDocumentsOpen() throws {
-        let state = try edited { try $0.setCalibration(["blueSaturation": 35, "shadowTint": -10]) }
+        let state = try edited { try $0.set(["BlueSaturation": 35, "ShadowTint": -10]) }
         XCTAssertEqual(try EditingState(json: state.json), state)
         let decoded = try JSONDecoder().decode(EditingState.self, from: try JSONEncoder().encode(state))
         XCTAssertEqual(decoded, state)
 
-        // A document saved before calibration existed has no such key.
-        var old = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(EditingState())) as! [String: Any]
-        XCTAssertNotNil(old["calibration"])
-        old["calibration"] = nil
-        let reopened = try JSONDecoder().decode(EditingState.self, from: try JSONSerialization.data(withJSONObject: old))
-        XCTAssertEqual(reopened, EditingState())
+        // A document saved before Oscuru used Camera Raw's names opens with them.
+        let old: JSONValue = ["global": ["contrast": 10], "calibration": ["blueSaturation": 35, "shadowTint": -10]]
+        XCTAssertEqual(try EditingState(json: old), try edited { try $0.set(["Contrast2012": 10, "BlueSaturation": 35, "ShadowTint": -10]) })
     }
 
     func testResetAndChanges() throws {
-        var state = try edited { try $0.setCalibration(["redHue": 10]); try $0.adjust(["contrast": 10]) }
-        XCTAssertEqual(state.changes(from: EditingState()).map(\.path), ["global.contrast", "calibration.redHue"])
+        var state = try edited { try $0.set(["RedHue": 10]); try $0.set(["Contrast2012": 10]) }
+        XCTAssertEqual(state.changes(from: EditingState()).map(\.path), ["develop.Contrast2012", "develop.RedHue"])
         try state.reset(section: "calibration", defaults: PhotoDefaults())
-        XCTAssertEqual(state.calibration["redHue"], 0)
+        XCTAssertEqual(state.value("RedHue"), 0)
         try state.reset(section: "light", defaults: PhotoDefaults())
         XCTAssertEqual(state, EditingState())
     }
@@ -57,7 +45,7 @@ final class CalibrationTests: XCTestCase {
 
     func testCalibrationKeepsGreysAndEachPrimarysLuma() throws {
         let settings: [String: Double] = ["redHue": 40, "redSaturation": -30, "greenHue": -70, "greenSaturation": 55, "blueHue": 25, "blueSaturation": 80]
-        let matrix = try XCTUnwrap(ColorPipeline.calibrationMatrix(settings))
+        let matrix = try XCTUnwrap(ColorPipeline.calibrationMatrix(try settingsDevelop(settings)))
         for grey in [0.0, 0.18, 1, 4] {
             let out = multiply(matrix, [grey, grey, grey])
             for value in out { XCTAssertEqual(value, grey, accuracy: 1e-12) }
@@ -73,7 +61,7 @@ final class CalibrationTests: XCTestCase {
 
     func testCalibrationMovesColoursTheWayItsNamesSay() throws {
         func through(_ settings: [String: Double], _ rgb: [Double]) throws -> [Double] {
-            multiply(try XCTUnwrap(ColorPipeline.calibrationMatrix(settings)), rgb)
+            multiply(try XCTUnwrap(ColorPipeline.calibrationMatrix(try settingsDevelop(settings))), rgb)
         }
         // Red hue positive: a red gains green over blue (toward orange); negative the other way.
         let red = [0.6, 0.1, 0.1]
@@ -91,35 +79,30 @@ final class CalibrationTests: XCTestCase {
         XCTAssertGreaterThan(leaf[2], 0.1)
     }
 
-    func testCalibrationReachesTheRecipeAndShadowTintTheCube() throws {
-        let state = try edited { try $0.setCalibration(["blueSaturation": 30, "shadowTint": 50]) }
-        let recipe = RenderRecipe(state: state, defaults: PhotoDefaults())
-        XCTAssertEqual(recipe.colorMatrix?.count, 9)
-        XCTAssertNotNil(ColorPipeline.colorCube(state))
-        // Magenta in the shadows, nothing at black or white, little in the highlights.
-        let shadow = ColorPipeline.apply(state, to: (0.15, 0.15, 0.15))
-        XCTAssertLessThan(shadow.1, shadow.0)
-        XCTAssertLessThan(shadow.1, shadow.2)
-        assertColor(ColorPipeline.apply(state, to: (0, 0, 0)), (0, 0, 0), accuracy: 1e-9)
-        assertColor(ColorPipeline.apply(state, to: (1, 1, 1)), (1, 1, 1), accuracy: 1e-9)
-        let green = ColorPipeline.apply(try edited { try $0.setCalibration(["shadowTint": -50]) }, to: (0.15, 0.15, 0.15))
-        XCTAssertGreaterThan(green.1, green.0)
-    }
-
     // MARK: Styles
 
     func testAStyleCarriesCalibration() throws {
-        let source = try edited { try $0.setCalibration(["redHue": 12]) }
+        let source = try edited { try $0.set(["RedHue": 12]) }
         let look = Look(state: source, defaults: PhotoDefaults())
         let applied = look.applied(to: EditingState(), defaults: PhotoDefaults())
-        XCTAssertEqual(applied.calibration["redHue"], 12)
+        XCTAssertEqual(applied.value("RedHue"), 12)
         let style = Style(id: "1", name: "Soft", createdAt: Date(timeIntervalSince1970: 0), look: look)
-        XCTAssertEqual(style.json["look"]?["calibration"]?["redHue"], 12)
+        XCTAssertEqual(style.json["look"]?["settings"]?["RedHue"], 12)
+    }
+}
 
-        // A style saved before calibration existed leaves the photo uncalibrated.
-        var old = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(Look(state: EditingState(), defaults: PhotoDefaults()))) as! [String: Any]
-        old["calibration"] = nil
-        let oldLook = try JSONDecoder().decode(Look.self, from: try JSONSerialization.data(withJSONObject: old))
-        XCTAssertEqual(oldLook.applied(to: source, defaults: PhotoDefaults()).calibration, EditingState().calibration)
+extension CalibrationTests {
+    func testCalibrationReachesStageOneAndShadowTintTheProfile() throws {
+        let untouched = RenderPlan(state: EditingState(), defaults: PhotoDefaults(), aspect: 1, camera: "")
+        XCTAssertEqual([untouched.raw.redHue, untouched.raw.blueSaturation], [0, 0])
+        var state = EditingState()
+        try state.set(["BlueSaturation": 30, "ShadowTint": 50])
+        let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, camera: "")
+        XCTAssertEqual(plan.raw.blueSaturation, 30)
+        let profile = plan.stages.lazy.compactMap { stage -> RenderPlan.Profile? in
+            if case .profile(let profile) = stage { return profile }
+            return nil
+        }.first
+        XCTAssertEqual(profile?.shadowTint, 0.5)
     }
 }

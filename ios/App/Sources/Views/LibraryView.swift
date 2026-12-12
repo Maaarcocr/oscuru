@@ -40,6 +40,8 @@ struct LibraryView: View {
 
     /// Styles: making one, renaming one, and putting one on photos chosen in the grid.
     @State private var creatingStyle = false
+    /// A Lightroom preset the style is made from, when one was opened in the app.
+    @State private var preset: ImportedPreset?
     @State private var applying: Style?
     @State private var styling = false
     @State private var renaming: Style?
@@ -91,6 +93,7 @@ struct LibraryView: View {
         case .open(let id):
             path = [id]
         case .newStyle:
+            preset = nil
             creatingStyle = true
         case .useStyle(let style):
             applying = style
@@ -156,7 +159,7 @@ struct LibraryView: View {
     private func withDialogs(_ content: some View) -> some View {
         content
             .sheet(isPresented: $showingSettings) { SettingsView() }
-            .sheet(isPresented: $creatingStyle) { NewStyleView() }
+            .sheet(isPresented: $creatingStyle, onDismiss: takePreset) { NewStyleView(preset: preset) }
             .styleNameAlert(.commonRename, isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), name: $styleName) {
                 if let renaming { _ = model.styleStore.rename(id: renaming.id, to: styleName) }
             }
@@ -185,6 +188,14 @@ struct LibraryView: View {
             .onChange(of: photos.isEmpty) { _, empty in
                 if empty { endSelecting() }
             }
+            .onChange(of: model.presetRequested, initial: true) { _, _ in takePreset() }
+            .alert(
+                .stylePresetUnreadable, isPresented: Binding(get: { model.unreadablePreset != nil }, set: { if !$0 { model.unreadablePreset = nil } })
+            ) {
+                Button(.commonOk, role: .cancel) {}
+            } message: {
+                Text(.stylePresetUnreadableMessage(model.unreadablePreset ?? ""))
+            }
             .onChange(of: model.cameraRequested, initial: true) { _, requested in
                 guard requested else { return }
                 model.cameraRequested = false
@@ -194,6 +205,15 @@ struct LibraryView: View {
     }
 
     // MARK: Styles
+
+    /// Makes a style of a preset opened in the app, once no other style is being made.
+    private func takePreset() {
+        guard let requested = model.presetRequested, !creatingStyle else { return }
+        model.presetRequested = nil
+        path = []
+        preset = requested
+        creatingStyle = true
+    }
 
     private func apply(_ style: Style) {
         guard !chosen.isEmpty, !styling else { return }

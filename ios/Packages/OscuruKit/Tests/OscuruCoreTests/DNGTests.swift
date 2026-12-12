@@ -22,12 +22,40 @@ final class DNGTests: XCTestCase {
         for (width, height) in [(64, 48), (126, 34)] {
             let samples = Self.mosaic(width: width, height: height)
             for predictor in 1...7 {
-                let jpeg = TestJPEG.encode(samples, width: width, height: height, predictor: predictor)
+                let jpeg = LosslessJPEG.encode(samples, columns: width / 2, rows: height, components: 2, predictor: predictor)
                 let decoded = try jpeg.withUnsafeBufferPointer { try LosslessJPEG.decode($0) }
                 XCTAssertEqual(decoded, samples, "predictor \(predictor), \(width)×\(height)")
             }
         }
         XCTAssertThrowsError(try [UInt8]([0xFF, 0xD8, 0xFF]).withUnsafeBufferPointer { try LosslessJPEG.decode($0) })
+    }
+
+    /// Any number of components and any precision, with codes made for the differences.
+    func testCompressedPiecesOfAnyShapeDecodeToTheSamplesWritten() throws {
+        for (components, precision) in [(1, 12), (2, 12), (3, 16), (4, 14)] {
+            let columns = 37, rows = 11
+            let top = (1 << precision) - 1
+            let samples = Self.mosaic(width: columns * components, height: rows).map { min($0, UInt16(top)) }
+            let jpeg = LosslessJPEG.encode(samples, columns: columns, rows: rows, components: components, precision: precision)
+            let decoded = try jpeg.withUnsafeBufferPointer { try LosslessJPEG.decode($0) }
+            XCTAssertEqual(decoded, samples, "\(components) components, \(precision) bits")
+        }
+    }
+
+    /// The codes made for the differences are at most 16 bits long, however lopsided their use,
+    /// none is all ones, and every symbol used has one.
+    func testCodeTablesFitTheirSixteenBits() {
+        // Fibonacci counts: the Huffman procedure alone would make codes of 17 bits and more.
+        var fibonacci = [1, 1]
+        while fibonacci.count < 17 { fibonacci.append(fibonacci[fibonacci.count - 1] + fibonacci[fibonacci.count - 2]) }
+        for counts in [fibonacci, [Int](repeating: 5, count: 17), [0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [7, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3]] {
+            let table = LosslessJPEG.table(counts)
+            XCTAssertEqual(table.lengths.reduce(0) { $0 + Int($1) }, table.symbols.count)
+            XCTAssertEqual(Set(table.symbols.map(Int.init)), Set(counts.indices.filter { counts[$0] > 0 }), "\(counts)")
+            var room = 0.0
+            for (index, n) in table.lengths.enumerated() { room += Double(n) / Double(1 << (index + 1)) }
+            XCTAssertLessThan(room, 1, "a code of all ones is left over: \(counts)")
+        }
     }
 
     func testARawPictureIsReadFromTilesAndFromStrips() throws {
@@ -96,66 +124,6 @@ final class DNGTests: XCTestCase {
     }
 }
 
-/// A lossless JPEG writer for tests: two components side by side, as the iPhone writes Bayer rows.
-enum TestJPEG {
-    static func encode(_ samples: [UInt16], width: Int, height: Int, predictor: Int = 1) -> [UInt8] {
-        let columns = width / 2
-        var out: [UInt8] = [0xFF, 0xD8]
-        // One code table: all seventeen sizes, five bits each.
-        out += [0xFF, 0xC4, 0, 36, 0x00, 0, 0, 0, 0, 17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] + (0...16).map { UInt8($0) }
-        out += [0xFF, 0xC3, 0, 14, 16, UInt8(height >> 8), UInt8(height & 0xFF), UInt8(columns >> 8), UInt8(columns & 0xFF), 2, 0, 0x11, 0, 1, 0x11, 0]
-        out += [0xFF, 0xDA, 0, 10, 2, 0, 0x00, 1, 0x00, UInt8(predictor), 0, 0]
-        var buffer: UInt64 = 0
-        var held = 0
-        func put(_ value: Int, _ bits: Int) {
-            guard bits > 0 else { return }
-            buffer = buffer << UInt64(bits) | UInt64(value & ((1 << bits) - 1))
-            held += bits
-            while held >= 8 {
-                let byte = UInt8(buffer >> UInt64(held - 8) & 0xFF)
-                out.append(byte)
-                if byte == 0xFF { out.append(0) }
-                held -= 8
-            }
-        }
-        for row in 0..<height {
-            for column in 0..<columns {
-                for plane in 0..<2 {
-                    let index = row * width + column * 2 + plane
-                    let predicted: Int
-                    if row == 0 && column == 0 {
-                        predicted = 32768
-                    } else if row == 0 {
-                        predicted = Int(samples[index - 2])
-                    } else if column == 0 {
-                        predicted = Int(samples[index - width])
-                    } else {
-                        let left = Int(samples[index - 2]), above = Int(samples[index - width]), corner = Int(samples[index - width - 2])
-                        switch predictor {
-                        case 1: predicted = left
-                        case 2: predicted = above
-                        case 3: predicted = corner
-                        case 4: predicted = left + above - corner
-                        case 5: predicted = left + ((above - corner) >> 1)
-                        case 6: predicted = above + ((left - corner) >> 1)
-                        default: predicted = (left + above) >> 1
-                        }
-                    }
-                    // The difference, modulo 65536, as a number from -32767 to 32768.
-                    var difference = (Int(samples[index]) - predicted) & 0xFFFF
-                    if difference > 32768 { difference -= 65536 }
-                    let size = difference == 0 ? 0 : difference == 32768 ? 16 : Int.bitWidth - abs(difference).leadingZeroBitCount
-                    put(size, 5)
-                    if size > 0, size < 16 { put(difference < 0 ? difference + (1 << size) - 1 : difference, size) }
-                }
-            }
-        }
-        if held > 0 { put(0x7F, 8 - held) }
-        out += [0xFF, 0xD9]
-        return out
-    }
-}
-
 /// A DNG laid out as the iPhone's camera lays one out: a first directory for a preview, the raw
 /// picture in a directory under it, its samples in tiles at the end of the file.
 enum TestDNG {
@@ -187,7 +155,7 @@ enum TestDNG {
                     piece[y * tile.0 + x] = samples[fromY * width + fromX]
                 }
             }
-            tiles.append(compressed ? TestJPEG.encode(piece, width: tile.0, height: tile.1) : piece.flatMap { bigEndian ? [UInt8($0 >> 8), UInt8($0 & 0xFF)] : [UInt8($0 & 0xFF), UInt8($0 >> 8)] })
+            tiles.append(compressed ? LosslessJPEG.encode(piece, columns: tile.0 / 2, rows: tile.1, components: 2) : piece.flatMap { bigEndian ? [UInt8($0 >> 8), UInt8($0 & 0xFF)] : [UInt8($0 & 0xFF), UInt8($0 >> 8)] })
         }
         // Header, the first directory (a preview's, here with only what the tests look at) and its values.
         out += bigEndian ? [0x4D, 0x4D] : [0x49, 0x49]

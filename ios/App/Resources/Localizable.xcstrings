@@ -18,6 +18,23 @@
       },
       "extractionState": "manual"
     },
+    "acknowledgements.dng": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Oscuru reads and applies the creative profiles that come with Lightroom presets the way Adobe’s DNG SDK describes."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Oscuru legge e applica i profili creativi dei preset di Lightroom come descritto nel DNG SDK di Adobe."
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "acknowledgements.title": {
       "localizations": {
         "en": {
@@ -1038,6 +1055,40 @@
       },
       "extractionState": "manual"
     },
+    "composer.attachPictures": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pictures"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Immagini"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "composer.attachPreset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lightroom Preset"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preset di Lightroom"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "composer.buyCredits": {
       "localizations": {
         "en": {
@@ -1623,6 +1674,23 @@
       },
       "extractionState": "manual"
     },
+    "diagnostics.runSpeedTest": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run Speed Test"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esegui test di velocità"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "diagnostics.share": {
       "localizations": {
         "en": {
@@ -1652,6 +1720,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Disegni lenti di recente"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "diagnostics.speedTest": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speed test"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Test di velocità"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "diagnostics.speedTestAbout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Times what the app draws with Oscuru's renderer and with Core Image. It takes a few minutes: keep the app on screen."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Misura quanto ci mette l'app a disegnare con il renderer di Oscuru e con Core Image. Richiede qualche minuto: tieni l'app sullo schermo."
           }
         }
       },
@@ -3325,6 +3427,40 @@
       },
       "extractionState": "manual"
     },
+    "style.presetUnreadable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read this preset"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile leggere questo preset"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "style.presetUnreadable.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” isn’t a Lightroom develop preset (.xmp or .lrtemplate) that Oscuru can read."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«%@» non è un preset di sviluppo di Lightroom (.xmp o .lrtemplate) che Oscuru sa leggere."
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "style.remove": {
       "localizations": {
         "en": {
@@ -3347,13 +3483,30 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Let’s make a style. Show me the look you want: attach pictures that have it, from anywhere, or describe it in a few words, like “warm faded film, deep blacks”, or both.\n\nI’ll make it on the photo above, a copy of your latest photo: a style is a set of settings, and I need a real photo to see what they do. Your photo stays as it is. When the look is right, I’ll name it and save it with your styles, ready for any photo. After that, ask me for any changes. It costs a few credits."
+            "value": "Let’s make a style. Show me the look you want: attach pictures that have it, from anywhere, or describe it in a few words, like “warm faded film, deep blacks”, or both. You can also start from a Lightroom preset: tap + and choose one from Files.\n\nI’ll make it on the photo above, a copy of your latest photo: a style is a set of settings, and I need a real photo to see what they do. Your photo stays as it is. When the look is right, I’ll name it and save it with your styles, ready for any photo. After that, ask me for any changes. It costs a few credits."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Creiamo uno stile. Mostrami il look che vuoi: allega immagini che ce l’hanno, da dove vuoi, o descrivilo in poche parole, come “pellicola calda e sbiadita, neri profondi”, o entrambe le cose.\n\nLo creo sulla foto qui sopra, una copia della tua ultima foto: uno stile è un insieme di regolazioni, e mi serve una foto vera per vedere cosa fanno. La tua foto resta com’è. Quando il look è giusto, gli do un nome e lo salvo tra i tuoi stili, pronto per qualsiasi foto. Dopo, chiedimi le modifiche che vuoi. Costa qualche credito."
+            "value": "Creiamo uno stile. Mostrami il look che vuoi: allega immagini che ce l’hanno, da dove vuoi, o descrivilo in poche parole, come “pellicola calda e sbiadita, neri profondi”, o entrambe le cose. Puoi anche partire da un preset di Lightroom: tocca + e sceglilo da File.\n\nLo creo sulla foto qui sopra, una copia della tua ultima foto: uno stile è un insieme di regolazioni, e mi serve una foto vera per vedere cosa fanno. La tua foto resta com’è. Quando il look è giusto, gli do un nome e lo salvo tra i tuoi stili, pronto per qualsiasi foto. Dopo, chiedimi le modifiche che vuoi. Costa qualche credito."
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "style.welcome.preset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I’ve made the style “%@” from your Lightroom preset and saved it with your styles. It’s on the photo above, a copy of one of yours, which stays as it is.\n\nWhat Oscuru doesn’t have, like the preset’s profile, lens corrections or masks, didn’t come across, so it may look a little different from Lightroom. Ask me to check it, bring it closer or change anything. That costs a few credits."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ho creato lo stile «%@» dal tuo preset di Lightroom e l’ho salvato tra i tuoi stili. È sulla foto qui sopra, una copia di una delle tue, che resta com’è.\n\nCiò che Oscuru non ha, come il profilo del preset, le correzioni dell’obiettivo o le maschere, non è stato importato, quindi potrebbe sembrare un po’ diverso da Lightroom. Chiedimi di controllarlo, di avvicinarlo all’originale o di cambiare qualcosa. Costa qualche credito."
           }
         }
       },
@@ -3364,13 +3517,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Let’s make a style. Show me the look you want: attach pictures that have it, from anywhere, or describe it in a few words, like “warm faded film, deep blacks”, or both.\n\nI’ll make it on the photo above, a copy of your latest RAW photo: a style is a set of settings, and I need a real photo to see what they do. Your photo stays as it is. When the look is right, I’ll name it and save it with your styles, ready for any photo. After that, ask me for any changes. It costs a few credits."
+            "value": "Let’s make a style. Show me the look you want: attach pictures that have it, from anywhere, or describe it in a few words, like “warm faded film, deep blacks”, or both. You can also start from a Lightroom preset: tap + and choose one from Files.\n\nI’ll make it on the photo above, a copy of your latest RAW photo: a style is a set of settings, and I need a real photo to see what they do. Your photo stays as it is. When the look is right, I’ll name it and save it with your styles, ready for any photo. After that, ask me for any changes. It costs a few credits."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Creiamo uno stile. Mostrami il look che vuoi: allega immagini che ce l’hanno, da dove vuoi, o descrivilo in poche parole, come “pellicola calda e sbiadita, neri profondi”, o entrambe le cose.\n\nLo creo sulla foto qui sopra, una copia della tua ultima foto RAW: uno stile è un insieme di regolazioni, e mi serve una foto vera per vedere cosa fanno. La tua foto resta com’è. Quando il look è giusto, gli do un nome e lo salvo tra i tuoi stili, pronto per qualsiasi foto. Dopo, chiedimi le modifiche che vuoi. Costa qualche credito."
+            "value": "Creiamo uno stile. Mostrami il look che vuoi: allega immagini che ce l’hanno, da dove vuoi, o descrivilo in poche parole, come “pellicola calda e sbiadita, neri profondi”, o entrambe le cose. Puoi anche partire da un preset di Lightroom: tocca + e sceglilo da File.\n\nLo creo sulla foto qui sopra, una copia della tua ultima foto RAW: uno stile è un insieme di regolazioni, e mi serve una foto vera per vedere cosa fanno. La tua foto resta com’è. Quando il look è giusto, gli do un nome e lo salvo tra i tuoi stili, pronto per qualsiasi foto. Dopo, chiedimi le modifiche che vuoi. Costa qualche credito."
           }
         }
       },

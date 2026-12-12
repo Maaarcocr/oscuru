@@ -4,383 +4,115 @@ import XCTest
 @testable import OscuruCore
 
 final class EditingStateTests: XCTestCase {
-    private let zero = ["hue": 0.0, "saturation": 0.0, "luminance": 0.0]
-    private let identity: [[Double]] = [[0, 0], [1, 1]]
-    private let globalNames = "exposureEV, contrast, highlights, shadows, whites, blacks, temperature, tint, texture, clarity, dehaze, vibrance, saturation, vignette"
 
     /// A state with something changed in every section.
     private func richState() throws -> EditingState {
         try edited(EditingState(defaults: PhotoDefaults(temperature: 4800, tint: -3, sharpening: 40))) { state in
-            try state.adjust(["contrast": 12, "vibrance": 15, "exposureEV": -0.35])
-            try state.setCurve(channel: "rgb", points: [[0, 0.03], [0.5, 0.5], [1, 0.98]])
-            try state.setCurve(channel: "blue", points: [[0, 0.1], [1, 1]])
-            try state.adjustHSL(color: "orange", adjustments: ["saturation": 5, "luminance": 8])
-            try state.setGrading(range: "highlights", settings: ["hue": 42, "saturation": 0.08])
-            try state.configureGrading(["balance": -0.25])
-            try state.setDetail(["noiseReduction": 25])
+            try state.set(["Contrast2012": 12, "Vibrance": 15, "Exposure2012": -0.35])
+            try state.set(["ToneCurvePV2012": [[0, 7.65], [127.5, 127.5], [255, 249.9]]])
+            try state.set(["ToneCurvePV2012Blue": [[0, 25.5], [255, 255]]])
+            try state.set(["SaturationAdjustmentOrange": 5, "LuminanceAdjustmentOrange": 8])
+            try state.set(["SplitToningHighlightHue": 42, "SplitToningHighlightSaturation": 8])
+            try state.set(["SplitToningBalance": -25])
+            try state.set(["LuminanceSmoothing": 25])
             try state.setCrop(["angle": 2.5, "y": 0.1, "height": 0.8, "rotation": 90, "flipHorizontal": true])
         }
     }
 
-    // MARK: Specs
+    // MARK: Settings
 
-    func testSpecsListTheSettingsTheEditorHas() {
-        XCTAssertEqual(Specs.global.map(\.name).joined(separator: ", "), globalNames)
-        XCTAssertEqual(Specs.hsl.map(\.name), ["hue", "saturation", "luminance"])
-        XCTAssertEqual(Specs.grading.map(\.name), ["hue", "saturation", "luminance"])
-        XCTAssertEqual(Specs.gradingMix.map(\.name), ["blending", "balance"])
-        XCTAssertEqual(Specs.detail.map(\.name), ["sharpening", "noiseReduction", "colorNoiseReduction"])
-        XCTAssertEqual(Specs.colorRanges, ["red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"])
-        XCTAssertEqual(Specs.curveChannels, ["rgb", "red", "green", "blue"])
-        XCTAssertEqual(Specs.gradingRanges, ["shadows", "midtones", "highlights"])
-        XCTAssertEqual(Specs.resetSections, ["all", "light", "color", "calibration", "curves", "hsl", "grading", "detail", "effects", "local", "crop", "frames"])
-        XCTAssertEqual(Specs.grain.map(\.name), ["amount", "size", "roughness"])
-        XCTAssertEqual(Specs.halation.map(\.name), ["amount", "radius", "threshold"])
-        XCTAssertEqual(Specs.maskAreas, ["object", "subject", "people", "radial", "linear", "frame", "outline", "brush"])
+    func testSettingsAreCameraRawsOwnNamesAndRanges() {
+        let names = DevelopSpecs.global.map(\.name)
+        XCTAssertEqual(Set(names).count, names.count, "no name twice")
+        for name in ["Exposure2012", "Contrast2012", "Highlights2012", "Shadows2012", "Whites2012", "Blacks2012", "Texture", "Clarity2012", "Dehaze", "Vibrance", "Saturation",
+            "Temperature", "Tint", "ParametricShadows", "HueAdjustmentAqua", "SaturationAdjustmentMagenta", "LuminanceAdjustmentOrange", "GrayMixerBlue",
+            "SplitToningShadowHue", "ColorGradeMidtoneSat", "ColorGradeGlobalLum", "ColorGradeBlending", "SplitToningBalance", "RedHue", "ShadowTint",
+            "Sharpness", "LuminanceSmoothing", "ColorNoiseReduction", "PostCropVignetteAmount", "GrainAmount", "GrainFrequency"]
+        {
+            XCTAssertNotNil(DevelopSpecs.spec(named: name), name)
+        }
+        XCTAssertEqual(DevelopSpecs.spec(named: "Exposure2012").map { [$0.min, $0.max] }, [-5, 5])
+        XCTAssertEqual(DevelopSpecs.spec(named: "Sharpness").map { [$0.min, $0.max] }, [0, 150])
+        XCTAssertEqual(DevelopSpecs.spec(named: "ColorGradeBlending")?.defaultValue, 50)
+        XCTAssertEqual(DevelopSpecs.spec(named: "ParametricMidtoneSplit")?.defaultValue, 50)
     }
 
     func testEverySpecHasADefaultInsideItsRangeAndADescription() {
-        for spec in Specs.global + Specs.hsl + Specs.grading + Specs.gradingMix + Specs.detail + Specs.grain + Specs.halation + Specs.localAdjustments + [Specs.cropAngle] {
-            XCTAssertLessThan(spec.min, spec.max, spec.name)
-            XCTAssertGreaterThanOrEqual(spec.defaultValue, spec.min, spec.name)
+        for spec in DevelopSpecs.global + DevelopSpecs.localAdjustments {
+            XCTAssertLessThanOrEqual(spec.min, spec.defaultValue, spec.name)
             XCTAssertLessThanOrEqual(spec.defaultValue, spec.max, spec.name)
             XCTAssertFalse(spec.description.isEmpty, spec.name)
         }
     }
 
-    func testEveryGlobalSettingBelongsToExactlyOneResetSection() {
-        let grouped = Specs.lightKeys + Specs.colorKeys + Specs.effectKeys
-        XCTAssertEqual(grouped.sorted(), Specs.global.map(\.name).sorted())
+    func testEverySettingBelongsToExactlyOneResetSection() {
+        let all = DevelopSpecs.global.map(\.name) + DevelopSpecs.curves + [DevelopSpecs.grayscale]
+        let sectioned = DevelopSpecs.sections.values.flatMap { $0 }
+        XCTAssertEqual(sectioned.sorted(), all.sorted())
     }
-
-    // MARK: Defaults
 
     func testAnUntouchedStateHasEverySettingAtItsDefault() {
         let state = EditingState()
-        XCTAssertEqual(Set(state.global.keys), Set(Specs.global.map(\.name)))
-        for spec in Specs.global { XCTAssertEqual(state.global[spec.name], spec.defaultValue, spec.name) }
-        XCTAssertEqual(state.value("temperature"), 6500)
-        XCTAssertEqual(state.value("exposureEV"), 0)
-
-        XCTAssertEqual(Set(state.curves.keys), Set(Specs.curveChannels))
-        for channel in Specs.curveChannels {
-            XCTAssertEqual(state.curves[channel], identity, channel)
-            XCTAssertTrue(state.isIdentityCurve(channel), channel)
-        }
-
-        XCTAssertEqual(Set(state.hsl.keys), Set(Specs.colorRanges))
-        for color in Specs.colorRanges { XCTAssertEqual(state.hsl[color], zero, color) }
-
-        XCTAssertEqual(state.grading, Grading(shadows: zero, midtones: zero, highlights: zero, blending: 0.5, balance: 0))
-        XCTAssertEqual(state.detail, ["sharpening": 0, "noiseReduction": 0, "colorNoiseReduction": 0])
+        for spec in DevelopSpecs.global { XCTAssertEqual(state.value(spec.name), spec.defaultValue, spec.name) }
+        for curve in DevelopSpecs.curves { XCTAssertEqual(state.develop.curve(curve), [[0, 0], [255, 255]]) }
+        XCTAssertFalse(state.develop.convertToGrayscale)
+        XCTAssertEqual(state.local, [])
         XCTAssertEqual(state.crop, Crop())
-        XCTAssertEqual(state.crop.width, 1)
-        XCTAssertEqual(state.crop.height, 1)
-        XCTAssertEqual(state.crop.rotation, 0)
-        XCTAssertFalse(state.crop.flipHorizontal)
+        XCTAssertNil(state.frames)
     }
 
-    func testStartsFromThePhotoNotFromAGenericWhiteBalance() {
-        let state = EditingState(defaults: PhotoDefaults(temperature: 5234.6, tint: 11.2, sharpening: 39.5, noiseReduction: 42.4, colorNoiseReduction: 50))
-        XCTAssertEqual(state.value("temperature"), 5235)
-        XCTAssertEqual(state.value("tint"), 11)
-        XCTAssertEqual(state.detail["sharpening"], 40)
-        XCTAssertEqual(state.detail["noiseReduction"], 42)
-        XCTAssertEqual(state.detail["colorNoiseReduction"], 50)
-        XCTAssertEqual(state.value("exposureEV"), 0)
-        XCTAssertEqual(state.curves["rgb"], identity)
+    func testStartsFromThePhoto() {
+        let state = EditingState(defaults: PhotoDefaults(temperature: 4321.4, tint: -7.6, sharpening: 40, noiseReduction: 20, colorNoiseReduction: 25))
+        XCTAssertEqual(state.value("Temperature"), 4321)
+        XCTAssertEqual(state.value("Tint"), -8)
+        XCTAssertEqual(state.value("Sharpness"), 40)
+        XCTAssertEqual(state.value("LuminanceSmoothing"), 20)
+        XCTAssertEqual(state.value("ColorNoiseReduction"), 25)
+        let wild = EditingState(defaults: PhotoDefaults(temperature: 90000, tint: .nan))
+        XCTAssertEqual(wild.value("Temperature"), 50000, "clamped to the range")
+        XCTAssertEqual(wild.value("Tint"), 0, "not finite: the generic default")
+        XCTAssertEqual(EditingState().value("NoSuchSetting"), 0)
     }
 
-    func testPhotoDefaultsOutsideTheRangeAreClamped() {
-        let low = EditingState(defaults: PhotoDefaults(temperature: 1200, tint: -400, sharpening: -5, noiseReduction: -1, colorNoiseReduction: -0.6))
-        XCTAssertEqual(low.value("temperature"), 2000)
-        XCTAssertEqual(low.value("tint"), -150)
-        XCTAssertEqual(low.detail, ["sharpening": 0, "noiseReduction": 0, "colorNoiseReduction": 0])
-
-        let high = EditingState(defaults: PhotoDefaults(temperature: 90000, tint: 400, sharpening: 150, noiseReduction: 100.4, colorNoiseReduction: 1e9))
-        XCTAssertEqual(high.value("temperature"), 25000)
-        XCTAssertEqual(high.value("tint"), 150)
-        XCTAssertEqual(high.detail, ["sharpening": 100, "noiseReduction": 100, "colorNoiseReduction": 100])
-    }
-
-    func testPhotoDefaultsThatAreNotFiniteFallBackToTheGenericDefault() {
-        let state = EditingState(defaults: PhotoDefaults(temperature: .nan, tint: .infinity, sharpening: -.infinity, noiseReduction: .nan, colorNoiseReduction: .nan))
-        XCTAssertEqual(state, EditingState())
-    }
-
-    func testValueOfAnUnknownSettingIsZero() {
-        XCTAssertEqual(EditingState().value("sharpenRadius"), 0)
-    }
-
-    // MARK: adjust
-
-    func testAdjustSetsOnlyTheSettingsGiven() throws {
-        let before = EditingState()
-        var after = before
-        try after.adjust(["exposureEV": 0.35, "highlights": -40])
-        XCTAssertEqual(after.value("exposureEV"), 0.35)
-        XCTAssertEqual(after.value("highlights"), -40)
-        XCTAssertEqual(after.value("shadows"), 0)
-        XCTAssertEqual(after.value("temperature"), 6500)
-        XCTAssertEqual(before.value("exposureEV"), 0, "the copy it was made from is untouched")
-
-        try after.adjust(["shadows": 20])
-        XCTAssertEqual(after.value("exposureEV"), 0.35, "a later call keeps earlier values")
-        XCTAssertEqual(after.value("shadows"), 20)
-        try after.adjust([:])
-        XCTAssertEqual(after.value("shadows"), 20)
-    }
-
-    func testAdjustAcceptsEverySettingAtBothEndsOfItsRange() throws {
+    func testSetChangesOnlyTheSettingsGiven() throws {
         var state = EditingState()
-        for spec in Specs.global {
-            try state.adjust(.object([spec.name: .number(spec.min)]))
-            XCTAssertEqual(state.value(spec.name), spec.min, spec.name)
-            try state.adjust(.object([spec.name: .number(spec.max)]))
-            XCTAssertEqual(state.value(spec.name), spec.max, spec.name)
+        try state.set(["Contrast2012": 20, "HueAdjustmentRed": -10, "ConvertToGrayscale": true])
+        try state.set(["Contrast2012": 30])
+        XCTAssertEqual(state.value("Contrast2012"), 30)
+        XCTAssertEqual(state.value("HueAdjustmentRed"), -10)
+        XCTAssertTrue(state.develop.convertToGrayscale)
+        for spec in DevelopSpecs.global where !spec.name.hasSuffix("Split") {
+            try state.set(.object([spec.name: .number(spec.min)]))
+            try state.set(.object([spec.name: .number(spec.max)]))
         }
     }
 
-    func testAdjustRejectsValuesOutsideTheRangeNamingTheSettingAndItsRange() {
+    func testSetRejectsBadValuesNamingTheSettingAndChangesNothing() {
+        var state = try! develop(["Contrast2012": 10])
+        let before = state
+        assertStateError(try state.set(["Contrast2012": 101]), "set.Contrast2012 must be between -100 and 100, got 101")
+        assertStateError(try state.set(["Exposure2012": .number(.infinity)]), contains: "set.Exposure2012 must be a finite number")
+        assertStateError(try state.set(["Contrast2012": "high"]), contains: "set.Contrast2012 must be a finite number")
+        assertStateError(try state.set(["contrast": 10]), "set has no setting \"contrast\". Did you mean Contrast2012, LuminanceNoiseReductionContrast?")
+        assertStateError(try state.set(["SharpenRadius": 0.4]), contains: "set.SharpenRadius must be between 0.5 and 3")
+        assertStateError(try state.set(["ConvertToGrayscale": 1]), "set.ConvertToGrayscale must be true or false, got 1")
+        assertStateError(try state.set([1, 2]), contains: "set must be an object")
+        assertStateError(try state.set(["Vibrance": 10, "Saturation": 300]), contains: "set.Saturation must be between")
+        assertStateError(try state.set(["ParametricShadowSplit": 60, "ParametricMidtoneSplit": 55]), contains: "the parametric splits must rise")
+        XCTAssertEqual(state, before)
+    }
+
+    func testCurvesAreSortedPointListsFromZeroTo255() throws {
         var state = EditingState()
-        assertStateError(try state.adjust(["exposureEV": 9]), "adjust.exposureEV must be between -5 and 5, got 9")
-        assertStateError(try state.adjust(["exposureEV": -5.01]), "adjust.exposureEV must be between -5 and 5, got -5.01")
-        assertStateError(try state.adjust(["tint": 999]), "adjust.tint must be between -150 and 150, got 999")
-        assertStateError(try state.adjust(["temperature": 1999]), "adjust.temperature must be between 2000 and 25000, got 1999")
-        assertStateError(try state.adjust(["contrast": 100.5]), "adjust.contrast must be between -100 and 100, got 100.5")
-        for spec in Specs.global {
-            assertStateError(try state.adjust(.object([spec.name: .number(spec.max + 1)])), contains: "adjust.\(spec.name) must be between")
-            assertStateError(try state.adjust(.object([spec.name: .number(spec.min - 1)])), contains: "adjust.\(spec.name) must be between")
-        }
-        XCTAssertEqual(state, EditingState())
-    }
-
-    func testAdjustRejectsValuesThatAreNotFiniteNumbers() {
-        var state = EditingState()
-        assertStateError(try state.adjust(["contrast": "10"]), "adjust.contrast must be a finite number, got \"10\"")
-        assertStateError(try state.adjust(["contrast": true]), "adjust.contrast must be a finite number, got true")
-        assertStateError(try state.adjust(["contrast": nil]), "adjust.contrast must be a finite number, got null")
-        assertStateError(try state.adjust(["contrast": [10]]), "adjust.contrast must be a finite number, got an array")
-        assertStateError(try state.adjust(["contrast": ["value": 10]]), "adjust.contrast must be a finite number, got an object")
-        assertStateError(try state.adjust(["contrast": .number(.nan)]), "adjust.contrast must be a finite number, got NaN")
-        assertStateError(try state.adjust(["contrast": .number(.infinity)]), "adjust.contrast must be a finite number, got Infinity")
-        assertStateError(try state.adjust(["contrast": .number(-.infinity)]), "adjust.contrast must be a finite number, got -Infinity")
-        XCTAssertEqual(state, EditingState())
-    }
-
-    func testAdjustRejectsAnUnknownSettingAndNamesTheValidOnes() {
-        var state = EditingState()
-        assertStateError(try state.adjust(["exposure": 1]), "adjust has no setting \"exposure\". Valid settings: \(globalNames)")
-        assertStateError(try state.adjust(["sharpenRadius": 1]), contains: "no setting \"sharpenRadius\"")
-        // With several unknown names, the first in alphabetical order is the one reported.
-        assertStateError(try state.adjust(["zeta": 1, "alpha": 2]), contains: "no setting \"alpha\"")
-    }
-
-    func testAdjustRejectsAnythingThatIsNotAnObject() {
-        var state = EditingState()
-        assertStateError(try state.adjust(5), "adjust must be an object, got 5")
-        assertStateError(try state.adjust("brighter"), "adjust must be an object, got \"brighter\"")
-        assertStateError(try state.adjust([1, 2]), "adjust must be an object, got an array")
-        assertStateError(try state.adjust(nil), "adjust must be an object, got null")
-    }
-
-    func testAFailedAdjustChangesNothing() {
-        var state = EditingState()
-        assertStateError(try state.adjust(["exposureEV": 1, "contrast": 999]), contains: "adjust.contrast")
-        assertStateError(try state.adjust(["exposureEV": 1, "unknown": 0]), contains: "no setting \"unknown\"")
-        XCTAssertEqual(state, EditingState())
-    }
-
-    // MARK: Curves
-
-    func testSetCurveReplacesOneChannelAndSortsItsPoints() throws {
-        var state = EditingState()
-        try state.setCurve(channel: "rgb", points: [[1, 0.98], [0, 0.03], [0.5, 0.5]])
-        XCTAssertEqual(state.curves["rgb"], [[0, 0.03], [0.5, 0.5], [1, 0.98]])
-        XCTAssertEqual(state.curves["red"], identity)
-        XCTAssertFalse(state.isIdentityCurve("rgb"))
-        XCTAssertTrue(state.isIdentityCurve("red"))
-
-        try state.setCurve(channel: "rgb", points: [[0.2, 0.2], [0.8, 0.8]])
-        XCTAssertEqual(state.curves["rgb"], [[0.2, 0.2], [0.8, 0.8]], "a curve is replaced whole, not merged")
-        XCTAssertTrue(state.isIdentityCurve("rgb"), "points on the diagonal change nothing")
-
-        for channel in Specs.curveChannels {
-            try state.setCurve(channel: .string(channel), points: [[0, 0.1], [1, 0.9]])
-            XCTAssertEqual(state.curves[channel], [[0, 0.1], [1, 0.9]], channel)
-        }
-    }
-
-    func testSetCurveRejectsAnUnknownChannel() {
-        var state = EditingState()
-        assertStateError(
-            try state.setCurve(channel: "luma", points: [[0, 0], [1, 1]]),
-            "curve channel must be one of \"rgb\", \"red\", \"green\", \"blue\", got \"luma\"")
-        assertStateError(try state.setCurve(channel: 1, points: [[0, 0], [1, 1]]), contains: "curve channel must be one of", "got 1")
-        assertStateError(try state.setCurve(channel: "red", points: [[0, 0]]), contains: "curves.red needs at least 2 points")
-        XCTAssertEqual(state, EditingState())
-    }
-
-    func testNormalizeCurveSortsPointsByInput() throws {
-        XCTAssertEqual(try EditingState.normalizeCurve("c", [[1, 0.9], [0, 0.1], [0.5, 0.5]]), [[0, 0.1], [0.5, 0.5], [1, 0.9]])
-        // Outputs may go down: only the inputs are ordered.
-        XCTAssertEqual(try EditingState.normalizeCurve("c", [[1, 0], [0, 1]]), [[0, 1], [1, 0]])
-    }
-
-    func testNormalizeCurveAcceptsTwoOrMorePoints() throws {
-        XCTAssertEqual(try EditingState.normalizeCurve("c", [[0.2, 0.3], [0.9, 0.4]]).count, 2)
-        let many = JSONValue.array((0..<100).map { [.number(Double($0) / 99), .number(Double($0) / 99)] })
-        XCTAssertEqual(try EditingState.normalizeCurve("c", many).count, 100)
-
-        assertStateError(try EditingState.normalizeCurve("c", []), "c needs at least 2 points, got 0")
-        assertStateError(try EditingState.normalizeCurve("c", [[0, 0]]), "c needs at least 2 points, got 1")
-    }
-
-    func testNormalizeCurveRejectsAnythingThatIsNotAListOfPairs() {
-        assertStateError(try EditingState.normalizeCurve("c", "s-curve"), "c must be an array of [input, output] points")
-        assertStateError(try EditingState.normalizeCurve("c", ["points": []]), "c must be an array of [input, output] points")
-        assertStateError(try EditingState.normalizeCurve("c", [[0, 0], [1]]), "c[1] must be an [input, output] pair")
-        assertStateError(try EditingState.normalizeCurve("c", [[0, 0, 0], [1, 1]]), "c[0] must be an [input, output] pair")
-        assertStateError(try EditingState.normalizeCurve("c", [[0, 0], 1]), "c[1] must be an [input, output] pair")
-        assertStateError(try EditingState.normalizeCurve("c", [[0, 0], ["x": 1, "y": 1]]), "c[1] must be an [input, output] pair")
-    }
-
-    func testNormalizeCurveRejectsCoordinatesOutsideZeroToOne() {
-        assertStateError(try EditingState.normalizeCurve("c", [[0, 0], [0.5, 1.2]]), "c[1][1] must be between 0 and 1, got 1.2")
-        assertStateError(try EditingState.normalizeCurve("c", [[-0.1, 0], [1, 1]]), "c[0][0] must be between 0 and 1, got -0.1")
-        assertStateError(try EditingState.normalizeCurve("c", [[0, 0], [255, 1]]), "c[1][0] must be between 0 and 1, got 255")
-        assertStateError(try EditingState.normalizeCurve("c", [[0, "0"], [1, 1]]), "c[0][1] must be a finite number, got \"0\"")
-        assertStateError(try EditingState.normalizeCurve("c", [[0, 0], [.number(.nan), 1]]), contains: "c[1][0] must be a finite number")
-    }
-
-    func testNormalizeCurveRejectsPointsWithTheSameOrNearlyTheSameInput() throws {
-        assertStateError(
-            try EditingState.normalizeCurve("c", [[0.5, 0], [0.5, 1]]),
-            "c has two points with (almost) the same input 0.5; inputs must differ by at least 0.004")
-        // Found after sorting, wherever the two points were in the list.
-        assertStateError(try EditingState.normalizeCurve("c", [[0.503, 1], [0, 0], [0.5, 0.4]]), contains: "(almost) the same input 0.503")
-        assertStateError(try EditingState.normalizeCurve("c", [[0, 0], [0.003, 1]]), contains: "(almost) the same input")
-        XCTAssertEqual(try EditingState.normalizeCurve("c", [[0.5, 0.4], [0.505, 0.6]]), [[0.5, 0.4], [0.505, 0.6]])
-    }
-
-    func testIsIdentityCurveToleratesRoundingNoise() throws {
-        let state = try edited { try $0.setCurve(channel: "green", points: [[0, 0.0000001], [0.5, 0.5], [1, 1]]) }
-        XCTAssertTrue(state.isIdentityCurve("green"))
-        XCTAssertFalse(try edited { try $0.setCurve(channel: "green", points: [[0, 0.001], [1, 1]]) }.isIdentityCurve("green"))
-    }
-
-    // MARK: HSL
-
-    func testAdjustHSLMergesIntoOneColourRange() throws {
-        var state = EditingState()
-        try state.adjustHSL(color: "blue", adjustments: ["saturation": -15])
-        try state.adjustHSL(color: "blue", adjustments: ["luminance": -10])
-        XCTAssertEqual(state.hsl["blue"], ["hue": 0, "saturation": -15, "luminance": -10])
-        XCTAssertEqual(state.hsl["blue"]?["saturation"], -15)
-        for color in Specs.colorRanges where color != "blue" { XCTAssertEqual(state.hsl[color], zero, color) }
-
-        for color in Specs.colorRanges {
-            try state.adjustHSL(color: .string(color), adjustments: ["hue": 100, "saturation": -100, "luminance": 100])
-            XCTAssertEqual(state.hsl[color], ["hue": 100, "saturation": -100, "luminance": 100], color)
-        }
-    }
-
-    func testAdjustHSLRejectsUnknownColoursAndBadValues() {
-        var state = EditingState()
-        assertStateError(
-            try state.adjustHSL(color: "teal", adjustments: ["hue": 1]),
-            "hsl colour must be one of \"red\", \"orange\", \"yellow\", \"green\", \"aqua\", \"blue\", \"purple\", \"magenta\", got \"teal\"")
-        assertStateError(try state.adjustHSL(color: nil, adjustments: ["hue": 1]), contains: "hsl colour must be one of", "got null")
-        assertStateError(try state.adjustHSL(color: "blue", adjustments: ["hue": 101]), "hsl.blue.hue must be between -100 and 100, got 101")
-        assertStateError(try state.adjustHSL(color: "blue", adjustments: ["saturation": "low"]), "hsl.blue.saturation must be a finite number, got \"low\"")
-        assertStateError(
-            try state.adjustHSL(color: "red", adjustments: ["lightness": 5]), "hsl.red has no setting \"lightness\". Valid settings: hue, saturation, luminance")
-        assertStateError(try state.adjustHSL(color: "red", adjustments: 5), "hsl.red must be an object, got 5")
-        assertStateError(try state.adjustHSL(color: "red", adjustments: ["hue": 10, "luminance": 500]), contains: "hsl.red.luminance")
-        XCTAssertEqual(state, EditingState())
-    }
-
-    // MARK: Grading
-
-    func testSetGradingMergesIntoOneTonalRange() throws {
-        var state = EditingState()
-        try state.setGrading(range: "shadows", settings: ["hue": 215, "saturation": 0.12])
-        XCTAssertEqual(state.grading.shadows, ["hue": 215, "saturation": 0.12, "luminance": 0])
-        XCTAssertEqual(state.grading.shadows["hue"], 215)
-        try state.setGrading(range: "shadows", settings: ["luminance": -0.2])
-        XCTAssertEqual(state.grading.shadows, ["hue": 215, "saturation": 0.12, "luminance": -0.2])
-        XCTAssertEqual(state.grading.midtones, zero)
-        XCTAssertEqual(state.grading.highlights, zero)
-
-        try state.setGrading(range: "midtones", settings: ["hue": 360, "saturation": 1, "luminance": 1])
-        try state.setGrading(range: "highlights", settings: ["hue": 0, "saturation": 0, "luminance": -1])
-        XCTAssertEqual(state.grading["midtones"], ["hue": 360, "saturation": 1, "luminance": 1])
-        XCTAssertEqual(state.grading["highlights"], ["hue": 0, "saturation": 0, "luminance": -1])
-        XCTAssertEqual(state.grading["shadows"], state.grading.shadows)
-        XCTAssertEqual(state.grading.blending, 0.5)
-        XCTAssertEqual(state.grading.balance, 0)
-    }
-
-    func testSetGradingRejectsUnknownRangesAndBadValues() {
-        var state = EditingState()
-        assertStateError(
-            try state.setGrading(range: "darks", settings: ["hue": 1]),
-            "grading range must be one of \"shadows\", \"midtones\", \"highlights\", got \"darks\"")
-        assertStateError(
-            try state.setGrading(range: "shadows", settings: ["saturation": 12]), "grading.shadows.saturation must be between 0 and 1, got 12")
-        assertStateError(try state.setGrading(range: "shadows", settings: ["hue": -10]), "grading.shadows.hue must be between 0 and 360, got -10")
-        assertStateError(
-            try state.setGrading(range: "highlights", settings: ["luminance": 1.5]), "grading.highlights.luminance must be between -1 and 1, got 1.5")
-        assertStateError(
-            try state.setGrading(range: "midtones", settings: ["balance": 0.2]),
-            "grading.midtones has no setting \"balance\". Valid settings: hue, saturation, luminance")
-        assertStateError(try state.setGrading(range: "midtones", settings: [0.1]), "grading.midtones must be an object, got an array")
-        XCTAssertEqual(state, EditingState())
-    }
-
-    func testConfigureGradingSetsBlendingAndBalanceIndependently() throws {
-        var state = EditingState()
-        try state.configureGrading(["balance": -0.2])
-        XCTAssertEqual(state.grading.balance, -0.2)
-        XCTAssertEqual(state.grading.blending, 0.5)
-        try state.configureGrading(["blending": 1])
-        XCTAssertEqual(state.grading.balance, -0.2)
-        XCTAssertEqual(state.grading.blending, 1)
-        try state.configureGrading(["blending": 0, "balance": 1])
-        XCTAssertEqual(state.grading.blending, 0)
-        XCTAssertEqual(state.grading.balance, 1)
-    }
-
-    func testConfigureGradingRejectsBadValues() {
-        var state = EditingState()
-        assertStateError(try state.configureGrading(["blending": 1.5]), "grading.blending must be between 0 and 1, got 1.5")
-        assertStateError(try state.configureGrading(["balance": -2]), "grading.balance must be between -1 and 1, got -2")
-        assertStateError(try state.configureGrading(["hue": 10]), "grading has no setting \"hue\". Valid settings: blending, balance")
-        assertStateError(try state.configureGrading(["balance": false]), "grading.balance must be a finite number, got false")
-        assertStateError(try state.configureGrading("wide"), "grading must be an object, got \"wide\"")
-        XCTAssertEqual(state, EditingState())
-    }
-
-    // MARK: Detail
-
-    func testSetDetailSetsOnlyTheSettingsGiven() throws {
-        var state = EditingState(defaults: PhotoDefaults(sharpening: 40, noiseReduction: 50, colorNoiseReduction: 50))
-        try state.setDetail(["sharpening": 30])
-        XCTAssertEqual(state.detail, ["sharpening": 30, "noiseReduction": 50, "colorNoiseReduction": 50])
-        try state.setDetail(["noiseReduction": 0, "colorNoiseReduction": 100])
-        XCTAssertEqual(state.detail, ["sharpening": 30, "noiseReduction": 0, "colorNoiseReduction": 100])
-    }
-
-    func testSetDetailRejectsBadValuesAndHasNoSharpenRadius() {
-        var state = EditingState()
-        assertStateError(try state.setDetail(["sharpening": -1]), "detail.sharpening must be between 0 and 100, got -1")
-        assertStateError(try state.setDetail(["noiseReduction": 101]), "detail.noiseReduction must be between 0 and 100, got 101")
-        assertStateError(try state.setDetail(["colorNoiseReduction": "high"]), "detail.colorNoiseReduction must be a finite number, got \"high\"")
-        assertStateError(
-            try state.setDetail(["sharpenRadius": 1]),
-            "detail has no setting \"sharpenRadius\". Valid settings: sharpening, noiseReduction, colorNoiseReduction")
-        assertStateError(try state.setDetail(40), "detail must be an object, got 40")
-        XCTAssertEqual(state, EditingState())
+        try state.set(["ToneCurvePV2012Red": [[255, 240], [0, 10], [128, 140]]])
+        XCTAssertEqual(state.develop.curve("ToneCurvePV2012Red"), [[0, 10], [128, 140], [255, 240]])
+        XCTAssertFalse(state.develop.isIdentityCurve("ToneCurvePV2012Red"))
+        XCTAssertTrue(state.develop.isIdentityCurve("ToneCurvePV2012"))
+        assertStateError(try state.set(["ToneCurvePV2012": [[0, 0]]]), "set.ToneCurvePV2012 needs at least 2 points, got 1")
+        assertStateError(try state.set(["ToneCurvePV2012": [[0, 0], [255, 300]]]), "set.ToneCurvePV2012[1][1] must be between 0 and 255, got 300")
+        assertStateError(try state.set(["ToneCurvePV2012": [[0, 0], [0.5, 10], [255, 255]]]), contains: "almost) the same input")
+        assertStateError(try state.set(["ToneCurvePV2012": [0, 255]]), contains: "must be an [input, output] pair")
+        assertStateError(try state.set(["ToneCurvePV2012": "s"]), contains: "must be an array of [input, output] points")
     }
 
     // MARK: Crop
@@ -498,16 +230,16 @@ final class EditingStateTests: XCTestCase {
         let defaults = PhotoDefaults(temperature: 5200, tint: 8, sharpening: 40, noiseReduction: 50, colorNoiseReduction: 50)
         let fresh = EditingState(defaults: defaults)
         let state = try edited(fresh) { state in
-            try state.adjust([
-                "exposureEV": 1, "contrast": 10, "highlights": -20, "shadows": 20, "whites": 5, "blacks": -5,
-                "temperature": 7000, "tint": -4, "vibrance": 12, "saturation": -8,
-                "texture": 15, "clarity": 20, "dehaze": 25, "vignette": -30,
+            try state.set([
+                "Exposure2012": 1, "Contrast2012": 10, "Highlights2012": -20, "Shadows2012": 20, "Whites2012": 5, "Blacks2012": -5,
+                "Temperature": 7000, "Tint": -4, "Vibrance": 12, "Saturation": -8,
+                "Texture": 15, "Clarity2012": 20, "Dehaze": 25, "PostCropVignetteAmount": -30,
             ])
-            try state.setCurve(channel: "red", points: [[0, 0.1], [1, 1]])
-            try state.adjustHSL(color: "green", adjustments: ["hue": 10])
-            try state.setGrading(range: "midtones", settings: ["hue": 100, "saturation": 0.2])
-            try state.configureGrading(["blending": 0.8, "balance": 0.3])
-            try state.setDetail(["sharpening": 70, "noiseReduction": 10])
+            try state.set(["ToneCurvePV2012Red": [[0, 25.5], [255, 255]]])
+            try state.set(["HueAdjustmentGreen": 10])
+            try state.set(["ColorGradeMidtoneHue": 100, "ColorGradeMidtoneSat": 20])
+            try state.set(["ColorGradeBlending": 80, "SplitToningBalance": 30])
+            try state.set(["Sharpness": 70, "LuminanceSmoothing": 10])
             try state.setCrop(["x": 0.1, "width": 0.5, "angle": 3, "rotation": 180, "flipVertical": true])
         }
         func reset(_ section: JSONValue) throws -> EditingState {
@@ -519,68 +251,54 @@ final class EditingStateTests: XCTestCase {
             return result
         }
 
-        XCTAssertEqual(
-            try reset("light"),
-            expected { for key in ["exposureEV", "contrast", "highlights", "shadows", "whites", "blacks"] { $0.global[key] = 0 } })
-        XCTAssertEqual(
-            try reset("color"),
-            expected {
-                $0.global["temperature"] = 5200
-                $0.global["tint"] = 8
-                $0.global["vibrance"] = 0
-                $0.global["saturation"] = 0
-            })
-        XCTAssertEqual(try reset("curves"), expected { $0.curves = fresh.curves })
-        XCTAssertEqual(try reset("hsl"), expected { $0.hsl = fresh.hsl })
-        XCTAssertEqual(try reset("grading"), expected { $0.grading = fresh.grading })
-        XCTAssertEqual(
-            try reset("detail"),
-            expected {
-                $0.detail = ["sharpening": 40, "noiseReduction": 50, "colorNoiseReduction": 50]
-                for key in ["texture", "clarity", "dehaze", "vignette"] { $0.global[key] = 0 }
-            })
+        for (section, names) in DevelopSpecs.sections {
+            XCTAssertEqual(try reset(.string(section)), expected { $0.reset(names: names, defaults: defaults) }, section)
+            for name in names where DevelopSpecs.spec(named: name) != nil {
+                XCTAssertEqual(try reset(.string(section)).value(name), fresh.value(name), name)
+            }
+        }
+        XCTAssertEqual(try reset("light").value("Contrast2012"), 0)
+        XCTAssertEqual(try reset("light").value("Clarity2012"), 20, "other panels stay")
+        XCTAssertEqual(try reset("whiteBalance").value("Temperature"), 5200)
+        XCTAssertEqual(try reset("detail").value("Sharpness"), 40, "the photo's own default")
+        XCTAssertEqual(try reset("curves").develop.curve("ToneCurvePV2012Red"), DevelopSpecs.identityCurve)
         XCTAssertEqual(try reset("crop"), expected { $0.crop = Crop() })
         XCTAssertEqual(try reset("all"), fresh)
     }
 
     func testResetWithoutASectionResetsEverything() throws {
         let defaults = PhotoDefaults(temperature: 4300, tint: 20)
-        var state = try edited(EditingState(defaults: defaults)) { try $0.adjust(["exposureEV": 2, "temperature": 9000]) }
+        var state = try edited(EditingState(defaults: defaults)) { try $0.set(["Exposure2012": 2, "Temperature": 9000]) }
         try state.reset(defaults: defaults)
         XCTAssertEqual(state, EditingState(defaults: defaults))
-        XCTAssertEqual(state.value("temperature"), 4300)
+        XCTAssertEqual(state.value("Temperature"), 4300)
     }
 
     func testResetRejectsAnUnknownSection() throws {
-        var state = try global(["exposureEV": 1])
+        var state = try develop(["Exposure2012": 1])
         assertStateError(
             try state.reset(section: "everything", defaults: PhotoDefaults()),
-            "reset section must be one of \"all\", \"light\", \"color\", \"calibration\", \"curves\", \"hsl\", \"grading\", \"detail\", \"effects\", \"local\", \"crop\", \"frames\", got \"everything\"")
+            "reset section must be one of \"all\", \"light\", \"whiteBalance\", \"presence\", \"curves\", \"hsl\", \"grayscale\", \"grading\", \"calibration\", \"detail\", \"lens\", \"effects\", \"local\", \"crop\", \"frames\", \"profile\", got \"everything\"")
         assertStateError(try state.reset(section: 3, defaults: PhotoDefaults()), contains: "reset section must be one of", "got 3")
-        XCTAssertEqual(state.value("exposureEV"), 1)
+        XCTAssertEqual(state.value("Exposure2012"), 1)
     }
 
     // MARK: JSON
 
     func testJSONHasTheShapeScriptsAndTheModelSee() throws {
         let json = try richState().json
-        XCTAssertEqual(Set(json.objectValue?.keys.map { $0 } ?? []), ["global", "calibration", "curves", "hsl", "grading", "detail", "grain", "halation", "local", "crop"])
-        XCTAssertEqual(json["global"]?.objectValue?.count, 14)
-        XCTAssertEqual(json["global"]?["temperature"], 4800)
-        XCTAssertEqual(json["global"]?["exposureEV"], -0.35)
-        XCTAssertEqual(json["curves"]?["rgb"], [[0, 0.03], [0.5, 0.5], [1, 0.98]])
-        XCTAssertEqual(json["curves"]?["green"], [[0, 0], [1, 1]])
-        XCTAssertEqual(json["hsl"]?.objectValue?.count, 8)
-        XCTAssertEqual(json["hsl"]?["orange"], ["hue": 0, "saturation": 5, "luminance": 8])
-        XCTAssertEqual(
-            json["grading"],
-            [
-                "shadows": ["hue": 0, "saturation": 0, "luminance": 0],
-                "midtones": ["hue": 0, "saturation": 0, "luminance": 0],
-                "highlights": ["hue": 42, "saturation": 0.08, "luminance": 0],
-                "blending": 0.5, "balance": -0.25,
-            ])
-        XCTAssertEqual(json["detail"], ["sharpening": 40, "noiseReduction": 25, "colorNoiseReduction": 0])
+        XCTAssertEqual(Set(json.objectValue?.keys.map { $0 } ?? []), ["develop", "local", "crop"])
+        let develop = try XCTUnwrap(json["develop"]?.objectValue)
+        XCTAssertEqual(develop.count, DevelopSpecs.global.count + DevelopSpecs.curves.count + 1, "every setting, by its Camera Raw name")
+        XCTAssertEqual(develop["Temperature"], 4800)
+        XCTAssertEqual(develop["Exposure2012"], -0.35)
+        XCTAssertEqual(develop["ToneCurvePV2012"], [[0, 7.65], [127.5, 127.5], [255, 249.9]])
+        XCTAssertEqual(develop["ToneCurvePV2012Green"], [[0, 0], [255, 255]])
+        XCTAssertEqual(develop["LuminanceAdjustmentOrange"], 8)
+        XCTAssertEqual(develop["SplitToningHighlightSaturation"], 8)
+        XCTAssertEqual(develop["SplitToningBalance"], -25)
+        XCTAssertEqual(develop["Sharpness"], 40)
+        XCTAssertEqual(develop["ConvertToGrayscale"], false)
         XCTAssertEqual(
             json["crop"],
             ["x": 0, "y": 0.1, "width": 1, "height": 0.8, "angle": 2.5, "rotation": 90, "flipHorizontal": true, "flipVertical": false])
@@ -609,12 +327,14 @@ final class EditingStateTests: XCTestCase {
 
     func testInitFromJSONFillsInWhateverIsLeftOut() throws {
         XCTAssertEqual(try EditingState(json: [:]), EditingState())
-        let partial = try EditingState(json: ["global": ["contrast": 20], "grading": ["balance": 0.5], "crop": ["rotation": 270]])
+        let partial = try EditingState(json: ["develop": ["Contrast2012": 20, "SplitToningBalance": 50], "crop": ["rotation": 270]])
+        // One saved before Oscuru used Camera Raw's names reads the same.
+        XCTAssertEqual(try EditingState(json: ["global": ["contrast": 20], "grading": ["balance": 0.5], "crop": ["rotation": 270]]), partial)
         XCTAssertEqual(
             partial,
             try edited {
-                try $0.adjust(["contrast": 20])
-                try $0.configureGrading(["balance": 0.5])
+                try $0.set(["Contrast2012": 20])
+                try $0.set(["SplitToningBalance": 50])
                 try $0.setCrop(["rotation": 270])
             })
     }
@@ -623,20 +343,11 @@ final class EditingStateTests: XCTestCase {
         assertStateError(try _ = EditingState(json: nil), "editing state must be an object")
         assertStateError(try _ = EditingState(json: [1, 2]), "editing state must be an object")
         assertStateError(try _ = EditingState(json: "state"), "editing state must be an object")
-        assertStateError(try _ = EditingState(json: ["global": ["exposureEV": 99]]), "adjust.exposureEV must be between -5 and 5, got 99")
-        assertStateError(try _ = EditingState(json: ["global": ["exposure": 1]]), contains: "adjust has no setting \"exposure\"")
-        assertStateError(try _ = EditingState(json: ["global": nil]), "adjust must be an object, got null")
-        assertStateError(try _ = EditingState(json: ["global": ["contrast": nil]]), contains: "adjust.contrast must be a finite number")
-        assertStateError(try _ = EditingState(json: ["curves": ["luma": [[0, 0], [1, 1]]]]), contains: "curves has no setting \"luma\"", "rgb, red, green, blue")
-        assertStateError(try _ = EditingState(json: ["curves": ["rgb": [[0, 0]]]]), "curves.rgb needs at least 2 points, got 1")
-        assertStateError(try _ = EditingState(json: ["curves": ["red": [[0, 0], [1, 2]]]]), "curves.red[1][1] must be between 0 and 1, got 2")
-        assertStateError(try _ = EditingState(json: ["curves": []]), "curves must be an object, got an array")
-        assertStateError(try _ = EditingState(json: ["hsl": ["teal": [:]]]), contains: "hsl has no setting \"teal\"")
-        assertStateError(try _ = EditingState(json: ["hsl": ["red": ["hue": 500]]]), "hsl.red.hue must be between -100 and 100, got 500")
-        assertStateError(try _ = EditingState(json: ["grading": ["shadows": ["saturation": 3]]]), "grading.shadows.saturation must be between 0 and 1, got 3")
-        assertStateError(try _ = EditingState(json: ["grading": ["blending": 7]]), "grading.blending must be between 0 and 1, got 7")
-        assertStateError(try _ = EditingState(json: ["grading": ["tones": [:]]]), contains: "grading has no setting \"tones\"", "shadows, midtones, highlights, blending, balance")
-        assertStateError(try _ = EditingState(json: ["detail": ["sharpenRadius": 1]]), contains: "detail has no setting \"sharpenRadius\"")
+        assertStateError(try _ = EditingState(json: ["develop": ["Exposure2012": 99]]), "set.Exposure2012 must be between -5 and 5, got 99")
+        assertStateError(try _ = EditingState(json: ["develop": ["exposure": 1]]), contains: "set has no setting \"exposure\"")
+        assertStateError(try _ = EditingState(json: ["develop": nil]), "set must be an object, got null")
+        assertStateError(try _ = EditingState(json: ["develop": ["ToneCurvePV2012": [[0, 0]]]]), "set.ToneCurvePV2012 needs at least 2 points, got 1")
+        assertStateError(try _ = EditingState(json: ["global": ["exposureEV": 99]]), "set.Exposure2012 must be between -5 and 5, got 99")
         assertStateError(try _ = EditingState(json: ["crop": ["x": 0.5, "width": 0.8]]), contains: "crop rectangle leaves the frame")
         assertStateError(try _ = EditingState(json: ["crop": ["rotation": 45]]), contains: "crop.rotation must be 0, 90, 180 or 270")
     }
@@ -646,16 +357,16 @@ final class EditingStateTests: XCTestCase {
     func testChangesListsOneEntryPerSettingAndOnePerCurve() throws {
         let before = EditingState()
         let after = try edited(before) { state in
-            try state.adjust(["exposureEV": 0.5])
-            try state.setCurve(channel: "rgb", points: [[0, 0.05], [1, 1]])
-            try state.adjustHSL(color: "blue", adjustments: ["saturation": -15])
+            try state.set(["Exposure2012": 0.5])
+            try state.set(["ToneCurvePV2012": [[0, 12.75], [255, 255]]])
+            try state.set(["SaturationAdjustmentBlue": -15])
         }
         XCTAssertEqual(
             after.changes(from: before),
             [
-                EditingState.Change(path: "global.exposureEV", from: 0, to: 0.5),
-                EditingState.Change(path: "curves.rgb", from: [[0, 0], [1, 1]], to: [[0, 0.05], [1, 1]]),
-                EditingState.Change(path: "hsl.blue.saturation", from: 0, to: -15),
+                EditingState.Change(path: "develop.Exposure2012", from: 0, to: 0.5),
+                EditingState.Change(path: "develop.SaturationAdjustmentBlue", from: 0, to: -15),
+                EditingState.Change(path: "develop.ToneCurvePV2012", from: [[0, 0], [255, 255]], to: [[0, 12.75], [255, 255]]),
             ])
         XCTAssertEqual(before.changes(from: before), [])
         XCTAssertEqual(after.changes(from: after), [])
@@ -665,39 +376,37 @@ final class EditingStateTests: XCTestCase {
         let before = EditingState()
         let after = try edited(before) { state in
             try state.setCrop(["flipHorizontal": true, "angle": 2, "rotation": 90])
-            try state.setDetail(["sharpening": 30])
-            try state.configureGrading(["balance": 0.4])
-            try state.setGrading(range: "shadows", settings: ["hue": 220, "saturation": 0.1])
-            try state.adjustHSL(color: "red", adjustments: ["luminance": 5])
-            try state.adjustHSL(color: "aqua", adjustments: ["hue": -5])
-            try state.setCurve(channel: "red", points: [[0, 0], [0.5, 0.6], [1, 1]])
-            try state.setCurve(channel: "blue", points: [[0, 0.1], [1, 1]])
-            try state.adjust(["vibrance": 10, "contrast": 5])
+            try state.set(["Sharpness": 30])
+            try state.set(["SplitToningBalance": 40])
+            try state.set(["SplitToningShadowHue": 220, "SplitToningShadowSaturation": 10])
+            try state.set(["LuminanceAdjustmentRed": 5])
+            try state.set(["HueAdjustmentAqua": -5])
+            try state.set(["ToneCurvePV2012Red": [[0, 0], [127.5, 153], [255, 255]]])
+            try state.set(["ToneCurvePV2012Blue": [[0, 25.5], [255, 255]]])
+            try state.set(["Vibrance": 10, "Contrast2012": 5])
         }
         XCTAssertEqual(
             after.changes(from: before).map(\.path),
             [
-                "global.contrast", "global.vibrance",
-                "curves.blue", "curves.red",
-                "hsl.aqua.hue", "hsl.red.luminance",
-                "grading.balance", "grading.shadows.hue", "grading.shadows.saturation",
-                "detail.sharpening",
+                "develop.Contrast2012", "develop.HueAdjustmentAqua", "develop.LuminanceAdjustmentRed", "develop.Sharpness",
+                "develop.SplitToningBalance", "develop.SplitToningShadowHue", "develop.SplitToningShadowSaturation",
+                "develop.ToneCurvePV2012Blue", "develop.ToneCurvePV2012Red", "develop.Vibrance",
                 "crop.angle", "crop.flipHorizontal", "crop.rotation",
             ])
     }
 
     func testChangesReportTheOldAndNewValuesInBothDirections() throws {
-        let before = try global(["contrast": 10])
+        let before = try develop(["Contrast2012": 10])
         let after = try edited(before) {
-            try $0.adjust(["contrast": 25])
+            try $0.set(["Contrast2012": 25])
             try $0.setCrop(["flipVertical": true])
         }
         XCTAssertEqual(
             after.changes(from: before),
-            [.init(path: "global.contrast", from: 10, to: 25), .init(path: "crop.flipVertical", from: false, to: true)])
+            [.init(path: "develop.Contrast2012", from: 10, to: 25), .init(path: "crop.flipVertical", from: false, to: true)])
         XCTAssertEqual(
             before.changes(from: after),
-            [.init(path: "global.contrast", from: 25, to: 10), .init(path: "crop.flipVertical", from: true, to: false)])
+            [.init(path: "develop.Contrast2012", from: 25, to: 10), .init(path: "crop.flipVertical", from: true, to: false)])
     }
 
     func testAChangeAsJSON() {

@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import ImageIO
+import OscuruGPU
 import UniformTypeIdentifiers
 
 extension CIContext {
@@ -39,26 +40,14 @@ extension CIContext {
       }
     }
   }
+}
 
-  /// The image as an opaque 8-bit picture in `space`, drawn now (see `draw(_:into:)`). Without a
-  /// space, the values are drawn as they are, unconverted (a mask's).
-  func picture(of image: CIImage, space: CGColorSpace?) throws -> CGImage {
-    let extent = image.extent
-    guard !extent.isInfinite else { throw EngineError.renderFailed("the picture has no edges") }
-    let width = Int(extent.width.rounded())
-    let height = Int(extent.height.rounded())
-    guard width > 0, height > 0 else { throw EngineError.renderFailed("the picture is empty") }
-    let rowBytes = width * 4
-    var data = Data(count: rowBytes * height)
-    try data.withUnsafeMutableBytes { buffer in
-      guard let base = buffer.baseAddress else { throw EngineError.renderFailed("there is no room for the picture") }
-      try draw(
-        image, into: base, rowBytes: rowBytes, bounds: CGRect(x: extent.minX, y: extent.minY, width: CGFloat(width), height: CGFloat(height)),
-        format: .RGBA8, colorSpace: space)
-    }
-    guard let provider = CGDataProvider(data: data as CFData),
+extension RenderedPicture {
+  /// The picture as an image in `space`, the output space the renderer encoded it in.
+  func image(space: CGColorSpace) throws -> CGImage {
+    guard let provider = CGDataProvider(data: pixels as CFData),
       let picture = CGImage(
-        width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: rowBytes, space: space ?? CGColorSpaceCreateDeviceRGB(),
+        width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
         bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: provider, decode: nil, shouldInterpolate: true,
         intent: .defaultIntent)
     else { throw EngineError.renderFailed("the picture could not be kept") }

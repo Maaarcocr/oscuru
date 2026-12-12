@@ -1,8 +1,10 @@
 name: Verify
+# Once per push. A pull request shows the checks of its head commit, so a pull_request trigger
+# as well would run everything twice for every push to a PR's branch (the two events have
+# different refs, so the concurrency group below never cancels one for the other).
 on:
   push:
     branches: [main, "claude/**"]
-  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
@@ -59,14 +61,24 @@ jobs:
         run: npx cf deploy --dry-run
 
   core:
-    name: Core tests (Linux)
+    name: Core and GPU renderer tests (Linux)
     runs-on: ubuntu-latest
     container: swift:6.2
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Editing state, colour pipeline, styles, transcript, agent loop, server client
+      - name: Mesa's software Vulkan (lavapipe), which runs the GPU renderer without a graphics card
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl python3 mesa-vulkan-drivers
+      - name: WebGPU library
+        run: ./scripts/fetch-webgpu.sh
+      - name: Editing state, colour pipeline, styles, transcript, agent loop, server client, GPU renderer and stage 1 against the reference
         run: swift test --package-path ios/Packages/OscuruKit
+      # What ships is optimised, and code that leans on undefined behaviour can work in a debug
+      # build and fail in an optimised one (a shader's source once went missing that way).
+      - name: GPU renderer and stage 1 (raw files developed on the GPU) in an optimised build, as they ship
+        run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter "OscuruGPUTests|OscuruRawTests"
 
   kit:
     name: Engine and scripting tests (macOS)
@@ -80,8 +92,28 @@ jobs:
           swift --version
       - name: On-device models
         run: ./scripts/fetch-models.sh
-      - name: Core, Core Image engine (tables, colour, geometry, masks, segmentation, depth, RAW decoding) and JavaScriptCore runtime
+      - name: WebGPU library
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/fetch-webgpu.sh
+      - name: Core, GPU renderer on Metal, engine (sizes, colour, geometry, masks, segmentation, depth, exports, RAW decoding) and JavaScriptCore runtime
         run: swift test --package-path ios/Packages/OscuruKit
+
+  speed:
+    name: Speed of the renderer against Core Image on a CI Mac (Metal)
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: WebGPU library
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/fetch-webgpu.sh
+      # Optimised, as the app ships; the table also goes into the run's summary.
+      - name: The app's pictures, timed beside Core Image and profiled kernel by kernel
+        env:
+          OSCURU_BENCHMARK: "1"
+        run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter "SpeedTests/testSpeedAtRealSizes"
 
   ios:
     name: App build and UI tests (en + it)
@@ -98,6 +130,7 @@ jobs:
       - name: Build Release for a real iOS device (unsigned)
         run: |
           ./scripts/fetch-models.sh
+          ./scripts/fetch-webgpu.sh
           (cd ios && xcodegen generate)
           xcodebuild build -project ios/Oscuru.xcodeproj -scheme Oscuru \
             -configuration Release -destination 'generic/platform=iOS' \
@@ -107,15 +140,27 @@ jobs:
               exit 1
             }
           tail -2 release-build.log
+      # A run that hangs stops here, short of the job's limit, so its log is still saved.
       - name: Run the UI tests in English and Italian
+        timeout-minutes: 38
         run: |
           ./scripts/test-ios.sh > ui-tests.log 2>&1 || {
             grep -E 'error:|XCTAssert|failed|Failing tests' ui-tests.log | sort -u | head -80
             tail -40 ui-tests.log
             exit 1
           }
+      - name: Save logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-logs
+          path: |
+            release-build.log
+            ui-tests.log
+          if-no-files-found: ignore
       - name: Export UI test screenshots
         if: always()
+        timeout-minutes: 5
         run: |
           mkdir -p ios/build/screenshots
           for result in ios/build/*.xcresult; do
@@ -130,12 +175,3 @@ jobs:
           name: ios-screenshots
           path: ios/build/screenshots
           if-no-files-found: warn
-      - name: Save logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-logs
-          path: |
-            release-build.log
-            ui-tests.log
-          if-no-files-found: ignore

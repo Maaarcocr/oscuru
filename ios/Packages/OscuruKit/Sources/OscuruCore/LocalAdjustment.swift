@@ -27,12 +27,26 @@ public struct MaskArea: Codable, Equatable, Sendable {
     public var strokes: [[[Double]]] = []
     /// Brush: its diameter as a fraction of the frame's long edge.
     public var size = 0.03
+    /// Turned inside out before it joins the mask: everywhere but the area.
+    public var invert = false
+    /// Radial and linear: what the positions are fractions of. "frame", the frame as it is shown;
+    /// "sensor", the whole photo as the camera's sensor held it: before it was turned upright,
+    /// cropped, straightened or reshaped, as Camera Raw stores them. A radial's angle then turns
+    /// it in the sensor's pixels the way Camera Raw does (`FittedModel.radialEllipse`).
+    public var space = "frame"
 
     public init(type: String) {
         self.type = type
     }
 
     public var json: JSONValue {
+        guard invert || space != "frame", case .object(var members) = shape else { return shape }
+        if invert { members["invert"] = .bool(true) }
+        if space != "frame" { members["space"] = .string(space) }
+        return .object(members)
+    }
+
+    var shape: JSONValue {
         func points(_ list: [[Double]]) -> JSONValue { .array(list.map { .array($0.map { .number($0) }) }) }
         switch type {
         case "radial":
@@ -61,14 +75,23 @@ public struct ValueRange: Codable, Equatable, Sendable {
     public var from: Double
     public var to: Double
     public var feather: Double
+    /// Luminance only: the band is of each pixel's rank among the photo's tones (the share of the
+    /// picture darker than it: 0 the darkest, 1 the brightest), not of its luminance, as Camera
+    /// Raw's luminance ranges are. So a band keeps the same share of any photo.
+    public var rank = false
 
-    public init(from: Double, to: Double, feather: Double) {
+    public init(from: Double, to: Double, feather: Double, rank: Bool = false) {
         self.from = from
         self.to = to
         self.feather = feather
+        self.rank = rank
     }
 
-    public var json: JSONValue { ["from": .number(from), "to": .number(to), "feather": .number(feather)] }
+    public var json: JSONValue {
+        var members: [String: JSONValue] = ["from": .number(from), "to": .number(to), "feather": .number(feather)]
+        if rank { members["rank"] = .bool(true) }
+        return .object(members)
+    }
 
     /// How much a value belongs to the band, 0 to 1. A band from 0 keeps 0 fully, one to 1 keeps 1.
     public func weight(_ value: Double) -> Double {
@@ -80,14 +103,19 @@ public struct ValueRange: Codable, Equatable, Sendable {
     }
 
     /// Checks a band from a script or a saved document.
-    static func parse(_ path: String, _ value: JSONValue) throws -> ValueRange {
-        let range = try checkKeys(path, value, ["from", "to", "feather"])
+    static func parse(_ path: String, _ value: JSONValue, ranks: Bool = false) throws -> ValueRange {
+        let range = try checkKeys(path, value, ranks ? ["from", "to", "feather", "rank"] : ["from", "to", "feather"])
         guard let fromValue = range["from"], let toValue = range["to"] else { throw StateError("\(path) needs from and to") }
         let from = try checkNumber("\(path).from", fromValue, (0, 1))
         let to = try checkNumber("\(path).to", toValue, (0, 1))
         guard to - from >= 0.02 else { throw StateError("\(path).to must be above from (by at least 0.02), got from \(formatNumber(from)), to \(formatNumber(to))") }
         let feather = try range["feather"].map { try checkNumber("\(path).feather", $0, (0, 0.5)) } ?? 0.1
-        return ValueRange(from: from, to: to, feather: feather)
+        var rank = false
+        if let value = range["rank"], value != .null {
+            guard let flag = value.boolValue else { throw StateError("\(path).rank must be true or false, got \(value.described)") }
+            rank = flag
+        }
+        return ValueRange(from: from, to: to, feather: feather, rank: rank)
     }
 }
 
@@ -162,7 +190,7 @@ public struct Mask: Codable, Equatable, Sendable {
             guard let flag = value.boolValue else { throw StateError("\(path).invert must be true or false, got \(value.described)") }
             mask.invert = flag
         }
-        if let value = members["luminance"], value != .null { mask.luminance = try ValueRange.parse("\(path).luminance", value) }
+        if let value = members["luminance"], value != .null { mask.luminance = try ValueRange.parse("\(path).luminance", value, ranks: true) }
         if let value = members["depth"], value != .null { mask.depth = try ValueRange.parse("\(path).depth", value) }
         if let value = members["color"], value != .null {
             let range = try checkKeys("\(path).color", value, ["hue", "range"])
@@ -195,7 +223,18 @@ public struct Mask: Codable, Equatable, Sendable {
             throw StateError("\(path).type must be one of \(Specs.maskAreas.map { "\"\($0)\"" }.joined(separator: ", ")), got \((members["type"] ?? .null).described)")
         }
         var area = MaskArea(type: type)
+        if let flag = members["invert"], flag != .null {
+            guard let invert = flag.boolValue else { throw StateError("\(path).invert must be true or false, got \(flag.described)") }
+            area.invert = invert
+        }
         let position = (min: -0.5, max: 1.5)
+        func space(_ value: JSONValue?) throws -> String {
+            guard let value, value != .null else { return "frame" }
+            guard let space = value.stringValue, ["frame", "sensor"].contains(space) else {
+                throw StateError("\(path).space must be \"frame\" or \"sensor\", got \(value.described)")
+            }
+            return space
+        }
         func point(_ path: String, _ value: JSONValue?, within range: (min: Double, max: Double) = position) throws -> [Double] {
             guard let pair = value?.arrayValue, pair.count == 2 else {
                 throw StateError("\(path) must be an [x, y] point, got \((value ?? .null).described)")
@@ -211,7 +250,8 @@ public struct Mask: Codable, Equatable, Sendable {
         }
         switch type {
         case "radial":
-            let input = try checkKeys(path, value, ["type", "x", "y", "width", "height", "angle", "feather"])
+            let input = try checkKeys(path, value, ["type", "x", "y", "width", "height", "angle", "feather", "invert", "space"])
+            area.space = try space(input["space"])
             for key in ["x", "y", "width", "height"] where input[key] == nil {
                 throw StateError("\(path) of type \"radial\" needs x, y, width and height")
             }
@@ -222,14 +262,15 @@ public struct Mask: Codable, Equatable, Sendable {
             if let value = input["angle"] { area.angle = try checkNumber("\(path).angle", value, (-180, 180)) }
             if let value = input["feather"] { area.feather = try checkNumber("\(path).feather", value, (0, 1)) }
         case "linear":
-            let input = try checkKeys(path, value, ["type", "from", "to"])
+            let input = try checkKeys(path, value, ["type", "from", "to", "invert", "space"])
+            area.space = try space(input["space"])
             area.from = try point("\(path).from", input["from"])
             area.to = try point("\(path).to", input["to"])
             guard hypot(area.to[0] - area.from[0], area.to[1] - area.from[1]) >= 0.01 else {
                 throw StateError("\(path).from and \(path).to must be at least 0.01 apart")
             }
         case "object":
-            let input = try checkKeys(path, value, ["type", "points", "exclude"])
+            let input = try checkKeys(path, value, ["type", "points", "exclude", "invert"])
             area.points = try points("\(path).points", input["points"], atLeast: 1, atMost: maxObjectPoints, within: (0, 1))
             if let value = input["exclude"], value != .null {
                 area.exclude = try points("\(path).exclude", value, atLeast: 0, atMost: maxObjectPoints, within: (0, 1))
@@ -238,11 +279,11 @@ public struct Mask: Codable, Equatable, Sendable {
                 throw StateError("\(path) can have at most \(maxObjectPoints) points and exclude points together, got \(area.points.count + area.exclude.count)")
             }
         case "outline":
-            let input = try checkKeys(path, value, ["type", "points", "feather"])
+            let input = try checkKeys(path, value, ["type", "points", "feather", "invert"])
             area.points = try points("\(path).points", input["points"], atLeast: 3)
             area.feather = try input["feather"].map { try checkNumber("\(path).feather", $0, (0, 0.1)) } ?? 0.003
         case "brush":
-            let input = try checkKeys(path, value, ["type", "strokes", "size", "feather"])
+            let input = try checkKeys(path, value, ["type", "strokes", "size", "feather", "invert"])
             guard let strokes = input["strokes"]?.arrayValue, !strokes.isEmpty else {
                 throw StateError("\(path).strokes must be a list of one or more strokes, each a list of [x, y] points, got \((input["strokes"] ?? .null).described)")
             }
@@ -250,75 +291,49 @@ public struct Mask: Codable, Equatable, Sendable {
             area.size = try input["size"].map { try checkNumber("\(path).size", $0, (0.002, 0.5)) } ?? 0.03
             area.feather = try input["feather"].map { try checkNumber("\(path).feather", $0, (0, 0.1)) } ?? area.size / 4
         default:
-            _ = try checkKeys(path, value, ["type"])
+            _ = try checkKeys(path, value, ["type", "invert"])
         }
         return area
     }
 }
 
-/// An adjustment to part of the photo: a mask and what to change inside it. Inside the mask it
-/// has its own tone curves, colour ranges and colour grade, which work as the photo's own do.
+/// An adjustment to part of the photo: a mask and what to change inside it, in Camera Raw's terms
+/// (`DevelopSpecs.local`): its own Local settings, and tone curves, colour ranges and a colour
+/// grade that work as the photo's own do, only inside the mask.
 public struct LocalAdjustment: Codable, Equatable, Sendable {
     public var name: String
     public var mask: Mask
-    /// Every key of `Specs.localAdjustments`; 0 is no change.
-    public var adjust: [String: Double]
-    /// Tone curves inside the mask, after its tone settings: every channel of `Specs.curveChannels`.
-    public var curves: [String: [[Double]]]
-    /// Colour ranges inside the mask: every range of `Specs.colorRanges`.
-    public var hsl: [String: [String: Double]]
-    /// A colour grade inside the mask.
-    public var grading: Grading
+    /// What it changes; a fresh one changes nothing.
+    public internal(set) var develop: Develop
 
     public init(name: String, mask: Mask) {
         self.name = name
         self.mask = mask
-        adjust = EditingState.defaults(Specs.localAdjustments)
-        curves = EditingState.identityCurves
-        hsl = EditingState.neutralHSL
-        grading = EditingState.neutralGrading
+        develop = .local
     }
 
-    enum CodingKeys: String, CodingKey { case name, mask, adjust, curves, hsl, grading }
-
-    /// Reads a saved one; what was saved before a setting existed starts at no change.
+    /// Reads a saved one through the state's own checks (`EditingState.init(json:)`).
     public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(name: try container.decode(String.self, forKey: .name), mask: try container.decode(Mask.self, forKey: .mask))
-        adjust.merge(try container.decode([String: Double].self, forKey: .adjust)) { $1 }
-        if let saved = try container.decodeIfPresent([String: [[Double]]].self, forKey: .curves) { curves.merge(saved) { $1 } }
-        if let saved = try container.decodeIfPresent([String: [String: Double]].self, forKey: .hsl) { hsl.merge(saved) { $1 } }
-        if let saved = try container.decodeIfPresent(Grading.self, forKey: .grading) { grading = saved }
+        let json = try JSONValue(from: decoder)
+        var state = EditingState()
+        try state.setLocal(name: json["name"] ?? .null, settings: .object(["mask": json["mask"] ?? .null, "settings": json["settings"] ?? .null]))
+        self = state.local[0]
     }
 
-    /// Curves, colour ranges and grading appear only once something in them is changed, to keep
-    /// the state short; each colour range and curve only when it is.
+    public func encode(to encoder: Encoder) throws { try json.encode(to: encoder) }
+
+    /// Only the settings it changes, to keep the state short.
     public var json: JSONValue {
-        func numbers(_ values: [String: Double]) -> JSONValue { .object(values.mapValues { .number($0) }) }
-        var members: [String: JSONValue] = ["name": .string(name), "mask": mask.json, "adjust": numbers(adjust)]
-        let changedCurves = curves.filter { !LocalAdjustment.isIdentity(curve: $0.value) }
-        if !changedCurves.isEmpty { members["curves"] = .object(changedCurves.mapValues { .array($0.map { .array($0.map { .number($0) }) }) }) }
-        let changedColors = hsl.filter { $0.value.values.contains { $0 != 0 } }
-        if !changedColors.isEmpty { members["hsl"] = .object(changedColors.mapValues(numbers)) }
-        if grading != EditingState.neutralGrading {
-            members["grading"] = [
-                "shadows": numbers(grading.shadows), "midtones": numbers(grading.midtones), "highlights": numbers(grading.highlights),
-                "blending": .number(grading.blending), "balance": .number(grading.balance),
-            ]
-        }
-        return .object(members)
+        ["name": .string(name), "mask": mask.json, "settings": develop.changedJSON]
     }
-
-    static func isIdentity(curve: [[Double]]) -> Bool { curve.allSatisfy { abs($0[0] - $0[1]) < 1e-6 } }
 
     /// True when its curves, colour ranges and grade change nothing.
     public var colorIsIdentity: Bool {
-        curves.values.allSatisfy(LocalAdjustment.isIdentity(curve:)) && hsl.values.allSatisfy { $0.values.allSatisfy { $0 == 0 } }
-            && ColorPipeline.gradeIsOff(grading.shadows) && ColorPipeline.gradeIsOff(grading.midtones) && ColorPipeline.gradeIsOff(grading.highlights)
+        DevelopSpecs.curves.allSatisfy(develop.isIdentityCurve) && (DevelopSpecs.hsl + DevelopSpecs.grading).allSatisfy { develop[$0.name] == $0.defaultValue }
     }
 
     /// True when it changes nothing, wherever its mask is.
-    public var isIdentity: Bool { adjust.values.allSatisfy { $0 == 0 } && colorIsIdentity }
+    public var isIdentity: Bool { develop.isNeutral }
 
     public static func cleanName(_ name: String) -> String {
         String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))

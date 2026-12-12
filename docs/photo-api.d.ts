@@ -53,9 +53,10 @@ interface PhotoEditor {
   guide(topic?: string): string;
 
   /**
-   * The person's saved styles: looks they can put on any photo. A style carries calibration,
-   * tone, colour, grain and halation, and white balance as a shift from as shot; each photo keeps its own
-   * exposure, crop, detail and local adjustments.
+   * The person's saved styles: looks they can put on any photo, as Camera Raw settings. A
+   * style made here carries every setting but the photo's own (exposure, sharpening, noise
+   * reduction), with white balance as a shift from as shot; crop and local adjustments stay
+   * with each photo.
    */
   readonly styles: {
     /** Names of the saved styles. */
@@ -66,9 +67,9 @@ interface PhotoEditor {
      * on the photo, then `save` under a new name).
      */
     get(name: string): SavedStyle;
-    /** Applies a saved style to this photo: its look replaces the current tone and colour settings. Exposure, crop and detail stay. */
+    /** Applies a saved style to this photo: the settings it has replace the photo's. Exposure, sharpening, noise reduction and the crop stay; its local adjustments are added, replacing any of the same name. */
     apply(name: string): void;
-    /** Saves the photo's current look (everything but its exposure, crop, detail and local adjustments) as a style. Saving under an existing name replaces it. */
+    /** Saves the photo's current look (every setting but its exposure, sharpening and noise reduction, and the local adjustments whose masks fit any photo: subject, people, radial, linear, frame; not the crop, or masks of objects, outlines or brush strokes) as a style. Saving under an existing name replaces it. */
     save(name: string): void;
     delete(name: string): void;
   };
@@ -85,91 +86,42 @@ interface PhotoDocument {
   getStatistics(): ImageStatistics;
 
   /**
-   * Sets global adjustments to absolute values. Settings left out keep their current value, so to
-   * nudge a setting read it first: `adjust({ exposureEV: getState().global.exposureEV + 0.3 })`.
+   * Sets develop settings to absolute values. They are Camera Raw's own settings, with the
+   * names, ranges and units of Lightroom Classic and of an XMP preset (`DevelopSettings`),
+   * so whatever you know about Lightroom applies here. Settings left out keep their current
+   * value, so to nudge one read it first:
+   * `set({ Exposure2012: getState().develop.Exposure2012 + 0.3 })`. Tone curves are point lists
+   * from 0 to 255; ConvertToGrayscale turns the photo black and white, with the GrayMixer
+   * settings deciding how bright each colour range becomes.
+   *
+   * In the RAW engine they apply in Lightroom's order: white balance and exposure on linear
+   * light, calibration, the basic tone controls (Highlights, Shadows and the presence
+   * controls Texture, Clarity and Dehaze are local, adaptive to the photo), the parametric
+   * curve, the point curves, then HSL, black and white, vibrance, saturation and colour
+   * grading, then vignette, halation and grain on the finished frame.
    */
-  adjust(settings: Partial<GlobalAdjustments>): void;
+  set(settings: Partial<DevelopSettings>): void;
 
   /**
-   * Calibration: the hue and saturation of the three primaries every colour is mixed from, and a
-   * tint in the shadows. A primary moved moves every colour with some of it in it, smoothly and
-   * together, so it changes the character of all the colour at once where HSL changes one range:
-   * richer, cleaner colour from blueSaturation up, skin moved from redHue. It works on linear
-   * light before tone and colour; greys stay grey. Values left out keep their current value.
-   */
-  readonly calibration: {
-    set(settings: Partial<Calibration>): void;
-    get(): Calibration;
-    /** All back to 0. */
-    reset(): void;
-  };
-
-  readonly curves: {
-    /**
-     * Replaces one tone curve. Points are [input, output] pairs from 0 (black) to 1 (white) on
-     * display-referred (gamma-encoded) values; 2 or more points with distinct inputs, in any order.
-     * The curve is a smooth spline through the points that never overshoots; it is flat before the
-     * first point and after the last. "rgb" is the master curve; the channel curves apply after it.
-     */
-    set(channel: CurveChannel, points: CurvePoint[]): void;
-    get(channel: CurveChannel): CurvePoint[];
-    /** Back to a straight line: one channel, or all four when called without an argument. */
-    reset(channel?: CurveChannel): void;
-  };
-
-  readonly hsl: {
-    /** Adjusts one colour range. Values left out keep their current value. */
-    adjust(color: ColorRange, adjustments: Partial<HSLAdjustments>): void;
-    get(color: ColorRange): HSLAdjustments;
-    /** Back to zero: one colour, or all of them when called without an argument. */
-    reset(color?: ColorRange): void;
-  };
-
-  readonly grading: {
-    /** Tints one tonal range. Values left out keep their current value. */
-    set(range: GradingRange, settings: Partial<ColorGrading>): void;
-    get(range: GradingRange): ColorGrading;
-    /** How the three ranges share the tonal scale. */
-    configure(settings: Partial<GradingMix>): void;
-    reset(): void;
-  };
-
-  readonly detail: {
-    set(settings: Partial<DetailSettings>): void;
-    get(): DetailSettings;
-  };
-
-  /** Film grain, laid over the finished frame. Values left out keep their current value. */
-  readonly grain: {
-    set(settings: Partial<GrainSettings>): void;
-    get(): GrainSettings;
-  };
-
-  /** The warm glow film shows around bright highlights. Values left out keep their current value. */
-  readonly halation: {
-    set(settings: Partial<HalationSettings>): void;
-    get(): HalationSettings;
-  };
-
-  /**
+   * Local adjustments: changes to part of the photo.          /**
    * Local adjustments: changes to part of the photo. Each has a name you choose, a mask that says
    * where it applies, and what it changes there, relative to the rest of the photo. They apply in
    * order, after the global tone and colour, to the frame as cropped. Check a mask with
    * `photo.show("mask", { mask: name })` before relying on it.
    *
-   * Inside its mask an adjustment has the photo's colour tools too: tone curves, HSL per colour
-   * range and a colour grade, which work as the global ones do but only there. With a mask's
-   * `color` range, `adjust.hue`, `saturation`, `exposureEV` and `uniformity` change one colour in
-   * one place (a jacket, a sky, skin). Inside the mask, in this order: white balance, tone
-   * (exposure, dehaze, contrast, highlights, shadows), curves, hue and uniformity, HSL, grading,
-   * saturation, clarity.
+   * Its settings are Camera Raw's local ones (LocalExposure2012, LocalTemperature…), and inside its
+   * mask it has the photo's colour tools too: tone curves, HSL per colour range and colour
+   * grading, with the same names as the photo's, working as they do but only there. With a
+   * mask's `color` range, LocalHue, LocalSaturation, LocalExposure2012 and LocalUniformity change
+   * one colour in one place (a jacket, a sky, skin). Inside the mask, in this order: white
+   * balance, tone (exposure, dehaze, contrast, highlights, shadows), curves, hue and uniformity,
+   * HSL, grading, saturation, clarity.
    */
   readonly local: {
     /**
      * Creates the local adjustment `name`, or changes it if it exists. A new one needs a mask.
-     * A mask given replaces the old one; adjust values left out keep their value (0 for a new
-     * one). A curve given replaces that channel's curve; hsl and grading values left out keep
-     * theirs, as in `curves.set`, `hsl.adjust` and `grading.set`.
+     * A mask given replaces the old one; settings left out keep their value (no change, for a
+     * new one), as in `set`.
      */
     set(name: string, settings: LocalChanges): void;
     get(name: string): LocalAdjustment;
@@ -208,169 +160,313 @@ interface PhotoDocument {
     reset(): void;
   };
 
-  /** Puts a section back to how the photo was opened. Default "all". */
-  reset(section?: ResetSection): void;
+  /**
+   * Puts settings back to how the photo was opened: a panel of them (default "all"), or the
+   * settings named in a list, such as `["Clarity2012", "Dehaze"]`.
+   */
+  reset(what?: ResetSection | string[]): void;
 
   /** Discards the changes this script has made so far. */
   revert(): void;
 }
 
-type CurveChannel = "rgb" | "red" | "green" | "blue";
-type ColorRange = "red" | "orange" | "yellow" | "green" | "aqua" | "blue" | "purple" | "magenta";
-type GradingRange = "shadows" | "midtones" | "highlights";
-type ResetSection = "all" | "light" | "color" | "calibration" | "curves" | "hsl" | "grading" | "detail" | "effects" | "local" | "crop" | "frames";
-/** [input, output], both 0 to 1. */
+type ResetSection = "all" | "light" | "whiteBalance" | "presence" | "curves" | "hsl" | "grayscale" | "grading" | "calibration" | "detail" | "lens" | "effects" | "local" | "crop" | "frames" | "profile";
+/** [input, output], both 0 to 255, as in Camera Raw. */
 type CurvePoint = [number, number];
 /** Part of the frame, as fractions from its top-left corner. */
 interface Region { x: number; y: number; width: number; height: number; }
 
-interface GlobalAdjustments {
-  /** Exposure compensation in photographic stops, applied to linear scene data (in the RAW decoder for RAW files). Range -5 to 5 stops. Default 0. */
-  exposureEV: number;
-  /** Global contrast around mid-grey. Positive is an S-curve, negative flattens. Range -100 to 100. Default 0. */
-  contrast: number;
+/**
+ * Camera Raw's develop settings, by their XMP (crs:) names. Every one is a number but the
+ * tone curves (point lists, 0 to 255) and ConvertToGrayscale. The Halation settings are
+ * Oscuru's own.
+ */
+interface DevelopSettings {
+  /** Exposure in photographic stops, on linear scene light (in the RAW decoder for RAW files). Range -5 to 5 stops. Default 0. */
+  Exposure2012: number;
+  /** Contrast around mid-grey. Positive is an S-curve, negative flattens. Range -100 to 100. Default 0. */
+  Contrast2012: number;
   /** Negative recovers bright areas (local, keeps their contrast); positive brightens them. Range -100 to 100. Default 0. */
-  highlights: number;
+  Highlights2012: number;
   /** Positive opens dark areas (local, keeps their contrast); negative deepens them. Range -100 to 100. Default 0. */
-  shadows: number;
-  /** Moves the white point: positive brightens the top of the range and can clip, negative pulls it down. Range -100 to 100. Default 0. */
-  whites: number;
-  /** Moves the black point: negative deepens and can clip, positive lifts (a matte look). Range -100 to 100. Default 0. */
-  blacks: number;
-  /** White balance in Kelvin, as in Camera Raw: a higher value makes the photo warmer. Range 2000 to 25000 K. Starts at the as-shot value (getMetadata().asShot). */
-  temperature: number;
+  Shadows2012: number;
+  /** The white point: positive brightens the top of the range and can clip, negative pulls it down. Range -100 to 100. Default 0. */
+  Whites2012: number;
+  /** The black point: negative deepens and can clip, positive lifts (a matte look). Range -100 to 100. Default 0. */
+  Blacks2012: number;
+  /** White balance in Kelvin: a higher value makes the photo warmer. Range 2000 to 50000 K. Starts at the as-shot value (getMetadata().asShot). */
+  Temperature: number;
   /** White balance tint: negative is greener, positive is more magenta. Range -150 to 150. Starts at the as-shot value (getMetadata().asShot). */
-  tint: number;
+  Tint: number;
   /** Fine local contrast (small details). Negative smooths. Range -100 to 100. Default 0. */
-  texture: number;
+  Texture: number;
   /** Mid-size local contrast. Negative gives a soft glow. Range -100 to 100. Default 0. */
-  clarity: number;
-  /** Approximate global dehaze: positive removes a veil (deeper blacks, more colour), negative adds one. Range -100 to 100. Default 0. */
-  dehaze: number;
+  Clarity2012: number;
+  /** Positive removes a veil (deeper blacks, more colour), negative adds one. Range -100 to 100. Default 0. */
+  Dehaze: number;
   /** Saturation that favours muted colours and protects skin tones. Range -100 to 100. Default 0. */
-  vibrance: number;
-  /** Uniform saturation. -100 is black and white, +100 doubles colourfulness. It applies after HSL, so HSL luminance set first decides how bright each colour turns in black and white, as colour filters would. Range -100 to 100. Default 0. */
-  saturation: number;
-  /** Negative darkens the corners of the cropped frame, positive lightens them. Range -100 to 100. Default 0. */
-  vignette: number;
+  Vibrance: number;
+  /** Uniform saturation. -100 is black and white. Range -100 to 100. Default 0. */
+  Saturation: number;
+  /** Master point curve, applied after the parametric curve. Default [[0, 0], [255, 255]]. */
+  ToneCurvePV2012: CurvePoint[];
+  /** Red channel point curve, after the master. */
+  ToneCurvePV2012Red: CurvePoint[];
+  /** Green channel point curve, after the master. */
+  ToneCurvePV2012Green: CurvePoint[];
+  /** Blue channel point curve, after the master. */
+  ToneCurvePV2012Blue: CurvePoint[];
+  /** Parametric curve: the brightest region. Range -100 to 100. Default 0. */
+  ParametricHighlights: number;
+  /** Parametric curve: the light midtones. Range -100 to 100. Default 0. */
+  ParametricLights: number;
+  /** Parametric curve: the dark midtones. Range -100 to 100. Default 0. */
+  ParametricDarks: number;
+  /** Parametric curve: the darkest region. Range -100 to 100. Default 0. */
+  ParametricShadows: number;
+  /** Parametric curve: where shadows end and darks begin, 0 black to 100 white. Range 10 to 70. Default 25. */
+  ParametricShadowSplit: number;
+  /** Parametric curve: where darks end and lights begin. Range 20 to 80. Default 50. */
+  ParametricMidtoneSplit: number;
+  /** Parametric curve: where lights end and highlights begin. Range 30 to 90. Default 75. */
+  ParametricHighlightSplit: number;
+  /** Shifts the hue of the red range; ±100 is about ±30° around the colour wheel. Range -100 to 100. Default 0. */
+  HueAdjustmentRed: number;
+  /** Saturation of the red range. -100 removes its colour. Range -100 to 100. Default 0. */
+  SaturationAdjustmentRed: number;
+  /** Brightness of the red range. Range -100 to 100. Default 0. */
+  LuminanceAdjustmentRed: number;
+  /** Shifts the hue of the orange range; ±100 is about ±30° around the colour wheel. Range -100 to 100. Default 0. */
+  HueAdjustmentOrange: number;
+  /** Saturation of the orange range. -100 removes its colour. Range -100 to 100. Default 0. */
+  SaturationAdjustmentOrange: number;
+  /** Brightness of the orange range. Range -100 to 100. Default 0. */
+  LuminanceAdjustmentOrange: number;
+  /** Shifts the hue of the yellow range; ±100 is about ±30° around the colour wheel. Range -100 to 100. Default 0. */
+  HueAdjustmentYellow: number;
+  /** Saturation of the yellow range. -100 removes its colour. Range -100 to 100. Default 0. */
+  SaturationAdjustmentYellow: number;
+  /** Brightness of the yellow range. Range -100 to 100. Default 0. */
+  LuminanceAdjustmentYellow: number;
+  /** Shifts the hue of the green range; ±100 is about ±30° around the colour wheel. Range -100 to 100. Default 0. */
+  HueAdjustmentGreen: number;
+  /** Saturation of the green range. -100 removes its colour. Range -100 to 100. Default 0. */
+  SaturationAdjustmentGreen: number;
+  /** Brightness of the green range. Range -100 to 100. Default 0. */
+  LuminanceAdjustmentGreen: number;
+  /** Shifts the hue of the aqua range; ±100 is about ±30° around the colour wheel. Range -100 to 100. Default 0. */
+  HueAdjustmentAqua: number;
+  /** Saturation of the aqua range. -100 removes its colour. Range -100 to 100. Default 0. */
+  SaturationAdjustmentAqua: number;
+  /** Brightness of the aqua range. Range -100 to 100. Default 0. */
+  LuminanceAdjustmentAqua: number;
+  /** Shifts the hue of the blue range; ±100 is about ±30° around the colour wheel. Range -100 to 100. Default 0. */
+  HueAdjustmentBlue: number;
+  /** Saturation of the blue range. -100 removes its colour. Range -100 to 100. Default 0. */
+  SaturationAdjustmentBlue: number;
+  /** Brightness of the blue range. Range -100 to 100. Default 0. */
+  LuminanceAdjustmentBlue: number;
+  /** Shifts the hue of the purple range; ±100 is about ±30° around the colour wheel. Range -100 to 100. Default 0. */
+  HueAdjustmentPurple: number;
+  /** Saturation of the purple range. -100 removes its colour. Range -100 to 100. Default 0. */
+  SaturationAdjustmentPurple: number;
+  /** Brightness of the purple range. Range -100 to 100. Default 0. */
+  LuminanceAdjustmentPurple: number;
+  /** Shifts the hue of the magenta range; ±100 is about ±30° around the colour wheel. Range -100 to 100. Default 0. */
+  HueAdjustmentMagenta: number;
+  /** Saturation of the magenta range. -100 removes its colour. Range -100 to 100. Default 0. */
+  SaturationAdjustmentMagenta: number;
+  /** Brightness of the magenta range. Range -100 to 100. Default 0. */
+  LuminanceAdjustmentMagenta: number;
+  /** Black and white: the photo turned to grey, after HSL, with the GrayMixer settings. Default false. */
+  ConvertToGrayscale: boolean;
+  /** Black and white mix: how bright the red range turns in black and white. Range -100 to 100. Default 0. */
+  GrayMixerRed: number;
+  /** Black and white mix: how bright the orange range turns in black and white. Range -100 to 100. Default 0. */
+  GrayMixerOrange: number;
+  /** Black and white mix: how bright the yellow range turns in black and white. Range -100 to 100. Default 0. */
+  GrayMixerYellow: number;
+  /** Black and white mix: how bright the green range turns in black and white. Range -100 to 100. Default 0. */
+  GrayMixerGreen: number;
+  /** Black and white mix: how bright the aqua range turns in black and white. Range -100 to 100. Default 0. */
+  GrayMixerAqua: number;
+  /** Black and white mix: how bright the blue range turns in black and white. Range -100 to 100. Default 0. */
+  GrayMixerBlue: number;
+  /** Black and white mix: how bright the purple range turns in black and white. Range -100 to 100. Default 0. */
+  GrayMixerPurple: number;
+  /** Black and white mix: how bright the magenta range turns in black and white. Range -100 to 100. Default 0. */
+  GrayMixerMagenta: number;
+  /** Colour grading, shadows: hue of the tint (0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta). Range 0 to 360 °. Default 0. */
+  SplitToningShadowHue: number;
+  /** Colour grading, shadows: strength of the tint. 5 to 20 is a typical grade. Range 0 to 100. Default 0. */
+  SplitToningShadowSaturation: number;
+  /** Colour grading, shadows: darkens or brightens them. Range -100 to 100. Default 0. */
+  ColorGradeShadowLum: number;
+  /** Colour grading, midtones: hue of the tint. Range 0 to 360 °. Default 0. */
+  ColorGradeMidtoneHue: number;
+  /** Colour grading, midtones: strength of the tint. Range 0 to 100. Default 0. */
+  ColorGradeMidtoneSat: number;
+  /** Colour grading, midtones: darkens or brightens them. Range -100 to 100. Default 0. */
+  ColorGradeMidtoneLum: number;
+  /** Colour grading, highlights: hue of the tint. Range 0 to 360 °. Default 0. */
+  SplitToningHighlightHue: number;
+  /** Colour grading, highlights: strength of the tint. Range 0 to 100. Default 0. */
+  SplitToningHighlightSaturation: number;
+  /** Colour grading, highlights: darkens or brightens them. Range -100 to 100. Default 0. */
+  ColorGradeHighlightLum: number;
+  /** Colour grading, global: hue of a tint over every tone. Range 0 to 360 °. Default 0. */
+  ColorGradeGlobalHue: number;
+  /** Colour grading, global: strength of that tint. Range 0 to 100. Default 0. */
+  ColorGradeGlobalSat: number;
+  /** Colour grading, global: darkens or brightens everything. Range -100 to 100. Default 0. */
+  ColorGradeGlobalLum: number;
+  /** Colour grading: how much the three tonal ranges overlap. 0 is separated, 100 is broad. Range 0 to 100. Default 50. */
+  ColorGradeBlending: number;
+  /** Colour grading: shifts the split between ranges. Positive gives highlights more of the image, negative shadows. Range -100 to 100. Default 0. */
+  SplitToningBalance: number;
+  /** Calibration: turns the red primary. Positive toward orange and yellow, negative toward magenta. Every colour with red in it moves with it: skin, warm light. Range -100 to 100. Default 0. */
+  RedHue: number;
+  /** Calibration: colourfulness of the red primary, skin above all. Range -100 to 100. Default 0. */
+  RedSaturation: number;
+  /** Calibration: turns the green primary. Positive toward cyan, negative toward yellow. Moves foliage, and skin a little. Range -100 to 100. Default 0. */
+  GreenHue: number;
+  /** Calibration: colourfulness of the green primary, foliage above all. Range -100 to 100. Default 0. */
+  GreenSaturation: number;
+  /** Calibration: turns the blue primary. Positive toward purple, negative toward cyan. Moves skies and water, and the shadows of warm colours. Range -100 to 100. Default 0. */
+  BlueHue: number;
+  /** Calibration: colourfulness of the blue primary. Positive gives the rich, clean colour of many film looks. Range -100 to 100. Default 0. */
+  BlueSaturation: number;
+  /** Calibration: tint of the shadows only. Negative greener, positive more magenta. Range -100 to 100. Default 0. */
+  ShadowTint: number;
+  /** Sharpening amount. Range 0 to 150. Starts at the RAW decoder's own value. */
+  Sharpness: number;
+  /** Width of the edges sharpening affects, in pixels at full size. Range 0.5 to 3. Default 1. */
+  SharpenRadius: number;
+  /** How much fine texture sharpening brings out. Range 0 to 100. Default 25. */
+  SharpenDetail: number;
+  /** Restricts sharpening to progressively stronger edges, leaving smooth areas alone. Range 0 to 100. Default 0. */
+  SharpenEdgeMasking: number;
+  /** Luminance noise reduction. Range 0 to 100. Starts at the RAW decoder's own value. */
+  LuminanceSmoothing: number;
+  /** Colour noise reduction (RAW files only). Range 0 to 100. Starts at the RAW decoder's own value. */
+  ColorNoiseReduction: number;
+  /** How much fine detail luminance noise reduction keeps. Higher keeps more, and more noise. Range 0 to 100. Default 50. */
+  LuminanceNoiseReductionDetail: number;
+  /** How much local contrast luminance noise reduction keeps. Higher keeps more, with a blotchier result. Range 0 to 100. Default 0. */
+  LuminanceNoiseReductionContrast: number;
+  /** How much colour detail colour noise reduction keeps at small edges. Higher keeps more, and more colour specks. Range 0 to 100. Default 50. */
+  ColorNoiseReductionDetail: number;
+  /** How evenly colour noise reduction smooths large blotches of colour noise. Range 0 to 100. Default 50. */
+  ColorNoiseReductionSmoothness: number;
+  /** 1 applies the lens corrections the file carries (distortion, vignetting, colour fringes at the edges); 0 shows the lens as it drew. Range 0 to 1. Default 1. */
+  LensProfileEnable: number;
+  /** Distortion: positive straightens barrel distortion (lines bowing out), negative pincushion. Range -100 to 100. Default 0. */
+  LensManualDistortionAmount: number;
+  /** Lens vignetting, on the whole frame before the crop: positive brightens the corners, negative darkens them. Range -100 to 100. Default 0. */
+  VignetteAmount: number;
+  /** Lens vignetting: how far from the centre it starts. Range 0 to 100. Default 50. */
+  VignetteMidpoint: number;
+  /** Removes purple fringes along high-contrast edges. Range 0 to 20. Default 0. */
+  DefringePurpleAmount: number;
+  /** Purple fringe removal: the lower end of the hues treated as fringe. Range 0 to 100. Default 30. */
+  DefringePurpleHueLo: number;
+  /** Purple fringe removal: the upper end of the hues treated as fringe. Range 0 to 100. Default 70. */
+  DefringePurpleHueHi: number;
+  /** Removes green fringes along high-contrast edges. Range 0 to 20. Default 0. */
+  DefringeGreenAmount: number;
+  /** Green fringe removal: the lower end of the hues treated as fringe. Range 0 to 100. Default 40. */
+  DefringeGreenHueLo: number;
+  /** Green fringe removal: the upper end of the hues treated as fringe. Range 0 to 100. Default 60. */
+  DefringeGreenHueHi: number;
+  /** Perspective: positive tilts the top away (straightens buildings shot from below), negative the bottom. Range -100 to 100. Default 0. */
+  PerspectiveVertical: number;
+  /** Perspective: positive turns the right side away, negative the left. Range -100 to 100. Default 0. */
+  PerspectiveHorizontal: number;
+  /** Perspective: turns the frame, clockwise positive. Range -10 to 10 degrees. Default 0. */
+  PerspectiveRotate: number;
+  /** Perspective: scales the corrected frame, to bring back what the correction pushed out or to trim empty corners. Range 50 to 150 %. Default 100. */
+  PerspectiveScale: number;
+  /** Perspective: positive stretches the frame vertically, negative horizontally. Range -100 to 100. Default 0. */
+  PerspectiveAspect: number;
+  /** Perspective: moves the corrected frame sideways. Range -100 to 100. Default 0. */
+  PerspectiveX: number;
+  /** Perspective: moves the corrected frame up or down. Range -100 to 100. Default 0. */
+  PerspectiveY: number;
+  /** Vignette: negative darkens the corners of the cropped frame, positive lightens them. Range -100 to 100. Default 0. */
+  PostCropVignetteAmount: number;
+  /** Vignette: how far from the centre it starts. Lower reaches further in. Range 0 to 100. Default 50. */
+  PostCropVignetteMidpoint: number;
+  /** Vignette: how soft its edge is. 0 is a hard edge. Range 0 to 100. Default 50. */
+  PostCropVignetteFeather: number;
+  /** Vignette: negative keeps it to the corners, like a rounded rectangle; 0 follows the frame's shape. Range -100 to 100. Default 0. */
+  PostCropVignetteRoundness: number;
+  /** Film grain strength. 0 is off; 10 to 30 is subtle, 40 and above is strong. Range 0 to 100. Default 0. */
+  GrainAmount: number;
+  /** Grain size: 0 is very fine, like slow film; 100 is coarse, like pushed fast film. Range 0 to 100. Default 25. */
+  GrainSize: number;
+  /** Grain roughness: 0 is even and smooth, 100 is clumpy. Range 0 to 100. Default 50. */
+  GrainFrequency: number;
+  /** Oscuru's own: the warm red glow film shows around bright highlights. 0 is off; 10 to 40 is typical. Range 0 to 100. Default 0. */
+  HalationAmount: number;
+  /** Oscuru's own: how far the halation glow spreads. Range 0 to 100. Default 30. */
+  HalationRadius: number;
+  /** Oscuru's own: how bright an area must be to glow. Higher keeps it to the brightest highlights. Range 0 to 100. Default 70. */
+  HalationThreshold: number;
 }
 
-interface Calibration {
-  /** Turns the red primary: positive toward orange and yellow, negative toward magenta. Every colour with red in it moves with it: skin, warm light, foliage a little. Range -100 to 100. Default 0. */
-  redHue: number;
-  /** Colourfulness of the red primary: everything with red in it, skin above all. Range -100 to 100. Default 0. */
-  redSaturation: number;
-  /** Turns the green primary: positive toward cyan, negative toward yellow. Moves foliage, and skin a little. Range -100 to 100. Default 0. */
-  greenHue: number;
-  /** Colourfulness of the green primary: foliage above all. Range -100 to 100. Default 0. */
-  greenSaturation: number;
-  /** Turns the blue primary: positive toward purple, negative toward cyan. Moves skies and water, and the shadows of warm colours. Range -100 to 100. Default 0. */
-  blueHue: number;
-  /** Colourfulness of the blue primary: positive gives the rich, clean colour of many film looks. Range -100 to 100. Default 0. */
-  blueSaturation: number;
-  /** Tint of the shadows only: negative greener, positive more magenta. For a cast the white balance cannot reach. Range -100 to 100. Default 0. */
-  shadowTint: number;
-}
-
-interface HSLAdjustments {
-  /** Shifts the hue of this colour range; ±100 is about ±30° around the colour wheel. Range -100 to 100. Default 0. */
-  hue: number;
-  /** Saturation of this colour range. -100 removes its colour. Range -100 to 100. Default 0. */
-  saturation: number;
-  /** Brightness of this colour range. Range -100 to 100. Default 0. */
-  luminance: number;
-}
-
-interface ColorGrading {
-  /** Hue of the tint (0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta). Range 0 to 360 °. Default 0. */
-  hue: number;
-  /** Strength of the tint. 0 is off; 0.05–0.2 is a typical grade. Range 0 to 1. Default 0. */
-  saturation: number;
-  /** Darkens or brightens this tonal range. Range -1 to 1. Default 0. */
-  luminance: number;
-}
-
-interface GradingMix {
-  /** How much the three tonal ranges overlap. 0 is separated, 1 is broad. Range 0 to 1. Default 0.5. */
-  blending: number;
-  /** Shifts the split between ranges: positive gives highlights more of the image, negative shadows. Range -1 to 1. Default 0. */
-  balance: number;
-}
-
-interface DetailSettings {
-  /** Sharpening amount. Range 0 to 100. Starts at 0: nothing is added until you add it. */
-  sharpening: number;
-  /** Luminance noise reduction. Range 0 to 100. Starts at 0: nothing is added until you add it. */
-  noiseReduction: number;
-  /** Colour noise reduction (RAW files only). Range 0 to 100. Starts at 0: nothing is added until you add it. */
-  colorNoiseReduction: number;
-}
-
-interface GrainSettings {
-  /** Strength of film grain. 0 is off; 10 to 30 is subtle, 40 and above is strong. Range 0 to 100. Default 0. */
-  amount: number;
-  /** Grain size relative to the frame: 0 is very fine, like slow film; 100 is coarse, like pushed fast film. Range 0 to 100. Default 25. */
-  size: number;
-  /** How uneven the grain is: 0 is even and smooth, 100 is clumpy. Range 0 to 100. Default 50. */
-  roughness: number;
-}
-
-interface HalationSettings {
-  /** Strength of halation, the warm red glow film shows around bright highlights. 0 is off; 10 to 40 is typical. Range 0 to 100. Default 0. */
-  amount: number;
-  /** How far the glow spreads, relative to the frame. Range 0 to 100. Default 30. */
-  radius: number;
-  /** How bright an area must be to glow: higher keeps it to the brightest highlights. Range 0 to 100. Default 70. */
-  threshold: number;
-}
-
-/** Relative to the rest of the photo; 0 is no change. Texture, sharpening, noise reduction and grain are not here: they apply to the whole photo. */
+/** Relative to the rest of the photo. 0 is no change. Grain applies to the whole photo. */
 interface LocalSettings {
   /** Brightness of the area, in stops. Range -4 to 4 stops. Default 0. */
-  exposureEV: number;
+  LocalExposure2012: number;
   /** Contrast inside the area. Range -100 to 100. Default 0. */
-  contrast: number;
+  LocalContrast2012: number;
   /** Negative darkens the area's bright tones, positive brightens them. Range -100 to 100. Default 0. */
-  highlights: number;
+  LocalHighlights2012: number;
   /** Positive opens the area's dark tones, negative deepens them. Range -100 to 100. Default 0. */
-  shadows: number;
+  LocalShadows2012: number;
+  /** Moves the area's white point: positive brightens its brightest tones, negative pulls them down. Range -100 to 100. Default 0. */
+  LocalWhites2012: number;
+  /** Moves the area's black point: negative deepens its darkest tones, positive lifts them. Range -100 to 100. Default 0. */
+  LocalBlacks2012: number;
   /** Positive is warmer than the rest of the photo, negative cooler. Range -100 to 100. Default 0. */
-  temperature: number;
+  LocalTemperature: number;
   /** Positive is more magenta than the rest of the photo, negative greener. Range -100 to 100. Default 0. */
-  tint: number;
+  LocalTint: number;
   /** Saturation inside the area. -100 removes its colour. Range -100 to 100. Default 0. */
-  saturation: number;
+  LocalSaturation: number;
   /** Turns every colour inside the area around the colour wheel by this many degrees: positive turns red toward yellow, yellow toward green, blue toward magenta. Range -180 to 180 °. Default 0. */
-  hue: number;
-  /** Evens out colour inside the area: pulls each hue toward the centre of the mask's colour range (`mask.color.hue`), so blotches of red and yellow on skin become one tone. 100 makes them all that hue. Needs a mask with a colour range. Range 0 to 100. Default 0. */
-  uniformity: number;
+  LocalHue: number;
+  /** Oscuru's own: evens out colour inside the area, pulling each hue toward the centre of the mask's colour range (`mask.color.hue`), so blotches of red and yellow on skin become one tone. 100 makes them all that hue. Needs a mask with a colour range. Range 0 to 100. Default 0. */
+  LocalUniformity: number;
   /** Mid-size local contrast inside the area. Negative softens. Range -100 to 100. Default 0. */
-  clarity: number;
+  LocalClarity2012: number;
   /** Positive removes a veil inside the area, negative adds one. Range -100 to 100. Default 0. */
-  dehaze: number;
+  LocalDehaze: number;
+  /** Fine detail inside the area (skin pores, foliage). Negative smooths it. Range -100 to 100. Default 0. */
+  LocalTexture: number;
+  /** Sharpens the area; negative softens it. Range -100 to 100. Default 0. */
+  LocalSharpness: number;
+  /** Positive smooths grainy noise inside the area; negative takes away noise reduction. Range -100 to 100. Default 0. */
+  LocalLuminanceNoise: number;
+  /** The hue of a colour wash over the area (with LocalToningSaturation): 0 red, 60 yellow, 120 green, 240 blue. Range 0 to 360 °. Default 0. */
+  LocalToningHue: number;
+  /** How strongly the area is washed with LocalToningHue's colour, keeping its brightness. Range 0 to 100. Default 0. */
+  LocalToningSaturation: number;
 }
+
+/** What a local adjustment changes: its own settings, and the photo's curves, HSL and colour grading, inside its mask. */
+type LocalDevelopSettings = LocalSettings & Pick<DevelopSettings, "ToneCurvePV2012" | "ToneCurvePV2012Red" | "ToneCurvePV2012Green" | "ToneCurvePV2012Blue" | "HueAdjustmentRed" | "SaturationAdjustmentRed" | "LuminanceAdjustmentRed" | "HueAdjustmentOrange" | "SaturationAdjustmentOrange" | "LuminanceAdjustmentOrange" | "HueAdjustmentYellow" | "SaturationAdjustmentYellow" | "LuminanceAdjustmentYellow" | "HueAdjustmentGreen" | "SaturationAdjustmentGreen" | "LuminanceAdjustmentGreen" | "HueAdjustmentAqua" | "SaturationAdjustmentAqua" | "LuminanceAdjustmentAqua" | "HueAdjustmentBlue" | "SaturationAdjustmentBlue" | "LuminanceAdjustmentBlue" | "HueAdjustmentPurple" | "SaturationAdjustmentPurple" | "LuminanceAdjustmentPurple" | "HueAdjustmentMagenta" | "SaturationAdjustmentMagenta" | "LuminanceAdjustmentMagenta" | "SplitToningShadowHue" | "SplitToningShadowSaturation" | "ColorGradeShadowLum" | "ColorGradeMidtoneHue" | "ColorGradeMidtoneSat" | "ColorGradeMidtoneLum" | "SplitToningHighlightHue" | "SplitToningHighlightSaturation" | "ColorGradeHighlightLum" | "ColorGradeGlobalHue" | "ColorGradeGlobalSat" | "ColorGradeGlobalLum" | "ColorGradeBlending" | "SplitToningBalance">;
 
 interface LocalChanges {
   mask?: Mask;
-  adjust?: Partial<LocalSettings>;
-  /** Tone curves inside the mask, as `curves.set` (a straight line [[0, 0], [1, 1]] undoes one). */
-  curves?: Partial<Record<CurveChannel, CurvePoint[]>>;
-  /** Colour ranges inside the mask, as `hsl.adjust`. */
-  hsl?: Partial<Record<ColorRange, Partial<HSLAdjustments>>>;
-  /** A colour grade inside the mask, as `grading.set` and `grading.configure`. */
-  grading?: Partial<Record<GradingRange, Partial<ColorGrading>> & GradingMix>;
+  settings?: Partial<LocalDevelopSettings>;
 }
 
 interface LocalAdjustment {
   name: string;
   mask: Mask;
-  adjust: LocalSettings;
-  /** Only the channels that are not a straight line; left out when none is. */
-  curves?: Partial<Record<CurveChannel, CurvePoint[]>>;
-  /** Only the colour ranges that are changed; left out when none is. */
-  hsl?: Partial<Record<ColorRange, HSLAdjustments>>;
-  /** Left out when there is no grade. */
-  grading?: Record<GradingRange, ColorGrading> & GradingMix;
+  /** Only the settings it changes. */
+  settings: Partial<LocalDevelopSettings>;
 }
 
 /**
@@ -398,9 +494,11 @@ interface Mask {
   invert?: boolean;
   /**
    * Keep only these tones: display luminance from 0 (black) to 1 (white), with soft edges `feather`
-   * wide (0 to 0.5, default 0.1).
+   * wide (0 to 0.5, default 0.1). With `rank: true`, from and to are instead shares of the photo
+   * ranked from its darkest pixel (0) to its brightest (1), as Lightroom's luminance ranges are:
+   * { from: 0.8, to: 1, rank: true } is the brightest fifth of any photo.
    */
-  luminance?: { from: number; to: number; feather?: number };
+  luminance?: { from: number; to: number; feather?: number; rank?: boolean };
   /**
    * Keep only colours near this hue (0 red, 30 orange, 60 yellow, 120 green, 180 cyan, 240 blue,
    * 300 magenta), fading out beyond ±range/2 degrees (range 10 to 180, default 60). Greys are left out.
@@ -432,7 +530,8 @@ interface Mask {
   refine?: number;
 }
 
-type MaskArea = ObjectArea | SubjectArea | PeopleArea | RadialArea | LinearArea | FrameArea | OutlineArea | BrushArea;
+/** Every area also takes `invert?: boolean`: true turns it inside out before it joins the mask (everywhere but the area). */
+type MaskArea = (ObjectArea | SubjectArea | PeopleArea | SkyArea | RadialArea | LinearArea | FrameArea | OutlineArea | BrushArea) & { invert?: boolean };
 
 /**
  * The object at these points, selected by Vision on the device: tap one or a few points on the thing
@@ -446,13 +545,26 @@ interface SubjectArea { type: "subject"; }
 /** Every person in the photo, found by the phone's on-device image analysis. Empty when there are none. */
 interface PeopleArea { type: "people"; }
 /**
+ * The sky, found from the phone's depth estimate (what is at no distance from infinity and reaches the
+ * top of the frame), its edge following branches and roofs. Empty when there is none.
+ */
+interface SkyArea { type: "sky"; }
+/**
  * An ellipse. x, y: its centre (-0.5 to 1.5). width, height: its full size as fractions of the
  * frame's width and height (0.02 to 3). angle: degrees clockwise (-180 to 180, default 0).
- * feather: how soft the edge is, from 0 (hard) to 1 (fading from the centre); default 0.5.
+ * feather: how soft the edge is, from 0 (hard) to 1 (fading from the centre, and a little past
+ * the ellipse, as Lightroom's radial masks do); default 0.5.
  */
-interface RadialArea { type: "radial"; x: number; y: number; width: number; height: number; angle?: number; feather?: number; }
-/** A straight gradient: full strength at `from`, fading to nothing at `to`; [x, y] points (-0.5 to 1.5). A sky: from [0.5, 0] to [0.5, 0.45]. */
-interface LinearArea { type: "linear"; from: [number, number]; to: [number, number]; }
+interface RadialArea { type: "radial"; x: number; y: number; width: number; height: number; angle?: number; feather?: number; space?: AreaSpace; }
+/** A straight gradient: full strength at `from`, fading smoothly (as Lightroom's) to nothing at `to`; [x, y] points (-0.5 to 1.5). A sky: from [0.5, 0] to [0.5, 0.45]. */
+interface LinearArea { type: "linear"; from: [number, number]; to: [number, number]; space?: AreaSpace; }
+/**
+ * What a radial or linear area's positions are fractions of: "frame" (default), the frame as it is
+ * shown; "sensor", the whole photo as the camera's sensor held it, before it was turned upright,
+ * cropped or straightened. Imported Lightroom masks use "sensor"; there a radial's angle turns
+ * it as Lightroom does. Leave it out for areas you place yourself.
+ */
+type AreaSpace = "frame" | "sensor";
 /** The whole frame: use it with `luminance`, `color` or `depth` to pick tones, colours or distances anywhere. */
 interface FrameArea { type: "frame"; }
 /**
@@ -490,38 +602,32 @@ interface CropSettings {
 }
 
 interface EditingState {
-  global: GlobalAdjustments;
-  calibration: Calibration;
-  curves: Record<CurveChannel, CurvePoint[]>;
-  hsl: Record<ColorRange, HSLAdjustments>;
-  grading: Record<GradingRange, ColorGrading> & GradingMix;
-  detail: DetailSettings;
-  grain: GrainSettings;
-  halation: HalationSettings;
+  develop: DevelopSettings;
   local: LocalAdjustment[];
   crop: CropSettings;
   /** Only on a photo whose frames were kept. */
   frames?: FrameMerge;
+  /**
+   * A creative profile that came with a Lightroom preset, applied after the base rendering at
+   * `amount` (1 as made). Its own `settings` (the look's sliders, as at amount 1) add to the
+   * photo's, times `amount`. Only a style from a preset puts one on; `reset("profile")` takes it off.
+   */
+  profile?: { name: string; amount: number; tables?: string; settings?: Partial<DevelopSettings> };
 }
 
 /**
- * A saved style: a look saved from a photo edited in Oscuru. `look` holds the global settings
- * but exposure (each photo keeps its own), white balance as a shift from each photo's own
- * as-shot value, calibration, curves, hsl, grading, grain and halation. Applying it sets exactly
- * these.
+ * A saved style. `settings` are the Camera Raw settings it sets (all but the photo's own
+ * exposure, white balance, sharpening and noise reduction); white balance travels as a shift
+ * from each photo's own as-shot value. Applying it sets exactly these.
  */
 interface SavedStyle {
   name: string;
   look: {
-    global: Partial<GlobalAdjustments>;
+    settings: Partial<DevelopSettings>;
     temperatureShift: number;
     tintShift: number;
-    curves: Record<CurveChannel, CurvePoint[]>;
-    hsl: Record<ColorRange, HSLAdjustments>;
-    grading: Record<GradingRange, ColorGrading> & GradingMix;
-    grain: GrainSettings;
-    halation: HalationSettings;
-    calibration: Calibration;
+    local?: LocalAdjustment[];
+    profile?: { name: string; amount: number; tables?: string; settings?: Partial<DevelopSettings> };
   };
 }
 
@@ -719,14 +825,11 @@ interface ImageStatistics {
 
 /**
  * Errors. Invalid settings throw a RangeError whose message names the setting and its valid range,
- * e.g. "adjust.exposureEV must be between -5 and 5, got 9". Unknown setting names throw too.
+ * e.g. "set.Exposure2012 must be between -5 and 5, got 9". Unknown setting names throw too.
  * An uncaught error discards everything the script changed.
  *
- * Rendering order. Exposure, white balance, noise reduction and sharpening act on linear scene
- * data (inside the RAW decoder for RAW files). RAW files then get Oscuru's base curve: the light
- * as measured up to 0.75 of white, then a smooth roll-off so highlights compress instead of
- * clipping. No other tone curve, contrast or local tone mapping is applied for you, so an
- * unedited RAW looks flat and true to the scene. Then: local highlight/shadow recovery, clarity and
- * texture, the tone stage (dehaze, blacks/whites, contrast, curves), the colour stage (HSL,
- * vibrance, saturation, grading), halation, geometry, local adjustments, vignette, grain.
+ * White balance and RAW noise reduction come first. After framing, exposure and the camera
+ * profile, highlights and shadows follow the light in the photo. Clarity, texture and dehaze
+ * also act before the base tone curve. Levels, colour adjustments and curves follow. Sharpening
+ * acts on display luminance before the post-crop vignette, halation and grain.
  */

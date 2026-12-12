@@ -1,59 +1,117 @@
 import Foundation
 
-/// The part of an edit that carries over to another photo: its look.
+/// The part of an edit that carries over to another photo: its look, as Camera Raw settings.
 ///
-/// Calibration is part of the look and carries over.
-/// Crop, detail and local adjustments belong to the photo they were made on and are left out, and
-/// so is exposure: each photo needs its own. Grain and halation are part of the look and carry
-/// over. White balance is kept as a shift from the as-shot value, so "a little warmer" stays a
-/// little warmer on a photo taken in different light.
+/// A look sets only the settings it has, as a Lightroom preset does. One saved from a photo has
+/// every setting but the photo's own (exposure, white balance, sharpening, noise reduction), so it
+/// replaces the whole look, and keeps white balance as a shift from the as-shot value, so "a
+/// little warmer" stays a little warmer on a photo taken in different light. One imported from a
+/// preset has what its author set, which may include exposure or a white balance of its own.
+/// A look also carries the local adjustments whose masks fit any photo (the subject, people, a
+/// radial or linear gradient, the whole frame, narrowed by tone, colour or distance); masks drawn
+/// on one photo (an object tapped, an outline, brush strokes) and the crop stay with that photo.
 public struct Look: Codable, Equatable, Sendable {
-    public var global: [String: Double]
+    /// Camera Raw settings by name, as `photo.current.set` takes them.
+    public var settings: [String: JSONValue]
+    /// Applied to the photo's as-shot white balance when `settings` has no Temperature (Tint) of its own.
     public var temperatureShift: Double
     public var tintShift: Double
-    public var curves: [String: [[Double]]]
-    public var hsl: [String: [String: Double]]
-    public var grading: Grading
-    public var grain: [String: Double]
-    public var halation: [String: Double]
-    /// Nil in styles saved before calibration existed: those were made with none.
-    public var calibration: [String: Double]?
+    /// Local adjustments it adds to a photo, replacing any of the same name.
+    public var local: [LocalAdjustment]
+    /// A creative profile from a Lightroom preset, applied after the base rendering.
+    public var profile: CreativeProfile?
 
-    /// The photo's own: what a look leaves as it is. White balance travels as a shift instead.
-    static let ownGlobals: Set<String> = ["exposureEV", "temperature", "tint"]
+    /// The photo's own: what a look saved from a photo leaves as it is.
+    public static let ownSettings: Set<String> = [
+        "Exposure2012", "Temperature", "Tint", "Sharpness", "LuminanceSmoothing", "ColorNoiseReduction",
+        "SharpenRadius", "SharpenDetail", "SharpenEdgeMasking",
+        "LuminanceNoiseReductionDetail", "LuminanceNoiseReductionContrast", "ColorNoiseReductionDetail", "ColorNoiseReductionSmoothness",
+        // Perspective is how one photo was framed, like its crop.
+        "PerspectiveVertical", "PerspectiveHorizontal", "PerspectiveRotate", "PerspectiveScale", "PerspectiveAspect", "PerspectiveX", "PerspectiveY",
+    ]
 
-    public init(state: EditingState, defaults: PhotoDefaults) {
-        let base = EditingState(defaults: defaults)
-        self.global = state.global.filter { !Look.ownGlobals.contains($0.key) }
-        temperatureShift = state.value("temperature") - base.value("temperature")
-        tintShift = state.value("tint") - base.value("tint")
-        curves = state.curves
-        hsl = state.hsl
-        grading = state.grading
-        grain = state.grain
-        halation = state.halation
-        calibration = state.calibration
+    /// Mask areas found or placed afresh on each photo, so a local adjustment made of them suits any photo.
+    public static let portableAreas: Set<String> = ["subject", "people", "sky", "radial", "linear", "frame"]
+
+    public init(
+        settings: [String: JSONValue], temperatureShift: Double = 0, tintShift: Double = 0, local: [LocalAdjustment] = [], profile: CreativeProfile? = nil
+    ) {
+        self.profile = profile
+        self.settings = settings
+        self.temperatureShift = temperatureShift
+        self.tintShift = tintShift
+        self.local = local
     }
 
-    /// The photo's state with this look in place of its own. Its exposure, crop and detail settings stay.
+    /// True when its mask fits any photo.
+    public static func isPortable(_ adjustment: LocalAdjustment) -> Bool {
+        let mask = adjustment.mask
+        return (mask.areas + mask.subtract + mask.intersect).allSatisfy { portableAreas.contains($0.type) }
+    }
+
+    /// The whole look of a photo.
+    public init(state: EditingState, defaults: PhotoDefaults) {
+        let base = EditingState(defaults: defaults)
+        self.init(
+            settings: (state.develop.json.objectValue ?? [:]).filter { !Look.ownSettings.contains($0.key) },
+            temperatureShift: state.value("Temperature") - base.value("Temperature"), tintShift: state.value("Tint") - base.value("Tint"),
+            local: state.local.filter(Look.isPortable), profile: state.profile)
+    }
+
+    /// The photo's state with this look's settings in place of its own. Settings the look does
+    /// not have stay as they were; a value out of range is brought inside it.
     public func applied(to state: EditingState, defaults: PhotoDefaults) -> EditingState {
         let base = EditingState(defaults: defaults)
         var result = state
-        for spec in Specs.global where !Look.ownGlobals.contains(spec.name) {
-            result.global[spec.name] = min(spec.max, max(spec.min, global[spec.name] ?? spec.defaultValue))
+        for (name, value) in settings {
+            var value = value
+            if let spec = DevelopSpecs.spec(named: name), let number = value.doubleValue { value = .number(min(spec.max, max(spec.min, number))) }
+            try? result.set([name: value])
         }
-        let temperature = Specs.global[6]
-        let tint = Specs.global[7]
-        result.global["temperature"] = min(temperature.max, max(temperature.min, base.value("temperature") + temperatureShift))
-        result.global["tint"] = min(tint.max, max(tint.min, base.value("tint") + tintShift))
-        result.curves = curves
-        result.hsl = hsl
-        result.grading = grading
-        result.grain = grain
-        result.halation = halation
-        let fresh = EditingState()
-        result.calibration = fresh.calibration.merging(calibration ?? [:]) { $1 }.filter { fresh.calibration[$0.key] != nil }
+        for (name, shift) in [("Temperature", temperatureShift), ("Tint", tintShift)] where settings[name] == nil {
+            let spec = DevelopSpecs.spec(named: name)!
+            try? result.set([name: .number(min(spec.max, max(spec.min, base.value(name) + shift)))])
+        }
+        result.profile = profile
+        for adjustment in local {
+            if let index = result.local.firstIndex(where: { $0.name.lowercased() == adjustment.name.lowercased() }) { result.local[index] = adjustment; continue }
+            try? result.setLocal(name: .string(adjustment.name), settings: ["mask": adjustment.mask.json, "settings": adjustment.develop.changedJSON])
+        }
         return result
+    }
+
+
+    /// Reads a saved look; one saved before Oscuru used Camera Raw's names has every setting it
+    /// did not carry at its default, so it still replaces the whole look.
+    public init(from decoder: Decoder) throws {
+        let json = try JSONValue(from: decoder)
+        if LegacySettings.isLegacy(json) {
+            var full = Develop.photo
+            try? full.set(LegacySettings.develop(json), path: "style")
+            self.init(
+                settings: (full.json.objectValue ?? [:]).filter { !Look.ownSettings.contains($0.key) }, temperatureShift: json["temperatureShift"]?.doubleValue ?? 0,
+                tintShift: json["tintShift"]?.doubleValue ?? 0)
+        } else {
+            // Each local adjustment through the state's own checks; one that no longer passes is left out.
+            let local = (json["local"]?.arrayValue ?? []).compactMap { item -> LocalAdjustment? in
+                var state = EditingState()
+                guard (try? state.setLocal(name: item["name"] ?? .null, settings: ["mask": item["mask"] ?? .null, "settings": item["settings"] ?? [:]])) != nil else { return nil }
+                return state.local.first
+            }
+            self.init(
+                settings: json["settings"]?.objectValue ?? [:], temperatureShift: json["temperatureShift"]?.doubleValue ?? 0,
+                tintShift: json["tintShift"]?.doubleValue ?? 0, local: local,
+                profile: json["profile"].flatMap { try? CreativeProfile.parse("profile", $0) })
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws { try json.encode(to: encoder) }
+
+    public var json: JSONValue {
+        var members: [String: JSONValue] = ["settings": .object(settings), "temperatureShift": .number(temperatureShift), "tintShift": .number(tintShift)]
+        if !local.isEmpty { members["local"] = .array(local.map(\.json)) }
+        if let profile { members["profile"] = profile.json }
+        return .object(members)
     }
 }
 
@@ -79,29 +137,7 @@ public struct Style: Codable, Equatable, Sendable, Identifiable {
 
     /// What the style is made of, as scripts read it (`photo.styles.get`): its settings in the photo
     /// API's own terms.
-    public var json: JSONValue {
-        func numbers(_ values: [String: Double]) -> JSONValue { .object(values.mapValues { .number($0) }) }
-        func curves(_ curves: [String: [[Double]]]) -> JSONValue {
-            .object(curves.mapValues { points in .array(points.map { .array($0.map { .number($0) }) }) })
-        }
-        return [
-            "name": .string(name),
-            "look": [
-                "global": numbers(look.global),
-                "temperatureShift": .number(look.temperatureShift),
-                "tintShift": .number(look.tintShift),
-                "curves": curves(look.curves),
-                "hsl": .object(look.hsl.mapValues(numbers)),
-                "grading": [
-                    "shadows": numbers(look.grading.shadows), "midtones": numbers(look.grading.midtones), "highlights": numbers(look.grading.highlights),
-                    "blending": .number(look.grading.blending), "balance": .number(look.grading.balance),
-                ],
-                "grain": numbers(look.grain),
-                "halation": numbers(look.halation),
-                "calibration": numbers(EditingState.defaults(Specs.calibration).merging(look.calibration ?? [:]) { $1 }),
-            ],
-        ]
-    }
+    public var json: JSONValue { ["name": .string(name), "look": look.json] }
 }
 
 /// The person's styles. Names are unique without regard to case; saving under an existing name

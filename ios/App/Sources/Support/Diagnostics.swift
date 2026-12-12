@@ -220,6 +220,66 @@ final class Diagnostics {
         model.library.photos.first { id.hasPrefix($0.id) }?.fileName ?? id
     }
 
+    // MARK: The speed test
+
+    /// The speed test (`Engine.speedTest`), run from Settings → Diagnostics on the phone itself:
+    /// not run yet, under way, or its last report.
+    enum SpeedTest: Equatable {
+        case notRun
+        case running(step: Int, of: Int, name: String, since: Date)
+        case done(String)
+        case failed(String)
+    }
+
+    private(set) var speedTest = SpeedTest.notRun
+
+    var isTestingSpeed: Bool {
+        if case .running = speedTest { return true }
+        return false
+    }
+
+    /// Starts the speed test, unless it is under way.
+    func testSpeed(model: AppModel) {
+        guard !isTestingSpeed else { return }
+        speedTest = .running(step: 0, of: 0, name: "waiting for other full-size drawing", since: Date())
+        log("Speed test started")
+        let engine = model.engine
+        Task {
+            do {
+                let report = try await Rendering.run(for: "speed test") {
+                    try engine.speedTest { step, count, name in
+                        Task { @MainActor in Diagnostics.shared.speedTestReached(step, of: count, name) }
+                    }
+                }
+                speedTest = .done(report)
+                log("Speed test finished")
+            } catch {
+                speedTest = .failed("\(error)")
+                log("Speed test failed: \(error)")
+            }
+        }
+    }
+
+    private func speedTestReached(_ step: Int, of count: Int, _ name: String) {
+        guard case .running(_, _, _, let since) = speedTest else { return }
+        speedTest = .running(step: step, of: count, name: name, since: since)
+    }
+
+    /// The speed test as lines: what it is on, or how it ended.
+    func speedTestLines() -> [Line] {
+        switch speedTest {
+        case .notRun:
+            return []
+        case .running(let step, let count, let name, let since):
+            let on = count > 0 ? "\(step) of \(count): \(name)" : name
+            return [Line(id: "speed-test", title: "Running for \(Diagnostics.elapsed(since: since))", detail: on)]
+        case .done(let report):
+            return [Line(id: "speed-test", title: "Last run", detail: report)]
+        case .failed(let reason):
+            return [Line(id: "speed-test", title: "Failed", detail: reason)]
+        }
+    }
+
     /// Everything above and the log, as text to send.
     func report(model: AppModel) -> String {
         let bundle = Bundle.main.infoDictionary ?? [:]
@@ -234,6 +294,12 @@ final class Diagnostics {
         section("Assistants", assistants(model: model))
         section("Engine", engine(model: model))
         section("Slow engine work", slow(model: model))
+        switch speedTest {
+        case .done(let report): text += "\nSpeed test\n\(report)"
+        case .failed(let reason): text += "\nSpeed test\n  failed: \(reason)\n"
+        case .running(let step, let count, let name, _): text += "\nSpeed test\n  running, \(step) of \(count): \(name)\n"
+        case .notRun: break
+        }
         text += "\nLog\n"
         for event in events { text += "  \(event.date.formatted(date: .omitted, time: .standard))  \(event.text)\n" }
         return text

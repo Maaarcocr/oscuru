@@ -20,104 +20,18 @@ public struct ParamSpec: Sendable, Equatable {
     }
 }
 
+/// What is not a develop setting: masks, the crop, and the names scripts use for colour ranges.
 public enum Specs {
-    public static let global: [ParamSpec] = [
-        ParamSpec("exposureEV", -5, 5, unit: "stops", "Exposure compensation in photographic stops, applied to linear scene data (in the RAW decoder for RAW files)."),
-        ParamSpec("contrast", -100, 100, "Global contrast around mid-grey. Positive is an S-curve, negative flattens."),
-        ParamSpec("highlights", -100, 100, "Negative recovers bright areas (local, keeps their contrast); positive brightens them."),
-        ParamSpec("shadows", -100, 100, "Positive opens dark areas (local, keeps their contrast); negative deepens them."),
-        ParamSpec("whites", -100, 100, "Moves the white point: positive brightens the top of the range and can clip, negative pulls it down."),
-        ParamSpec("blacks", -100, 100, "Moves the black point: negative deepens and can clip, positive lifts (a matte look)."),
-        ParamSpec("temperature", 2000, 25000, start: 6500, unit: "K", "White balance in Kelvin, as in Camera Raw: a higher value makes the photo warmer."),
-        ParamSpec("tint", -150, 150, "White balance tint: negative is greener, positive is more magenta."),
-        ParamSpec("texture", -100, 100, "Fine local contrast (small details). Negative smooths."),
-        ParamSpec("clarity", -100, 100, "Mid-size local contrast. Negative gives a soft glow."),
-        ParamSpec("dehaze", -100, 100, "Approximate global dehaze: positive removes a veil (deeper blacks, more colour), negative adds one."),
-        ParamSpec("vibrance", -100, 100, "Saturation that favours muted colours and protects skin tones."),
-        ParamSpec("saturation", -100, 100, "Uniform saturation. -100 is black and white, +100 doubles colourfulness. It applies after HSL, so HSL luminance set first decides how bright each colour turns in black and white, as colour filters would."),
-        ParamSpec("vignette", -100, 100, "Negative darkens the corners of the cropped frame, positive lightens them."),
-    ]
-
-    public static let hsl: [ParamSpec] = [
-        ParamSpec("hue", -100, 100, "Shifts the hue of this colour range; ±100 is about ±30° around the colour wheel."),
-        ParamSpec("saturation", -100, 100, "Saturation of this colour range. -100 removes its colour."),
-        ParamSpec("luminance", -100, 100, "Brightness of this colour range."),
-    ]
-
-    public static let grading: [ParamSpec] = [
-        ParamSpec("hue", 0, 360, unit: "°", "Hue of the tint (0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta)."),
-        ParamSpec("saturation", 0, 1, "Strength of the tint. 0 is off; 0.05–0.2 is a typical grade."),
-        ParamSpec("luminance", -1, 1, "Darkens or brightens this tonal range."),
-    ]
-
-    public static let gradingMix: [ParamSpec] = [
-        ParamSpec("blending", 0, 1, start: 0.5, "How much the three tonal ranges overlap. 0 is separated, 1 is broad."),
-        ParamSpec("balance", -1, 1, "Shifts the split between ranges: positive gives highlights more of the image, negative shadows."),
-    ]
-
-    public static let detail: [ParamSpec] = [
-        ParamSpec("sharpening", 0, 100, "Sharpening amount."),
-        ParamSpec("noiseReduction", 0, 100, "Luminance noise reduction."),
-        ParamSpec("colorNoiseReduction", 0, 100, "Colour noise reduction (RAW files only)."),
-    ]
-
-    public static let grain: [ParamSpec] = [
-        ParamSpec("amount", 0, 100, "Strength of film grain. 0 is off; 10 to 30 is subtle, 40 and above is strong."),
-        ParamSpec("size", 0, 100, start: 25, "Grain size relative to the frame: 0 is very fine, like slow film; 100 is coarse, like pushed fast film."),
-        ParamSpec("roughness", 0, 100, start: 50, "How uneven the grain is: 0 is even and smooth, 100 is clumpy."),
-    ]
-
-    public static let halation: [ParamSpec] = [
-        ParamSpec("amount", 0, 100, "Strength of halation, the warm red glow film shows around bright highlights. 0 is off; 10 to 40 is typical."),
-        ParamSpec("radius", 0, 100, start: 30, "How far the glow spreads, relative to the frame."),
-        ParamSpec("threshold", 0, 100, start: 70, "How bright an area must be to glow: higher keeps it to the brightest highlights."),
-    ]
-
-    /// What a local adjustment can change inside its mask. Each is relative to the rest of the photo: 0 is no change.
-    public static let localAdjustments: [ParamSpec] = [
-        ParamSpec("exposureEV", -4, 4, unit: "stops", "Brightness of the area, in stops."),
-        ParamSpec("contrast", -100, 100, "Contrast inside the area."),
-        ParamSpec("highlights", -100, 100, "Negative darkens the area's bright tones, positive brightens them."),
-        ParamSpec("shadows", -100, 100, "Positive opens the area's dark tones, negative deepens them."),
-        ParamSpec("temperature", -100, 100, "Positive is warmer than the rest of the photo, negative cooler."),
-        ParamSpec("tint", -100, 100, "Positive is more magenta than the rest of the photo, negative greener."),
-        ParamSpec("saturation", -100, 100, "Saturation inside the area. -100 removes its colour."),
-        ParamSpec("hue", -180, 180, unit: "°", "Turns every colour inside the area around the colour wheel by this many degrees: positive turns red toward yellow, yellow toward green, blue toward magenta."),
-        ParamSpec(
-            "uniformity", 0, 100,
-            "Evens out colour inside the area: pulls each hue toward the centre of the mask's colour range (`mask.color.hue`), so blotches of red and yellow on skin become one tone. 100 makes them all that hue. Needs a mask with a colour range."),
-        ParamSpec("clarity", -100, 100, "Mid-size local contrast inside the area. Negative softens."),
-        ParamSpec("dehaze", -100, 100, "Positive removes a veil inside the area, negative adds one."),
-    ]
-
-    /// Calibration: the hue and saturation of the red, green and blue primaries, and a tint in the shadows.
-    public static let calibration: [ParamSpec] = [
-        ParamSpec("redHue", -100, 100, "Turns the red primary: positive toward orange and yellow, negative toward magenta. Every colour with red in it moves with it: skin, warm light, foliage a little."),
-        ParamSpec("redSaturation", -100, 100, "Colourfulness of the red primary: everything with red in it, skin above all."),
-        ParamSpec("greenHue", -100, 100, "Turns the green primary: positive toward cyan, negative toward yellow. Moves foliage, and skin a little."),
-        ParamSpec("greenSaturation", -100, 100, "Colourfulness of the green primary: foliage above all."),
-        ParamSpec("blueHue", -100, 100, "Turns the blue primary: positive toward purple, negative toward cyan. Moves skies and water, and the shadows of warm colours."),
-        ParamSpec("blueSaturation", -100, 100, "Colourfulness of the blue primary: positive gives the rich, clean colour of many film looks."),
-        ParamSpec("shadowTint", -100, 100, "Tint of the shadows only: negative greener, positive more magenta. For a cast the white balance cannot reach."),
-    ]
-
-    public static let maskAreas = ["object", "subject", "people", "radial", "linear", "frame", "outline", "brush"]
+    public static let maskAreas = ["object", "subject", "people", "sky", "radial", "linear", "frame", "outline", "brush"]
 
     public static let cropAngle = ParamSpec(
         "angle", -45, 45, unit: "°",
         "Straighten angle. Positive turns the photo clockwise. The frame is trimmed so no empty corners show.")
 
+    /// Colour ranges by their plain names, as image statistics report them.
     public static let colorRanges = ["red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"]
-    public static let curveChannels = ["rgb", "red", "green", "blue"]
-    public static let gradingRanges = ["shadows", "midtones", "highlights"]
-    public static let resetSections = ["all", "light", "color", "calibration", "curves", "hsl", "grading", "detail", "effects", "local", "crop", "frames"]
 
-    public static let minCurveGap = 0.004
     public static let minCropSize = 0.05
-
-    static let lightKeys = ["exposureEV", "contrast", "highlights", "shadows", "whites", "blacks"]
-    static let colorKeys = ["temperature", "tint", "vibrance", "saturation"]
-    static let effectKeys = ["texture", "clarity", "dehaze", "vignette"]
 }
 
 /// Thrown for any value that is out of range, of the wrong kind, or unknown. The message names the
@@ -157,21 +71,6 @@ public struct PhotoDefaults: Codable, Equatable, Sendable {
     }
 }
 
-public struct Grading: Codable, Equatable, Sendable {
-    public var shadows: [String: Double]
-    public var midtones: [String: Double]
-    public var highlights: [String: Double]
-    public var blending: Double
-    public var balance: Double
-
-    public subscript(range: String) -> [String: Double] {
-        get { range == "shadows" ? shadows : range == "midtones" ? midtones : highlights }
-        set {
-            if range == "shadows" { shadows = newValue } else if range == "midtones" { midtones = newValue } else { highlights = newValue }
-        }
-    }
-}
-
 /// Order of operations: flips, then rotation, then straightening (which trims the frame), then the
 /// crop rectangle, given as fractions of that trimmed frame from its top-left corner.
 public struct Crop: Codable, Equatable, Sendable {
@@ -202,123 +101,58 @@ public struct Crop: Codable, Equatable, Sendable {
 /// The non-destructive editing state: plain, serializable data that fully describes how a photo is
 /// developed. Its shape is exactly the JSON that scripts and the model see.
 ///
-/// Every mutating function validates first, so a state that exists is always a valid one.
+/// The develop settings are Camera Raw's own (`DevelopSpecs`), so a Lightroom preset is a set of
+/// them. Every mutating function validates first, so a state that exists is always a valid one.
 public struct EditingState: Codable, Equatable, Sendable {
-    public var global: [String: Double]
-    /// Calibration, by `Specs.calibration` name: all 0 for an untouched photo.
-    public internal(set) var calibration: [String: Double]
-    public var curves: [String: [[Double]]]
-    public var hsl: [String: [String: Double]]
-    public var grading: Grading
-    public var detail: [String: Double]
-    /// Film grain and halation.
-    public var grain: [String: Double]
-    public var halation: [String: Double]
+    /// The photo's develop settings, every one of them.
+    public internal(set) var develop: Develop
     /// Adjustments to parts of the photo, applied in order.
     public var local: [LocalAdjustment]
     public var crop: Crop
     /// How a shot's frames are merged into the picture; nil unless the camera kept them.
     public var frames: FrameMerge?
+    /// A creative profile from a Lightroom preset, applied after the base rendering; nil for none.
+    public var profile: CreativeProfile?
 
-    static let identityCurve: [[Double]] = [[0, 0], [1, 1]]
-    /// Every curve channel a straight line.
-    static var identityCurves: [String: [[Double]]] { Dictionary(uniqueKeysWithValues: Specs.curveChannels.map { ($0, identityCurve) }) }
-    /// Every colour range unchanged.
-    static var neutralHSL: [String: [String: Double]] { Dictionary(uniqueKeysWithValues: Specs.colorRanges.map { ($0, defaults(Specs.hsl)) }) }
-    /// No tint in any tonal range.
-    static var neutralGrading: Grading {
-        let zero = defaults(Specs.grading)
-        return Grading(shadows: zero, midtones: zero, highlights: zero, blending: 0.5, balance: 0)
-    }
-
-    static func defaults(_ specs: [ParamSpec]) -> [String: Double] {
-        Dictionary(uniqueKeysWithValues: specs.map { ($0.name, $0.defaultValue) })
-    }
-
-    /// The state of an untouched photo.
+    /// The state of an untouched photo: Camera Raw's defaults, with the photo's as-shot white
+    /// balance and the RAW decoder's own sharpening and noise reduction.
     public init(defaults: PhotoDefaults = PhotoDefaults()) {
-        func start(_ value: Double, _ spec: ParamSpec) -> Double {
-            value.isFinite ? Swift.min(spec.max, Swift.max(spec.min, value.rounded())) : spec.defaultValue
+        var develop = Develop.photo
+        func start(_ name: String, _ value: Double) -> JSONValue {
+            let spec = DevelopSpecs.spec(named: name)!
+            return .number(value.isFinite ? Swift.min(spec.max, Swift.max(spec.min, value.rounded())) : spec.defaultValue)
         }
-        var global: [String: Double] = [:]
-        for spec in Specs.global { global[spec.name] = spec.defaultValue }
-        global["temperature"] = start(defaults.temperature, Specs.global[6])
-        global["tint"] = start(defaults.tint, Specs.global[7])
-        self.global = global
-        calibration = EditingState.defaults(Specs.calibration)
-        curves = EditingState.identityCurves
-        hsl = EditingState.neutralHSL
-        grading = EditingState.neutralGrading
-        detail = [
-            "sharpening": start(defaults.sharpening, Specs.detail[0]),
-            "noiseReduction": start(defaults.noiseReduction, Specs.detail[1]),
-            "colorNoiseReduction": start(defaults.colorNoiseReduction, Specs.detail[2]),
-        ]
-        grain = EditingState.defaults(Specs.grain)
-        halation = EditingState.defaults(Specs.halation)
+        try! develop.set(
+            [
+                "Temperature": start("Temperature", defaults.temperature), "Tint": start("Tint", defaults.tint),
+                "Sharpness": start("Sharpness", defaults.sharpening), "LuminanceSmoothing": start("LuminanceSmoothing", defaults.noiseReduction),
+                "ColorNoiseReduction": start("ColorNoiseReduction", defaults.colorNoiseReduction),
+            ], path: "defaults")
+        self.develop = develop
         local = []
         crop = defaults.framing ?? Crop()
         frames = defaults.frames
     }
 
-    public func value(_ name: String) -> Double { global[name] ?? 0 }
+    /// A develop setting's value.
+    public func value(_ name: String) -> Double { develop[name] }
 
     // MARK: Validated changes
 
-    /// Sets global adjustments to the given absolute values. Settings left out keep their value.
-    public mutating func adjust(_ settings: JSONValue) throws {
-        for (key, value) in try checkNumbers("adjust", settings, Specs.global) { global[key] = value }
-    }
-
-    /// Sets calibration values. Settings left out keep their value.
-    public mutating func setCalibration(_ settings: JSONValue) throws {
-        for (key, value) in try checkNumbers("calibration", settings, Specs.calibration) { calibration[key] = value }
-    }
-
-    public mutating func setCurve(channel: JSONValue, points: JSONValue) throws {
-        let name = try oneOf("curve channel", channel, Specs.curveChannels)
-        curves[name] = try EditingState.normalizeCurve("curves.\(name)", points)
-    }
-
-    public mutating func adjustHSL(color: JSONValue, adjustments: JSONValue) throws {
-        let name = try oneOf("hsl colour", color, Specs.colorRanges)
-        for (key, value) in try checkNumbers("hsl.\(name)", adjustments, Specs.hsl) { hsl[name]![key] = value }
-    }
-
-    public mutating func setGrading(range: JSONValue, settings: JSONValue) throws {
-        let name = try oneOf("grading range", range, Specs.gradingRanges)
-        var values = grading[name]
-        for (key, value) in try checkNumbers("grading.\(name)", settings, Specs.grading) { values[key] = value }
-        grading[name] = values
-    }
-
-    public mutating func configureGrading(_ settings: JSONValue) throws {
-        let values = try checkNumbers("grading", settings, Specs.gradingMix)
-        if let blending = values["blending"] { grading.blending = blending }
-        if let balance = values["balance"] { grading.balance = balance }
-    }
-
-    public mutating func setDetail(_ settings: JSONValue) throws {
-        for (key, value) in try checkNumbers("detail", settings, Specs.detail) { detail[key] = value }
-    }
-
-    public mutating func setGrain(_ settings: JSONValue) throws {
-        for (key, value) in try checkNumbers("grain", settings, Specs.grain) { grain[key] = value }
-    }
-
-    public mutating func setHalation(_ settings: JSONValue) throws {
-        for (key, value) in try checkNumbers("halation", settings, Specs.halation) { halation[key] = value }
+    /// Sets develop settings to the given absolute values. Settings left out keep their value.
+    public mutating func set(_ settings: JSONValue) throws {
+        try develop.set(settings, path: "set")
     }
 
     /// Creates the local adjustment called `name`, or changes it. A new one needs a mask; a mask
-    /// given replaces the old one; adjust values left out keep their value (0 for a new one).
+    /// given replaces the old one; settings left out keep their value (no change, for a new one).
     public mutating func setLocal(name nameValue: JSONValue, settings: JSONValue) throws {
         guard let raw = nameValue.stringValue, !LocalAdjustment.cleanName(raw).isEmpty else {
             throw StateError("a local adjustment needs a name: a non-empty string, got \(nameValue.described)")
         }
         let name = LocalAdjustment.cleanName(raw)
         let path = "local \"\(name)\""
-        let input = try checkKeys(path, settings, ["mask", "adjust", "curves", "hsl", "grading"])
+        let input = try checkKeys(path, settings, ["mask", "settings"])
         let index = local.firstIndex { $0.name.lowercased() == name.lowercased() }
         var adjustment: LocalAdjustment
         if let index {
@@ -330,34 +164,10 @@ public struct EditingState: Codable, Equatable, Sendable {
             }
             adjustment = LocalAdjustment(name: name, mask: try Mask.parse("\(path).mask", mask))
         }
-        if let values = input["adjust"], values != .null {
-            for (key, value) in try checkNumbers("\(path).adjust", values, Specs.localAdjustments) { adjustment.adjust[key] = value }
-        }
-        if let value = input["curves"], value != .null {
-            for (channel, points) in try checkKeys("\(path).curves", value, Specs.curveChannels) {
-                adjustment.curves[channel] = try EditingState.normalizeCurve("\(path).curves.\(channel)", points)
-            }
-        }
-        if let value = input["hsl"], value != .null {
-            for (color, values) in try checkKeys("\(path).hsl", value, Specs.colorRanges) {
-                for (key, number) in try checkNumbers("\(path).hsl.\(color)", values, Specs.hsl) { adjustment.hsl[color, default: [:]][key] = number }
-            }
-        }
-        if let value = input["grading"], value != .null {
-            let members = try checkKeys("\(path).grading", value, Specs.gradingRanges + Specs.gradingMix.map(\.name))
-            for range in Specs.gradingRanges {
-                guard let member = members[range] else { continue }
-                var values = adjustment.grading[range]
-                for (key, number) in try checkNumbers("\(path).grading.\(range)", member, Specs.grading) { values[key] = number }
-                adjustment.grading[range] = values
-            }
-            let mix = try checkNumbers("\(path).grading", .object(members.filter { !Specs.gradingRanges.contains($0.key) }), Specs.gradingMix)
-            if let blending = mix["blending"] { adjustment.grading.blending = blending }
-            if let balance = mix["balance"] { adjustment.grading.balance = balance }
-        }
-        if (adjustment.adjust["uniformity"] ?? 0) > 0, adjustment.mask.color == nil {
+        if let values = input["settings"], values != .null { try adjustment.develop.set(values, path: "\(path).settings") }
+        if adjustment.develop["LocalUniformity"] > 0, adjustment.mask.color == nil {
             throw StateError(
-                "\(path).adjust.uniformity evens colours toward the centre of the mask's colour range, so its mask needs one: mask.color, e.g. { hue: 25, range: 50 } for skin")
+                "\(path).settings.LocalUniformity evens colours toward the centre of the mask's colour range, so its mask needs one: mask.color, e.g. { hue: 25, range: 50 } for skin")
         }
         if let index { local[index] = adjustment } else { local.append(adjustment) }
     }
@@ -409,73 +219,30 @@ public struct EditingState: Codable, Equatable, Sendable {
 
     /// Puts one section (or everything) back to how the photo was opened.
     public mutating func reset(section: JSONValue = "all", defaults: PhotoDefaults) throws {
-        let name = try oneOf("reset section", section, Specs.resetSections)
-        let fresh = EditingState(defaults: defaults)
-        func restore(_ keys: [String]) {
-            for key in keys { global[key] = fresh.global[key] }
+        guard let name = section.stringValue, DevelopSpecs.resetSections.contains(name) else {
+            throw StateError("reset section must be one of \(DevelopSpecs.resetSections.map { "\"\($0)\"" }.joined(separator: ", ")), got \(section.described)")
         }
+        let fresh = EditingState(defaults: defaults)
         switch name {
         case "all": self = fresh
-        case "light": restore(Specs.lightKeys)
-        case "color": restore(Specs.colorKeys)
-        case "calibration": calibration = fresh.calibration
-        case "curves": curves = fresh.curves
-        case "hsl": hsl = fresh.hsl
-        case "grading": grading = fresh.grading
-        case "detail":
-            detail = fresh.detail
-            restore(Specs.effectKeys)
-        case "effects":
-            grain = fresh.grain
-            halation = fresh.halation
         case "local": local = []
         case "frames": frames = fresh.frames
-        default: crop = fresh.crop
+        case "crop": crop = fresh.crop
+        case "profile": profile = nil
+        default: develop.restore(DevelopSpecs.sections[name] ?? [], from: fresh.develop)
         }
     }
 
-    /// Checks and normalizes curve control points: sorted by input, inside 0–1, with distinct inputs.
-    public static func normalizeCurve(_ path: String, _ points: JSONValue) throws -> [[Double]] {
-        guard let list = points.arrayValue else { throw StateError("\(path) must be an array of [input, output] points") }
-        guard list.count >= 2 else {
-            throw StateError("\(path) needs at least 2 points, got \(list.count)")
-        }
-        var result: [[Double]] = []
-        for (index, point) in list.enumerated() {
-            guard let pair = point.arrayValue, pair.count == 2 else { throw StateError("\(path)[\(index)] must be an [input, output] pair") }
-            result.append([
-                try checkNumber("\(path)[\(index)][0]", pair[0], (0, 1)),
-                try checkNumber("\(path)[\(index)][1]", pair[1], (0, 1)),
-            ])
-        }
-        result.sort { $0[0] < $1[0] }
-        for index in 1..<result.count where result[index][0] - result[index - 1][0] < Specs.minCurveGap {
-            throw StateError(
-                "\(path) has two points with (almost) the same input \(formatNumber(result[index][0])); inputs must differ by at least \(formatNumber(Specs.minCurveGap))"
-            )
-        }
-        return result
+    /// Puts the named develop settings back to how the photo was opened.
+    public mutating func reset(names: [String], defaults: PhotoDefaults) {
+        develop.restore(names, from: EditingState(defaults: defaults).develop)
     }
 
     // MARK: JSON
 
     public var json: JSONValue {
-        func numbers(_ values: [String: Double]) -> JSONValue { .object(values.mapValues { .number($0) }) }
-        var json: JSONValue = [
-            "global": numbers(global),
-            "calibration": numbers(calibration),
-            "curves": .object(curves.mapValues { points in .array(points.map { .array($0.map { .number($0) }) }) }),
-            "hsl": .object(hsl.mapValues(numbers)),
-            "grading": [
-                "shadows": numbers(grading.shadows),
-                "midtones": numbers(grading.midtones),
-                "highlights": numbers(grading.highlights),
-                "blending": .number(grading.blending),
-                "balance": .number(grading.balance),
-            ],
-            "detail": numbers(detail),
-            "grain": numbers(grain),
-            "halation": numbers(halation),
+        var members: [String: JSONValue] = [
+            "develop": develop.json,
             "local": .array(local.map(\.json)),
             "crop": [
                 "x": .number(crop.x), "y": .number(crop.y), "width": .number(crop.width), "height": .number(crop.height),
@@ -483,45 +250,40 @@ public struct EditingState: Codable, Equatable, Sendable {
                 "flipHorizontal": .bool(crop.flipHorizontal), "flipVertical": .bool(crop.flipVertical),
             ],
         ]
-        if let frames, case .object(var members) = json {
-            members["frames"] = frames.json
-            json = .object(members)
-        }
-        return json
+        if let frames { members["frames"] = frames.json }
+        if let profile { members["profile"] = profile.json }
+        return .object(members)
     }
 
-    /// Rebuilds a state from untrusted data (a saved document), checking every value.
+    /// Rebuilds a state from untrusted data (a saved document), checking every value. A state
+    /// saved before Oscuru used Camera Raw's names is read as Camera Raw settings.
     public init(json: JSONValue) throws {
         guard json.objectValue != nil else { throw StateError("editing state must be an object") }
         self.init()
-        if let value = json["global"] { try adjust(value) }
-        if let value = json["calibration"], value != .null { try setCalibration(value) }
-        if let value = json["curves"] {
-            for (channel, points) in try checkKeys("curves", value, Specs.curveChannels) { try setCurve(channel: .string(channel), points: points) }
+        let legacy = LegacySettings.isLegacy(json)
+        if legacy {
+            try set(LegacySettings.develop(json))
+        } else if let value = json["develop"] {
+            try set(value)
         }
-        if let value = json["hsl"] {
-            for (color, adjustments) in try checkKeys("hsl", value, Specs.colorRanges) { try adjustHSL(color: .string(color), adjustments: adjustments) }
-        }
-        if let value = json["grading"] {
-            let members = try checkKeys("grading", value, Specs.gradingRanges + ["blending", "balance"])
-            var mix: [String: JSONValue] = [:]
-            for (key, member) in members {
-                if Specs.gradingRanges.contains(key) { try setGrading(range: .string(key), settings: member) } else { mix[key] = member }
-            }
-            try configureGrading(.object(mix))
-        }
-        if let value = json["detail"] { try setDetail(value) }
-        if let value = json["grain"] { try setGrain(value) }
-        if let value = json["halation"] { try setHalation(value) }
         if let value = json["local"] {
             guard let list = value.arrayValue else { throw StateError("local must be an array") }
-            for item in list { try setLocal(name: item["name"] ?? .null, settings: .object((item.objectValue ?? [:]).filter { $0.key != "name" })) }
+            for item in list {
+                var settings = item["settings"] ?? .null
+                if LegacySettings.isLegacy(item) {
+                    settings = LegacySettings.develop(item, numbers: "adjust", names: LegacySettings.local)
+                }
+                var members: [String: JSONValue] = ["settings": settings]
+                if let mask = item["mask"] { members["mask"] = mask }
+                try setLocal(name: item["name"] ?? .null, settings: .object(members))
+            }
         }
         if let value = json["crop"] { try setCrop(value) }
         if let value = json["frames"], value != .null {
             frames = FrameMerge(way: .single(1))
             try setFrames(value, count: FrameMerge.maxFrames)
         }
+        if let value = json["profile"], value != .null { profile = try CreativeProfile.parse("profile", value) }
     }
 
     // MARK: Codable
@@ -559,15 +321,10 @@ public struct EditingState: Codable, Equatable, Sendable {
                 changes.append(Change(path: path, from: old, to: new))
             }
         }
-        let order = ["global", "calibration", "curves", "hsl", "grading", "detail", "grain", "halation", "local", "crop", "frames"]
         let old = before.json
         let new = json
-        for section in order { compare(section, old[section] ?? .null, new[section] ?? .null) }
+        for section in ["develop", "local", "crop", "frames", "profile"] { compare(section, old[section] ?? .null, new[section] ?? .null) }
         return changes
-    }
-
-    public func isIdentityCurve(_ channel: String) -> Bool {
-        (curves[channel] ?? []).allSatisfy { abs($0[0] - $0[1]) < 1e-6 }
     }
 
     /// How much of the frame survives straightening by `angle` degrees: the largest rectangle with
@@ -578,6 +335,7 @@ public struct EditingState: Codable, Equatable, Sendable {
         return 1 / (cos(radians) + long * sin(radians))
     }
 }
+
 
 // MARK: Checks
 
@@ -608,9 +366,3 @@ func checkNumbers(_ path: String, _ value: JSONValue, _ specs: [ParamSpec]) thro
     return result
 }
 
-private func oneOf(_ what: String, _ value: JSONValue, _ allowed: [String]) throws -> String {
-    guard let name = value.stringValue, allowed.contains(name) else {
-        throw StateError("\(what) must be one of \(allowed.map { "\"\($0)\"" }.joined(separator: ", ")), got \(value.described)")
-    }
-    return name
-}

@@ -43,8 +43,8 @@ func edited(_ base: EditingState = EditingState(), _ change: (inout EditingState
 }
 
 /// An untouched state with these global adjustments.
-func global(_ settings: JSONValue) throws -> EditingState {
-    try edited { try $0.adjust(settings) }
+func develop(_ settings: JSONValue) throws -> EditingState {
+    try edited { try $0.set(settings) }
 }
 
 typealias RGB = (Double, Double, Double)
@@ -79,4 +79,18 @@ func modelError(
         XCTFail("expected a ModelError, got \(error)", file: file, line: line)
     }
     return nil
+}
+
+/// Photo settings from Camera Raw names or the old camelCase ones (`redHue` is `RedHue`).
+func settingsDevelop(_ settings: [String: Double]) throws -> Develop {
+    var develop = Develop.photo
+    try develop.set(.object(Dictionary(uniqueKeysWithValues: settings.map { ($0.key.prefix(1).uppercased() + $0.key.dropFirst(), .number($0.value)) })), path: "test")
+    return develop
+}
+
+/// What a local adjustment changes, from Camera Raw names.
+func localSettings(_ settings: JSONValue) throws -> Develop {
+    var develop = Develop.local
+    try develop.set(settings, path: "test")
+    return develop
 }

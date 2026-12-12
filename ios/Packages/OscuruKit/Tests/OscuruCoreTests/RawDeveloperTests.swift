@@ -1,0 +1,350 @@
+import Foundation
+import XCTest
+
+@testable import OscuruCore
+import RawTestFiles
+
+final class RawDeveloperTests: XCTestCase {
+    func develop(_ raw: TestRaw, _ settings: RenderPlan.RawDevelopment = RenderPlan.RawDevelopment(whiteBalance: .asShot)) throws -> ReferenceImage {
+        try RawDeveloper(data: raw.data()).develop(settings)
+    }
+
+    func pixel(_ image: ReferenceImage, _ x: Int, _ y: Int) -> SIMD3<Double> {
+        let i = (y * image.width + x) * 3
+        return SIMD3(Double(image.pixels[i]), Double(image.pixels[i + 1]), Double(image.pixels[i + 2]))
+    }
+
+    func testAGreyDevelopsToANeutralAtItsLevel() throws {
+        let width = 64, height = 48
+        let raw = TestRaw(width: width, height: height, samples: TestRaw.mosaic(width: width, height: height, black: 64) { _, _ in SIMD3(repeating: 0.4) }, black: 64)
+        let image = try develop(raw)
+        XCTAssertEqual(image.width, width)
+        XCTAssertEqual(image.height, height)
+        for (x, y) in [(5, 5), (32, 24), (58, 40)] {
+            let p = pixel(image, x, y)
+            for c in 0..<3 { XCTAssertEqual(p[c], 0.4, accuracy: 0.004, "(\(x), \(y)) channel \(c)") }
+        }
+    }
+
+    /// Flat noisy near-black keeps its level and colour through the demosaic: an iPhone at ISO 3200
+    /// under tungsten light, where the blue photosites carry the most noise after white balance.
+    func testNoisyNearBlackKeepsItsLevelAndColour() {
+        let side = 512
+        let noise = NoiseReductionTests.iso3200
+        let knee = Demosaic.knee(for: noise)
+        XCTAssertGreaterThan(knee, 0.05)
+        XCTAssertEqual(Demosaic.knee(for: NoiseReduction.Model(scale: SIMD3(repeating: 1e-5), offset: SIMD3(repeating: 1e-9))), Demosaic.knee)
+        for level: Float in [0.002, 0.01, 0.05] {
+            let picture = NoiseCalibration.flat(
+                bayer: true, side: side, mean: SIMD3(repeating: level), deviation: noise.variance(SIMD3(repeating: level)).squareRoot(), seed: 13, knee: knee)
+            var rgb = [Float](repeating: 0, count: side * side * 3)
+            picture.write(&rgb)
+            let means = NoiseReductionTests.means(rgb, side: side, margin: 8)
+            for c in 0..<3 { XCTAssertEqual(means[c], level, accuracy: 0.02 * max(level, 0.002), "channel \(c) at \(level)") }
+        }
+    }
+
+    /// A correction the file requires that the developer doesn't know, or can't read, refuses the
+    /// file (the app then opens it with the system's decoder); an optional one is left out.
+    func testACorrectionTheFileRequiresAndTheDeveloperDoesNotKnowRefusesTheFile() throws {
+        let width = 32, height = 32
+        var raw = TestRaw(width: width, height: height, samples: TestRaw.mosaic(width: width, height: height) { _, _ in SIMD3(repeating: 0.2) })
+        // An opcode from a later DNG version, and a FixVignetteRadial short of its five coefficients.
+        let unknown = TestOpcodes.Opcode(id: 99, parameters: TestOpcodes.u32(7))
+        let short = TestOpcodes.Opcode(id: 3, parameters: [0.3, 0.5, 0.5].flatMap(TestOpcodes.f64))
+        for opcode in [unknown, short] {
+            raw.opcodeList3 = TestOpcodes.list([opcode])
+            XCTAssertThrowsError(try RawDeveloper(data: raw.data()), "opcode \(opcode.id)") { error in
+                guard case RawNegative.Failure.unsupported = error else { return XCTFail("\(error)") }
+            }
+            var optional = opcode
+            optional.optional = true
+            raw.opcodeList3 = TestOpcodes.list([optional])
+            let p = pixel(try develop(raw), 16, 16)
+            for c in 0..<3 { XCTAssertEqual(p[c], 0.2, accuracy: 0.002, "optional opcode \(opcode.id)") }
+        }
+    }
+
+    func testBaselineExposureScalesTheDevelopedLight() throws {
+        let width = 32, height = 32
+        var raw = TestRaw(width: width, height: height, samples: TestRaw.mosaic(width: width, height: height) { _, _ in SIMD3(repeating: 0.2) })
+        raw.baselineExposure = 1
+        let p = pixel(try develop(raw), 16, 16)
+        for c in 0..<3 { XCTAssertEqual(p[c], 0.4, accuracy: 0.004) }
+    }
+
+    func testOrientationTurnsThePictureUpright() throws {
+        // A bright square in the stored picture's top left corner.
+        let width = 48, height = 32
+        let samples = TestRaw.mosaic(width: width, height: height) { x, y in SIMD3(repeating: x < 12 && y < 8 ? 0.8 : 0.1) }
+        let corners: [Int: (Int, Int)] = [1: (0, 0), 3: (1, 1), 6: (1, 0), 8: (0, 1)]   // where it ends up, as (right?, bottom?)
+        for (orientation, corner) in corners {
+            var raw = TestRaw(width: width, height: height, samples: samples)
+            raw.orientation = orientation
+            let image = try develop(raw)
+            let quarter = orientation >= 5
+            XCTAssertEqual(image.width, quarter ? height : width)
+            XCTAssertEqual(image.height, quarter ? width : height)
+            let x = corner.0 == 1 ? image.width - 3 : 2, y = corner.1 == 1 ? image.height - 3 : 2
+            XCTAssertGreaterThan(pixel(image, x, y).y, 0.6, "orientation \(orientation)")
+        }
+    }
+
+    // MARK: Developing at 1/k
+
+    func testDarkNoisyPreviewsKeepTheFineLevels() throws {
+        let width = 128, height = 96
+        let samples = TestRaw.mosaic(width: width, height: height) { _, _ in SIMD3(repeating: 0.006) }
+        let developer = try RawDeveloper(data: TestRaw(width: width, height: height, samples: samples).data())
+        XCTAssertEqual(developer.noiseScale(2), 1)
+        XCTAssertEqual(developer.noiseScale(4), 1)
+        XCTAssertEqual(developer.noiseScale(8), 4)
+        let settings = NoiseReductionTests.settings(luminance: 50, color: 25)
+        let full = try developer.develop(settings)
+        XCTAssertEqual(try developer.develop(settings, k: 2), ReferenceRenderer.blockAverage(full, 2))
+        let bright = try RawDeveloper(data: noisyScene().data())
+        XCTAssertEqual(bright.noiseScale(2), 2)
+        XCTAssertEqual(bright.noiseScale(4), 4)
+    }
+
+    /// A noisy made-up scene: colour patches, a diagonal edge and a ramp, with a sensor's noise at a
+    /// high ISO (shot noise and read noise), cropped at odd places so the blocks of a development at
+    /// 1/k start at odd places of the active area.
+    func noisyScene(orientation: Int = 1, width: Int = 160, height: Int = 120) -> TestRaw {
+        let clean = TestRaw.mosaic(width: width, height: height) { x, y in
+            let u = Double(x) / Double(width), v = Double(y) / Double(height)
+            if u + v < 0.5 { return SIMD3(0.35, 0.18, 0.08) }
+            if u > 0.7 && v > 0.5 { return SIMD3(0.06, 0.12, 0.3) }
+            if (Int(u * 8) + Int(v * 6)) % 2 == 0 { return SIMD3(repeating: 0.02 + 0.5 * u) }
+            return SIMD3(0.2, 0.25, 0.15)
+        }
+        var random = NoiseCalibration.Gaussian(seed: 21)
+        var noisy = clean
+        for i in 0..<noisy.count {
+            let v = Float(clean[i]) / 4095
+            let sigma = (5e-4 * v + 1e-6).squareRoot()
+            noisy[i] = UInt16(min(max(((v + sigma * random.next()) * 4095).rounded(), 0), 4095))
+        }
+        return TestRaw(width: width, height: height, samples: noisy, orientation: orientation, defaultCrop: (x: 3, y: 5, width: width - 9, height: height - 11))
+    }
+
+    /// A development at 1/k is the whole development averaged over k × k blocks, exactly, without
+    /// noise reduction or when k is odd (the reduction is then made on the picture's own pixels).
+    func testADevelopmentAtAFractionIsTheWholeOneAveraged() throws {
+        let off = NoiseReductionTests.settings(luminance: 0, color: 0), on = NoiseReductionTests.settings(luminance: 50, color: 25)
+        for orientation in [1, 6] {
+            let developer = try RawDeveloper(data: noisyScene(orientation: orientation).data())
+            let whole = try developer.develop(off)
+            for k in [2, 3, 4, 8] {
+                XCTAssertEqual(try developer.develop(off, k: k).pixels, ReferenceRenderer.blockAverage(whole, k).pixels, "orientation \(orientation), k \(k)")
+            }
+            XCTAssertEqual(try developer.develop(on, k: 3).pixels, ReferenceRenderer.blockAverage(try developer.develop(on), 3).pixels, "orientation \(orientation)")
+        }
+    }
+
+    /// With k even, the noise reduction is made on 2 × 2 or 4 × 4 blocks (docs/pipeline.md, stage 1):
+    /// closer to the whole reduction averaged than to no reduction at all. (On a picture this small,
+    /// much of it is near an edge, where the levels see less of the picture: the difference halves
+    /// at four times the area. pipeline.md has what 12 MP photos measured.)
+    func testANoiseReductionAtAFractionIsCloseToTheWholeOne() throws {
+        let off = NoiseReductionTests.settings(luminance: 0, color: 0), on = NoiseReductionTests.settings(luminance: 50, color: 25)
+        for orientation in [1, 6] {
+            let developer = try RawDeveloper(data: noisyScene(orientation: orientation, width: 480, height: 360).data())
+            let wholeOff = try developer.develop(off), wholeOn = try developer.develop(on)
+            for (k, bound) in [(2, 0.4), (4, 0.8), (8, 0.8)] {
+                let fraction = try developer.develop(on, k: k).pixels
+                let exact = ReferenceRenderer.blockAverage(wholeOn, k).pixels, none = ReferenceRenderer.blockAverage(wholeOff, k).pixels
+                var error = 0.0, effect = 0.0
+                for i in 0..<exact.count {
+                    error += abs(Double(fraction[i] - exact[i]))
+                    effect += abs(Double(none[i] - exact[i]))
+                }
+                if ProcessInfo.processInfo.environment["OSCURU_RAW_REPORT"] != nil { print("orientation \(orientation), k \(k): \(error / effect) of the reduction's own change") }
+                XCTAssertLessThan(error, bound * effect, "orientation \(orientation), k \(k)")
+            }
+        }
+    }
+
+    /// Where the reduction's blocks start on the active area, worked out by hand for a crop at
+    /// (3, 5) of 21 × 14: each development block, turned back onto the stored picture, starts a block.
+    func testTheReductionsBlocksStartWhereTheDevelopmentsDo() throws {
+        let width = 40, height = 30
+        let samples = TestRaw.mosaic(width: width, height: height) { _, _ in SIMD3(repeating: 0.2) }
+        let expected: [(orientation: Int, k: Int, origin: (Int, Int))] = [
+            (1, 4, (-1, -3)), (3, 4, (0, -1)), (6, 4, (-1, -1)), (8, 4, (0, -3)),
+            (1, 8, (-1, -3)), (3, 8, (0, -1)), (1, 2, (-1, -1)), (3, 2, (0, -1)),
+        ]
+        for e in expected {
+            let raw = TestRaw(width: width, height: height, samples: samples, orientation: e.orientation, defaultCrop: (x: 3, y: 5, width: 21, height: 14))
+            let developer = try RawDeveloper(data: raw.data())
+            let origin = developer.blockOrigin(e.k, scale: NoiseReduction.workingScale(e.k))
+            XCTAssertEqual(origin.x, e.origin.0, "orientation \(e.orientation), k \(e.k)")
+            XCTAssertEqual(origin.y, e.origin.1, "orientation \(e.orientation), k \(e.k)")
+        }
+    }
+
+    // MARK: Highlights
+
+    /// Light rising from 0.5 to 3 times the green clip, left to right, in a picture `height` high.
+    func ramp(_ colour: SIMD3<Double>, width: Int = 160, height: Int = 32) -> TestRaw {
+        let samples = TestRaw.mosaic(width: width, height: height) { x, _ in colour * (0.5 + 2.5 * Double(x) / Double(width - 1)) }
+        return TestRaw(width: width, height: height, samples: samples)
+    }
+
+    func testANeutralLightPastTheGreenClipStaysNeutral() throws {
+        let width = 160
+        let image = try develop(ramp(SIMD3(repeating: 1), width: width))
+        for x in stride(from: 4, to: width - 4, by: 4) {
+            let light = 0.5 + 2.5 * Double(x) / Double(width - 1)
+            let p = pixel(image, x, 16)
+            // Green clips at 1, blue at 1 / 0.6 and red at 2: past that, every channel is a bound.
+            let expected = min(light, 2)
+            for c in 0..<3 { XCTAssertEqual(p[c], expected, accuracy: 0.04 * expected, "x \(x), light \(light), channel \(c)") }
+        }
+    }
+
+    func testAWarmLightPastTheGreenClipTakesTheColourBesideIt() throws {
+        // An amber surface, just under the clip on the left and 1.3 times brighter on the right, where
+        // green clips and red and blue are still read. Near the edge the clipped side takes the
+        // colour of the side beside it; far from it, the colour fades to the neutral's estimate.
+        let colour = SIMD3<Double>(1.4, 1, 0.6)
+        let width = 1024, height = 32, edge = 512
+        let samples = TestRaw.mosaic(width: width, height: height) { x, _ in colour * (x < edge ? 0.95 : 1.3) }
+        let image = try develop(TestRaw(width: width, height: height, samples: samples))
+        let reference = pixel(image, edge / 2, 16) / 0.95
+        let truth = reference * 1.3
+        // With the field neutral, green would be the geometric mean of red and blue: √(1.4 · 0.6) = 0.917.
+        for x in stride(from: edge + 2, to: width - 4, by: 2) {
+            let p = pixel(image, x, 16)
+            let tolerance = x < edge + 6 ? 0.03 : 0.1
+            for c in 0..<3 { XCTAssertEqual(p[c] / truth[c], 1, accuracy: tolerance, "x \(x), channel \(c)") }
+            // Never more magenta than the neutral estimate allows.
+            XCTAssertGreaterThan(p.y / truth.y, 0.9, "x \(x)")
+        }
+    }
+
+    func testClippedPhotositesOnlyGetBrighter() throws {
+        let width = 96, height = 32
+        // Uneven light across a clip edge: stripes of colour, some channels clipped.
+        let samples = TestRaw.mosaic(width: width, height: height) { x, y in
+            SIMD3(1.2 + 0.6 * sin(Double(x) / 5), 1.4 + 0.5 * cos(Double(y) / 3), 0.8 + 0.9 * sin(Double(x + y) / 7))
+        }
+        let raw = TestRaw(width: width, height: height, samples: samples)
+        let developer = try RawDeveloper(data: raw.data())
+        let sensor = try developer.linearized()
+        let clipped = developer.clippedSamples(sensor)
+        XCTAssertTrue(clipped.contains(true))
+        var mosaic = sensor
+        let balance: [Float] = [2, 1, 1 / 0.6]
+        for y in 0..<height { for x in 0..<width { mosaic.samples[y * width + x] *= balance[developer.negative.cfa!.color(x, y)] } }
+        let before = mosaic.samples
+        Highlights.reconstruct(&mosaic, clipped: clipped, cfa: developer.negative.cfa, balance: balance, levels: [0.99, 0.99, 0.99])
+        for i in before.indices {
+            if clipped[i] { XCTAssertGreaterThanOrEqual(mosaic.samples[i], before[i]) } else { XCTAssertEqual(mosaic.samples[i], before[i]) }
+        }
+    }
+
+    func testClipLevelsFollowWhereTheSamplesPileUp() {
+        // Green photosites clip anywhere from 0.975 to 1 (as iPhones do), red exactly at 1, blue never.
+        let width = 200, height = 200
+        var image = RawImage(width: width, height: height, planes: 1)
+        var state: UInt64 = 42
+        for y in 0..<height {
+            for x in 0..<width {
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                let random = Float(state >> 40) / Float(1 << 24)
+                let position = (y & 1) * 2 + (x & 1)
+                let light = Float(x) / Float(width) * 1.6
+                let value: Float
+                switch position {
+                case 0: value = min(light, 1)                                  // red
+                case 3: value = light * 0.5                                    // blue, never clipped
+                default: value = light >= 0.975 ? 0.975 + 0.025 * random : light  // greens
+                }
+                image.samples[y * width + x] = value
+            }
+        }
+        let levels = Highlights.clipLevels(image, cfa: ColorFilterArray(rows: 2, columns: 2, colors: [0, 1, 1, 2]), isFloat: false)
+        XCTAssertEqual(levels[0], 0.9925, accuracy: 0.003)
+        XCTAssertEqual(levels[1], 0.97, accuracy: 0.003)
+        XCTAssertEqual(levels[2], 0.97, accuracy: 0.003)
+        XCTAssertEqual(levels[3], 0.998)
+        XCTAssertEqual(Highlights.clipLevels(image, cfa: nil, isFloat: true), [.infinity])
+    }
+
+    /// Opening a file finds its clip levels and noise a band of rows at a time: the same as on the
+    /// whole linearized picture, whatever the bands.
+    func testTheSurveyOfTheSensorDoesNotDependOnItsBands() throws {
+        // Noisy light at three levels down the picture, past the clip on the right.
+        let width = 646, height = 615
+        var state: UInt64 = 7
+        func normal() -> Double {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            let u = (Double(state >> 11) + 0.5) / Double(1 << 53)
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            let v = Double(state >> 11) / Double(1 << 53)
+            return (-2 * log(u)).squareRoot() * cos(2 * Double.pi * v)
+        }
+        func light(_ x: Int, _ y: Int) -> SIMD3<Double> {
+            let level: Double = x > width - 80 ? 1.3 : [0.02, 0.1, 0.4][min(3 * y / height, 2)]
+            let sigma = (2e-4 * level + 1e-6).squareRoot()
+            return SIMD3(level + sigma * normal(), level + sigma * normal(), level + sigma * normal())
+        }
+        let mosaic = TestRaw(width: width, height: height, samples: TestRaw.mosaic(width: width, height: height, black: 64, light: light), black: 64)
+        let planes = TestRaw(width: width, height: height, samples: TestRaw.planes(width: width, height: height, light: light), planes: 3, white: 65535)
+        for (name, raw) in [("mosaic", mosaic), ("three planes", planes)] {
+            let file = try RawFile(data: raw.data())
+            let n = file.negative, stored = try file.stored()
+            let whole = RawDeveloper.linearized(n, stored)
+            let levels = Highlights.clipLevels(whole, cfa: n.cfa, isFloat: false)
+            let noise = NoiseReduction.estimate(whole, cfa: n.cfa, profile: n.noiseProfile)
+            XCTAssertLessThan(levels.min()!, 0.998, "\(name): the pile at the green clip is found")
+            XCTAssertEqual(Double(noise.scale.y), 2e-4, accuracy: 1e-4, "\(name): the noise is measured")
+            for bandSamples in [1, 30_000, 1 << 22] {
+                let survey = RawDeveloper.survey(n, stored, bandSamples: bandSamples)
+                XCTAssertEqual(survey.clipLevels, levels, "\(name), bands of \(bandSamples)")
+                XCTAssertEqual(survey.noise.scale, noise.scale, "\(name), bands of \(bandSamples)")
+                XCTAssertEqual(survey.noise.offset, noise.offset, "\(name), bands of \(bandSamples)")
+            }
+        }
+    }
+
+    /// A developer that let go of its picture (a graphics processor holds it) decodes it again for
+    /// what needs it on the processor.
+    func testADeveloperThatLetGoOfItsPictureDecodesItAgain() throws {
+        let width = 64, height = 48
+        let raw = TestRaw(width: width, height: height, samples: TestRaw.mosaic(width: width, height: height) { x, y in
+            SIMD3(0.2 + Double(x) / 100, 0.3, 0.1 + Double(y) / 80)
+        })
+        let developer = try RawDeveloper(data: raw.data())
+        let settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        let before = try developer.develop(settings)
+        developer.letGoOfPicture()
+        XCTAssertEqual(try developer.develop(settings).pixels, before.pixels)
+    }
+
+    func testLeastChromaKeepsWhatIsKnownAndMovesAlongTemperature() {
+        func solve(_ values: SIMD3<Float>, _ clipped: (Bool, Bool, Bool)) -> SIMD3<Float> {
+            let y = Highlights.leastChroma(SIMD3(log(values.x), log(values.y), log(values.z)), clipped: clipped)
+            return SIMD3(exp(y.x), exp(y.y), exp(y.z))
+        }
+        func near(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ message: String) {
+            for c in 0..<3 { XCTAssertEqual(a[c], b[c], accuracy: 0.002, message) }
+        }
+        // A sky: red read, green and blue clipped with blue's bound above red. Green goes between.
+        near(solve(SIMD3(1.5, 0.948, 1.746), (false, true, true)), SIMD3(1.5, 1.6183, 1.746), "sky")
+        // A warm object: blue read, red and green clipped. Green between, on the temperature line.
+        near(solve(SIMD3(2.44, 0.975, 0.6), (true, true, false)), SIMD3(2.44, 1.2100, 0.6), "warm")
+        // Only green clipped: the geometric mean of red and blue, or its bound.
+        near(solve(SIMD3(1.7, 1.0, 1.38), (false, true, false)), SIMD3(1.7, 1.5317, 1.38), "green")
+        near(solve(SIMD3(0.7, 1.0, 0.4), (false, true, false)), SIMD3(0.7, 1.0, 0.4), "green at its bound")
+        // Only red clipped: extrapolated along temperature from green and blue, or its bound.
+        near(solve(SIMD3(1.0, 1.0, 0.8), (true, false, false)), SIMD3(1.1952, 1.0, 0.8), "red")
+        near(solve(SIMD3(2.0, 1.0, 0.8), (true, false, false)), SIMD3(2.0, 1.0, 0.8), "red at its bound")
+        // Everything clipped: neutral at the highest bound. Nothing clipped: as it is.
+        near(solve(SIMD3(1.0, 1.2, 0.8), (true, true, true)), SIMD3(1.2, 1.2, 1.2), "all")
+        near(solve(SIMD3(1.0, 1.2, 0.8), (false, false, false)), SIMD3(1.0, 1.2, 0.8), "none")
+        // Two clipped below the known channel: they follow it.
+        near(solve(SIMD3(1.0, 0.9, 1.3), (true, true, false)), SIMD3(1.3, 1.3, 1.3), "follow")
+    }
+}

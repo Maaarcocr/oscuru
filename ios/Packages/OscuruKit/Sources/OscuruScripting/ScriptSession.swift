@@ -46,32 +46,7 @@ final class ScriptSession {
         case "getMetadata": return request.info.json
         case "getHistogram": return try analysis().histogram.json
         case "getStatistics": return try analysis().statistics
-        case "adjust": try draft.adjust(argument(0))
-        case "calibration.set": try draft.setCalibration(argument(0))
-        case "calibration.get": return .object(draft.calibration.mapValues { .number($0) })
-        case "calibration.reset": try draft.reset(section: "calibration", defaults: defaults)
-        case "curves.set": try draft.setCurve(channel: argument(0), points: argument(1))
-        case "curves.get": return .array((draft.curves[try choice(argument(0), in: Specs.curveChannels, "curve channel")] ?? []).map { .array($0.map { .number($0) }) })
-        case "curves.reset":
-            if argument(0) == .null { try draft.reset(section: "curves", defaults: defaults) } else { try draft.setCurve(channel: argument(0), points: [[0, 0], [1, 1]]) }
-        case "hsl.adjust": try draft.adjustHSL(color: argument(0), adjustments: argument(1))
-        case "hsl.get": return .object((draft.hsl[try choice(argument(0), in: Specs.colorRanges, "hsl colour")] ?? [:]).mapValues { .number($0) })
-        case "hsl.reset":
-            if argument(0) == .null {
-                try draft.reset(section: "hsl", defaults: defaults)
-            } else {
-                try draft.adjustHSL(color: argument(0), adjustments: ["hue": 0, "saturation": 0, "luminance": 0])
-            }
-        case "grading.set": try draft.setGrading(range: argument(0), settings: argument(1))
-        case "grading.get": return .object(draft.grading[try choice(argument(0), in: Specs.gradingRanges, "grading range")].mapValues { .number($0) })
-        case "grading.configure": try draft.configureGrading(argument(0))
-        case "grading.reset": try draft.reset(section: "grading", defaults: defaults)
-        case "detail.set": try draft.setDetail(argument(0))
-        case "detail.get": return .object(draft.detail.mapValues { .number($0) })
-        case "grain.set": try draft.setGrain(argument(0))
-        case "grain.get": return .object(draft.grain.mapValues { .number($0) })
-        case "halation.set": try draft.setHalation(argument(0))
-        case "halation.get": return .object(draft.halation.mapValues { .number($0) })
+        case "set": try draft.set(argument(0))
         case "local.set": try draft.setLocal(name: argument(0), settings: argument(1))
         case "local.get": return try draft.localAdjustment(named: argument(0)).json
         case "local.list": return .array(draft.local.map(\.json))
@@ -111,7 +86,18 @@ final class ScriptSession {
                     }),
                 "highlightStops": .number((set.brightening(of: way) * 100).rounded() / 100),
             ]
-        case "reset": try draft.reset(section: argument(0) == .null ? "all" : argument(0), defaults: defaults)
+        case "reset":
+            if let names = argument(0).arrayValue {
+                let list = try names.map { name -> String in
+                    guard let text = name.stringValue, DevelopSpecs.spec(named: text) != nil || DevelopSpecs.curves.contains(text) || text == DevelopSpecs.grayscale else {
+                        throw StateError("reset takes a panel or a list of setting names; \(name.described) is not a setting")
+                    }
+                    return text
+                }
+                draft.reset(names: list, defaults: defaults)
+            } else {
+                try draft.reset(section: argument(0) == .null ? "all" : argument(0), defaults: defaults)
+            }
         case "revert": draft = request.state
         case "show": try show(which: argument(0), options: argument(1))
         case "guide":

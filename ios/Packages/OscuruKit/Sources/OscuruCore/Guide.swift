@@ -31,26 +31,25 @@ public enum Guide {
             title: "A natural portrait: true skin, and the person lifted from the background without global contrast",
             code: """
                 const doc = photo.current;
-                const g = doc.getState().global;
+                const d = doc.getState().develop;
                 const clamp = (v) => Math.max(-100, Math.min(100, v));
                 // Hold the bright skin and open the shadows a little. No global contrast: midtone contrast is what makes skin harsh.
-                doc.adjust({ highlights: clamp(g.highlights - 25), shadows: clamp(g.shadows + 10), vibrance: clamp(g.vibrance + 10) });
+                doc.set({ Highlights2012: clamp(d.Highlights2012 - 25), Shadows2012: clamp(d.Shadows2012 + 10), Vibrance: clamp(d.Vibrance + 10) });
                 // The skin looked pink and blotchy: in the skin alone, red turned a little toward orange (positive hue),
                 // orange a touch quieter and lighter, and its hues pulled a little together. The rest of the photo keeps its colour.
                 doc.local.set("skin", {
                   mask: { area: { type: "people" }, color: { hue: 25, range: 60 } },
-                  adjust: { uniformity: 20 },
-                  hsl: { red: { hue: 8, saturation: -6 }, orange: { saturation: -5, luminance: 8 } },
+                  settings: { LocalUniformity: 20, HueAdjustmentRed: 8, SaturationAdjustmentRed: -6, SaturationAdjustmentOrange: -5, LuminanceAdjustmentOrange: 8 },
                 });
                 // A warm subject on a cooler ground: the background a little darker and cooler.
                 doc.local.set("background", {
                   mask: { area: { type: "people" }, invert: true, refine: 0.4 },
-                  adjust: { exposureEV: -0.4, temperature: -8 },
+                  settings: { LocalExposure2012: -0.4, LocalTemperature: -8 },
                 });
                 // Soft light on the face, kept inside the person. Negative clarity smooths skin; there is no local texture.
                 doc.local.set("face", {
                   mask: { area: { type: "radial", x: 0.5, y: 0.33, width: 0.28, height: 0.32, feather: 0.8 }, intersect: { type: "people" } },
-                  adjust: { exposureEV: 0.2, clarity: -15 },
+                  settings: { LocalExposure2012: 0.2, LocalClarity2012: -15 },
                 });
                 // Check the mask, and judge the skin up close, not in the whole frame.
                 photo.show("mask", { mask: "background" });
@@ -60,42 +59,37 @@ public enum Guide {
             title: "A singer under a blue LED wash: the face reads close to white, the blue stays but glows instead of going neon",
             code: """
                 const doc = photo.current;
-                const g = doc.getState().global;
+                const d = doc.getState().develop;
                 const clamp = (v) => Math.max(-100, Math.min(100, v));
                 // Warm the white balance until the face looks right. The wash stays blue: that is the light people saw.
-                doc.adjust({ temperature: Math.min(25000, g.temperature + 1500), highlights: clamp(g.highlights - 40), blacks: clamp(g.blacks - 15) });
+                doc.set({ Temperature: d.Temperature + 1500, Highlights2012: clamp(d.Highlights2012 - 40), Blacks2012: clamp(d.Blacks2012 - 15) });
                 // Blue brighter rather than more saturated, and purple quieter.
-                doc.hsl.adjust("blue", { saturation: -30, luminance: 20 });
-                doc.hsl.adjust("purple", { saturation: -20 });
+                doc.set({ SaturationAdjustmentBlue: -30, LuminanceAdjustmentBlue: 20, SaturationAdjustmentPurple: -20 });
                 // A little warmth back into the shadows, for skin.
-                doc.grading.set("shadows", { hue: 55, saturation: 0.06 });
+                doc.set({ SplitToningShadowHue: 55, SplitToningShadowSaturation: 6 });
                 // Blown stage lights softened, in the brightest tones only.
                 doc.local.set("lights", {
                   mask: { area: { type: "frame" }, luminance: { from: 0.85, to: 1, feather: 0.1 } },
-                  adjust: { dehaze: -25, highlights: -20 },
+                  settings: { LocalDehaze: -25, LocalHighlights2012: -20 },
                 });
                 // Colour noise away, luminance noise only partly, a little sharpening.
-                doc.detail.set({ colorNoiseReduction: 45, noiseReduction: 25, sharpening: 15 });
+                doc.set({ ColorNoiseReduction: 45, LuminanceSmoothing: 25, Sharpness: 15 });
                 photo.show("current", { region: { x: 0.3, y: 0.15, width: 0.4, height: 0.4 } });
                 """),
         Example(
             title: "Street black and white with a dark sky, as through a red filter",
             code: """
                 const doc = photo.current;
-                const g = doc.getState().global;
-                // The mix comes first: HSL runs before saturation, so these act as colour filters on the greys.
-                // Blue and aqua down for a dark sky and bright clouds; red and orange up a little for skin.
-                doc.hsl.adjust("blue", { luminance: -60 });
-                doc.hsl.adjust("aqua", { luminance: -30 });
-                doc.hsl.adjust("red", { luminance: 20 });
-                doc.hsl.adjust("orange", { luminance: 15 });
-                // Then the conversion, a true black, and contrast shaped with the curve.
-                doc.adjust({ saturation: -100, blacks: Math.max(-100, g.blacks - 20) });
-                doc.curves.set("rgb", [[0, 0], [0.25, 0.2], [0.5, 0.5], [0.75, 0.8], [1, 1]]);
+                const d = doc.getState().develop;
+                // Black and white, with the mix as colour filters: blue and aqua down for a dark sky and
+                // bright clouds, red and orange up a little for skin.
+                doc.set({ ConvertToGrayscale: true, GrayMixerBlue: -60, GrayMixerAqua: -30, GrayMixerRed: 20, GrayMixerOrange: 15 });
+                // A true black, and contrast shaped with the curve.
+                doc.set({ Blacks2012: Math.max(-100, d.Blacks2012 - 20), ToneCurvePV2012: [[0, 0], [64, 51], [128, 128], [192, 204], [255, 255]] });
                 // Burn everything but the subject a little, to lead the eye.
-                doc.local.set("edges", { mask: { area: { type: "subject" }, invert: true }, adjust: { exposureEV: -0.35 } });
+                doc.local.set("edges", { mask: { area: { type: "subject" }, invert: true }, settings: { LocalExposure2012: -0.35 } });
                 // Grain reads as film; judge it zoomed in.
-                doc.grain.set({ amount: 25, size: 35, roughness: 60 });
+                doc.set({ GrainAmount: 25, GrainSize: 35, GrainFrequency: 60 });
                 photo.show("current", { region: { x: 0.35, y: 0.35, width: 0.3, height: 0.3 } });
                 """),
     ]
@@ -105,7 +99,7 @@ public enum Guide {
             topic: "skin",
             about: "skin tones in any photo of people",
             text: """
-                Skin goes wrong in hue before anything else. Set white balance first, on the skin, then move red and orange a little toward where the skin should sit: positive hue turns red toward orange and orange toward yellow, negative the other way. Take a little saturation out of orange and add a little luminance for clean, soft skin. Midtone contrast and clarity are what make faces harsh: keep them off skin, and smooth with negative clarity in a mask on the person, never so far that it looks like plastic; a touch of fine grain helps. Vibrance protects skin, saturation does not. Blotchy skin (red patches, yellow or green casts in places) is evened inside a people mask narrowed to the skin's colour (mask.color around 25, range 40 to 60): `uniformity` pulls its hues together, as retouchers do in Capture One's skin tone tool; a little goes a long way, and lips and eyes should keep their colour. Any grade moves skin first: after one, look at a face up close, and if the skin has gone off, correct it inside a people mask, with that mask's own hue, hsl or grading, so the rest of the photo keeps its look. When skin is off across the whole photo rather than in one range, calibration moves it more smoothly than HSL: a little positive redHue takes pink skin toward a natural warmth, a little negative redSaturation calms it. Different skins and different lights want different amounts; match the person, not a template.
+                Skin goes wrong in hue before anything else. Set white balance first, on the skin, then move red and orange a little toward where the skin should sit: positive hue turns red toward orange and orange toward yellow, negative the other way. Take a little saturation out of orange and add a little luminance for clean, soft skin. Midtone contrast and clarity are what make faces harsh: keep them off skin, and smooth with negative clarity in a mask on the person, never so far that it looks like plastic; a touch of fine grain helps. Vibrance protects skin, saturation does not. Blotchy skin (red patches, yellow or green casts in places) is evened inside a people mask narrowed to the skin's colour (mask.color around 25, range 40 to 60): `LocalUniformity` pulls its hues together, as retouchers do in Capture One's skin tone tool; a little goes a long way, and lips and eyes should keep their colour. Any grade moves skin first: after one, look at a face up close, and if the skin has gone off, correct it inside a people mask, with that mask's own hue, hsl or grading, so the rest of the photo keeps its look. When skin is off across the whole photo rather than in one range, calibration moves it more smoothly than HSL: a little positive RedHue takes pink skin toward a natural warmth, a little negative RedSaturation calms it. Different skins and different lights want different amounts; match the person, not a template.
                 """),
         Note(
             topic: "portrait",
@@ -147,13 +141,13 @@ public enum Guide {
             topic: "black-and-white",
             about: "converting to black and white, and finishing it",
             text: """
-                Black and white is a mix of colours into greys. Set the mix first, as colour filters would, with HSL luminance per colour: HSL runs before saturation, so its luminance becomes the grey of each colour. Blue and aqua down for a dark sky and bright clouds (a red filter); green and yellow up for bright foliage (a green or yellow filter); orange up a little for skin. Then saturation −100. Then set a true black and a clean white where the picture has them, and shape contrast with the curve; separation between tones that were different colours matters more than overall contrast. Burn the edges and dodge the subject locally to lead the eye. Grain suits black and white; colour noise does not show, but luminance noise does.
+                Black and white is a mix of colours into greys: ConvertToGrayscale, with the GrayMixer settings as colour filters deciding the grey of each colour. Blue and aqua down for a dark sky and bright clouds (a red filter); green and yellow up for bright foliage (a green or yellow filter); orange up a little for skin. Then set a true black and a clean white where the picture has them, and shape contrast with the curve; separation between tones that were different colours matters more than overall contrast. Burn the edges and dodge the subject locally to lead the eye. Grain suits black and white; colour noise does not show, but luminance noise does.
                 """),
         Note(
             topic: "film",
             about: "film looks and named stocks (Portra, Kodachrome, CineStill, Tri-X)",
             text: """
-                A film look is a handful of decisions: white balance intent; a curve with a soft toe (blacks lifted a little or rolled) and a soft shoulder (highlights rounded, rarely clipped); two to four colour moves that give the stock its signature (calibration is where many start: blueSaturation up for the rich, clean colour of slide and cinema film, redHue and greenHue a little positive for warmer skin and cooler foliage, a little shadowTint for a stock's green or magenta shadows); a split of tints between shadows and highlights; and texture, grain and sometimes halation. Portra 400: warm and gentle, natural skin first, moderate saturation, soft contrast, very fine grain; it can drift toward green and wants warm light. Kodachrome: rich, contrasty, deep reds and blues, dense blacks, warm highlights. CineStill 800T: tungsten balanced, so cool and teal in daylight shadows; red-orange halation around every point of light. Tri-X: classic black and white, contrasty with visible grain, deep blacks. Make the look on the photo in front of you, and judge it against what the stock is known for, not against fixed numbers.
+                A film look is a handful of decisions: white balance intent; a curve with a soft toe (blacks lifted a little or rolled) and a soft shoulder (highlights rounded, rarely clipped); two to four colour moves that give the stock its signature (calibration is where many start: BlueSaturation up for the rich, clean colour of slide and cinema film, RedHue and GreenHue a little positive for warmer skin and cooler foliage, a little ShadowTint for a stock's green or magenta shadows); a split of tints between shadows and highlights; and texture, grain and sometimes halation. Portra 400: warm and gentle, natural skin first, moderate saturation, soft contrast, very fine grain; it can drift toward green and wants warm light. Kodachrome: rich, contrasty, deep reds and blues, dense blacks, warm highlights. CineStill 800T: tungsten balanced, so cool and teal in daylight shadows; red-orange halation around every point of light. Tri-X: classic black and white, contrasty with visible grain, deep blacks. Make the look on the photo in front of you, and judge it against what the stock is known for, not against fixed numbers.
                 """),
         Note(
             topic: "cinematic",

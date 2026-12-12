@@ -57,7 +57,7 @@ private actor FakePort: AgentPort {
 
     func execute(arguments: JSONValue) async -> ToolExecution {
         executed.append(arguments)
-        try? state.adjust(["contrast": .number(state.value("contrast") + 1)])
+        try? state.set(["Contrast2012": .number(state.value("Contrast2012") + 1)])
         revision += 1
         return ToolExecution(
             payload: ["status": "ok", "applied": true, "changes": [["path": "global.contrast", "from": 0, "to": 1]]],
@@ -109,7 +109,7 @@ final class AgentTests: XCTestCase {
     func testTheModelSeesThePhotoRunsAScriptAndSeesBeforeAndAfter() async throws {
         let transcript = try Transcript(folder: folder)
         try await instruct(transcript)
-        let model = FakeModel([{ _ in toolCall("call-1", code: "photo.current.adjust({ contrast: 1 })") }, { _ in note("Done: a gentle grade.") }])
+        let model = FakeModel([{ _ in toolCall("call-1", code: "photo.current.set({ contrast: 1 })") }, { _ in note("Done: a gentle grade.") }])
         try await run(transcript, model)
 
         let first = model.requests[0]
@@ -125,7 +125,7 @@ final class AgentTests: XCTestCase {
 
         // What the model returned, the report, then the pictures before and after.
         let second = model.requests[1].input
-        XCTAssertEqual(Array(second[2..<4]), toolCall("call-1", code: "photo.current.adjust({ contrast: 1 })"))
+        XCTAssertEqual(Array(second[2..<4]), toolCall("call-1", code: "photo.current.set({ contrast: 1 })"))
         XCTAssertEqual(second[second.count - 2]["type"], "function_call_output")
         XCTAssertEqual(second[second.count - 2]["call_id"], "call-1")
         XCTAssertEqual(JSONValue(text: words(second[second.count - 2]))?["applied"], true)
@@ -138,7 +138,7 @@ final class AgentTests: XCTestCase {
         XCTAssertEqual(thread[0].steps.map(\.outcome), [.applied])
         XCTAssertEqual(thread[0].steps[0].note, "Working on it.")
         XCTAssertEqual(thread[0].messages, ["Done: a gentle grade."])
-        XCTAssertEqual(thread[0].result?.value("contrast"), 1)
+        XCTAssertEqual(thread[0].result?.value("Contrast2012"), 1)
         XCTAssertEqual(thread[0].cost ?? 0, 0.02, accuracy: 1e-9)
         XCTAssertEqual(thread[0].status, .done)
     }
@@ -448,7 +448,7 @@ final class AgentTests: XCTestCase {
     func testTheTranscriptIsThePhotosHistory() async throws {
         let transcript = try Transcript(folder: folder)
         var styled = EditingState()
-        try styled.adjust(["saturation": -20])
+        try styled.set(["Saturation": -20])
         try await transcript.append(.edit(.init(kind: .original, state: EditingState())))
         try await transcript.append(.edit(.init(kind: .style("Dusk"), state: styled)))
         var conversation = Conversation(await transcript.entries)
@@ -459,15 +459,15 @@ final class AgentTests: XCTestCase {
         let port = FakePort()
         try await run(transcript, FakeModel([{ _ in toolCall("c1", code: "1") }, { _ in toolCall("c2", code: "1") }, { _ in note("Done.") }]), port)
         conversation = Conversation(await transcript.entries)
-        XCTAssertEqual(conversation.state?.value("contrast"), 2, "what the last script left")
+        XCTAssertEqual(conversation.state?.value("Contrast2012"), 2, "what the last script left")
         XCTAssertEqual(conversation.stateBeforeRun, styled, "what the photo was when the instruction came")
 
         // A script cut off before its report leaves the photo as the transcript last recorded it.
         try await instruct(transcript, "More")
         try await transcript.append(.assistant(.init(output: toolCall("c3", code: "1"), model: "m", usage: nil)))
         conversation = Conversation(await transcript.entries)
-        XCTAssertEqual(conversation.state?.value("contrast"), 2)
-        XCTAssertEqual(conversation.stateBeforeRun?.value("contrast"), 2)
+        XCTAssertEqual(conversation.state?.value("Contrast2012"), 2)
+        XCTAssertEqual(conversation.stateBeforeRun?.value("Contrast2012"), 2)
         XCTAssertEqual(conversation.pendingCalls.map(\.id), ["c3"])
     }
 
@@ -615,9 +615,10 @@ final class PhotoAPITests: XCTestCase {
     func testTheDeclarationsStateTheSameRangesTheEditorEnforces() {
         let text = PhotoAPI.declarations
         XCTAssertTrue(text.contains("Range -5 to 5 stops. Default 0."))
-        XCTAssertTrue(text.contains("Range 2000 to 25000 K. Starts at the as-shot value"))
-        XCTAssertTrue(text.contains(#"type ColorRange = "red" | "orange" | "yellow" | "green" | "aqua" | "blue" | "purple" | "magenta";"#))
-        XCTAssertTrue(text.contains("2 or more points"))
+        XCTAssertTrue(text.contains("Range 2000 to 50000 K. Starts at the as-shot value"))
+        XCTAssertTrue(text.contains("  HueAdjustmentAqua: number;"))
+        XCTAssertTrue(text.contains("  ToneCurvePV2012: CurvePoint[];"))
+        XCTAssertTrue(text.contains("  ConvertToGrayscale: boolean;"))
         XCTAssertTrue(text.contains("show(which?:"))
         XCTAssertTrue(text.contains("readonly styles:"))
         XCTAssertEqual(Prompt.tool["parameters"]?["required"], ["code"], "the script is all the tool takes")

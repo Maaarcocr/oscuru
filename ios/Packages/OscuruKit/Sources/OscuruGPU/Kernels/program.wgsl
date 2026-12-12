@@ -1,0 +1,132 @@
+// A render's plan as data (`//! include "program"`): the kernel that includes this declares
+// `data: array<u32>` (floats are stored as their bits). Layouts are written by `RenderProgram`.
+
+fn real(i: u32) -> f32 {
+    return bitcast<f32>(data[i]);
+}
+
+const NONE = 0xFFFFFFFFu;
+
+// FittedModel.interp (numpy's): piecewise linear through `count` knots from word `knots` and their
+// values from word `values`, the ends held.
+fn interp(knots: u32, values: u32, count: u32, x: f32) -> f32 {
+    if (x <= real(knots)) { return real(values); }
+    if (x >= real(knots + count - 1u)) { return real(values + count - 1u); }
+    var low = 0u;
+    var high = count - 1u;
+    while (high - low > 1u) {
+        let middle = (low + high) / 2u;
+        if (real(knots + middle) <= x) { low = middle; } else { high = middle; }
+    }
+    let slope = (real(values + high) - real(values + low)) / (real(knots + high) - real(knots + low));
+    return slope * (x - real(knots + low)) + real(values + low);
+}
+
+// RenderPlan.Table at `t`: [encoding, a, b, count, values…]; encoding 0 linear(a…b), 1 log₂(a…b EV)
+// with a linear toe, 2 gamma 1.8, 3 sRGB.
+fn table_position(t: u32, x: f32) -> f32 {
+    let last = f32(data[t + 3u] - 1u);
+    switch data[t] {
+        case 0u: {
+            let low = real(t + 1u);
+            let high = real(t + 2u);
+            return (x - low) / (high - low) * last;
+        }
+        case 1u: {
+            let min_ev = real(t + 1u);
+            let max_ev = real(t + 2u);
+            let toe = exp2(min_ev);
+            if (x <= toe) { return x / toe; }
+            return 1.0 + (log2(x) - min_ev) / (max_ev - min_ev) * (last - 1.0);
+        }
+        case 2u: { return pow(max(0.0, x), 1.0 / 1.8) * last; }
+        default: { return srgb_encode(max(0.0, x)) * last; }
+    }
+}
+
+// RenderPlan.Table.evaluate: linear interpolation in entry position, the ends held.
+fn table_eval(t: u32, x: f32) -> f32 {
+    let count = data[t + 3u];
+    let position = clamp(table_position(t, x), 0.0, f32(count - 1u));
+    let index = min(u32(position), count - 2u);
+    let fraction = position - f32(index);
+    return real(t + 4u + index) * (1.0 - fraction) + real(t + 5u + index) * fraction;
+}
+
+// ReferenceRenderer.rgbTone: the largest and smallest channels through the table, the middle one
+// kept in proportion between them.
+fn rgb_tone(p: vec3f, t: u32) -> vec3f {
+    let order = channel_order(p);
+    let hi = order.x;
+    let mid = order.y;
+    let lo = order.z;
+    var out = p;
+    out[hi] = table_eval(t, p[hi]);
+    out[lo] = table_eval(t, p[lo]);
+    if (p[hi] == p[lo]) {
+        out[mid] = out[hi];
+    } else {
+        out[mid] = out[lo] + (out[hi] - out[lo]) * (p[mid] - p[lo]) / (p[hi] - p[lo]);
+    }
+    return out;
+}
+
+fn cube_corner(values: u32, n: u32, i: vec3u) -> vec3f {
+    let at = values + ((i.z * n + i.y) * n + i.x) * 3u;
+    return vec3f(real(at), real(at + 1u), real(at + 2u));
+}
+
+// RenderPlan.Cube at `c`: [size, input encoding, output encoding, values…] (RGB, red fastest);
+// ReferenceRenderer.lookup: clamped, encoded, tetrahedral, decoded.
+fn cube_lookup(c: u32, linear: vec3f) -> vec3f {
+    let n = data[c];
+    let input = data[c + 1u];
+    let output = data[c + 2u];
+    let values = c + 3u;
+    let last = f32(n - 1u);
+    let f = vec3f(
+        encode_by(input, clamp(linear.r, 0.0, 1.0)) * last,
+        encode_by(input, clamp(linear.g, 0.0, 1.0)) * last,
+        encode_by(input, clamp(linear.b, 0.0, 1.0)) * last);
+    let i = min(vec3u(f), vec3u(n - 2u));
+    let fraction = f - vec3f(i);
+    // From corner 000 to 111 along the axes in decreasing order of their fractions.
+    let order = channel_order(fraction);
+    var at = vec3u(0u);
+    var previous = cube_corner(values, n, i);
+    var out = previous;
+    for (var step = 0u; step < 3u; step++) {
+        let axis = order[step];
+        at[axis] = 1u;
+        let next = cube_corner(values, n, i + at);
+        out += fraction[axis] * (next - previous);
+        previous = next;
+    }
+    return vec3f(decode_by(output, max(0.0, out.r)), decode_by(output, max(0.0, out.g)), decode_by(output, max(0.0, out.b)));
+}
+
+// RenderPlan.HueSatMap at `m`: [hue nodes, saturation nodes, hue shifts…, log saturations…,
+// log values…]; FittedModel.hueSatMap.
+fn hue_sat_map(p: vec3f, m: u32) -> vec3f {
+    let hsv = fitted_hsv(p);
+    let hues = data[m];
+    let sats = data[m + 1u];
+    let nodes = hues * sats;
+    let fh = fmod_floor(hsv.x, 360.0) / 360.0 * f32(hues);
+    let fl = floor(fh);
+    let i0 = u32(fmod_floor(fl, f32(hues)));
+    let a = fh - fl;
+    let fs = clamp(hsv.y, 0.0, 1.0) * f32(sats - 1u);
+    let j0 = u32(clamp(floor(fs), 0.0, f32(sats - 2u)));
+    let b = fs - f32(j0);
+    var acc = vec3f(0.0);
+    for (var di = 0u; di < 2u; di++) {
+        let wa = select(a, 1.0 - a, di == 0u);
+        for (var dj = 0u; dj < 2u; dj++) {
+            let wb = select(b, 1.0 - b, dj == 0u);
+            let node = m + 2u + ((i0 + di) % hues) * sats + j0 + dj;
+            acc += wa * wb * vec3f(real(node), real(node + nodes), real(node + 2u * nodes));
+        }
+    }
+    return fitted_rgb(hsv.x + acc.x, clamp(hsv.y * exp(acc.y), 0.0, 1.0), hsv.z * exp(acc.z));
+}

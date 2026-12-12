@@ -1,6 +1,5 @@
 import Accelerate
 import CoreGraphics
-import CoreImage
 import CoreML
 import CoreVideo
 import Foundation
@@ -81,27 +80,5 @@ enum Models {
       throw EngineError.renderFailed("the model \(name) is not in this build")
     }
     return try MLModel(contentsOf: try MLModel.compileModel(at: package), configuration: configuration)
-  }
-}
-
-extension Effects {
-  /// A depth map as a grey image over `extent`: the band's weight at each point, or without a band
-  /// the distance itself (black nearest, white farthest). Stretched back to the picture's shape and
-  /// smoothed between the map's points.
-  static func depthImage(_ map: DepthMap, band: ValueRange?, extent: CGRect) -> CIImage {
-    let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: extent)
-    let bytes = map.greys(in: band)
-    guard let provider = CGDataProvider(data: Data(bytes) as CFData),
-      let picture = CGImage(
-        width: map.width, height: map.height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: map.width, space: CGColorSpaceCreateDeviceGray(),
-        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider, decode: nil, shouldInterpolate: true,
-        intent: .defaultIntent)
-    else { return black }
-    let scaled = CIImage(cgImage: picture, options: [.colorSpace: NSNull()])
-      .clampedToExtent()
-      .samplingLinear()
-      .transformed(by: CGAffineTransform(scaleX: extent.width / CGFloat(map.width), y: extent.height / CGFloat(map.height)))
-      .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
-    return opaque(scaled).cropped(to: extent)
   }
 }

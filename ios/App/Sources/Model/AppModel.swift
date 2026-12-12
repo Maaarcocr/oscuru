@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import UniformTypeIdentifiers
 import Observation
 import OscuruCore
 import OscuruEngine
@@ -47,6 +48,8 @@ final class AppModel {
         scriptedModel: ModelClient? = nil
     ) {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        // The tables of creative profiles brought in with Lightroom presets.
+        ProfileLibrary.shared.folder = root.appending(path: "profiles", directoryHint: .isDirectory)
         engine = Engine(models: Bundle.main.url(forResource: "Models", withExtension: nil))
         library = Library(root: root.appending(path: "photos", directoryHint: .isDirectory), engine: engine)
         account = Account(identity: identity, folder: root, base: server, transport: transport, stream: stream, defaults: UITesting.isActive ? nil : .standard)
@@ -75,6 +78,28 @@ final class AppModel {
     /// Set when something outside the app asks for its camera (see `CameraLaunch`); the library opens
     /// it and sets this back.
     var cameraRequested = false
+
+    /// A Lightroom preset opened from outside the app (Files, Mail, AirDrop): the library makes a
+    /// style of it, in the conversation that makes styles, and sets this back.
+    var presetRequested: ImportedPreset?
+    /// The name of a file opened from outside the app that is not a preset Oscuru can read.
+    var unreadablePreset: String?
+
+    /// Reads a file opened from outside the app as a Lightroom preset.
+    func openPreset(_ url: URL) {
+        guard PresetImport.fileExtensions.contains(url.pathExtension.lowercased()) else { return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            // iOS hands the app a copy in Documents/Inbox; the style is what is kept.
+            if url.deletingLastPathComponent().lastPathComponent == "Inbox" { try? FileManager.default.removeItem(at: url) }
+        }
+        do {
+            presetRequested = try PresetImport.read(try Data(contentsOf: url), fileName: url.lastPathComponent)
+        } catch {
+            unreadablePreset = url.lastPathComponent
+        }
+    }
 
     // MARK: Photos
 
@@ -298,13 +323,36 @@ final class AppModel {
     /// A conversation for making a style, on a working copy of the newest RAW photo (which has the
     /// most latitude; else the newest photo). It opens with the assistant saying how it can help,
     /// and which photo that is and why it is there. Nil without photos.
-    func makeStyle() async throws -> StyleSession? {
+    ///
+    /// From a Lightroom `preset`, the style is made at once, from the preset's settings, saved
+    /// under its name and shown on the copy; the assistant is there to check it and make up for
+    /// what did not carry over, when asked.
+    func makeStyle(from preset: ImportedPreset? = nil) async throws -> StyleSession? {
         guard let source = library.photos.first(where: { $0.info.isRaw }) ?? library.photos.first else { return nil }
         let folder = FileManager.default.temporaryDirectory.appending(path: "Style \(UUID().uuidString)", directoryHint: .isDirectory)
-        let welcome: LocalizedStringResource = source.info.isRaw ? .styleWelcomeRaw : .styleWelcomePhoto
-        let canvas = try await openCanvas(of: source, in: folder, opening: String(localized: welcome))
+        let welcome: String
+        if let preset {
+            welcome = String(localized: .styleWelcomePreset(preset.name))
+        } else {
+            welcome = String(localized: source.info.isRaw ? .styleWelcomeRaw : .styleWelcomePhoto)
+        }
+        let canvas = try await openCanvas(of: source, in: folder, opening: welcome)
         canvas.intent = "[New style]"
-        return StyleSession(model: self, canvas: canvas, folder: folder)
+        let session = StyleSession(model: self, canvas: canvas, folder: folder)
+        if let preset { await put(preset, on: canvas) }
+        return session
+    }
+
+    /// Makes a style of a Lightroom preset, in the conversation that makes styles: its settings go
+    /// on the working copy and are saved as a style under its name, and the assistant's next
+    /// instruction says what did not carry over.
+    func put(_ preset: ImportedPreset, on canvas: PhotoEditor) async {
+        let style = Style(id: UUID().uuidString, name: preset.name, createdAt: Date(), look: preset.look)
+        await canvas.apply(style)
+        let renderer = canvas.renderer
+        let shown = canvas.state
+        _ = await Rendering.value(for: renderer.id) { renderer.saveStyle(name: preset.name, look: preset.look, shownOn: shown) }
+        canvas.intent = Agent.presetIntent(preset)
     }
 
     /// A working copy of a photo for the assistant to make a style on: the photo's file opened
@@ -350,3 +398,8 @@ final class AppModel {
 
 /// The person has not let Oscuru add to their photo library.
 struct PhotosAccessDenied: Error {}
+
+extension PresetImport {
+    /// The presets' file types, as Info.plist declares them.
+    static let contentTypes: [UTType] = [UTType(importedAs: "com.adobe.xmp"), UTType(importedAs: "com.adobe.lightroom.lrtemplate")]
+}
