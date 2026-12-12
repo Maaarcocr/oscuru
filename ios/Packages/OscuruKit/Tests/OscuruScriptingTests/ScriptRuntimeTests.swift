@@ -649,4 +649,72 @@ final class ScriptRuntimeTests: XCTestCase {
         XCTAssertNil(outcome.error)
         XCTAssertEqual(outcome.returnValue, "8999994")
     }
+
+    func testStopReopenAndContinueReportEachScriptOnce() async throws {
+        struct Port: AgentPort {
+            let runtime: ScriptRuntime
+            let info: PhotoInfo
+
+            func execute(arguments: JSONValue) async -> ToolExecution {
+                let state = EditingState(defaults: info.defaults)
+                let request = ScriptRequest(code: arguments["code"]!.stringValue!, state: state, info: info, before: state)
+                let result = await runtime.run(request)
+                return result.execution(from: state, comparison: [
+                    LabeledImage(label: "before", jpeg: Data([1])), LabeledImage(label: "after", jpeg: Data([2])),
+                ])
+            }
+        }
+        actor Model: ModelClient {
+            var requests: [ChatRequest] = []
+
+            func chat(_ request: ChatRequest) throws -> ChatResponse {
+                requests.append(request)
+                let output: [JSONValue]
+                switch requests.count {
+                case 1, 2:
+                    let code = requests.count == 1
+                        ? "photo.current.set({Contrast2012: 99}); photo.current.getStatistics()"
+                        : "photo.current.set({Contrast2012: 12}); photo.show(); 42"
+                    let arguments = JSONValue.object(["code": .string(code)]).text()
+                    output = [["type": "function_call", "name": .string(Prompt.toolName),
+                               "call_id": .string("c\(requests.count)"), "arguments": .string(arguments)]]
+                default:
+                    output = TranscriptEntry.Assistant.said("Done").output
+                }
+                return ChatResponse(id: "fixture", model: request.model, output: output, usage: nil)
+            }
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let transcript = try Transcript(folder: folder)
+        try await transcript.append(.user(.init(text: "Edit", prompt: "Edit")))
+        let model = Model()
+        let port = Port(runtime: runtime, info: info)
+        host.onAnalysis = { withUnsafeCurrentTask { $0?.cancel() } }
+        try await Task {
+            try await Agent.run(transcript: transcript, client: model, model: "fixture", contextWindow: nil, port: port, onEvent: { _ in })
+        }.value
+        let reopened = try Transcript(folder: folder)
+        let stopped = Conversation(await reopened.entries)
+        XCTAssertEqual(stopped.halt, .stopped)
+        XCTAssertNil(stopped.state)
+        XCTAssertTrue(stopped.canContinue)
+        try await reopened.append(.resume(automatic: false))
+        try await Agent.run(transcript: reopened, client: model, model: "fixture", contextWindow: nil, port: port, onEvent: { _ in })
+        let finished = Conversation(await reopened.entries)
+        XCTAssertEqual(finished.state?.value("Contrast2012"), 12)
+        XCTAssertEqual(finished.next, .nothing)
+        let requests = await model.requests
+        XCTAssertEqual(requests.count, 3)
+        let input = try XCTUnwrap(requests.last?.input)
+        let reports = input.filter { $0["type"] == "function_call_output" }
+        XCTAssertEqual(reports.compactMap { $0["call_id"]?.stringValue }, ["c1", "c2"])
+        let payloads = reports.compactMap { JSONValue(text: $0["output"]?.stringValue ?? "") }
+        XCTAssertEqual(payloads.first?["error"]?["name"], "Cancelled")
+        XCTAssertEqual(payloads.first?["applied"], false)
+        XCTAssertEqual(payloads.last?["returnValue"], "42")
+        XCTAssertEqual(payloads.last?["applied"], true)
+        let pictures = input.last?["content"]?.arrayValue?.compactMap { $0["image_url"]?.stringValue }
+        XCTAssertEqual(pictures, [Data("jpeg-1".utf8), Data([1]), Data([2])].map { "data:image/jpeg;base64," + $0.base64EncodedString() })
+    }
 }
