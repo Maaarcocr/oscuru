@@ -4,10 +4,9 @@
 // i mirrored about the edge pixels into 0 ..< n, as the CPU reference mirrors: a mirrored place
 // keeps its parity, so a Bayer site keeps its colour. Clamped where one reflection is not enough.
 fn mirror(i: i32, n: i32) -> i32 {
-    var j = i;
-    if (j < 0) { j = -j; }
-    if (j >= n) { j = 2 * n - 2 - j; }
-    return clamp(j, 0, n - 1);
+    // Reflect at zero first, then measure back from the last pixel on either side.
+    let last = n - 1;
+    return max(0, last - abs(abs(i) - last));
 }
 
 // The colour (0 red, 1 green, 2 blue) of photosite p of the active area: `pattern` holds the colour

@@ -162,6 +162,9 @@ import Testing
 
     @Test func aBayerFileDevelopsAsTheReferenceDoes() throws {
         try compare(Self.bayer(width: 96, height: 64), tolerance: 2e-3, "whole, scale 1")
+        // The last workgroup has only two valid rows and columns. Its outer taps
+        // must mirror around the sensor edge before taking the differences.
+        try compare(Self.bayer(width: 34, height: 18), tolerance: 2e-3, "narrow partial demosaic tiles")
     }
 
     @Test func aSourceThatLetGoDevelopsTheSameAgain() throws {
@@ -246,6 +249,13 @@ import Testing
         let planes = TestRaw(width: w, height: h, samples: TestRaw.planes(width: w, height: h, light: Self.scene(width: w, height: h, noise: 0.03)), planes: 3, white: 65535)
         settings.colorNoiseReduction = 60
         try compare(planes, k: 2, settings: settings, tolerance: 4e-3, "three planes at 1/2")
+
+        // A 17 × 17 working grid leaves one centre in each edge tile and a single
+        // partial block at the bottom right. The remaining places mirror into the grid.
+        let side = 65
+        let samples = TestRaw.planes(width: side, height: side, light: Self.scene(width: side, height: side, noise: 0.03))
+        let odd = TestRaw(width: side, height: side, samples: samples, planes: 3, white: 65535)
+        try compare(odd, k: 4, settings: settings, tolerance: 4e-3, "partial blocks and mirrored tile edges")
     }
 
     @Test func noiseReductionAtAWorkingScaleInWorkAreasJoinsWithoutSeams() throws {

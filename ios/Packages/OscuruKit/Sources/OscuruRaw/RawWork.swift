@@ -652,7 +652,7 @@ final class RawWork {
         }
         let spread = t.chromaLevel!
         commands.dispatch(
-            try RawKernels.kernel(gpu, "noise_end", entry: "spread"), width: work.width, height: work.height,
+            try RawKernels.kernel(gpu, "noise_end", entry: "spread"), width: size.0, height: size.1,
             [.params(end), .texture(luma), .texture(colours), .texture(correction ?? t.dummy), .storage(spread), .texture(t.picture), .texture(start)])
         return spread
     }
