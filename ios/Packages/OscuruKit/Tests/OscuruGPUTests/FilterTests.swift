@@ -49,7 +49,7 @@ struct FilterTests {
         stride(from: c, to: values.count, by: channels).map { values[$0] }
     }
 
-    @Test func aPreviewUsesItsOwnPixelsAndHalfSizeCombinesPairsInOrder() throws {
+    @Test func aPreviewUsesItsOwnPixelsAndHalfSizeAveragesEachBlock() throws {
         let w = 70, h = 38
         let values = noise(w, h, seed: 39)
         let texture = try upload(values, w, h, format: .rgba32Float)
@@ -65,8 +65,25 @@ struct FilterTests {
         let half = try pass.areaResample(texture, width: w / 2, height: h / 2, commands: &commands)
         try gpu.run(commands)
         #expect(try read(kept) == values)
-        let expected = ReferenceRenderer.areaResample(values, channels: 4, width: w, height: h, to: w / 2, h / 2)
-        #expect(try read(half) == expected)
+        func reference(_ pixels: [Float]) -> [Float] {
+            ReferenceRenderer.areaResample(pixels, channels: 4, width: w, height: h, to: w / 2, h / 2)
+        }
+        // Metal can regroup the four Float taps. The reference accumulates in Double
+        // and rounds after each axis. Bound roundoff by the input scale even when
+        // opposite signs cancel to an average near zero.
+        let actual = try read(half), expected = reference(values)
+        try #require(actual.count == expected.count)
+        let tolerance = 4 * values.map { $0.ulp }.max()!
+        let errors = zip(actual, expected).map { abs($0 - $1) }
+        #expect(errors.allSatisfy { $0 <= tolerance }, "Worst error \(errors.max()!), allowed \(tolerance)")
+
+        // Small integers and their quarter sums are exact in any tap order.
+        let integers = values.map { $0.rounded() }
+        let input = try upload(integers, w, h, format: .rgba32Float)
+        var exact = Commands()
+        let result = try pass.areaResample(input, width: w / 2, height: h / 2, commands: &exact)
+        try gpu.run(exact)
+        #expect(try read(result) == reference(integers))
     }
 
     @Test func aShortBlurFinishesInOnePass() throws {
