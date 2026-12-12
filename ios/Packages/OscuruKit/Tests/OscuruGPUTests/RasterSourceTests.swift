@@ -116,7 +116,16 @@ struct RasterSourceTests {
         var calibration = RenderPlan.RawDevelopment(whiteBalance: .asShot)
         calibration.blueHue = 25
         calibration.blueSaturation = 80
-        #expect(try develop(grey, calibration) == develop(grey))
+        // A neutral must stay put in the matrix. On Metal, fused multiply-add can
+        // put the two sums on opposite sides of a half-float rounding boundary.
+        let neutral = [0.2, 0.2, 0.2]
+        let original = ProfileTables.times(ProfileTables.toProPhoto(0), neutral)
+        let adjusted = ProfileTables.times(calibration.rasterMatrix(), neutral)
+        let before = try develop(grey)[0], after = try develop(grey, calibration)[0]
+        for c in 0..<3 {
+            #expect(abs(original[c] - adjusted[c]) < 1e-12)
+            #expect(abs(Int(Half.bits(before[c])) - Int(Half.bits(after[c]))) <= 1)
+        }
         let blue = image(1, 1) { _, _ in SIMD4(0.2, 0.3, 0.7, 1) }
         #expect(try develop(blue, calibration) != develop(blue))
     }

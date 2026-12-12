@@ -3,22 +3,24 @@
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
+#include <memory>
 
 // The native codec ends at unpack(). All development, including black subtraction,
 // white balance, colour and demosaic, belongs to Oscuru.
 uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor) {
     if (!bytes || !sensor || count < 16) return nullptr;
     try {
-        LibRaw reader;
-        auto &data = reader.imgdata;
+        // The decoder contains large lookup tables. Keep it off worker thread stacks.
+        auto reader = std::make_unique<LibRaw>();
+        auto &data = reader->imgdata;
         data.rawparams.max_raw_memory_mb = 512;
-        if (reader.open_buffer(const_cast<void *>(bytes), count) != LIBRAW_SUCCESS) return nullptr;
+        if (reader->open_buffer(const_cast<void *>(bytes), count) != LIBRAW_SUCCESS) return nullptr;
         const auto &id = data.idata;
         const auto &size = data.sizes;
         if (id.dng_version || id.raw_count != 1 || id.colors != 3 || id.filters < 1000 ||
             size.pixel_aspect != 1.0 || size.width < 16 || size.height < 16 ||
             std::strncmp(id.cdesc, "RGB", 3) != 0) return nullptr;
-        if (reader.unpack() != LIBRAW_SUCCESS || reader.error_count() || !data.rawdata.raw_image) return nullptr;
+        if (reader->unpack() != LIBRAW_SUCCESS || reader->error_count() || !data.rawdata.raw_image) return nullptr;
 
         const auto &color = data.color;
         if (!color.maximum || color.maximum > 65535 || color.cblack[4] || color.cblack[5] ||
@@ -40,7 +42,7 @@ uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor) {
         for (int y = 0; y < 8; ++y) {
             for (int x = 0; x < 2; ++x) {
                 const int index = (y % 2) * 2 + x;
-                const int c = reader.COLOR(y, x);
+                const int c = reader->COLOR(y, x);
                 if (c < 0 || c > 3 || (c == 3 && id.cdesc[c] != 'G')) return nullptr;
                 const unsigned channel = c == 3 ? 1 : c;
                 const uint64_t black = uint64_t(color.black) + color.cblack[c];
