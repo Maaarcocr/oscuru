@@ -238,54 +238,6 @@ public final class Engine: @unchecked Sendable {
     context.clearCaches()
   }
 
-  /// Runs the speed test (`SpeedTest.run`) and returns its report. It takes minutes, so it runs as
-  /// full-size work, one at a time with every photo's, after letting go of what photos keep, and
-  /// shows in `activity` as "speed test" while it waits and works. `progress` hears of each case as
-  /// it starts: its number from 1, how many there are, and its name.
-  public func speedTest(
-    scenes: [Benchmark.Scene] = Benchmark.scenes(), raws: [RawSpeed.File] = RawSpeed.files(), progress: (Int, Int, String) -> Void = { _, _, _ in }
-  ) throws -> String {
-    let token = UUID()
-    let now = Date()
-    let state: Activity.State = isInBackground ? .waitingForScreen : .waitingForLarge
-    lock.withLock { current[token] = Activity(id: token, photo: "Speed test", what: "speed test", large: true, state: state, asked: now, since: now) }
-    func enter(_ state: Activity.State) {
-      lock.withLock {
-        current[token]?.state = state
-        current[token]?.since = Date()
-      }
-    }
-    var failed = true
-    defer {
-      lock.withLock {
-        guard var finished = current.removeValue(forKey: token) else { return }
-        finished.seconds = Date().timeIntervalSince(finished.asked)
-        finished.failed = failed
-        done.append(finished)
-        if done.count > Engine.doneKept { done.removeFirst(done.count - Engine.doneKept) }
-      }
-    }
-    if state == .waitingForScreen {
-      waitUntilOnScreen()
-      enter(.waitingForLarge)
-    }
-    large.lock()
-    defer {
-      context.clearCaches()
-      large.unlock()
-    }
-    enter(.working)
-    letGo()
-    // The phone can leave the foreground or run low on memory during the test, including
-    // while waiting for the large-work lock. Stop before asking for another GPU submission.
-    let report = try SpeedTest.run(scenes: scenes, raws: raws, check: { [self] bytes in
-      guard !isInBackground else { throw EngineError.renderFailed("the speed test was interrupted when the app left the screen") }
-      try makeRoom(bytes, for: "run the speed test")
-    }, progress: progress)
-    failed = false
-    return report
-  }
-
   /// How much more memory iOS lets the app take, in bytes; nil where the system does not say.
   static var availableMemory: Int? {
     #if os(iOS)

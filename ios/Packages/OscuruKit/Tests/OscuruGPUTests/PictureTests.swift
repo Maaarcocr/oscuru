@@ -178,13 +178,13 @@ import Testing
         }
         let plan = try lit(state { $0.crop.angle = 3 })
         let source = ImageSource(chart(width: 400, height: 300))
-        let (first, made) = try gpu.profiled(kernels: false) { try kept.picture(plan, source: source, maxEdge: 0, mattes: mattes) }
+        let (first, made) = try countingResources { try kept.picture(plan, source: source, maxEdge: 0, mattes: mattes) }
         #expect(first.pixels == (try Renderer(gpu: gpu).picture(plan, source: source, maxEdge: 0, mattes: mattes)).pixels)
         #expect(kept.framedMattes.count == 1)
-        let (again, reused) = try gpu.profiled(kernels: false) { try kept.picture(plan, source: source, maxEdge: 0, mattes: mattes) }
+        let (again, reused) = try countingResources { try kept.picture(plan, source: source, maxEdge: 0, mattes: mattes) }
         #expect(again.pixels == first.pixels)
         #expect(kept.framedMattes.count == 1, "framed once")
-        #expect(reused.phases.buffers == made.phases.buffers - 1 && reused.phases.uploaded < made.phases.uploaded, "the matte's values not uploaded again")
+        #expect(reused.buffers == made.buffers - 1 && reused.uploaded < made.uploaded, "the matte's values not uploaded again")
 
         let flipped = try lit(state { $0.crop.flipHorizontal = true })
         let turned = try kept.picture(flipped, source: source, maxEdge: 0, mattes: mattes)

@@ -164,14 +164,6 @@ public struct Commands: Sendable {
     public mutating func append(_ other: Commands) {
         operations += other.operations
     }
-
-    /// How many kernels run.
-    public var dispatchCount: Int {
-        operations.reduce(0) { count, operation in
-            if case .dispatch = operation { return count + 1 }
-            return count
-        }
-    }
 }
 
 /// A picture read back by a run: the kept buffer it was copied into, and that buffer's row length.
@@ -181,62 +173,10 @@ struct Collected {
     let rowBytes: Int
 }
 
-/// What a finished submission leaves to collect: the pixels it read back, and while profiling, the
-/// timestamps written around its kernels.
-struct Submitted {
-    /// The pictures read back, to collect once the work is done.
-    var readbacks: [Collected] = []
-    /// The timed kernels' labels, in the order of their pairs of timestamps in `timestamps`.
-    var timed: [String] = []
-    /// The timestamps, two per timed kernel (before and after it), in the device's ticks.
-    var timestamps: Buffer?
-    /// Whether kernels ran that were not timed.
-    var untimed = false
-    /// Seconds recording the work, handing it to the device, and waiting for it (`GPUProfile.Phases`).
-    var recording = 0.0
-    var submitting = 0.0
-    var waiting = 0.0
-}
-
-/// Timestamps the graphics processor writes, released with the last reference.
-final class QuerySet {
-    let querySet: WGPUQuerySet
-    let count: Int
-
-    init(querySet: WGPUQuerySet, count: Int) {
-        self.querySet = querySet
-        self.count = count
-    }
-
-    deinit { wgpuQuerySetRelease(querySet) }
-}
-
 extension GPU {
-    /// The most kernels one submission times while profiling.
-    static let maxTimedKernels = 2048
-
-    /// Encodes `commands`, submits them and waits for them. Called inside `checked`, holding `lock`.
-    /// For a `profile` that times kernels by timestamps, each kernel gets a pass of its own with
-    /// timestamps around it.
-    func encodeAndSubmit(_ commands: Commands, label: String, profile: GPUProfile?) throws -> Submitted {
-        let started = DispatchTime.now().uptimeNanoseconds
-        var submitted = Submitted()
-        var queries: QuerySet?
-        if let profile, !profile.byProcessorClock {
-            let dispatches = commands.dispatchCount
-            submitted.untimed = !profile.timesKernels || !hasTimestamps || dispatches > GPU.maxTimedKernels
-            let count = 2 * min(dispatches, GPU.maxTimedKernels)
-            if profile.timesKernels, hasTimestamps, count > 0 {
-                var descriptor = WGPUQuerySetDescriptor()
-                descriptor.type = WGPUQueryType_Timestamp
-                descriptor.count = UInt32(count)
-                guard let made = withStringView("timestamps", { name -> WGPUQuerySet? in
-                    descriptor.label = name
-                    return wgpuDeviceCreateQuerySet(device, &descriptor)
-                }) else { throw GPUError.outOfMemory("no room for \(count) timestamps") }
-                queries = QuerySet(querySet: made, count: count)
-            }
-        }
+    /// Encodes the work, waits for it and returns the buffers to read. Called inside `checked`, holding `lock`.
+    func encodeAndSubmit(_ commands: Commands, label: String) throws -> [Collected] {
+        var readbacks: [Collected] = []
         // Every dispatch's parameters in one buffer, each at an offset WebGPU allows.
         let alignment = max(256, limits.minUniformBufferOffsetAlignment)
         var arena = [UInt8]()
@@ -296,21 +236,7 @@ extension GPU {
                     }
                     entries.append(entry)
                 }
-                let timed = queries.flatMap { $0.count > 2 * submitted.timed.count ? submitted.timed.count : nil }
-                if let timed, let queries {
-                    // A pass of its own, with a timestamp at each end.
-                    endPass()
-                    var writes = WGPUPassTimestampWrites()
-                    writes.querySet = queries.querySet
-                    writes.beginningOfPassWriteIndex = UInt32(2 * timed)
-                    writes.endOfPassWriteIndex = UInt32(2 * timed + 1)
-                    pass = withUnsafePointer(to: &writes) { timestamps in
-                        var descriptor = CWebGPUComputePassDescriptor()
-                        descriptor.timestampWrites = timestamps
-                        return wgpuCommandEncoderBeginComputePass(encoder, &descriptor)
-                    }
-                    submitted.timed.append(kernel.label)
-                } else if pass == nil {
+                if pass == nil {
                     var descriptor = CWebGPUComputePassDescriptor()
                     pass = wgpuCommandEncoderBeginComputePass(encoder, &descriptor)
                 }
@@ -332,7 +258,6 @@ extension GPU {
                     wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, nil)
                 }
                 wgpuComputePassEncoderDispatchWorkgroups(pass, UInt32(groups.0), UInt32(groups.1), UInt32(groups.2))
-                if timed != nil { endPass() }
             case .copy(let source, let region, let destination, let origin, let layer):
                 endPass()
                 var from = CWebGPUTexelCopyTextureInfo()
@@ -357,21 +282,12 @@ extension GPU {
                 to.layout.rowsPerImage = UInt32(region.height)
                 var size = CWebGPUExtent3D(UInt32(region.width), UInt32(region.height), 1)
                 wgpuCommandEncoderCopyTextureToBuffer(encoder, &from, &to, &size)
-                submitted.readbacks.append(Collected(readback: readback, buffer: buffer, rowBytes: rowBytes))
+                readbacks.append(Collected(readback: readback, buffer: buffer, rowBytes: rowBytes))
             }
         }
         endPass()
-        if let queries, !submitted.timed.isEmpty {
-            let count = 2 * submitted.timed.count
-            let resolved = try makeBuffer(bytes: count * 8, usage: WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc, label: "timestamps")
-            let readable = try makeBuffer(bytes: count * 8, usage: WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, label: "timestamps read")
-            wgpuCommandEncoderResolveQuerySet(encoder, queries.querySet, 0, UInt32(count), resolved.buffer, 0)
-            wgpuCommandEncoderCopyBufferToBuffer(encoder, resolved.buffer, 0, readable.buffer, 0, UInt64(count * 8))
-            submitted.timestamps = readable
-        }
         guard let commandBuffer = wgpuCommandEncoderFinish(encoder, nil) else { throw GPUError.invalid("the commands could not be finished") }
         defer { wgpuCommandBufferRelease(commandBuffer) }
-        let submitting = DispatchTime.now().uptimeNanoseconds
         var submission = withUnsafePointer(to: commandBuffer) { wgpuQueueSubmitForIndex(queue, 1, $0) }
         let waiting = DispatchTime.now().uptimeNanoseconds
         // The device is asked whether the work is done every twentieth of the time waited so far,
@@ -387,27 +303,7 @@ extension GPU {
         // drivers say work is done before it is (Mesa's software Vulkan, as soon as it is handed
         // over), and only this wait holds the run until it really is.
         _ = wgpuDevicePoll(device, 1, &submission)
-        let done = DispatchTime.now().uptimeNanoseconds
-        submitted.recording = Double(submitting - started) / 1e9
-        submitted.submitting = Double(waiting - submitting) / 1e9
-        submitted.waiting = Double(done - waiting) / 1e9
-        return submitted
-    }
-
-    /// Adds a finished submission's times to `profile`. Holding `lock`.
-    func record(_ submitted: Submitted, in profile: GPUProfile) throws {
-        profile.add(recording: submitted.recording, submitting: submitted.submitting, waiting: submitted.waiting)
-        if submitted.untimed { profile.missedTimestamps() }
-        guard let timestamps = submitted.timestamps else { return }
-        // Ticks to seconds.
-        let period = Double(wgpuQueueGetTimestampPeriod(queue)) / 1e9
-        try mapped(timestamps) { bytes in
-            let ticks = bytes.bindMemory(to: UInt64.self, capacity: 2 * submitted.timed.count)
-            for (index, kernel) in submitted.timed.enumerated() {
-                let (begin, end) = (ticks[2 * index], ticks[2 * index + 1])
-                profile.add(kernel: kernel, seconds: end > begin ? Double(end - begin) * period : 0)
-            }
-        }
+        return readbacks
     }
 
     /// Maps a readable buffer once the work writing it is done, and hands its bytes to `read`.

@@ -24,7 +24,7 @@ var targets: [Target] = [
     .target(name: "RawTestFiles", dependencies: ["OscuruCore"], path: "Tests/RawTestFiles"),
     .testTarget(name: "OscuruCoreTests", dependencies: ["OscuruCore", "RawTestFiles"]),
     .target(name: "OscuruGPU", dependencies: ["OscuruCore", "CWebGPU"], resources: [.copy("Kernels")]),
-    .testTarget(name: "OscuruGPUTests", dependencies: ["OscuruGPU"]),
+    .testTarget(name: "OscuruGPUTests", dependencies: ["OscuruGPU"], resources: [.copy("pattern.wgsl")]),
     .target(name: "OscuruRaw", dependencies: ["OscuruCore", "OscuruGPU"], resources: [.copy("Kernels")]),
     .testTarget(name: "OscuruRawTests", dependencies: ["OscuruRaw", "RawTestFiles"]),
 ]

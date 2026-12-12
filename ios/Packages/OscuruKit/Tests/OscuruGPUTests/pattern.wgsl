@@ -1,8 +1,7 @@
 // A made-up photo, worked out where it is developed: scene-linear ProPhoto RGB with a sky, a sun
 // far above white, clouds, a skyline with hard edges, textured ground at every scale, a face-like
-// patch and saturated colours. For timing the renderer on pictures of any size without decoding
-// or uploading one (PatternSource). Each output texel is the mean of the scale-1 pixels of its
-// k × k block, as a source's development at scale 1 / k is.
+// patch and saturated colours. Each output texel is the mean of the scale-1 pixels
+// of its k × k block, as a source's development at scale 1 / k is.
 
 //! include "common"
 
