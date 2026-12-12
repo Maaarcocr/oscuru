@@ -4,7 +4,7 @@
     asc.py prepare WORK_DIR CERT_SERIAL   bundle IDs, app record, profiles and next build number
     asc.py testers APP_ID                 an internal TestFlight group that gets every build
     asc.py share BUILD [WHAT_TO_TEST]     that build, once Apple has processed it, to the invited testers
-    asc.py crashes OUT_DIR                the crash reports testers sent from TestFlight, with their logs
+    asc.py crashes OUT_DIR                TestFlight crash summaries in Actions, full logs only locally
     asc.py listing [CAPTURES] [--check]   the App Store listing (scripts/app-store/listing.json) and the
                                           screenshots in CAPTURES (compose.js's output); --check only reads
     asc.py submit [--check]               the waiting version, with its in-app purchases, to App Review
@@ -995,10 +995,25 @@ def prices():
                 f"({priced[-1][0]}), half above ${left[len(left) // 2]:.2f}. Below the cost of its model use: {', '.join(losing) or 'none'}.")
 
 
+def crash_summary(build, text):
+    """Only fixed diagnostic terms can reach a public workflow. Never echo log lines or feedback."""
+    markers = (
+        "EXC_BAD_ACCESS", "EXC_BREAKPOINT", "EXC_CRASH", "EXC_RESOURCE", "SIGABRT", "SIGKILL",
+        "SIGSEGV", "SIGTRAP", "Jetsam", "highwater", "per-process-limit", "out of memory",
+        "0x8badf00d", "watchdog", "MTLCommandBufferError", "Metal", "CoreImage", "ImageIO",
+        "wgpu", "RawSpeed", "SpeedTest", "Benchmark", "Diagnostics", "SwiftUI", "libswiftCore",
+    )
+    number = str(build)
+    if not number.isascii() or not number.isdecimal() or len(number) > 10:
+        number = "unknown"
+    lower = text.lower()
+    found = [term for term in markers if term.lower() in lower]
+    return f"Build {number}, log mentions " + (", ".join(found) or "no known markers")
+
+
 def crashes(out):
-    """Saves every crash report sent from TestFlight for this app: what Apple records with it (the
-    build, device, system, how long the app had run) and the crash log itself. Leaves out who sent
-    it. Reads only."""
+    """Reads TestFlight crash reports. Keep raw crash logs and metadata out of Actions artifacts."""
+    public_run = os.environ.get("GITHUB_ACTIONS") == "true"
     os.makedirs(out, exist_ok=True)
     reply = ok(*call("GET", "/v1/apps", query={"filter[bundleId]": BUNDLE_ID}), "look up the app")
     apps = [a for a in reply["data"] if a["attributes"]["bundleId"] == BUNDLE_ID]
@@ -1033,6 +1048,9 @@ def crashes(out):
             text = data.get("logText") or next((v for v in data.values() if isinstance(v, str) and len(v) > 200), "") or json.dumps(data, indent=2)
         else:
             text = f"(no crash log: HTTP {status}: {reason(log)})"
+        if public_run:
+            summary.append(crash_summary(submission.get("buildNumber"), text if status < 300 else ""))
+            continue
         name = f"{index + 1:02d}-build{submission.get('buildNumber') or 'unknown'}"
         with open(os.path.join(out, name + ".crash"), "w") as handle:
             handle.write(text)
