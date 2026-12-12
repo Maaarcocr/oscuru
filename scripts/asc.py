@@ -20,12 +20,14 @@ import base64
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 import jwt
 
@@ -995,6 +997,35 @@ def prices():
                 f"({priced[-1][0]}), half above ${left[len(left) // 2]:.2f}. Below the cost of its model use: {', '.join(losing) or 'none'}.")
 
 
+def crash_frames(text):
+    """Keep the exception and faulting stack locations. No paths, comments or untrusted symbols."""
+    app_files = {p.stem for p in (Path(__file__).resolve().parents[1] / "ios").rglob("*.swift")
+                 if p.stem.isidentifier() and not p.stem.startswith("_")}
+    known = (
+        "abort", "objc_exception_throw", "objc_release", "swift_release", "swift_retain", "swift_abortRetainUnowned",
+        "swift_unexpectedError", "swift_task_reportUnexpectedExecutor", "swift_dynamicCastFailure",
+        "swift_beginAccess", "swift_endAccess", "swift_abort", "swift_reportError", "swift_deallocClassInstance",
+        "swift_isUniquelyReferenced", "dispatch_assert_queue", "dispatch_sync", "dispatch_semaphore",
+        "pthread_kill", "pthread_mutex", "malloc", "free", "cxa_throw", "terminate", "fatalError",
+        "NSException", "NSAssertionHandler", "NSInvalidArgumentException", "MTLCommandBuffer",
+        "CIContext", "CIFilter", "CIRAWFilter", "CIImage", "CI::", "AGX", "Metal", "CoreImage", "CoreFoundation",
+        "CoreGraphics", "ImageIO", "UIKitCore", "Foundation", "libswiftCore", "libdispatch", "libsystem",
+        "wgpu", "Rust", "Oscuru", "Benchmark", "SpeedTest", "RawSpeed", "Diagnostics",
+    )
+    traces = []
+    for section in re.split(r"(?m)^(?:Last Exception Backtrace|Thread \d+ Crashed[^:\n]*):[ \t]*\r?\n", text)[1:]:
+        frames = []
+        for line in section.splitlines()[:32]:
+            if not re.match(r"^\s*\d+\s+", line):
+                break
+            locations = [f"{file}.swift:{number}" for file, number in re.findall(r"(\w+)\.swift:(\d{1,6})", line)
+                         if file in app_files]
+            frames.append("/".join(locations or [term for term in known if term in line][:3]) or "?")
+        if frames:
+            traces.append(" > ".join(frames))
+    return traces
+
+
 def crash_summary(build, text):
     """Only fixed diagnostic terms can reach a public workflow. Never echo log lines or feedback."""
     markers = (
@@ -1008,7 +1039,8 @@ def crash_summary(build, text):
         number = "unknown"
     lower = text.lower()
     found = [term for term in markers if term.lower() in lower]
-    return f"Build {number}, log mentions " + (", ".join(found) or "no known markers")
+    summary = f"Build {number}, log mentions " + (", ".join(found) or "no known markers")
+    return "\n".join([summary] + crash_frames(text))
 
 
 def crashes(out):
