@@ -49,6 +49,44 @@ struct FilterTests {
         stride(from: c, to: values.count, by: channels).map { values[$0] }
     }
 
+    @Test func aPreviewUsesItsOwnPixelsAndHalfSizeCombinesPairsInOrder() throws {
+        let w = 70, h = 38
+        let values = noise(w, h, seed: 39)
+        let texture = try upload(values, w, h, format: .rgba32Float)
+        var commands = Commands()
+        let same = try pass.proxy(texture, commands: &commands)
+        #expect(same === texture)
+        #expect(commands.operations.isEmpty)
+        let first = try RenderPass(
+            renderer: renderer, plan: plan([]), source: ImageSource(chart(width: w, height: h)), width: w, height: h, mattes: MaskMattes(), output: .linear,
+            transients: Transients(gpu: gpu), keepsFields: true)
+        let kept = try first.proxy(texture, commands: &commands)
+        #expect(kept !== texture)
+        let half = try pass.areaResample(texture, width: w / 2, height: h / 2, commands: &commands)
+        try gpu.run(commands)
+        #expect(try read(kept) == values)
+        let expected = ReferenceRenderer.areaResample(values, channels: 4, width: w, height: h, to: w / 2, h / 2)
+        #expect(try read(half) == expected)
+    }
+
+    @Test func aShortBlurFinishesInOnePass() throws {
+        let texture = try upload(noise(33, 17, seed: 83), 33, 17, format: .rgba32Float)
+        var separate = Commands()
+        let field = try pass.extract(texture, .luminance, format: .r32Float, commands: &separate)
+        try gpu.run(separate)
+        let values = try read(field)
+        for reach in 1...5 {
+            var commands = Commands()
+            let sigma = Double(reach) / 3
+            let out = try pass.blur(texture, sigma: sigma, format: .r32Float, field: .luminance, commands: &commands)
+            #expect(commands.operations.count == (reach <= 4 ? 1 : 2))
+            try gpu.run(commands)
+            let result = try read(out)
+            let expected = ReferenceRenderer.blur(values, width: 33, height: 17, sigma: sigma)
+            #expect(zip(result, expected).allSatisfy { abs($0 - $1) < 1e-4 })
+        }
+    }
+
     @Test func boxMeansAreTheReferencesWhateverTheirRadius() throws {
         // Two full workgroups of sliding rows and part of a third.
         for (width, height) in sizes + [(2 * 32 * RenderPass.boxRun + 7, 3)] {
@@ -79,8 +117,9 @@ struct FilterTests {
         for (width, height) in sizes + [(2 * RenderPass.blurSpan + 77, 5), (5, 2 * RenderPass.blurSpan + 77)] {
             let values = noise(width, height, seed: UInt32(width + 7 * height))
             let texture = try upload(values, width, height, format: format)
-            // Reaches of 1, 23, 62, the most a tile holds (128), and one past it.
-            for sigma in [0.3, 7.5, 20.5, 42.6, 43] {
+            // Both sides of the short kernel's cutoff, odd and even reaches,
+            // the most a tile holds (128), and one past it.
+            for sigma in [0.3, 1.3, 1.5, 2, 7.5, 20.5, 42.6, 43] {
                 var commands = Commands()
                 let blurred = try pass.blur(texture, sigma: sigma, format: format, commands: &commands)
                 try gpu.run(commands)

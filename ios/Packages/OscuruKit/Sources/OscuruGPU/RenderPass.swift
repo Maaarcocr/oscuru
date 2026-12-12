@@ -429,7 +429,10 @@ final class RenderPass {
         }
         let measures = try coarseMeasures(current: currentMeasured, original: originalMeasured, coarse: coarse, record: &record, commands: &commands)
         let composed = try compose(layout.masks, current: currentMeasured, original: originalMeasured, coarse: measures, commands: &commands)
-        transients.release(currentMeasured, originalMeasured)
+        // A measured picture already at proxy size can be the cached picture itself.
+        // The pass gives those back with keptTextures after the last region.
+        if currentMeasured !== measures?.current { transients.release(currentMeasured) }
+        if originalMeasured !== measures?.original { transients.release(originalMeasured) }
         return composed
     }
 
@@ -502,7 +505,7 @@ final class RenderPass {
                     } else {
                         let proxy = try proxy(try wholeInput(), commands: &commands)
                         fields = try adaptiveToneFields(proxy, tone, clarity: clarity, dehaze: dehaze, commands: &commands)
-                        transients.release(proxy)
+                        if proxy !== input.texture { transients.release(proxy) }
                         if keepsFields { record[stage] = fields } else { spent += fields.textures }
                     }
                     guard case .adaptiveTone(let base, let blurred, let veil, let middles) = fields else { throw GPUError.invalid("the adaptive tone's fields are missing") }
@@ -534,7 +537,7 @@ final class RenderPass {
                         glow = try blur(
                             proxy, sigma: halation.radius * Double(Swift.max(proxy.width, proxy.height)), format: .r32Float, field: .bright,
                             threshold: halation.threshold, commands: &commands)
-                        transients.release(proxy)
+                        if proxy !== input.texture { transients.release(proxy) }
                         if keepsFields { record[stage] = .halation(glow: glow) } else { spent.append(glow) }
                     }
                     coarse0 = glow
@@ -758,11 +761,11 @@ final class RenderPass {
             guard region == bounds else { throw GPUError.invalid("a part of a frame needs its coarse tier from a first pass") }
             let framed = try shared.flatMap { $0.region == bounds ? $0.texture : nil } ?? self.framed(developed, over: bounds, commands: &commands)
             proxy = try self.proxy(framed, commands: &commands)
-            if framed !== shared?.texture { transients.release(framed) }
+            if framed !== shared?.texture && framed !== proxy { transients.release(framed) }
         }
         let found = try levels(proxy, gain: measure.gain, curve: measure.curve, model: measure.model, commands: &commands)
         if coarse?.framed == nil {
-            if keepsFields { record.framed = proxy } else { transients.release(proxy) }
+            if keepsFields { record.framed = proxy } else if proxy !== shared?.texture { transients.release(proxy) }
         }
         cacheLock.withLock { levelsCache = found }
     }
@@ -870,8 +873,16 @@ final class RenderPass {
     }
 
     /// `ReferenceRenderer.areaResample`, in full floats: rows, then columns, in one pass.
+    /// A preview can use its own pixels directly. A first pass hands pictures to a later
+    /// pass, so its coarse record must own them beyond the source's last use.
     func areaResample(_ source: Texture, width: Int, height: Int, commands: inout Commands) throws -> Texture {
+        let same = source.width == width && source.height == height && source.format == .rgba32Float
+        if same && !keepsFields { return source }
         let out = try transients.texture(width: width, height: height, format: .rgba32Float, label: "area")
+        if same {
+            commands.copy(source, to: out)
+            return out
+        }
         var params = Params()
         params.rect(out.bounds)
         commands.dispatch(try renderer.kernel("area", "area_resample"), over: out.bounds, [.params(params), .texture(source), .storage(out)])
@@ -901,8 +912,14 @@ final class RenderPass {
         across.float(threshold)
         params.uint(Field.asIs.rawValue)
         params.float(0.0)
-        let rows = try transients.texture(width: source.width, height: source.height, format: format, label: "blur rows")
         let out = try transients.texture(width: source.width, height: source.height, format: format, label: "blur")
+        if reach <= 4 && format == .r32Float {
+            commands.dispatch(
+                try renderer.kernel("blur", "blur_short", format: format), over: out.bounds,
+                [.params(across), .texture(source), .buffer(buffer), .storage(out)])
+            return out
+        }
+        let rows = try transients.texture(width: source.width, height: source.height, format: format, label: "blur rows")
         if reach <= Self.mostTiledReach {
             let spans = (x: (source.width + Self.blurSpan - 1) / Self.blurSpan, y: (source.height + Self.blurSpan - 1) / Self.blurSpan)
             // One or two channels sum only those, not four.

@@ -25,6 +25,8 @@ struct RendererTests {
             ("blur", "blur_rows_single", .r32Float), ("blur", "blur_columns_single", .r32Float), ("box", "box_rows_tiled", nil), ("box", "box_columns_tiled", nil),
             ("blur", "blur_rows_pair", .rg32Float), ("blur", "blur_columns_pair", .rg32Float), ("blur", "blur_rows", .rg32Float),
             ("blur", "blur_columns", .rg32Float), ("extract", "extract", .rg32Float),
+            ("blur", "blur_short", .r32Float), ("box", "box_rows_shared", nil),
+            ("box_terms", "box_rows_shared", nil), ("box_coefficients", "box_rows_shared", nil),
             ("box", "box_rows", nil), ("box", "box_columns", nil),
             ("box_terms", "box_rows", nil), ("box_terms", "box_rows_tiled", nil), ("box_coefficients", "box_rows", nil),
             ("box_coefficients", "box_rows_tiled", nil), ("extract", "extract", .r32Float),
