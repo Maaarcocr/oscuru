@@ -75,6 +75,36 @@ struct RendererTests {
         try perPixel([.profile(RenderPlan.Profile(maps: [], shadowTint: -0.8))])
     }
 
+    /// Linear DNG charts in Lightroom Classic, with two iPhone matrices, as-shot white and no
+    /// detail adjustments. The targets are mean L* at five unclipped levels, rounded to one unit.
+    /// At each level a 0.01%–1% colour cast swept through the hues moved L* by <1 peak to peak.
+    @Test(arguments: [false, true])
+    func nearlyNeutralLightMatchesLightroom(monochrome: Bool) throws {
+        let levels = [0.018, 0.07, 0.18, 0.38, 0.7]
+        let targets: [Double] = monochrome ? [11, 40, 69, 87, 95] : [8, 40, 70, 89, 97]
+        let saturations = [0.0001, 0.001, 0.005, 0.01]
+        let chart = ReferenceImage(width: 360, height: levels.count * saturations.count) { x, y in
+            let p = FittedModel.rgb(Double(x), saturations[y % saturations.count], levels[y / saturations.count])
+            return [p.x, p.y, p.z]
+        }
+        let defaults = PhotoDefaults(sharpening: 0, noiseReduction: 0, colorNoiseReduction: 0)
+        var state = EditingState(defaults: defaults)
+        if monochrome { try state.set(["ConvertToGrayscale": true]) }
+        let plan = RenderPlan(state: state, defaults: defaults, aspect: Double(chart.width) / Double(chart.height), camera: "Apple")
+        let pixels = try renderOnGPU(renderer, plan, chart, width: chart.width, height: chart.height, encoded: false)
+        for y in 0..<chart.height {
+            let target = targets[y / saturations.count]
+            let lightness = (0..<chart.width).map { x in
+                let i = (y * chart.width + x) * 3
+                return Lab(proPhoto: pixels[i..<(i + 3)].map(Double.init)).l
+            }
+            // Allow a small difference in the fitted base curve. Keep a much tighter limit
+            // on variation within a strip so a local band cannot hide in the average.
+            #expect(lightness.allSatisfy { $0.isFinite && abs($0 - target) < 5 }, "row \(y), target L* \(target)")
+            #expect(lightness.max()! - lightness.min()! < 1, "row \(y)")
+        }
+    }
+
     @Test func toneCurves() throws {
         let encodings: [RenderPlan.TableEncoding] = [.log2(minEV: -12, maxEV: 4), .linear(min: 0, max: 2), .gamma18, .sRGB]
         for encoding in encodings {
