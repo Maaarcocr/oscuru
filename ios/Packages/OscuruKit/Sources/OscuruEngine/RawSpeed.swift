@@ -60,6 +60,8 @@ public enum RawSpeed {
     let made = MadeFiles()
     let group = "Developing a RAW file"
     for file in files {
+      // Allow for the unpacked sensor and the copy on the GPU before making either.
+      let bytes = file.width * file.height * (file.linear ? 6 + 8 : 2 + 2)
       let k = screenScale(file)
       let size = (width: (file.width + k - 1) / k, height: (file.height + k - 1) / k)
       let whole = PixelRect(x: 0, y: 0, width: size.width, height: size.height)
@@ -69,7 +71,7 @@ public enum RawSpeed {
 
       benchmark.add(
         Benchmark.Case(
-          group: group, name: "\(file.name): opened, for the full screen",
+          group: group, name: "\(file.name): opened, for the full screen", preparationBytes: bytes,
           ours: {
             let url = try made.url(file)
             let texture = try gpu.texture(width: size.width, height: size.height, format: .rgba16Float, label: "speed test development")
@@ -94,7 +96,7 @@ public enum RawSpeed {
         var support: String?
         benchmark.add(
           Benchmark.Case(
-            group: group, name: "\(file.name): \(label), for the full screen",
+            group: group, name: "\(file.name): \(label), for the full screen", preparationBytes: bytes,
             appleNote: { support },
             ours: {
               let source = try RawSource(data: Data(contentsOf: made.url(file), options: .mappedIfSafe))
@@ -130,7 +132,7 @@ public enum RawSpeed {
         func development(_ run: Int) -> RenderPlan.RawDevelopment { settings.map { RawSpeed.balanced($0, run) } ?? RenderPlan.RawDevelopment(whiteBalance: .asShot) }
         benchmark.add(
           Benchmark.Case(
-            group: group, name: "\(file.name): at full size, in \(tile)-pixel tiles\(label) (an export)",
+            group: group, name: "\(file.name): at full size, in \(tile)-pixel tiles\(label) (an export)", preparationBytes: bytes,
             appleNote: { support },
             ours: {
               let source = try RawSource(data: Data(contentsOf: made.url(file), options: .mappedIfSafe))

@@ -226,6 +226,40 @@ import Testing
         #expect(result.apple?.count == 2)
     }
 
+    /// An interruption on the phone is different from a broken case. It must prevent even
+    /// the next warm-up, profiling sample or preparation from running, on either side.
+    @Test func anInterruptionStopsAllRemainingWork() throws {
+        struct Interrupted: Error {}
+        let benchmark = Benchmark(gpu: gpu)
+        benchmark.warmUps = 1
+        benchmark.runs = 1
+        var calls: [String] = []
+        func prepare(_ side: String) -> () -> Void {
+            calls.append("make \(side)")
+            return { calls.append(side) }
+        }
+        for name in ["first", "second"] {
+            benchmark.add(Benchmark.Case(group: "Test", name: name, preparationBytes: 123, ours: { prepare("o") }, apple: { prepare("a") }))
+        }
+        let expected = ["make o", "o", "o", "o", "o", "make a", "a", "a", "make a", "a", "a", "make o", "o", "o", "o", "o"]
+        for stop in expected.indices {
+            calls = []
+            benchmark.check = { bytes in
+                #expect(bytes == (expected[calls.count].hasPrefix("make") ? 123 : 0))
+                if calls.count == stop { throw Interrupted() }
+            }
+            let results = benchmark.run()
+            #expect(benchmark.interruption is Interrupted)
+            #expect(results.count == (stop < 8 ? 1 : 2))
+            #expect(calls == Array(expected.prefix(stop)))
+        }
+        calls = []
+        benchmark.check = nil
+        #expect(benchmark.run().allSatisfy { $0.failure == nil })
+        #expect(benchmark.interruption == nil)
+        #expect(calls == expected)
+    }
+
     @Test func quantilesFallBetweenTheNearestValues() {
         #expect(Benchmark.median([3, 1, 2]) == 2)
         #expect(Benchmark.median([4, 1, 2, 3]) == 2.5)

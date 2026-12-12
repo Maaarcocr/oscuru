@@ -46,7 +46,7 @@ that commit's scripts.
 | --- | --- | --- | --- |
 | `.github/oscuru-build-request` | `<hash>` | `oscuru-testflight.yml` | Builds that commit, signs it and uploads it with the next build number, then gives it to the testers and to Apple's beta review |
 | `.github/oscuru-listing-request` | `<hash>`, `<hash> check`, `<hash> submit` or `<hash> prices` | `oscuru-app-store.yml` | Puts the listing and the screenshots in App Store Connect. `check` changes nothing: it says where each version stands, what the listing would change and whether a version could be sent. `submit` then sends the version to App Review with the credit packs, and `prices` only reads what each pack sells for and brings in (`docs/app-store.md`, Putting it in) |
-| `.github/oscuru-crash-request` | `<hash>` | `oscuru-crashes.yml` | Reads TestFlight crash submissions. Use a commit with the public summary safeguard. Actions keeps only build numbers and fixed diagnostic terms. |
+| `.github/oscuru-crash-request` | `<hash>` | `oscuru-crashes.yml` | Reads TestFlight crash submissions. Use a commit with the public summary safeguard. Actions keeps only build numbers, fixed diagnostic terms and recognized stack locations. |
 
 Where a version stands: write `<hash> check` and read the run's log. The `now: TestFlight` line shows the latest
 upload for the requested version, processing status and separate internal and external testing states.
@@ -55,7 +55,7 @@ its state in App Store Connect (`WAITING_FOR_REVIEW`, `IN_REVIEW`, `PENDING_DEVE
 `READY_FOR_DISTRIBUTION` and so on), and the submit check after it says whether one can be sent. A version with App
 Review takes no new build: the owner first removes it from review in App Store Connect, which the scripts do not do.
 
-The crash summary lists words present anywhere in a report. A framework name alone does not identify the crashing thread. Keep full logs private. The local `asc.py crashes` command with an authorized key can save them outside Actions.
+Distinguish diagnostic terms found anywhere in a report from frames on the crashing thread. The public summary restricts those frames to known symbols and source file names with line numbers. Keep full logs private. The local `asc.py crashes` command with an authorized key can save them outside Actions.
 
 Change nothing else on that branch: it is Putia's, and public. Follow a run with
 `gh api "repos/Maaarcocr/putia-app/actions/runs?branch=claude/youthful-gates-jldvp7&per_page=3"`, then its jobs

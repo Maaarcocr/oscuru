@@ -142,6 +142,9 @@ extension Benchmark {
             add(
                 Case(
                     group: "Renderer", name: scene.name,
+                    // A full-size scene can need a full half-float development (including
+                    // for zoom) and the export's 8-bit canvas before transient work fits.
+                    preparationBytes: scene.maxEdge <= 0 ? scene.width * scene.height * (scene.export ? 12 : 8) : 0,
                     ours: {
                         // Without the textures earlier cases left, so the memory it holds is its own;
                         // its untimed first run leaves what the timed ones take over, as a photo's
