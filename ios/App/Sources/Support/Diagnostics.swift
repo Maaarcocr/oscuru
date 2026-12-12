@@ -73,6 +73,10 @@ final class Diagnostics {
             MainActor.assumeIsolated { Wakeups.wake() }
         }
         log("App started")
+        if let step = UserDefaults.standard.string(forKey: Diagnostics.speedStepKey) {
+            log("Previous speed test did not finish. Last case started: \(step)")
+            UserDefaults.standard.removeObject(forKey: Diagnostics.speedStepKey)
+        }
     }
 
     /// Notes something that happened.
@@ -111,6 +115,8 @@ final class Diagnostics {
         }
         var total = 0.0
         for index in 0..<Int(count) {
+            // task_threads gives us a send right per thread as well as the array itself.
+            defer { mach_port_deallocate(mach_task_self_, threads[index]) }
             var info = thread_basic_info()
             var size = mach_msg_type_number_t(MemoryLayout<thread_basic_info>.size / MemoryLayout<integer_t>.size)
             let result = withUnsafeMutablePointer(to: &info) { pointer in
@@ -232,6 +238,8 @@ final class Diagnostics {
     }
 
     private(set) var speedTest = SpeedTest.notRun
+    /// Only a synthetic case name, kept locally in case the process ends during the test.
+    private static let speedStepKey = "diagnostics.speedStep"
 
     var isTestingSpeed: Bool {
         if case .running = speedTest { return true }
@@ -244,10 +252,13 @@ final class Diagnostics {
         speedTest = .running(step: 0, of: 0, name: "waiting for other full-size drawing", since: Date())
         log("Speed test started")
         let engine = model.engine
+        let stepKey = Diagnostics.speedStepKey
         Task {
+            defer { UserDefaults.standard.removeObject(forKey: stepKey) }
             do {
                 let report = try await Rendering.run(for: "speed test") {
                     try engine.speedTest { step, count, name in
+                        UserDefaults.standard.set("\(step) of \(count), \(name)", forKey: stepKey)
                         Task { @MainActor in Diagnostics.shared.speedTestReached(step, of: count, name) }
                     }
                 }

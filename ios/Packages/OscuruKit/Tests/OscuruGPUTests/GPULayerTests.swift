@@ -19,6 +19,35 @@ struct GPULayerTests {
         #expect(gpu.limits.maxTextureDimension2D >= 8192)
     }
 
+    @Test func namedKernelsReuseOnlyTheSameVariantAndDevice() throws {
+        let file = UUID().uuidString
+        let source = "@compute @workgroup_size(1) fn main() {}"
+        var loads = 0
+        func variant(_ device: GPU, _ first: PixelFormat?, _ second: PixelFormat?) throws -> Kernel {
+            try device.rawKernel(file, entry: "main", format: first, second: second) {
+                loads += 1
+                return (source, file)
+            }
+        }
+        let first = try variant(gpu, .rg32Float, .rgba16Float)
+        let again = try variant(gpu, .rg32Float, .rgba16Float)
+        #expect(first.pipeline === again.pipeline)
+        #expect(loads == 1)
+        let changed = try variant(gpu, .rgba32Float, .rgba16Float)
+        let omitted = try variant(gpu, .rg32Float, nil)
+        let otherDevice = try GPU.open()
+        let separate = try variant(otherDevice, .rg32Float, .rgba16Float)
+        #expect(loads == 4)
+        #expect(changed.pipeline !== first.pipeline)
+        #expect(omitted.pipeline !== first.pipeline)
+        #expect(separate.pipeline !== first.pipeline)
+        #expect(throws: GPUError.self) {
+            _ = try gpu.rawKernel(file, entry: "main", format: nil, second: nil) { throw GPUError.invalid("failed to load") }
+        }
+        _ = try variant(gpu, nil, nil)
+        #expect(loads == 5)
+    }
+
     @Test func invalidKernelsThrowInsteadOfCrashing() {
         #expect(throws: GPUError.self) {
             _ = try gpu.kernel("@compute @workgroup_size(8) fn main() { let x: f32 = undefined_thing; }")

@@ -38,10 +38,14 @@ public enum SpeedTest {
   /// renderers, and where the graphics processor's time went in ours. Takes minutes; `progress`
   /// hears of each case as it starts (its number from 1, how many there are, its name).
   public static func run(
-    scenes: [Benchmark.Scene] = Benchmark.scenes(), raws: [RawSpeed.File] = RawSpeed.files(), progress: (Int, Int, String) -> Void = { _, _, _ in }
+    scenes: [Benchmark.Scene] = Benchmark.scenes(), raws: [RawSpeed.File] = RawSpeed.files(), check: ((Int) throws -> Void)? = nil,
+    progress: (Int, Int, String) -> Void = { _, _, _ in }
   ) throws -> String {
+    try check?(0)
     let made = try SpeedTest.benchmark(scenes: scenes, raws: raws)
+    made.check = check
     let results = made.run { index, name in progress(index + 1, made.cases.count, name) }
+    if let interruption = made.interruption { throw interruption }
     return Benchmark.report(results, title: title(gpu: made.gpu))
   }
 
@@ -70,8 +74,6 @@ final class CoreImageScenes: @unchecked Sendable {
   let context: CIContext
   private let displayP3 = CGColorSpace(name: CGColorSpace.displayP3)!
   private let lock = NSLock()
-  /// The last development made, by the photo's size and its scale: scenes share them.
-  private var development: (key: String, image: CIImage)?
   private var runs = 0
   private let tables = Tables()
   /// Given each picture drawn (its width, height and pixels, top row first): for tests.
@@ -138,11 +140,7 @@ final class CoreImageScenes: @unchecked Sendable {
       // A colour of its own each time, so Core Image cannot keep the last picture.
       let grey = CGFloat(0.3 + 0.001 * Double(run % 100))
       let image = CIImage(color: CIColor(red: grey, green: grey, blue: grey)).cropped(to: bounds)
-      var canvas = Data(count: width * height * 4)
-      try canvas.withUnsafeMutableBytes { (memory: UnsafeMutableRawBufferPointer) -> Void in
-        guard let base = memory.baseAddress else { throw EngineError.renderFailed("there is no room for the picture") }
-        try context.draw(image, into: base, rowBytes: width * 4, bounds: bounds, format: .RGBA8, colorSpace: displayP3)
-      }
+      _ = try bitmap(image, bounds: bounds, rows: height)
     }
   }
 
@@ -165,19 +163,43 @@ final class CoreImageScenes: @unchecked Sendable {
     let image = try graph(prepared, exposure: exposure)
     let width = Int(prepared.drawn.width)
     let height = Int(prepared.drawn.height)
-    var canvas = Data(count: width * height * 4)
     let rows = prepared.scene.export ? max(1, 8_000_000 / width) : height
+    let canvas = try bitmap(image, bounds: prepared.drawn, rows: rows)
+    deliver?(width, height, canvas)
+  }
+
+  /// As with the RAW comparison, ask Core Image for a task that reports errors. The older
+  /// render(toBitmap:) entry point aborted inside Core Image on a phone. Keep the same RGBA8
+  /// canvas and wait for every band while its memory is borrowed and the timer is running.
+  func bitmap(_ image: CIImage, bounds: CGRect, rows: Int) throws -> Data {
+    let width = Int(bounds.width), height = Int(bounds.height)
+    guard width > 0, height > 0, rows > 0 else { throw EngineError.renderFailed("there was nothing to draw") }
+    let strideBytes = width * 4
+    var canvas = Data(count: strideBytes * height)
     try canvas.withUnsafeMutableBytes { (memory: UnsafeMutableRawBufferPointer) -> Void in
       guard let base = memory.baseAddress else { throw EngineError.renderFailed("there is no room for the picture") }
       // Top band first: Core Image counts rows from the bottom.
       for top in stride(from: 0, to: height, by: rows) {
-        let count = min(rows, height - top)
-        let bounds = CGRect(
-          x: prepared.drawn.minX, y: prepared.drawn.maxY - CGFloat(top + count), width: prepared.drawn.width, height: CGFloat(count))
-        try context.draw(image, into: base + top * width * 4, rowBytes: width * 4, bounds: bounds, format: .RGBA8, colorSpace: displayP3)
+        try autoreleasepool {
+          let count = min(rows, height - top)
+          let band = CGRect(x: bounds.minX, y: bounds.maxY - CGFloat(top + count), width: bounds.width, height: CGFloat(count))
+          let start = base + top * strideBytes
+          let destination = CIRenderDestination(bitmapData: start, width: width, height: count, bytesPerRow: strideBytes, format: .RGBA8)
+          destination.colorSpace = displayP3
+          let task = try context.startTask(toRender: image.settingAlphaOne(in: band), from: band, to: destination, at: .zero)
+          _ = try task.waitUntilCompleted()
+          // A refused render can leave the zeroed canvas untouched.
+          for row in [0, count / 2, count - 1] {
+            for column in [0, width / 2, width - 1] {
+              guard start.load(fromByteOffset: row * strideBytes + 4 * column + 3, as: UInt8.self) != 0 else {
+                throw EngineError.renderFailed("Core Image did not draw the picture")
+              }
+            }
+          }
+        }
       }
     }
-    deliver?(width, height, canvas)
+    return canvas
   }
 
   /// The engine's graph for the scene over its development.
@@ -279,12 +301,9 @@ final class CoreImageScenes: @unchecked Sendable {
   // MARK: The photo developed
 
   /// The made-up photo developed at 1 / k, as a Metal texture Core Image reads in place, in the
-  /// working space. The last one is kept: scenes of one size share it.
+  /// working space. Only this scene's prepared work retains it. Clearing CIContext's caches
+  /// cannot release a development still held here (390 MB at the largest size).
   private func development(width: Int, height: Int, k: Int, settings: RenderPlan.RawDevelopment) throws -> CIImage {
-    let key = "\(width)×\(height)/\(k)"
-    if let kept = lock.withLock({ development }), kept.key == key { return kept.image }
-    // The one before goes first: they can be large.
-    lock.withLock { development = nil }
     let size = (width: (width + k - 1) / k, height: (height + k - 1) / k)
     let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: size.width, height: size.height, mipmapped: false)
     descriptor.usage = [.shaderRead]
@@ -317,9 +336,7 @@ final class CoreImageScenes: @unchecked Sendable {
       throw EngineError.renderFailed("Core Image cannot read the development")
     }
     // Metal's rows run from the top, Core Image's from the bottom; linear ProPhoto to the working space.
-    let developed = CoreImageSource.apply(RenderPlan.Output.matrix(.sRGB), to: image.oriented(.downMirrored).atOrigin())
-    lock.withLock { development = (key, developed) }
-    return developed
+    return CoreImageSource.apply(RenderPlan.Output.matrix(.sRGB), to: image.oriented(.downMirrored).atOrigin())
   }
 
   // MARK: Filters, as the engine used them

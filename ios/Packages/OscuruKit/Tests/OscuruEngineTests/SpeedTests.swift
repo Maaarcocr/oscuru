@@ -31,6 +31,10 @@ final class SpeedTests: XCTestCase {
     }
     let report = Benchmark.report(results, title: SpeedTest.title(gpu: try GPU.shared()))
     XCTAssertTrue(report.contains("Core Image"), report)
+    let annotated = results.filter { $0.appleNote != nil }
+    XCTAssertEqual(annotated.count, 4)
+    XCTAssertTrue(annotated.allSatisfy { $0.name.contains("noise reduction 25") })
+    XCTAssertTrue(report.contains("noise reduction support, luminance"), report)
   }
 
   /// The app's way in: the engine runs it as full-size work, says how far it is, and keeps it in
@@ -49,6 +53,47 @@ final class SpeedTests: XCTestCase {
     XCTAssertEqual(activity.what, "speed test")
     XCTAssertTrue(activity.large)
     XCTAssertFalse(activity.failed)
+  }
+
+  func testLeavingTheScreenInterruptsTheRunningSpeedTest() throws {
+    let engine = Engine()
+    var started: [Int] = []
+    XCTAssertThrowsError(try engine.speedTest(scenes: [], raws: []) { step, _, _ in
+      started.append(step)
+      engine.isInBackground = true
+    }) { error in
+      XCTAssertTrue(String(describing: error).contains("left the screen"))
+    }
+    XCTAssertEqual(started, [1])
+    XCTAssertTrue(engine.activity.isEmpty)
+    XCTAssertEqual(engine.recentActivity.first?.failed, true)
+    engine.isInBackground = false
+    XCTAssertNoThrow(try engine.speedTest(scenes: [], raws: []))
+  }
+
+  /// Same colours and orientation as the original bitmap comparison, including the last
+  /// short band and a crop whose rows don't start at the origin.
+  func testBitmapTaskReadsTheRightRowsAndFinishesBeforeDelivery() throws {
+    let apple = try CoreImageScenes(gpu: try GPU.shared())
+    let width = 53, height = 17
+    let bounds = CGRect(x: 7, y: 9, width: width, height: height)
+    let blue = CIImage(color: CIColor(red: 0, green: 0, blue: 1)).cropped(to: bounds)
+    let red = CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: CGRect(x: 7, y: 18, width: 35, height: 8))
+    let image = red.composited(over: blue)
+    let p3 = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
+    var reference = Data(count: width * height * 4)
+    try reference.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+      try apple.context.draw(image, into: try XCTUnwrap(bytes.baseAddress), rowBytes: width * 4, bounds: bounds, format: .RGBA8, colorSpace: p3)
+    }
+    XCTAssertGreaterThan(reference[0], reference[2])
+    XCTAssertLessThan(reference[reference.count - 4], reference[reference.count - 2])
+    for rows in [height, 5, 1] {
+      let actual = try apple.bitmap(image, bounds: bounds, rows: rows)
+      XCTAssertEqual(actual.count, reference.count)
+      let worst = zip(actual, reference).reduce(0) { max($0, abs(Int($1.0) - Int($1.1))) }
+      XCTAssertLessThanOrEqual(worst, 1, "rows per band: \(rows)")
+    }
+    XCTAssertThrowsError(try apple.bitmap(image, bounds: bounds, rows: 0))
   }
 
   /// Core Image's side draws the frame Oscuru's draws: the same size, the photo the same way up.

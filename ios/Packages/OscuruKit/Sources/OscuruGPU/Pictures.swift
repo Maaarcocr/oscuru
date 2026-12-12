@@ -349,6 +349,9 @@ extension Renderer {
                 let readback = commands.read(picture)
                 frame.release(picture)
                 try gpu.run(commands, label: "tile")
+                // This tile is complete. Its released textures are safe for the next
+                // upload. The coarse fields and masks still in use stay with the frame.
+                frame.transients.recycle()
                 try Renderer.checkDrawn(readback.data, width: rect.width, height: rect.height)
                 try deliver(rect, readback.data)
             }

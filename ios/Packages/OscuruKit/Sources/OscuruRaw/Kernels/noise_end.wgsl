@@ -77,14 +77,23 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     textureStore(output, p, vec4f(r.y + g, g, r.z + g, 0.0));
 }
 
-// At a working scale, over the work area's pixels: what the reduction takes from the pixel's block
-// (its denoised values less its start), in red, green and blue, taken from the pixel.
+// One correction per working block. Its four or sixteen pixels all receive the same change,
+// so evaluate the coarse correction's 4 × 4 interpolation just once. The first and last blocks
+// can be cut short by the edges of the active area, as in noise_start.
 @compute @workgroup_size(16, 16)
 fn spread(@builtin(global_invocation_id) id: vec3u) {
-    let p = vec2i(id.xy);
-    if (p.x >= params.pixels.x || p.y >= params.pixels.y) { return; }
-    let b = (p - params.blocks.yz) / params.blocks.x;
+    let b = vec2i(id.xy);
+    if (any(b >= params.size)) { return; }
     let d = reduced(b) - textureLoad(start, b, 0).xyz;
     let g = d.x - (d.y + d.z) / 4.0;
-    textureStore(output, p, vec4f(textureLoad(picture, p, 0).rgb + vec3f(d.y + g, g, d.z + g), 0.0));
+    let change = vec3f(d.y + g, g, d.z + g);
+    let w = params.blocks.x;
+    let low = max(params.blocks.yz + b * w, vec2i(0));
+    let high = min(params.blocks.yz + (b + 1) * w, params.pixels);
+    for (var y = low.y; y < high.y; y++) {
+        for (var x = low.x; x < high.x; x++) {
+            let p = vec2i(x, y);
+            textureStore(output, p, vec4f(textureLoad(picture, p, 0).rgb + change, 0.0));
+        }
+    }
 }

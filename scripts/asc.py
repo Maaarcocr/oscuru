@@ -4,7 +4,7 @@
     asc.py prepare WORK_DIR CERT_SERIAL   bundle IDs, app record, profiles and next build number
     asc.py testers APP_ID                 an internal TestFlight group that gets every build
     asc.py share BUILD [WHAT_TO_TEST]     that build, once Apple has processed it, to the invited testers
-    asc.py crashes OUT_DIR                the crash reports testers sent from TestFlight, with their logs
+    asc.py crashes OUT_DIR                TestFlight crash summaries in Actions, full logs only locally
     asc.py listing [CAPTURES] [--check]   the App Store listing (scripts/app-store/listing.json) and the
                                           screenshots in CAPTURES (compose.js's output); --check only reads
     asc.py submit [--check]               the waiting version, with its in-app purchases, to App Review
@@ -20,11 +20,15 @@ import base64
 import hashlib
 import json
 import os
+import re
+import subprocess
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from functools import cache
+from pathlib import Path
 
 import jwt
 
@@ -559,6 +563,22 @@ def listing(captures=None, check=False):
         with open(path, "rb") as handle:
             return hashlib.md5(handle.read()).hexdigest()
 
+    # A TestFlight upload can precede the App Store version. Check it even when the external
+    # tester group could not be set up and the upload workflow never waited for processing.
+    if check:
+        query = {"filter[app]": app, "filter[preReleaseVersion.version]": want["version"],
+                 "sort": "-uploadedDate", "limit": 1, "include": "buildBetaDetail"}
+        builds = read("/v1/builds", "the latest TestFlight build", query)
+        if builds is not None:
+            latest = next(iter(builds["data"]), None)
+            beta = next((item["attributes"] for item in builds.get("included", []) if item["type"] == "buildBetaDetails"), {})
+            if latest:
+                info = latest["attributes"]
+                show("TestFlight", f"{want['version']} ({info['version']}) {info['processingState']}, "
+                     f"internal {beta.get('internalBuildState', 'unknown')}, external {beta.get('externalBuildState', 'unknown')}")
+            else:
+                show("TestFlight", f"no build yet for {want['version']}")
+
     # The app: its content rights, and where Apple sends purchase and refund notifications (both
     # environments, version 2, as the server reads them).
     reply = read(f"/v1/apps/{app}", "the app")
@@ -978,10 +998,64 @@ def prices():
                 f"({priced[-1][0]}), half above ${left[len(left) // 2]:.2f}. Below the cost of its model use: {', '.join(losing) or 'none'}.")
 
 
+@cache
+def swift_sources():
+    return {p.stem for p in (Path(__file__).resolve().parents[1] / "ios").rglob("*.swift")
+            if p.stem.isidentifier() and not p.stem.startswith("_")}
+
+
+def crash_frames(text):
+    """Keep the exception and faulting stack locations. No paths, comments or untrusted symbols."""
+    known = (
+        "abort", "objc_exception_throw", "objc_release", "swift_release", "swift_retain", "swift_abortRetainUnowned",
+        "swift_unexpectedError", "swift_task_reportUnexpectedExecutor", "swift_dynamicCastFailure",
+        "swift_beginAccess", "swift_endAccess", "swift_abort", "swift_reportError", "swift_deallocClassInstance",
+        "swift_isUniquelyReferenced", "dispatch_assert_queue", "dispatch_sync", "dispatch_semaphore",
+        "pthread_kill", "pthread_mutex", "malloc", "free", "cxa_throw", "terminate", "fatalError",
+        "NSException", "NSAssertionHandler", "NSInvalidArgumentException", "MTLCommandBuffer",
+        "CIContext", "CIFilter", "CIRAWFilter", "CIImage", "CI::", "AGX", "Metal", "CoreImage", "CoreFoundation",
+        "CoreGraphics", "ImageIO", "UIKitCore", "Foundation", "libswiftCore", "libdispatch", "libsystem",
+        "wgpu", "Rust", "Oscuru", "Benchmark", "SpeedTest", "RawSpeed", "Diagnostics",
+        "__assert_rtn", "os_unfair_lock", "abort_with_payload", "malloc_zone", "tiny_malloc",
+        "CGBitmapContext", "CGContext", "CIKernel", "CIRender", "CIFormat", "IOSurface",
+        "render", "toBitmap", "RenderTask", "texture", "Texture", "MTL", "allocation", "checkMemory",
+        "bad_alloc", "CppException", "commandBuffer", "createImage", "kprintf",
+    )
+    traces = []
+    for section in re.split(r"(?m)^(?:Last Exception Backtrace|Thread \d+ Crashed[^:\n]*):[ \t]*\r?\n", text)[1:]:
+        frames = []
+        for line in section.splitlines()[:32]:
+            if not re.match(r"^\s*\d+\s+", line):
+                break
+            locations = [f"{file}.swift:{number}" for file, number in re.findall(r"(\w+)\.swift:(\d{1,6})", line)
+                         if file in swift_sources()]
+            matches = [term for term in known if term in line]
+            frames.append("/".join(dict.fromkeys(locations + matches)) or "?")
+        if frames:
+            traces.append(" > ".join(frames))
+    return traces
+
+
+def crash_summary(build, text):
+    """Only fixed diagnostic terms can reach a public workflow. Never echo log lines or feedback."""
+    markers = (
+        "EXC_BAD_ACCESS", "EXC_BREAKPOINT", "EXC_CRASH", "EXC_RESOURCE", "SIGABRT", "SIGKILL",
+        "SIGSEGV", "SIGTRAP", "Jetsam", "highwater", "per-process-limit", "out of memory",
+        "0x8badf00d", "watchdog", "MTLCommandBufferError", "Metal", "CoreImage", "ImageIO",
+        "wgpu", "RawSpeed", "SpeedTest", "Benchmark", "Diagnostics", "SwiftUI", "libswiftCore",
+    )
+    number = str(build)
+    if not number.isascii() or not number.isdecimal() or len(number) > 10:
+        number = "unknown"
+    lower = text.lower()
+    found = [term for term in markers if term.lower() in lower]
+    summary = f"Build {number}, log mentions " + (", ".join(found) or "no known markers")
+    return "\n".join([summary] + crash_frames(text))
+
+
 def crashes(out):
-    """Saves every crash report sent from TestFlight for this app: what Apple records with it (the
-    build, device, system, how long the app had run) and the crash log itself. Leaves out who sent
-    it. Reads only."""
+    """Reads TestFlight crash reports. Keep raw crash logs and metadata out of Actions artifacts."""
+    public_run = os.environ.get("GITHUB_ACTIONS") == "true"
     os.makedirs(out, exist_ok=True)
     reply = ok(*call("GET", "/v1/apps", query={"filter[bundleId]": BUNDLE_ID}), "look up the app")
     apps = [a for a in reply["data"] if a["attributes"]["bundleId"] == BUNDLE_ID]
@@ -1016,6 +1090,9 @@ def crashes(out):
             text = data.get("logText") or next((v for v in data.values() if isinstance(v, str) and len(v) > 200), "") or json.dumps(data, indent=2)
         else:
             text = f"(no crash log: HTTP {status}: {reason(log)})"
+        if public_run:
+            summary.append(crash_summary(submission.get("buildNumber"), text if status < 300 else ""))
+            continue
         name = f"{index + 1:02d}-build{submission.get('buildNumber') or 'unknown'}"
         with open(os.path.join(out, name + ".crash"), "w") as handle:
             handle.write(text)
@@ -1027,7 +1104,19 @@ def crashes(out):
     print("\n".join(summary))
 
 
+def internal_build():
+    """Both TestFlight jobs check out the requested commit before running this script."""
+    audience = subprocess.check_output(
+        ["git", "log", "-1", "--format=%(trailers:key=TestFlight,valueonly)"],
+        cwd=os.path.dirname(os.path.abspath(__file__)), text=True,
+    )
+    return "internal" in audience.lower().splitlines()
+
+
 if __name__ == "__main__":
+    if sys.argv[1] in ("testers", "share") and internal_build():
+        notice("Internal TestFlight build. Keeping the current testers and skipping external distribution and beta review.")
+        sys.exit(0)
     if sys.argv[1] == "prepare":
         prepare(sys.argv[2], sys.argv[3])
     elif sys.argv[1] == "testers":

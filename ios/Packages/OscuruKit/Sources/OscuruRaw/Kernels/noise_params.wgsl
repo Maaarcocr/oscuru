@@ -59,9 +59,10 @@ const tile_pixels = 256;
 // The first pixel of a workgroup's tile: workgroups go (spacing) phases across and down within
 // each 16 · spacing square.
 fn tile_first(group: vec3u) -> vec2i {
-    let s = params.spacing;
     let g = vec2i(group.xy);
-    return (g / s) * (tile_side * s) + g % s;
+    // At level j the spacing is 2^j, so the low bits select the phase.
+    let phase = g & vec2i(params.spacing - 1);
+    return (g - phase) * tile_side + phase;
 }
 
 // The pixel tile place i stands for.

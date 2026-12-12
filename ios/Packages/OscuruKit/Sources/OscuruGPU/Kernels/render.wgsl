@@ -176,8 +176,8 @@ fn profile(p: vec3f, o: u32) -> vec3f {
 const MIDDLE = -2.4739311883324122; // log₂ 0.18
 
 // [highlights, shadows, clarity, texture, dehaze, fields, count, (mask, five amounts)…]; fields: 1
-// clarity's blur (coarse1), 2 texture's blur (fine0), 4 dehaze's veil and white (coarse2). The base
-// is coarse0's A and B. The two middles are in fine1's single texel.
+// clarity's blur (coarse1), 2 texture's blur (fine0), 4 dehaze's veil and white (coarse2). 8 for
+// highlights and shadows (fine1). Only fields 1 and 8 use the base (coarse0).
 fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var local = array<f32, 5>(0.0, 0.0, 0.0, 0.0, 0.0);
     let count = data[o + 6u];
@@ -193,14 +193,19 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     let dehaze = local[4] + real(o + 4u);
     let fields = data[o + 5u];
     let l = log_luminance(p);
-    let ab = field_at(coarse0, position, params.frame);
-    let base = ab.x * l + ab.y;
-    let mid = textureLoad(fine1, vec2i(0), 0).xy;
-    var delta = 1.5 * highlights * smooth01(mid.x - 2.0, mid.x + 5.0, base);
-    delta += 1.5 * shadows * (1.0 - smooth01(mid.y - 3.0, mid.y + 0.375, base));
-    if ((fields & 1u) != 0u) {
-        let blurred = field_at(coarse1, position, params.frame).x;
-        delta += 0.6 * clarity * (l - blurred) * (1.0 - smooth01(1.5, 4.0, abs(base - MIDDLE)));
+    var delta = 0.0;
+    if ((fields & 9u) != 0u) {
+        let ab = field_at(coarse0, position, params.frame);
+        let base = ab.x * l + ab.y;
+        if ((fields & 8u) != 0u) {
+            let mid = textureLoad(fine1, vec2i(0), 0).xy;
+            delta = 1.5 * highlights * smooth01(mid.x - 2.0, mid.x + 5.0, base);
+            delta += 1.5 * shadows * (1.0 - smooth01(mid.y - 3.0, mid.y + 0.375, base));
+        }
+        if ((fields & 1u) != 0u) {
+            let blurred = field_at(coarse1, position, params.frame).x;
+            delta += 0.6 * clarity * (l - blurred) * (1.0 - smooth01(1.5, 4.0, abs(base - MIDDLE)));
+        }
     }
     if ((fields & 2u) != 0u) {
         delta += 0.5 * texture * (l - fine_at(fine0, position).x);

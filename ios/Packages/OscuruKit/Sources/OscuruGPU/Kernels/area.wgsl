@@ -38,6 +38,15 @@ fn area_resample(@builtin(global_invocation_id) id: vec3u) {
     let texel = rect_pixel(id.xy, params.rect);
     let size = vec2i(textureDimensions(source));
     let out = params.rect.zw;
+    // The full-screen picture often has exactly two source pixels per axis.
+    // Each overlap is then one, and each tap has weight 1/2 in its pass.
+    if (all(size == 2 * out)) {
+        let p = 2 * texel;
+        let top = 0.5 * textureLoad(source, p, 0) + 0.5 * textureLoad(source, p + vec2i(1, 0), 0);
+        let bottom = 0.5 * textureLoad(source, p + vec2i(0, 1), 0) + 0.5 * textureLoad(source, p + vec2i(1, 1), 0);
+        textureStore(output, texel, 0.5 * top + 0.5 * bottom);
+        return;
+    }
     let scale = f32(size.y) / f32(out.y);
     let start = f32(texel.y) * scale;
     let end = f32(texel.y + 1) * scale;

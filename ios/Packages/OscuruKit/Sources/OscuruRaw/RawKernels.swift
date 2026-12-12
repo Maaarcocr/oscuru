@@ -11,17 +11,19 @@ enum RawKernels {
     /// The kernel `entry` of `Kernels/<name>.wgsl`, compiled once per graphics processor (it keeps
     /// what it compiled).
     static func kernel(_ gpu: GPU, _ name: String, entry: String = "main", format: PixelFormat? = nil, second: PixelFormat? = nil) throws -> Kernel {
-        var source = try resolved(name)
-        var label = "raw.\(name).\(entry)"
-        if let format {
-            source = source.replacingOccurrences(of: "{{FORMAT}}", with: format.wgslName)
-            label += "[\(format.wgslName)]"
+        try gpu.rawKernel(name, entry: entry, format: format, second: second) {
+            var source = try resolved(name)
+            var label = "raw.\(name).\(entry)"
+            if let format {
+                source = source.replacingOccurrences(of: "{{FORMAT}}", with: format.wgsl)
+                label += "[\(format.wgsl)]"
+            }
+            if let second {
+                source = source.replacingOccurrences(of: "{{FORMAT2}}", with: second.wgsl)
+                label += "[\(second.wgsl)]"
+            }
+            return (source, label)
         }
-        if let second {
-            source = source.replacingOccurrences(of: "{{FORMAT2}}", with: second.wgslName)
-            label += "[\(second.wgslName)]"
-        }
-        return try gpu.kernel(source, entry: entry, label: label)
     }
 
     /// `Kernels/<name>.wgsl` with its `//! raw` lines replaced by those files.
@@ -52,20 +54,5 @@ enum RawKernels {
             lines.append(try resolve(other, included: &included))
         }
         return lines.joined(separator: "\n")
-    }
-}
-
-extension PixelFormat {
-    /// The format's name in WGSL, for a kernel's storage texture.
-    var wgslName: String {
-        switch self {
-        case .rgba8Unorm: "rgba8unorm"
-        case .r8Unorm: "r8unorm"
-        case .rgba16Float: "rgba16float"
-        case .rgba32Float: "rgba32float"
-        case .r32Float: "r32float"
-        case .rg32Float: "rg32float"
-        case .r16Float: "r16float"
-        }
     }
 }

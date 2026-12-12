@@ -250,9 +250,8 @@ final class PhotoEditor {
         // Said once, with the next instruction.
         let intent = self.intent
         self.intent = nil
-        let port = EditorPort(editor: self)
         let transcript = transcript
-        start {
+        start { port in
             // The photo as the person sees it goes with the words, and is kept with them.
             let context = await port.context()
             var pictures: [PictureRef] = []
@@ -275,7 +274,7 @@ final class PhotoEditor {
     func continueRun() {
         guard canContinue else { return }
         let transcript = transcript
-        start { _ = try await transcript.append(.resume(automatic: false)) }
+        start { _ in _ = try await transcript.append(.resume(automatic: false)) }
     }
 
     /// Carries on with work the app was closed during, as soon as the photo is open again. Work
@@ -287,13 +286,13 @@ final class PhotoEditor {
             return
         }
         let transcript = transcript
-        start { _ = try await transcript.append(.resume(automatic: true)) }
+        start { _ in _ = try await transcript.append(.resume(automatic: true)) }
     }
 
     /// Runs the assistant's loop on the transcript, once `prepare` has written what starts it.
     /// It works while the app is open; when the app leaves the screen iOS suspends it, and it
     /// carries on from where it was when the app is back.
-    private func start(_ prepare: @escaping @Sendable () async throws -> Void) {
+    private func start(_ prepare: @escaping @Sendable (EditorPort) async throws -> Void) {
         let client = modelClient()
         let model = account.modelName
         let window = account.contextWindow
@@ -305,7 +304,7 @@ final class PhotoEditor {
         Diagnostics.shared.log("\(document.fileName): assistant started (model \(model))")
         task = Task {
             do {
-                try await prepare()
+                try await prepare(port)
                 try await Agent.run(
                     transcript: transcript, client: client, model: model, contextWindow: window, port: port, sleep: Network.pause
                 ) { event in
@@ -323,7 +322,7 @@ final class PhotoEditor {
     /// called when a run ends and when such a message is written with nobody working.
     private func followUp() {
         guard !isWorking, account.canUseAssistant, conversation.halt == nil, !conversation.queued.isEmpty else { return }
-        start {}
+        start { _ in }
     }
 
     private func finish() {
@@ -408,12 +407,26 @@ final class PhotoEditor {
 }
 
 /// What the agent can learn about the photo and do to it: the phone's side of `execute_edit_script`.
-private struct EditorPort: AgentPort {
+private actor EditorPort: AgentPort {
     let editor: PhotoEditor
+    /// One instruction, one starting picture. The transcript still stores a separate
+    /// reference with each delivery, and resuming a run rebuilds this on demand.
+    private var starting: (state: EditingState, jpeg: Data)?
 
-    private func picture(_ state: EditingState, _ label: String) async -> [LabeledImage] {
+    init(editor: PhotoEditor) {
+        self.editor = editor
+    }
+
+    private func picture(_ state: EditingState, _ label: String, startingPoint: Bool = false) async -> [LabeledImage] {
+        if startingPoint, let starting, starting.state == state {
+            return [LabeledImage(label: label, jpeg: starting.jpeg)]
+        }
         let renderer = editor.renderer
-        return await Rendering.value(for: renderer.id) { renderer.image(of: state, region: nil, maxEdge: Prompt.defaultImageEdge).map { [LabeledImage(label: label, jpeg: $0)] } } ?? []
+        guard let jpeg = await Rendering.value(for: renderer.id, {
+            renderer.image(of: state, region: nil, maxEdge: Prompt.defaultImageEdge)
+        }) else { return [] }
+        if startingPoint { starting = (state, jpeg) }
+        return [LabeledImage(label: label, jpeg: jpeg)]
     }
 
     func context() async -> AgentContext {
@@ -427,8 +440,8 @@ private struct EditorPort: AgentPort {
     func openingImages() async -> [LabeledImage] {
         let state = await editor.state
         let original = editor.renderer.original(framedLike: state)
-        guard state != original else { return await picture(state, "The photo (not edited yet):") }
-        return await picture(original, "The original photo, with no edits:") + picture(state, "The photo as it is now:")
+        guard state != original else { return await picture(state, "The photo (not edited yet):", startingPoint: true) }
+        return await picture(original, "The original photo, with no edits:") + picture(state, "The photo as it is now:", startingPoint: true)
     }
 
     func execute(arguments: JSONValue) async -> ToolExecution {
@@ -468,7 +481,7 @@ private struct EditorPort: AgentPort {
         var images = outcome.shown
         if changed {
             // Always both: the photo before this request's edits, and as it is now.
-            images += await picture(before, "Before your edits for this request:")
+            images += await picture(before, "Before your edits for this request:", startingPoint: true)
             images += await picture(after, "After, as the photo is now:")
         }
         return ToolExecution(payload: .object(payload), images: images, state: changed ? after : nil)

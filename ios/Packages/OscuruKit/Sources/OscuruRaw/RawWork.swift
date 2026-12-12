@@ -280,7 +280,8 @@ final class RawWork {
     }
 
     /// The field's cells a work area's highlights read, and the cells their fine sums need.
-    func fieldRects(_ work: RawRect) -> (cells: RawRect, votes: RawRect) {
+    func fieldRects(_ area: RawRect) -> (cells: RawRect, votes: RawRect)? {
+        guard let work = upload.clipped?.covering(area) else { return nil }
         let cellRect: RawRect
         if bayer {
             let x0 = max(0, work.x / 2 - 1), y0 = max(0, work.y / 2 - 1)
@@ -303,13 +304,19 @@ final class RawWork {
         var need = RawTextures.Need()
         need.width = max(works.map(\.width).max() ?? 1, covering.width)
         need.height = max(works.map(\.height).max() ?? 1, covering.height)
-        if upload.anyClipped {
-            let rects = works.map { fieldRects($0) }
+        if upload.clipped != nil {
+            let rects = works.compactMap { fieldRects($0) }
             need.cells = (rects.map(\.cells.width).max() ?? 1, rects.map(\.cells.height).max() ?? 1)
             need.votes = (rects.map(\.votes.width).max() ?? 1, rects.map(\.votes.height).max() ?? 1)
         }
         need.bayer = bayer
         need.reduces = reducesLuma || reducesChroma
+        if need.reduces {
+            // Only the input and the final spread need every photosite. At most two blocks
+            // along each axis can be cut short by the edges of the active area.
+            func blocks(_ length: Int) -> Int { (length + 2 * (workingScale - 1)) / workingScale }
+            need.noise = (max(covering.width, blocks(need.width)), max(covering.height, blocks(need.height)))
+        }
         textures = try upload.textures(gpu: gpu, need)
     }
 
@@ -385,8 +392,7 @@ final class RawWork {
         // The highlight field's fine sums over the cells this work area reads.
         var fine = t.dummy
         var fineOrigin = (x: 0, y: 0)
-        if upload.anyClipped, let votes = t.votes, let rows = t.rows, let fineTexture = t.fine {
-            let rects = fieldRects(work)
+        if let rects = fieldRects(work), let votes = t.votes, let rows = t.rows, let fineTexture = t.fine {
             var p = field.params(origin: (rects.votes.x, rects.votes.y), extent: (rects.votes.width, rects.votes.height))
             commands.dispatch(try RawKernels.kernel(gpu, "field", entry: "votes"), width: rects.votes.width, height: rects.votes.height, [
                 .params(p), .texture(upload.sensor), .buffer(upload.clips), .storage(votes),
@@ -422,7 +428,7 @@ final class RawWork {
         p.ivec2(coarse?.width ?? 1, coarse?.height ?? 1)
         p.ivec2(fineOrigin.x, fineOrigin.y)
         p.int(bayer ? 1 : 3)
-        p.int(upload.anyClipped ? 1 : 0)
+        p.int(fine === t.dummy ? 0 : 1)
         p.ivec4(pattern[0], pattern[1], pattern[2], pattern[3])
         p.vec4(balance[0], balance[1], balance[2], 0)
         p.vec4(log(1 / balance[0]), log(1 / balance[2]), Highlights.neutralWeight, Float(Highlights.coarseBlock))
@@ -646,7 +652,7 @@ final class RawWork {
         }
         let spread = t.chromaLevel!
         commands.dispatch(
-            try RawKernels.kernel(gpu, "noise_end", entry: "spread"), width: work.width, height: work.height,
+            try RawKernels.kernel(gpu, "noise_end", entry: "spread"), width: size.0, height: size.1,
             [.params(end), .texture(luma), .texture(colours), .texture(correction ?? t.dummy), .storage(spread), .texture(t.picture), .texture(start)])
         return spread
     }
@@ -808,24 +814,28 @@ final class RawTextures: @unchecked Sendable {
         var height = 1
         var cells = (width: 1, height: 1)
         var votes = (width: 1, height: 1)
+        var noise = (width: 1, height: 1)
         var bayer = true
         var reduces = false
 
         static func == (a: Need, b: Need) -> Bool {
-            a.width == b.width && a.height == b.height && a.cells == b.cells && a.votes == b.votes && a.bayer == b.bayer && a.reduces == b.reduces
+            a.width == b.width && a.height == b.height && a.cells == b.cells && a.votes == b.votes && a.noise == b.noise
+                && a.bayer == b.bayer && a.reduces == b.reduces
         }
 
         /// Whether textures made for `self` serve `other`.
         func covers(_ other: Need) -> Bool {
             width >= other.width && height >= other.height && cells.width >= other.cells.width && cells.height >= other.cells.height
-                && votes.width >= other.votes.width && votes.height >= other.votes.height && bayer == other.bayer && (reduces || !other.reduces)
+                && votes.width >= other.votes.width && votes.height >= other.votes.height
+                && noise.width >= other.noise.width && noise.height >= other.noise.height && bayer == other.bayer && (reduces || !other.reduces)
         }
 
         /// The larger of both.
         func union(_ other: Need) -> Need {
             Need(
                 width: max(width, other.width), height: max(height, other.height), cells: (max(cells.width, other.cells.width), max(cells.height, other.cells.height)),
-                votes: (max(votes.width, other.votes.width), max(votes.height, other.votes.height)), bayer: bayer, reduces: reduces || other.reduces)
+                votes: (max(votes.width, other.votes.width), max(votes.height, other.votes.height)),
+                noise: (max(noise.width, other.noise.width), max(noise.height, other.noise.height)), bayer: bayer, reduces: reduces || other.reduces)
         }
     }
 
@@ -853,41 +863,48 @@ final class RawTextures: @unchecked Sendable {
     let chromaB: Texture?
     let chromaLevel: Texture?
 
-    init(gpu: GPU, _ need: Need, clipped: Bool) throws {
+    init(gpu: GPU, _ need: Need, clipped: Bool, reusing previous: RawTextures?) throws {
         self.need = need
         let w = need.width, h = need.height
-        func make(_ format: PixelFormat, _ label: String, _ width: Int = 0, _ height: Int = 0) throws -> Texture {
-            try gpu.texture(width: width > 0 ? width : w, height: height > 0 ? height : h, format: format, label: "raw \(label)")
+        // A later tile can need a wider highlight field even when all other textures fit.
+        // Keep each scratch texture that still fits to avoid holding two full sets at once.
+        func make(_ old: Texture?, _ format: PixelFormat, _ label: String, _ width: Int, _ height: Int) throws -> Texture {
+            if let old, old.width == width && old.height == height && old.format == format { return old }
+            return try gpu.texture(width: width, height: height, format: format, label: "raw \(label)")
         }
-        dummy = try make(.rgba32Float, "nothing", 1, 1)
-        picture = try make(.rgba32Float, "picture")
+        dummy = try make(previous?.dummy, .rgba32Float, "nothing", 1, 1)
+        picture = try make(previous?.picture, .rgba32Float, "picture", w, h)
         if need.bayer {
-            mosaic = try make(.r32Float, "mosaic")
-            differences = try make(.rg32Float, "demosaic differences")
-            sums = try make(.rg32Float, "demosaic sums")
-            green = try make(.r32Float, "demosaic green")
-            colours = try make(.rg32Float, "demosaic colours")
+            mosaic = try make(previous?.mosaic, .r32Float, "mosaic", w, h)
+            differences = try make(previous?.differences, .rg32Float, "demosaic differences", w, h)
+            sums = try make(previous?.sums, .rg32Float, "demosaic sums", w, h)
+            green = try make(previous?.green, .r32Float, "demosaic green", w, h)
+            colours = try make(previous?.colours, .rg32Float, "demosaic colours", w, h)
         } else {
             (mosaic, differences, sums, green, colours) = (nil, nil, nil, nil, nil)
         }
         if clipped {
-            votes = try make(.rgba32Float, "field votes", need.votes.width, need.votes.height)
-            rows = try make(.rgba32Float, "field rows", need.cells.width, need.votes.height)
-            fine = try make(.rgba32Float, "field", need.cells.width, need.cells.height)
+            votes = try make(previous?.votes, .rgba32Float, "field votes", need.votes.width, need.votes.height)
+            rows = try make(previous?.rows, .rgba32Float, "field rows", need.cells.width, need.votes.height)
+            fine = try make(previous?.fine, .rgba32Float, "field", need.cells.width, need.cells.height)
         } else {
             (votes, rows, fine) = (nil, nil, nil)
         }
         if need.reduces {
-            start = try make(RawWork.noiseStates, "noise start")
-            meansA = try make(RawWork.noiseLevels, "noise levels")
-            meansB = try make(RawWork.noiseLevels, "noise levels")
+            func level(_ old: Texture?, _ format: PixelFormat, _ label: String) throws -> Texture {
+                try make(old, format, label, need.noise.width, need.noise.height)
+            }
+            start = try level(previous?.start, RawWork.noiseStates, "noise start")
+            meansA = try level(previous?.meansA, RawWork.noiseLevels, "noise levels")
+            meansB = try level(previous?.meansB, RawWork.noiseLevels, "noise levels")
             // A Bayer picture's luminance steps take the demosaic's textures, free by then.
-            lumaA = try differences ?? make(.rg32Float, "noise luminance")
-            lumaB = try sums ?? make(.rg32Float, "noise luminance")
-            lumaLevel = try colours ?? make(.rg32Float, "noise luminance level")
-            chromaA = try make(RawWork.noiseStates, "noise colour")
-            chromaB = try make(RawWork.noiseStates, "noise colour")
-            chromaLevel = try make(RawWork.noiseStates, "noise colour level")
+            lumaA = try differences ?? level(previous?.lumaA, .rg32Float, "noise luminance")
+            lumaB = try sums ?? level(previous?.lumaB, .rg32Float, "noise luminance")
+            lumaLevel = try colours ?? level(previous?.lumaLevel, .rg32Float, "noise luminance level")
+            chromaA = try level(previous?.chromaA, RawWork.noiseStates, "noise colour")
+            chromaB = try level(previous?.chromaB, RawWork.noiseStates, "noise colour")
+            // Also holds the spread back over all the original pixels.
+            chromaLevel = try make(previous?.chromaLevel, RawWork.noiseStates, "noise colour level", w, h)
         } else {
             (start, meansA, meansB, lumaA, lumaB, lumaLevel, chromaA, chromaB, chromaLevel) = (nil, nil, nil, nil, nil, nil, nil, nil, nil)
         }

@@ -108,8 +108,63 @@ import Testing
 
     // MARK: Tests
 
+    @Test func highlightBoundsRespectPackedRowsAndAllPlanes() {
+        for planes in [1, 3] {
+            for width in [7, 31, 32, 33, 75] {
+                let height = 5
+                let whole = RawRect(x: 0, y: 0, width: width, height: height)
+                for bit in 0..<(width * height * planes) {
+                    var bits = [UInt32](repeating: 0, count: (width * height * planes + 31) / 32)
+                    bits[bit / 32] = 1 << (bit % 32)
+                    let rows = ClippedRows(bits: bits, width: width, height: height, planes: planes)
+                    let x = bit / planes % width, y = bit / planes / width
+                    #expect(rows.covering(whole) == RawRect(x: x, y: y, width: 1, height: 1))
+                    let other = RawRect(x: (x + 1) % width, y: y, width: 1, height: 1)
+                    #expect(rows.covering(other) == nil)
+                }
+            }
+        }
+    }
+
+    @Test func previewNoiseBuffersGrowForExportOnTheSameSource() throws {
+        let w = 258, h = 194
+        let pixels = TestRaw.planes(width: w, height: h, light: Self.scene(width: w, height: h, noise: 0.03))
+        let file = TestRaw(width: w, height: h, samples: pixels, planes: 3, white: 65535)
+        let data = file.data()
+        let source = try RawSource(data: data)
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        settings.luminanceSmoothing = 25
+        settings.colorNoiseReduction = 25
+        let preview = try source.developedSize(at: 0.25).size
+        let before = try developOnGPU(source, preview, k: 4, settings)
+        let developer = try source.developer()
+        let upload = try source.upload(for: gpu, developer: developer, values: developer.values(settings))
+        let buffers = try upload.textures(gpu: gpu, RawTextures.Need(bayer: false))
+        #expect(buffers.need.cells.width < w && buffers.need.cells.height < h)
+        #expect(buffers.need.noise.width < w && buffers.need.noise.height < h)
+        #expect(buffers.chromaLevel?.width == w)
+        #expect(buffers.chromaA?.width == buffers.need.noise.width)
+
+        // Moving to a tile with a wider highlight must grow only the field.
+        var wider = buffers.need
+        wider.cells.width += 1
+        wider.votes.width += 1
+        let grown = try upload.textures(gpu: gpu, wider)
+        #expect(grown.fine !== buffers.fine)
+        #expect(grown.picture === buffers.picture)
+        #expect(grown.chromaA === buffers.chromaA)
+
+        let full = try source.developedSize(at: 1).size
+        let export = try developOnGPU(source, full, k: 1, settings)
+        #expect(try export == developOnGPU(RawSource(data: data), full, k: 1, settings))
+        #expect(try before == developOnGPU(source, preview, k: 4, settings))
+    }
+
     @Test func aBayerFileDevelopsAsTheReferenceDoes() throws {
         try compare(Self.bayer(width: 96, height: 64), tolerance: 2e-3, "whole, scale 1")
+        // The last workgroup has only two valid rows and columns. Its outer taps
+        // must mirror around the sensor edge before taking the differences.
+        try compare(Self.bayer(width: 34, height: 18), tolerance: 2e-3, "narrow partial demosaic tiles")
     }
 
     @Test func aSourceThatLetGoDevelopsTheSameAgain() throws {
@@ -194,6 +249,13 @@ import Testing
         let planes = TestRaw(width: w, height: h, samples: TestRaw.planes(width: w, height: h, light: Self.scene(width: w, height: h, noise: 0.03)), planes: 3, white: 65535)
         settings.colorNoiseReduction = 60
         try compare(planes, k: 2, settings: settings, tolerance: 4e-3, "three planes at 1/2")
+
+        // A 17 × 17 working grid leaves one centre in each edge tile and a single
+        // partial block at the bottom right. The remaining places mirror into the grid.
+        let side = 65
+        let samples = TestRaw.planes(width: side, height: side, light: Self.scene(width: side, height: side, noise: 0.03))
+        let odd = TestRaw(width: side, height: side, samples: samples, planes: 3, white: 65535)
+        try compare(odd, k: 4, settings: settings, tolerance: 4e-3, "partial blocks and mirrored tile edges")
     }
 
     @Test func noiseReductionAtAWorkingScaleInWorkAreasJoinsWithoutSeams() throws {

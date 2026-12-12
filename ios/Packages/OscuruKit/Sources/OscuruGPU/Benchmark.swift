@@ -12,14 +12,23 @@ public final class Benchmark: @unchecked Sendable {
     public struct Case {
         public var group: String
         public var name: String
+        /// Space to check before preparing either side, in addition to the app's headroom.
+        var preparationBytes: Int
         /// Oscuru's way.
         public var ours: () throws -> () throws -> Void
         /// The same work done by Apple's library, when there is one to compare with.
         public var apple: (() throws -> () throws -> Void)?
+        /// Details discovered while preparing Apple's side, collected outside the timed work.
+        var appleNote: (() -> String?)?
 
-        public init(group: String, name: String, ours: @escaping () throws -> () throws -> Void, apple: (() throws -> () throws -> Void)? = nil) {
+        public init(
+            group: String, name: String, preparationBytes: Int = 0, appleNote: (() -> String?)? = nil,
+            ours: @escaping () throws -> () throws -> Void, apple: (() throws -> () throws -> Void)? = nil
+        ) {
             self.group = group
             self.name = name
+            self.preparationBytes = preparationBytes
+            self.appleNote = appleNote
             self.ours = ours
             self.apple = apple
         }
@@ -45,6 +54,7 @@ public final class Benchmark: @unchecked Sendable {
         public var mostMemory: Int?
         /// Apple's library's times for the same work.
         public var apple: [Double]?
+        public var appleNote: String?
         /// What went wrong, when a side could not run.
         public var failure: String?
 
@@ -66,6 +76,10 @@ public final class Benchmark: @unchecked Sendable {
     public var minimumRuns = 3
     public var warmUps = 1
     public var budget = 4.0
+    /// The phone checks whether it can still draw before preparing a side and before each
+    /// sample, outside the timer. A refusal stops the whole run, unlike an individual failure.
+    package var check: ((Int) throws -> Void)?
+    package private(set) var interruption: Error?
     /// Run between the two sides' runs of a case with the side that went first, to let go of
     /// what that side keeps (its textures, its caches): the other side then has the memory to
     /// itself, as in an app that draws with one of them.
@@ -88,10 +102,30 @@ public final class Benchmark: @unchecked Sendable {
     /// Runs every case in order, telling `progress` which is next (its index and name). Apple's
     /// side goes first in every other case, so neither side always gets the cooler device.
     public func run(progress: (Int, String) -> Void = { _, _ in }) -> [Result] {
-        cases.enumerated().map { index, benchmarkCase in
+        interruption = nil
+        var results: [Result] = []
+        for (index, benchmarkCase) in cases.enumerated() {
             progress(index, benchmarkCase.name)
-            return measure(benchmarkCase, appleFirst: index % 2 == 1)
+            results.append(measure(benchmarkCase, appleFirst: index % 2 == 1))
+            if interruption != nil { break }
         }
+        return results
+    }
+
+    /// An entire speed test runs in one dispatch block. Drain temporary Objective-C objects
+    /// before the next sample so successive filter graphs and RAW decoders cannot pile up.
+    private func sample<T>(_ bytes: Int = 0, _ work: () throws -> T) throws -> T {
+        do {
+            try check?(bytes)
+        } catch {
+            interruption = error
+            throw error
+        }
+        #if canImport(ObjectiveC)
+            return try autoreleasepool(invoking: work)
+        #else
+            return try work()
+        #endif
     }
 
     /// Times a case: each side readied, run `warmUps` times untimed (kernels compiled, tables
@@ -108,15 +142,15 @@ public final class Benchmark: @unchecked Sendable {
             let started = Benchmark.now()
             for run in 0..<runs {
                 if run >= minimumRuns, Benchmark.now() - started > budget { break }
-                seconds.append(try Benchmark.time(work))
+                seconds.append(try sample { try Benchmark.time(work) })
             }
             return seconds
         }
         func measureOurs() {
             let work: () throws -> Void
             do {
-                work = try benchmarkCase.ours()
-                for _ in 0..<warmUps { try work() }
+                work = try sample(benchmarkCase.preparationBytes, benchmarkCase.ours)
+                for _ in 0..<warmUps { try sample { try work() } }
                 gpu.resetMostMemory()
                 result.seconds = try timed(work)
                 result.mostMemory = gpu.mostMemory
@@ -125,21 +159,21 @@ public final class Benchmark: @unchecked Sendable {
                 return
             }
             do {
-                let (_, profile) = try gpu.profiled { try work() }
+                let (_, profile) = try sample { try gpu.profiled { try work() } }
                 result.gpuSeconds = profile.gpuSeconds
                 result.kernels = profile.kernels
                 result.kernelsByProcessorClock = profile.byProcessorClock
                 // Kernels profiled run apart from each other, so where the time goes on the
                 // processor is taken from a run as it goes unprofiled.
-                result.phases = try gpu.profiled(kernels: false) { try work() }.profile.phases
+                result.phases = try sample { try gpu.profiled(kernels: false) { try work() }.profile.phases }
             } catch {
                 failures.append("profiling: \(error)")
             }
         }
         func measureApple(_ make: () throws -> () throws -> Void) {
             do {
-                let work = try make()
-                for _ in 0..<warmUps { try work() }
+                let work = try sample(benchmarkCase.preparationBytes, make)
+                for _ in 0..<warmUps { try sample { try work() } }
                 result.apple = try timed(work)
             } catch {
                 failures.append("Apple's: \(error)")
@@ -153,12 +187,13 @@ public final class Benchmark: @unchecked Sendable {
         if appleFirst {
             measureApple(apple)
             between?(.apple)
-            measureOurs()
+            if interruption == nil { measureOurs() }
         } else {
             measureOurs()
             between?(.ours)
-            measureApple(apple)
+            if interruption == nil { measureApple(apple) }
         }
+        result.appleNote = benchmarkCase.appleNote?()
         result.failure = failures.isEmpty ? nil : failures.joined(separator: "; ")
         return result
     }
@@ -223,7 +258,7 @@ public final class Benchmark: @unchecked Sendable {
         var text = "### \(title)\n\n| Case | Oscuru (median, slowest tenth) | \(apple) | Oscuru ÷ \(apple) | GPU time | Waiting for the GPU | Rest on the processor | Most graphics memory |\n|---|---|---|---|---|---|---|---|\n"
         for result in results {
             let ours = result.median.map { "\(milliseconds($0)) (\(milliseconds(result.p90 ?? $0)))" } ?? "failed"
-            let theirs = result.appleMedian.map(milliseconds) ?? "–"
+            let theirs = (result.appleMedian.map(milliseconds) ?? "–") + (result.appleNote.map { " (\($0))" } ?? "")
             let ratio = result.ratio.map { String(format: "%.2f×", $0) } ?? "–"
             let gpu = result.gpuSeconds.map(milliseconds) ?? "–"
             let waiting = result.phases.map { milliseconds($0.waiting) } ?? "–"
@@ -249,7 +284,8 @@ public final class Benchmark: @unchecked Sendable {
             parts.append("did not run")
         }
         if let theirs = result.appleMedian {
-            parts.append("\(apple) \(milliseconds(theirs))" + (result.ratio.map { String(format: ", %.2f× its time", $0) } ?? ""))
+            let note = result.appleNote.map { " (\($0))" } ?? ""
+            parts.append("\(apple) \(milliseconds(theirs))\(note)" + (result.ratio.map { String(format: ", %.2f× its time", $0) } ?? ""))
         }
         if let gpu = result.gpuSeconds { parts.append((result.kernelsByProcessorClock ? "kernels one at a time " : "GPU ") + milliseconds(gpu)) }
         if let memory = result.mostMemory { parts.append(String(format: "%.0f MB of graphics memory", Double(memory) / 1e6)) }

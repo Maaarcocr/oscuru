@@ -276,7 +276,12 @@ public final class Engine: @unchecked Sendable {
     }
     enter(.working)
     letGo()
-    let report = try SpeedTest.run(scenes: scenes, raws: raws, progress: progress)
+    // The phone can leave the foreground or run low on memory during the test, including
+    // while waiting for the large-work lock. Stop before asking for another GPU submission.
+    let report = try SpeedTest.run(scenes: scenes, raws: raws, check: { [self] bytes in
+      guard !isInBackground else { throw EngineError.renderFailed("the speed test was interrupted when the app left the screen") }
+      try makeRoom(bytes, for: "run the speed test")
+    }, progress: progress)
     failed = false
     return report
   }

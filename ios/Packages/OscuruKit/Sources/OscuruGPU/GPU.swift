@@ -73,8 +73,16 @@ public final class GPU: @unchecked Sendable {
         guard let bound = GPU.profiles, bound.device == ObjectIdentifier(self) else { return nil }
         return bound.profile
     }
+    /// Bundled WGSL is immutable. Look it up before reading or specializing it. A caller
+    /// supplying arbitrary text still needs the entire source as part of the key.
+    private enum KernelKey: Hashable {
+        case source(String, String)
+        case library(String, String, [String: String])
+        case raw(String, String, PixelFormat?, PixelFormat?)
+    }
+
     private let kernelLock = NSLock()
-    private var kernels: [String: Kernel] = [:]
+    private var kernels: [KernelKey: Kernel] = [:]
     /// The buffers pictures are read back into, kept from run to run.
     let readables = ReadableBuffers()
 
@@ -294,13 +302,23 @@ public final class GPU: @unchecked Sendable {
     /// A compute kernel from WGSL source, compiled once and kept. `//! include "name"` lines
     /// bring in OscuruGPU's shared WGSL (`Kernels/name.wgsl`).
     public func kernel(_ source: String, entry: String = "main", label: String? = nil) throws -> Kernel {
-        let key = "\(entry)\u{0}\(source)"
+        try kernel(.source(source, entry), entry: entry) { (source, label ?? entry) }
+    }
+
+    /// A named kernel from OscuruRaw's separate resource bundle.
+    package func rawKernel(_ file: String, entry: String, format: PixelFormat?, second: PixelFormat?, source: () throws -> (String, String)) throws -> Kernel {
+        try kernel(.raw(file, entry, format, second), entry: entry, source: source)
+    }
+
+    private func kernel(_ key: KernelKey, entry: String, source: () throws -> (String, String)) throws -> Kernel {
         if let cached = kernelLock.withLock({ kernels[key] }) { return cached }
-        let resolved = try KernelLibrary.resolveIncludes(source)
+        let (text, name) = try source()
+        let resolved = try KernelLibrary.resolveIncludes(text)
         let size = try KernelLibrary.workgroupSize(of: entry, in: resolved)
-        let name = label ?? entry
-        let kernel: Kernel = try lock.withLock {
-            try checked("compiling \(name)") {
+        return try lock.withLock {
+            // A second photo may have compiled the same variant while we waited.
+            if let cached = kernelLock.withLock({ kernels[key] }) { return cached }
+            let kernel = try checked("compiling \(name)") {
                 let module: WGPUShaderModule? = withStringView(resolved) { code in
                     var wgsl = WGPUShaderSourceWGSL()
                     wgsl.chain.sType = WGPUSType_ShaderSourceWGSL
@@ -331,17 +349,19 @@ public final class GPU: @unchecked Sendable {
                 guard let pipeline else { throw GPUError.invalid("\(name) could not be made a pipeline") }
                 return Kernel(pipeline: Pipeline(pipeline), workgroupSize: size, label: name)
             }
+            kernelLock.withLock { kernels[key] = kernel }
+            return kernel
         }
-        kernelLock.withLock { kernels[key] = kernel }
-        return kernel
     }
 
     /// A kernel from OscuruGPU's own library: `Kernels/<file>.wgsl`, with each `{{NAME}}` in it
     /// replaced by `constants[NAME]` (a storage format, say), so one file serves several variants.
     public func kernel(file: String, entry: String = "main", constants: [String: String] = [:]) throws -> Kernel {
-        let source = try KernelLibrary.substitute(try KernelLibrary.source(file), constants)
-        let variant = constants.keys.sorted().map { "\($0)=\(constants[$0]!)" }.joined(separator: ",")
-        return try kernel(source, entry: entry, label: variant.isEmpty ? "\(file).\(entry)" : "\(file).\(entry)[\(variant)]")
+        try kernel(.library(file, entry, constants), entry: entry) {
+            let source = try KernelLibrary.substitute(try KernelLibrary.source(file), constants)
+            let variant = constants.keys.sorted().map { "\($0)=\(constants[$0]!)" }.joined(separator: ",")
+            return (source, variant.isEmpty ? "\(file).\(entry)" : "\(file).\(entry)[\(variant)]")
+        }
     }
 
     // MARK: Resources

@@ -41,7 +41,7 @@ struct StyleTile: View {
         }
         .contentShape(Rectangle())
         .task(id: version) {
-            guard let picture, let made = await picture() else { return }
+            guard let picture, !Task.isCancelled, let made = await picture(), !Task.isCancelled else { return }
             image = made
         }
     }

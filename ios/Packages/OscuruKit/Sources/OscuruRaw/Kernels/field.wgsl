@@ -45,12 +45,6 @@ fn cell_clipped(cell: vec2i) -> bool {
 }
 
 fn vote(cell: vec2i) -> vec4f {
-    for (var dy = -1; dy <= 1; dy++) {
-        for (var dx = -1; dx <= 1; dx++) {
-            let n = cell + vec2i(dx, dy);
-            if (all(n >= vec2i(0)) && all(n < params.cells) && cell_clipped(n)) { return vec4f(0.0); }
-        }
-    }
     var raw: vec3f;
     var contrast = 0.0;
     if (params.planes == 1) {
@@ -78,6 +72,14 @@ fn vote(cell: vec2i) -> vec4f {
     }
     if (min(raw.x, min(raw.y, raw.z)) <= 0.005) { return vec4f(0.0); }
     let closeness = min(max(raw.x / params.levels.x, max(raw.y / params.levels.y, raw.z / params.levels.z)), 1.0);
+    // Cells below the gate have zero weight regardless of their neighbours.
+    if (closeness <= params.gate.x) { return vec4f(0.0); }
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let n = cell + vec2i(dx, dy);
+            if (all(n >= vec2i(0)) && all(n < params.cells) && cell_clipped(n)) { return vec4f(0.0); }
+        }
+    }
     let t = clamp((closeness - params.gate.x) / (params.gate.y - params.gate.x), 0.0, 1.0);
     let gated = t * t * (3.0 - 2.0 * t);
     let edge = contrast / params.gate.w;

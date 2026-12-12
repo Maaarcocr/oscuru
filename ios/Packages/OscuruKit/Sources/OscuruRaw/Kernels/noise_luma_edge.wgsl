@@ -15,6 +15,16 @@
 
 // Each place's luminance (w) and local means (xyz).
 var<workgroup> places: array<vec4f, tile_places>;
+//! raw "noise_means"
+
+// Weighted luminance and weight. Keep the five taps of a row in order, with the
+// horizontal B3 coefficients known at compile time.
+fn tap(i: i32, centre: f32, k: f32, spatial: f32) -> vec2f {
+    let c = places[i].w;
+    let d = centre - c;
+    let w = spatial * exp(k * d * d);
+    return vec2f(w * c, w);
+}
 
 @compute @workgroup_size(16, 16)
 fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) index: u32) {
@@ -23,18 +33,10 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: 
         let q = tile_place(first, i);
         places[i] = vec4f(textureLoad(means, q, 0).xyz, textureLoad(state, q, 0).x);
     }
-    workgroupBarrier();
+    let m = local_mean(index);
     let l = vec2i(lid.xy);
     let p = first + l * params.spacing;
     if (p.x >= params.size.x || p.y >= params.size.y) { return; }
-    var m = vec3f(0.0);
-    for (var ky = 0; ky < 5; ky++) {
-        var row = vec3f(0.0);
-        for (var kx = 0; kx < 5; kx++) {
-            row += b3(kx) * places[tile_tap(l, kx, ky)].xyz;
-        }
-        m += b3(ky) * row;
-    }
     if ((params.flags & 1) != 0) { textureStore(next_means, p, vec4f(m, 0.0)); }
     let s = variance(m);
     // a: the variance of differences between taps per unit variance of each colour; b: the level's
@@ -43,18 +45,17 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: 
     let detail_variance = max(dot(params.b.xyz, s), 1e-20);
     let k = params.range / range;
     let c0 = places[tile_tap(l, 2, 2)].w;
-    var acc = 0.0;
-    var sum = 0.0;
+    var sum = vec2f(0.0);
     for (var ky = 0; ky < 5; ky++) {
-        for (var kx = 0; kx < 5; kx++) {
-            let c = places[tile_tap(l, kx, ky)].w;
-            let d = c0 - c;
-            let w = b3(ky) * b3(kx) * exp(k * d * d);
-            acc += w * c;
-            sum += w;
-        }
+        let at = tile_tap(l, 0, ky);
+        let row = b3(ky);
+        sum += tap(at,     c0, k, row * b3(0));
+        sum += tap(at + 1, c0, k, row * b3(1));
+        sum += tap(at + 2, c0, k, row * b3(2));
+        sum += tap(at + 3, c0, k, row * b3(3));
+        sum += tap(at + 4, c0, k, row * b3(4));
     }
-    let next = acc / sum;
+    let next = sum.x / sum.y;
     let detail = c0 - next;
     let z = detail * detail / detail_variance;
     textureStore(output, p, vec4f(next, min(z, 60000.0), 0.0, 0.0));

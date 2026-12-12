@@ -1,5 +1,5 @@
-// ReferenceRenderer.blur, one direction per pass: a normalized Gaussian kernel of 2 · reach + 1
-// taps (from `weights`), edges clamped.
+// ReferenceRenderer.blur: a normalized Gaussian kernel of 2 · reach + 1 taps (from `weights`),
+// edges clamped. blur_short handles both directions in one pass. The others run one per pass.
 //
 // blur_rows and blur_columns read every tap from the picture. The tiled kernels, for a reach of
 // at most `most_reach`, have a workgroup write `span` pixels of a row (or column) and read the
@@ -53,6 +53,37 @@ fn blur_columns(@builtin(global_invocation_id) id: vec3u) {
     if (!in_rect(id.xy, params.rect)) { return; }
     let texel = rect_pixel(id.xy, params.rect);
     textureStore(output, texel, blurred(texel, vec2i(0, 1)));
+}
+
+// For short one-channel kernels, keep the intermediate rows on the workgroup.
+// The 16 × 16 outputs need at most four additional taps on each side.
+const short_span = 16 + 2 * 4;
+var<workgroup> samples: array<f32, short_span * short_span>;
+var<workgroup> short_rows: array<f32, 16 * short_span>;
+
+@compute @workgroup_size(16, 16)
+fn blur_short(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) index: u32) {
+    let r = params.reach;
+    let side = 16 + 2 * r;
+    let origin = 16 * vec2i(group.xy);
+    let last = vec2i(textureDimensions(source)) - 1;
+    for (var i = i32(index); i < side * side; i += 256) {
+        let p = origin + vec2i(i % side, i / side) - r;
+        samples[i] = picked(clamp(p, vec2i(0), last)).x;
+    }
+    workgroupBarrier();
+    for (var i = i32(index); i < 16 * side; i += 256) {
+        let base = i / 16 * side + i % 16;
+        var sum = 0.0;
+        for (var k = 0; k <= 2 * r; k++) { sum += weights[k] * samples[base + k]; }
+        short_rows[i] = sum;
+    }
+    workgroupBarrier();
+    let p = origin + vec2i(i32(index) % 16, i32(index) / 16);
+    if (any(p > last)) { return; }
+    var sum = 0.0;
+    for (var k = 0; k <= 2 * r; k++) { sum += weights[k] * short_rows[i32(index) + 16 * k]; }
+    textureStore(output, p, vec4f(sum));
 }
 
 // A workgroup's invocations, the pixels each works out, and the pixels the workgroup writes
@@ -149,12 +180,33 @@ fn fill_line(first: i32, at: i32, local: i32, rows: bool, extent: i32) {
     }
 }
 
+// Four consecutive pixels starting at 4 * i. The four lanes of the tile hold
+// exactly these values, so the inner loop only has to advance one index.
+fn four(i: i32) -> vec4f {
+    return vec4f(line[i], line[i + lane], line[i + 2 * lane], line[i + 3 * lane]);
+}
+
 fn tiled_line(first: i32) -> vec4f {
-    var window = vec4f(0.0, line[slot(first)], line[slot(first + 1)], line[slot(first + 2)]);
+    let start = first / outputs;
+    var window = four(start);
     var sums = vec4f(0.0);
-    for (var k = 0; k <= 2 * params.reach; k++) {
-        window = vec4f(window.yzw, line[slot(first + k + 3)]);
+    var k = 0;
+    // Slide by a group of four taps, in the same order as the scalar kernel.
+    while (k + 4 <= 2 * params.reach) {
+        let next = four(start + k / outputs + 1);
         sums += weights[k] * window;
+        sums += weights[k + 1] * vec4f(window.yzw, next.x);
+        sums += weights[k + 2] * vec4f(window.zw, next.xy);
+        sums += weights[k + 3] * vec4f(window.w, next.xyz);
+        window = next;
+        k += 4;
+    }
+    // The odd tap count leaves either one or three taps.
+    sums += weights[k] * window;
+    if (k < 2 * params.reach) {
+        let i = start + k / outputs + 1;
+        sums += weights[k + 1] * vec4f(window.yzw, line[i]);
+        sums += weights[k + 2] * vec4f(window.zw, line[i], line[i + lane]);
     }
     return sums;
 }
@@ -202,23 +254,23 @@ fn fill_pairs(first: i32, at: i32, local: i32, rows: bool, extent: i32) {
 }
 
 fn tiled_pairs(first: i32) -> array<vec2f, 4> {
-    var a = vec2f(0.0);
-    var b = pairs[slot(first)];
-    var c = pairs[slot(first + 1)];
-    var d = pairs[slot(first + 2)];
-    var sums = array<vec2f, 4>();
-    for (var k = 0; k <= 2 * params.reach; k++) {
+    // Each vector holds two pixels. Advance two taps at a time, leaving the last one.
+    var a = vec4f(pairs[slot(first)], pairs[slot(first + 1)]);
+    var b = vec4f(pairs[slot(first + 2)], pairs[slot(first + 3)]);
+    var lo = vec4f(0.0);
+    var hi = vec4f(0.0);
+    for (var k = 0; k < 2 * params.reach; k += 2) {
+        let next = vec4f(pairs[slot(first + k + 4)], pairs[slot(first + k + 5)]);
+        lo += weights[k] * a;
+        hi += weights[k] * b;
+        lo += weights[k + 1] * vec4f(a.zw, b.xy);
+        hi += weights[k + 1] * vec4f(b.zw, next.xy);
         a = b;
-        b = c;
-        c = d;
-        d = pairs[slot(first + k + 3)];
-        let w = weights[k];
-        sums[0] += w * a;
-        sums[1] += w * b;
-        sums[2] += w * c;
-        sums[3] += w * d;
+        b = next;
     }
-    return sums;
+    lo += weights[2 * params.reach] * a;
+    hi += weights[2 * params.reach] * b;
+    return array<vec2f, 4>(lo.xy, lo.zw, hi.xy, hi.zw);
 }
 
 @compute @workgroup_size(128, 1)

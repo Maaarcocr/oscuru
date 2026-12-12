@@ -356,9 +356,28 @@ struct RenderProgram {
 /// One run of a plan's stages over a frame: the segments of fused per-pixel work between the
 /// spatial stages, each spatial stage starting the segment that applies it.
 struct RenderRun {
+    /// Exactly the fields read by adaptive_tone, after discarding unavailable masks.
+    struct ToneFields: OptionSet {
+        let rawValue: Int
+        static let clarity = Self(rawValue: 1)
+        static let texture = Self(rawValue: 2)
+        static let dehaze = Self(rawValue: 4)
+        static let middles = Self(rawValue: 8)
+
+        var needsBase: Bool { !isDisjoint(with: [.clarity, .middles]) }
+        var needsProxy: Bool { needsBase || contains(.dehaze) }
+
+        mutating func include(_ amounts: RenderPlan.AdaptiveTone.Amounts) {
+            if amounts.clarity != 0 { insert(.clarity) }
+            if amounts.texture != 0 { insert(.texture) }
+            if amounts.dehaze != 0 { insert(.dehaze) }
+            if amounts.highlights != 0 || amounts.shadows != 0 { insert(.middles) }
+        }
+    }
+
     enum Spatial {
         /// The adaptive tone at `index` (of the run's stages), with which of its fields it needs.
-        case adaptiveTone(index: Int, RenderPlan.AdaptiveTone, clarity: Bool, texture: Bool, dehaze: Bool)
+        case adaptiveTone(index: Int, RenderPlan.AdaptiveTone, ToneFields)
         case detail(RenderPlan.Detail, smoothing: Bool)
         case halation(index: Int, RenderPlan.Halation)
     }
@@ -431,14 +450,15 @@ extension RenderProgram {
                 ops.append((Op.profile, at))
             case .adaptiveTone(let tone):
                 let list = kept(tone.local)
-                let clarity = tone.amounts.clarity != 0 || list.contains { $0.value.clarity != 0 }
-                let texture = tone.amounts.texture != 0 || list.contains { $0.value.texture != 0 }
-                let dehaze = tone.amounts.dehaze != 0 || list.contains { $0.value.dehaze != 0 }
-                start(.adaptiveTone(index: index, tone, clarity: clarity, texture: texture, dehaze: dehaze))
+                var fields = RenderRun.ToneFields()
+                fields.include(tone.amounts)
+                for local in list { fields.include(local.value) }
+                if fields.isEmpty { continue }
+                start(.adaptiveTone(index: index, tone, fields))
                 let at = offset
                 func amounts(_ a: RenderPlan.AdaptiveTone.Amounts) { floats([a.highlights, a.shadows, a.clarity, a.texture, a.dehaze]) }
                 amounts(tone.amounts)
-                uint((clarity ? 1 : 0) | (texture ? 2 : 0) | (dehaze ? 4 : 0))
+                uint(fields.rawValue)
                 uint(list.count)
                 for local in list {
                     uint(local.mask)
