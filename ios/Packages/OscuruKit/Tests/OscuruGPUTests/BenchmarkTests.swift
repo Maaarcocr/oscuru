@@ -203,6 +203,18 @@ import Testing
         #expect(results.map { $0.apple?.count } == [2, 2, nil])
     }
 
+    @Test func theReportIncludesWhatTheComparisonSupports() {
+        let benchmark = Benchmark(gpu: gpu)
+        var support: String?
+        benchmark.add(Benchmark.Case(group: "Test", name: "RAW", appleNote: { support }, ours: { {} }, apple: {
+            support = "colour only"
+            return {}
+        }))
+        let results = benchmark.run()
+        #expect(Benchmark.report(results, title: "Test").contains("colour only"))
+        #expect(Benchmark.markdown(results, title: "Test").contains("colour only"))
+    }
+
     @Test func aFailingSideIsReportedAndTheOtherStillRuns() throws {
         struct Broken: Error {}
         let benchmark = Benchmark(gpu: gpu)

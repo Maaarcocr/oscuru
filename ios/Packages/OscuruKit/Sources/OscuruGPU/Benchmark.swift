@@ -16,10 +16,16 @@ public final class Benchmark: @unchecked Sendable {
         public var ours: () throws -> () throws -> Void
         /// The same work done by Apple's library, when there is one to compare with.
         public var apple: (() throws -> () throws -> Void)?
+        /// Details discovered while preparing Apple's side, collected outside the timed work.
+        var appleNote: (() -> String?)?
 
-        public init(group: String, name: String, ours: @escaping () throws -> () throws -> Void, apple: (() throws -> () throws -> Void)? = nil) {
+        public init(
+            group: String, name: String, appleNote: (() -> String?)? = nil,
+            ours: @escaping () throws -> () throws -> Void, apple: (() throws -> () throws -> Void)? = nil
+        ) {
             self.group = group
             self.name = name
+            self.appleNote = appleNote
             self.ours = ours
             self.apple = apple
         }
@@ -45,6 +51,7 @@ public final class Benchmark: @unchecked Sendable {
         public var mostMemory: Int?
         /// Apple's library's times for the same work.
         public var apple: [Double]?
+        public var appleNote: String?
         /// What went wrong, when a side could not run.
         public var failure: String?
 
@@ -159,6 +166,7 @@ public final class Benchmark: @unchecked Sendable {
             between?(.ours)
             measureApple(apple)
         }
+        result.appleNote = benchmarkCase.appleNote?()
         result.failure = failures.isEmpty ? nil : failures.joined(separator: "; ")
         return result
     }
@@ -223,7 +231,7 @@ public final class Benchmark: @unchecked Sendable {
         var text = "### \(title)\n\n| Case | Oscuru (median, slowest tenth) | \(apple) | Oscuru ÷ \(apple) | GPU time | Waiting for the GPU | Rest on the processor | Most graphics memory |\n|---|---|---|---|---|---|---|---|\n"
         for result in results {
             let ours = result.median.map { "\(milliseconds($0)) (\(milliseconds(result.p90 ?? $0)))" } ?? "failed"
-            let theirs = result.appleMedian.map(milliseconds) ?? "–"
+            let theirs = (result.appleMedian.map(milliseconds) ?? "–") + (result.appleNote.map { " (\($0))" } ?? "")
             let ratio = result.ratio.map { String(format: "%.2f×", $0) } ?? "–"
             let gpu = result.gpuSeconds.map(milliseconds) ?? "–"
             let waiting = result.phases.map { milliseconds($0.waiting) } ?? "–"
@@ -249,7 +257,8 @@ public final class Benchmark: @unchecked Sendable {
             parts.append("did not run")
         }
         if let theirs = result.appleMedian {
-            parts.append("\(apple) \(milliseconds(theirs))" + (result.ratio.map { String(format: ", %.2f× its time", $0) } ?? ""))
+            let note = result.appleNote.map { " (\($0))" } ?? ""
+            parts.append("\(apple) \(milliseconds(theirs))\(note)" + (result.ratio.map { String(format: ", %.2f× its time", $0) } ?? ""))
         }
         if let gpu = result.gpuSeconds { parts.append((result.kernelsByProcessorClock ? "kernels one at a time " : "GPU ") + milliseconds(gpu)) }
         if let memory = result.mostMemory { parts.append(String(format: "%.0f MB of graphics memory", Double(memory) / 1e6)) }

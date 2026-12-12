@@ -91,9 +91,11 @@ public enum RawSpeed {
           }))
 
       for (label, base) in [("white balance changed", RenderPlan.RawDevelopment(whiteBalance: .asShot)), ("white balance changed, noise reduction 25", reduced)] {
+        var support: String?
         benchmark.add(
           Benchmark.Case(
             group: group, name: "\(file.name): \(label), for the full screen",
+            appleNote: { support },
             ours: {
               let source = try RawSource(data: Data(contentsOf: made.url(file), options: .mappedIfSafe))
               try source.prepare(gpu: gpu)
@@ -108,6 +110,7 @@ public enum RawSpeed {
             },
             apple: {
               let filter = try apple.filter(made.url(file))
+              support = base.luminanceSmoothing > 0 ? apple.noiseSupport(filter) : nil
               let texture = try apple.texture(width: size.width, height: size.height)
               var run = 0
               return {
@@ -123,10 +126,12 @@ public enum RawSpeed {
       // An export as it is, and with noise reduction (a white balance of its own each run, so that
       // nothing either side keeps from the last run's reduction serves).
       for (label, settings) in [("", nil), (", noise reduction 25", reduced)] as [(String, RenderPlan.RawDevelopment?)] {
+        var support: String?
         func development(_ run: Int) -> RenderPlan.RawDevelopment { settings.map { RawSpeed.balanced($0, run) } ?? RenderPlan.RawDevelopment(whiteBalance: .asShot) }
         benchmark.add(
           Benchmark.Case(
             group: group, name: "\(file.name): at full size, in \(tile)-pixel tiles\(label) (an export)",
+            appleNote: { support },
             ours: {
               let source = try RawSource(data: Data(contentsOf: made.url(file), options: .mappedIfSafe))
               try source.prepare(gpu: gpu)
@@ -143,6 +148,7 @@ public enum RawSpeed {
             },
             apple: {
               let filter = try apple.filter(made.url(file))
+              support = settings == nil ? nil : apple.noiseSupport(filter)
               let texture = try apple.texture(width: tile, height: tile)
               var run = 0
               return {
@@ -281,6 +287,14 @@ final class CoreImageRaw: @unchecked Sendable {
     }
     PhotoSession.neutralize(filter)
     return filter
+  }
+
+  /// The filters available on this particular DNG. A requested amount alone doesn't tell us
+  /// which of the two assignments in render will run.
+  func noiseSupport(_ filter: CIRAWFilter) -> String {
+    let luma = filter.isLuminanceNoiseReductionSupported ? "yes" : "no"
+    let colour = filter.isColorNoiseReductionSupported ? "yes" : "no"
+    return "noise reduction support, luminance \(luma), colour \(colour)"
   }
 
   func texture(width: Int, height: Int) throws -> MTLTexture {

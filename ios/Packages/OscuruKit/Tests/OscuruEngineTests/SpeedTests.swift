@@ -31,6 +31,10 @@ final class SpeedTests: XCTestCase {
     }
     let report = Benchmark.report(results, title: SpeedTest.title(gpu: try GPU.shared()))
     XCTAssertTrue(report.contains("Core Image"), report)
+    let annotated = results.filter { $0.appleNote != nil }
+    XCTAssertEqual(annotated.count, 4)
+    XCTAssertTrue(annotated.allSatisfy { $0.name.contains("noise reduction 25") })
+    XCTAssertTrue(report.contains("noise reduction support, luminance"), report)
   }
 
   /// The app's way in: the engine runs it as full-size work, says how far it is, and keeps it in
