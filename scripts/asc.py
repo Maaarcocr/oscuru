@@ -559,6 +559,22 @@ def listing(captures=None, check=False):
         with open(path, "rb") as handle:
             return hashlib.md5(handle.read()).hexdigest()
 
+    # A TestFlight upload can precede the App Store version. Check it even when the external
+    # tester group could not be set up and the upload workflow never waited for processing.
+    if check:
+        query = {"filter[app]": app, "filter[preReleaseVersion.version]": want["version"],
+                 "sort": "-uploadedDate", "limit": 1, "include": "buildBetaDetail"}
+        builds = read("/v1/builds", "the latest TestFlight build", query)
+        if builds is not None:
+            latest = next(iter(builds["data"]), None)
+            beta = next((item["attributes"] for item in builds.get("included", []) if item["type"] == "buildBetaDetails"), {})
+            if latest:
+                info = latest["attributes"]
+                show("TestFlight", f"{want['version']} ({info['version']}) {info['processingState']}, "
+                     f"internal {beta.get('internalBuildState', 'unknown')}, external {beta.get('externalBuildState', 'unknown')}")
+            else:
+                show("TestFlight", f"no build yet for {want['version']}")
+
     # The app: its content rights, and where Apple sends purchase and refund notifications (both
     # environments, version 2, as the server reads them).
     reply = read(f"/v1/apps/{app}", "the app")

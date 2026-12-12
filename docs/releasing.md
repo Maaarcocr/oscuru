@@ -48,7 +48,9 @@ that commit's scripts.
 | `.github/oscuru-listing-request` | `<hash>`, `<hash> check`, `<hash> submit` or `<hash> prices` | `oscuru-app-store.yml` | Puts the listing and the screenshots in App Store Connect. `check` changes nothing: it says where each version stands, what the listing would change and whether a version could be sent. `submit` then sends the version to App Review with the credit packs, and `prices` only reads what each pack sells for and brings in (`docs/app-store.md`, Putting it in) |
 | `.github/oscuru-crash-request` | `<hash>` | `oscuru-crashes.yml` | Reads the crash reports testers sent, kept as the run's artifact |
 
-Where a version stands: write `<hash> check` and read the run's log. Its `now: versions` line lists each version with
+Where a version stands: write `<hash> check` and read the run's log. The `now: TestFlight` line shows the latest
+upload for the requested version, processing status and separate internal and external testing states.
+The `now: versions` line lists each version with
 its state in App Store Connect (`WAITING_FOR_REVIEW`, `IN_REVIEW`, `PENDING_DEVELOPER_RELEASE`,
 `READY_FOR_DISTRIBUTION` and so on), and the submit check after it says whether one can be sent. A version with App
 Review takes no new build: the owner first removes it from review in App Store Connect, which the scripts do not do.
