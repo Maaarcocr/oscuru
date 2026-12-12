@@ -116,32 +116,22 @@ public final class RawSource: SceneSource, @unchecked Sendable {
         }
     }
 
-    /// The CPU reference's development, block averaged and uploaded: for a file whose opcode lists
-    /// ask for what the kernels don't do.
+    /// The CPU reference's development at 1/k, uploaded: for a file whose opcode lists ask for what
+    /// the kernels don't do.
     private func developOnProcessor(
         _ region: PixelRect, k: Int, settings: RenderPlan.RawDevelopment, developer: RawDeveloper, gpu: GPU, into texture: Texture,
         at origin: (x: Int, y: Int), commands: inout Commands
     ) throws {
-        let image = try developer.develop(settings)
+        let image = try developer.develop(settings, k: k)
         let gain = Float(pow(2, exposure))
         var pixels = [Float](repeating: 0, count: region.width * region.height * 4)
         for row in 0..<region.height {
             for column in 0..<region.width {
-                let bx = region.x + column, by = region.y + row
-                var sum = SIMD3<Double>.zero
-                var count = 0.0
-                for y in (by * k)..<min((by + 1) * k, image.height) {
-                    for x in (bx * k)..<min((bx + 1) * k, image.width) {
-                        let i = (y * image.width + x) * 3
-                        sum += SIMD3(Double(image.pixels[i]), Double(image.pixels[i + 1]), Double(image.pixels[i + 2]))
-                        count += 1
-                    }
-                }
-                let mean = sum / max(count, 1)
+                let i = ((region.y + row) * image.width + region.x + column) * 3
                 let j = (row * region.width + column) * 4
-                pixels[j] = Float(mean.x) * gain
-                pixels[j + 1] = Float(mean.y) * gain
-                pixels[j + 2] = Float(mean.z) * gain
+                pixels[j] = image.pixels[i] * gain
+                pixels[j + 1] = image.pixels[i + 1] * gain
+                pixels[j + 2] = image.pixels[i + 2] * gain
             }
         }
         let developed = try gpu.texture(width: region.width, height: region.height, format: .rgba32Float, label: "raw developed on the processor")

@@ -20,8 +20,19 @@ extension NoiseReduction {
         package var coarseDetail: [[SIMD3<Float>]]
         package var coarseDifference: [[SIMD3<Float>]]
 
-        /// The tables for a picture demosaiced from a Bayer mosaic, or stored as three planes.
-        package static func `for`(bayer: Bool) -> NoiseReduction.Tables { bayer ? .bayer : .planes }
+        /// The tables for a picture demosaiced from a Bayer mosaic, or stored as three planes, whose
+        /// noise reduction is made at working scale `scale` (`NoiseReduction.workingScale`): 1, its
+        /// own pixels, or blocks of 2 × 2 or 4 × 4. At 2 and 4 the fine levels are those from
+        /// `NoiseReduction.firstLevel(scale)` on, at spacings 1, 2… on the working picture, with no
+        /// finest step (`site` and `finest` are empty).
+        package static func `for`(bayer: Bool, scale: Int = 1) -> NoiseReduction.Tables {
+            switch scale {
+            case 1: bayer ? .bayer : .planes
+            case 2: bayer ? .bayer2 : .planes2
+            case 4: bayer ? .bayer4 : .planes4
+            default: preconditionFailure("no noise tables at working scale \(scale)")
+            }
+        }
     }
 }
 
@@ -30,8 +41,9 @@ extension NoiseReduction {
 /// Regenerate after changing the demosaic or the noise reduction:
 /// `UPDATE_NOISE_TABLES=1 swift test --filter NoiseReductionTests/testTables`.
 enum NoiseCalibration {
-    /// The flat pictures' side and the margin left out of every measurement: for the fine levels,
-    /// and for the coarse ones (whose margin is in the small picture's pixels).
+    /// The flat pictures' side and the margin left out of every measurement: for the fine levels
+    /// (both in the working picture's pixels), and for the coarse ones (the whole picture's side,
+    /// and a margin in the small picture's pixels).
     static let side = 1024
     static let margin = 64
     static let coarseSide = 2048
@@ -40,29 +52,33 @@ enum NoiseCalibration {
     /// The finest luminance step's range the site factors are measured at.
     static let finestRange: Float = 3
 
-    static func tables(bayer: Bool) -> NoiseReduction.Tables {
-        let (detail, difference, site) = plain(bayer: bayer, side: side, margin: margin)
-        let (coarseDetail, coarseDifference) = coarse(bayer: bayer, side: coarseSide, margin: coarseMargin)
-        let finest = bayer ? finestFactors(site: site, side: side, margin: margin) : []
+    /// The tables at working scale `scale` (`NoiseReduction.Tables.for(bayer:scale:)`).
+    static func tables(bayer: Bool, scale w: Int = 1) -> NoiseReduction.Tables {
+        let (detail, difference, site) = plain(bayer: bayer, side: side, margin: margin, scale: w)
+        let (coarseDetail, coarseDifference) = coarse(bayer: bayer, side: coarseSide, margin: coarseMargin, scale: w)
+        let finest = bayer && w == 1 ? finestFactors(site: site, side: side, margin: margin) : []
         return NoiseReduction.Tables(
             detail: detail, difference: difference, site: site, finest: finest, coarseDetail: coarseDetail, coarseDifference: coarseDifference)
     }
 
     /// The fine levels' plain transforms: noise on one colour's samples at a time, through the
-    /// demosaic.
-    static func plain(bayer: Bool, side: Int, margin: Int) -> (detail: [[SIMD3<Float>]], difference: [[SIMD3<Float>]], site: [SIMD3<Float>]) {
-        let levels = NoiseReduction.fineLevels
+    /// demosaic, and at working scale w the average over w × w blocks (`side` and `margin` are the
+    /// working picture's). The Bayer sites' factors only at w = 1.
+    static func plain(
+        bayer: Bool, side: Int, margin: Int, scale w: Int = 1
+    ) -> (detail: [[SIMD3<Float>]], difference: [[SIMD3<Float>]], site: [SIMD3<Float>]) {
+        let levels = NoiseReduction.fineLevels - NoiseReduction.firstLevel(w)
         var detail = [[SIMD3<Float>]](repeating: [SIMD3<Float>](repeating: .zero, count: 3), count: levels)
         var difference = detail
-        var site = [SIMD3<Float>](repeating: .zero, count: bayer ? 4 : 0)
+        var site = [SIMD3<Float>](repeating: .zero, count: bayer && w == 1 ? 4 : 0)
         let mean: Float = 0.25, sigma: Float = 0.004
         let sites = NoiseReductionPicture.sites(rggb, width: side, height: side)
         for colour in 0..<3 {
             var deviation = SIMD3<Float>.zero
             deviation[colour] = sigma
-            let picture = flat(bayer: bayer, side: side, mean: SIMD3(repeating: mean), deviation: deviation, seed: UInt64(1 + colour))
+            let picture = flat(bayer: bayer, side: side * w, mean: SIMD3(repeating: mean), deviation: deviation, seed: UInt64(1 + colour), scale: w)
             var planes = [picture.y, picture.c1, picture.c2]
-            if bayer {
+            if !site.isEmpty {
                 for s in 0..<4 {
                     var square = 0.0, count = 0.0, total = 0.0
                     for y in margin..<(side - margin) {
@@ -90,8 +106,10 @@ enum NoiseCalibration {
         return (detail, difference, site)
     }
 
-    /// The coarse levels' plain transforms on the small picture, noise on one colour at a time.
-    static func coarse(bayer: Bool, side: Int, margin: Int) -> (detail: [[SIMD3<Float>]], difference: [[SIMD3<Float>]]) {
+    /// The coarse levels' plain transforms on the small picture, noise on one colour at a time; at
+    /// working scale w the small picture is made from the picture averaged over w × w blocks
+    /// (`NoiseReductionPicture.small(scale:)`), a quarter of the whole picture's `side` either way.
+    static func coarse(bayer: Bool, side: Int, margin: Int, scale w: Int = 1) -> (detail: [[SIMD3<Float>]], difference: [[SIMD3<Float>]]) {
         let levels = NoiseReduction.coarseLevels
         var detail = [[SIMD3<Float>]](repeating: [SIMD3<Float>](repeating: .zero, count: 3), count: levels)
         var difference = detail
@@ -99,7 +117,7 @@ enum NoiseCalibration {
         for colour in 0..<3 {
             var deviation = SIMD3<Float>.zero
             deviation[colour] = sigma
-            let small = flat(bayer: bayer, side: side, mean: SIMD3(repeating: 0.25), deviation: deviation, seed: UInt64(7 + colour)).small()
+            let small = flat(bayer: bayer, side: side, mean: SIMD3(repeating: 0.25), deviation: deviation, seed: UInt64(7 + colour), scale: w).small(scale: w)
             var planes = [small.y, small.c1, small.c2]
             for j in 0..<levels {
                 let next = NoiseReductionPicture.smooth(planes, width: small.width, height: small.height, spacing: 1 << j)
@@ -145,8 +163,11 @@ enum NoiseCalibration {
     static let rggb = ColorFilterArray(rows: 2, columns: 2, colors: [0, 1, 1, 2])
 
     /// A flat picture of `mean` with Gaussian noise of `deviation` per colour: on the samples of an
-    /// RGGB mosaic, then demosaiced on the curve of `knee`, or on three planes.
-    static func flat(bayer: Bool, side: Int, mean: SIMD3<Float>, deviation: SIMD3<Float>, seed: UInt64, knee: Float = Demosaic.knee) -> NoiseReductionPicture {
+    /// RGGB mosaic, then demosaiced on the curve of `knee`, or on three planes; at `scale` w > 1,
+    /// averaged over w × w blocks (`side` is the whole picture's).
+    static func flat(
+        bayer: Bool, side: Int, mean: SIMD3<Float>, deviation: SIMD3<Float>, seed: UInt64, knee: Float = Demosaic.knee, scale w: Int = 1
+    ) -> NoiseReductionPicture {
         var random = Gaussian(seed: seed)
         let n = side * side
         var rgb: [Float]
@@ -163,6 +184,7 @@ enum NoiseCalibration {
             rgb = [Float](repeating: 0, count: n * 3)
             for i in 0..<n { for c in 0..<3 { rgb[i * 3 + c] = mean[c] + deviation[c] * random.next() } }
         }
+        if w > 1 { return NoiseReductionPicture(blocksOf: rgb, width: side, height: side, scale: w, origin: (0, 0)) }
         return NoiseReductionPicture(rgb, width: side, height: side)
     }
 
@@ -195,7 +217,18 @@ enum NoiseCalibration {
 
     // MARK: Writing
 
-    static func source(bayer: NoiseReduction.Tables, planes: NoiseReduction.Tables) -> String {
+    /// Every table, by the name `NoiseReduction.Tables.for(bayer:scale:)` reads it by.
+    static func all() -> [(name: String, tables: NoiseReduction.Tables)] {
+        var out: [(name: String, tables: NoiseReduction.Tables)] = []
+        for w in [1, 2, 4] {
+            let suffix = w == 1 ? "" : "\(w)"
+            out.append(("bayer" + suffix, tables(bayer: true, scale: w)))
+            out.append(("planes" + suffix, tables(bayer: false, scale: w)))
+        }
+        return out
+    }
+
+    static func source(_ tables: [(name: String, tables: NoiseReduction.Tables)]) -> String {
         func f(_ x: Float) -> String { String(format: "%.5g", Double(x)) }
         func v(_ x: SIMD3<Float>) -> String { "SIMD3(\(f(x[0])), \(f(x[1])), \(f(x[2])))" }
         func levels(_ a: [[SIMD3<Float>]]) -> String { a.map { "            [" + $0.map(v).joined(separator: ", ") + "]," }.joined(separator: "\n") }
@@ -216,8 +249,7 @@ enum NoiseCalibration {
             extension NoiseReduction.Tables {
                 typealias Tables = NoiseReduction.Tables
 
-            \(table(bayer, "bayer"))
-            \(table(planes, "planes"))}
+            \(tables.map { table($0.tables, $0.name) }.joined(separator: "\n"))}
 
             """
     }

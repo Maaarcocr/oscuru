@@ -90,6 +90,84 @@ final class RawDeveloperTests: XCTestCase {
         }
     }
 
+    // MARK: Developing at 1/k
+
+    /// A noisy made-up scene: colour patches, a diagonal edge and a ramp, with a sensor's noise at a
+    /// high ISO (shot noise and read noise), cropped at odd places so the blocks of a development at
+    /// 1/k start at odd places of the active area.
+    func noisyScene(orientation: Int = 1, width: Int = 160, height: Int = 120) -> TestRaw {
+        let clean = TestRaw.mosaic(width: width, height: height) { x, y in
+            let u = Double(x) / Double(width), v = Double(y) / Double(height)
+            if u + v < 0.5 { return SIMD3(0.35, 0.18, 0.08) }
+            if u > 0.7 && v > 0.5 { return SIMD3(0.06, 0.12, 0.3) }
+            if (Int(u * 8) + Int(v * 6)) % 2 == 0 { return SIMD3(repeating: 0.02 + 0.5 * u) }
+            return SIMD3(0.2, 0.25, 0.15)
+        }
+        var random = NoiseCalibration.Gaussian(seed: 21)
+        var noisy = clean
+        for i in 0..<noisy.count {
+            let v = Float(clean[i]) / 4095
+            let sigma = (5e-4 * v + 1e-6).squareRoot()
+            noisy[i] = UInt16(min(max(((v + sigma * random.next()) * 4095).rounded(), 0), 4095))
+        }
+        return TestRaw(width: width, height: height, samples: noisy, orientation: orientation, defaultCrop: (x: 3, y: 5, width: width - 9, height: height - 11))
+    }
+
+    /// A development at 1/k is the whole development averaged over k × k blocks, exactly, without
+    /// noise reduction or when k is odd (the reduction is then made on the picture's own pixels).
+    func testADevelopmentAtAFractionIsTheWholeOneAveraged() throws {
+        let off = NoiseReductionTests.settings(luminance: 0, color: 0), on = NoiseReductionTests.settings(luminance: 50, color: 25)
+        for orientation in [1, 6] {
+            let developer = try RawDeveloper(data: noisyScene(orientation: orientation).data())
+            let whole = try developer.develop(off)
+            for k in [2, 3, 4, 8] {
+                XCTAssertEqual(try developer.develop(off, k: k).pixels, ReferenceRenderer.blockAverage(whole, k).pixels, "orientation \(orientation), k \(k)")
+            }
+            XCTAssertEqual(try developer.develop(on, k: 3).pixels, ReferenceRenderer.blockAverage(try developer.develop(on), 3).pixels, "orientation \(orientation)")
+        }
+    }
+
+    /// With k even, the noise reduction is made on 2 × 2 or 4 × 4 blocks (docs/pipeline.md, stage 1):
+    /// far closer to the whole reduction averaged than to no reduction at all. (On a picture this
+    /// small, much of it is near an edge, where the levels see less of the picture: the difference
+    /// halves at four times the area, and Marco's 12 MP DNGs measured 2–10 % of the reduction's own
+    /// change in ΔE00.)
+    func testANoiseReductionAtAFractionIsCloseToTheWholeOne() throws {
+        let off = NoiseReductionTests.settings(luminance: 0, color: 0), on = NoiseReductionTests.settings(luminance: 50, color: 25)
+        for orientation in [1, 6] {
+            let developer = try RawDeveloper(data: noisyScene(orientation: orientation, width: 480, height: 360).data())
+            let wholeOff = try developer.develop(off), wholeOn = try developer.develop(on)
+            for (k, bound) in [(2, 0.3), (4, 0.55), (8, 0.65)] {
+                let fraction = try developer.develop(on, k: k).pixels
+                let exact = ReferenceRenderer.blockAverage(wholeOn, k).pixels, none = ReferenceRenderer.blockAverage(wholeOff, k).pixels
+                var error = 0.0, effect = 0.0
+                for i in 0..<exact.count {
+                    error += abs(Double(fraction[i] - exact[i]))
+                    effect += abs(Double(none[i] - exact[i]))
+                }
+                XCTAssertLessThan(error, bound * effect, "orientation \(orientation), k \(k)")
+            }
+        }
+    }
+
+    /// Where the reduction's blocks start on the active area, worked out by hand for a crop at
+    /// (3, 5) of 21 × 14: each development block, turned back onto the stored picture, starts a block.
+    func testTheReductionsBlocksStartWhereTheDevelopmentsDo() throws {
+        let width = 40, height = 30
+        let samples = TestRaw.mosaic(width: width, height: height) { _, _ in SIMD3(repeating: 0.2) }
+        let expected: [(orientation: Int, k: Int, origin: (Int, Int))] = [
+            (1, 4, (-1, -3)), (3, 4, (0, -1)), (6, 4, (-1, -1)), (8, 4, (0, -3)),
+            (1, 8, (-1, -3)), (3, 8, (0, -1)), (1, 2, (-1, -1)), (3, 2, (0, -1)),
+        ]
+        for e in expected {
+            let raw = TestRaw(width: width, height: height, samples: samples, orientation: e.orientation, defaultCrop: (x: 3, y: 5, width: 21, height: 14))
+            let developer = try RawDeveloper(data: raw.data())
+            let origin = developer.blockOrigin(e.k, scale: NoiseReduction.workingScale(e.k))
+            XCTAssertEqual(origin.x, e.origin.0, "orientation \(e.orientation), k \(e.k)")
+            XCTAssertEqual(origin.y, e.origin.1, "orientation \(e.orientation), k \(e.k)")
+        }
+    }
+
     // MARK: Highlights
 
     /// Light rising from 0.5 to 3 times the green clip, left to right, in a picture `height` high.

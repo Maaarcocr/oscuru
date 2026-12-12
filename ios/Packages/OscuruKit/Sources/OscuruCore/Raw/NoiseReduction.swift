@@ -49,6 +49,30 @@ package enum NoiseReduction {
     package static let fineReach = 29 + 2 + 4 + 8 + 8
     /// How far the coarse levels' picture reaches: the plain à trous after the fine levels.
     package static let smallReach = 2 * (1 + 2 + 4)
+
+    /// The scale a development at 1/k makes its noise reduction at (docs/pipeline.md, stage 1): the
+    /// largest of 4 and 2 that divides k, so that its blocks nest in the development's; 1, the
+    /// picture's own pixels, when k is odd (and so always at k = 1).
+    package static func workingScale(_ k: Int) -> Int { k % 4 == 0 ? 4 : k % 2 == 0 ? 2 : 1 }
+
+    /// The first fine level made at working scale w: the levels whose taps (2^j pixels apart) are
+    /// at least a block apart, at spacings 1, 2… there. Finer levels are averaged away within the
+    /// blocks, and a Bayer picture's finest step goes with level 0.
+    package static func firstLevel(_ w: Int) -> Int { w.trailingZeroBitCount }
+
+    /// How far the fine levels reach at working scale w, in its pixels: `fineReach` at w = 1. With n
+    /// levels and no finest step, the luminance's last level reaches 2(2ⁿ − 1) and its gain's window
+    /// 2ⁿ more; the colour's levels and last window add as much again.
+    package static func fineReach(_ w: Int) -> Int {
+        guard w > 1 else { return fineReach }
+        let n = fineLevels - firstLevel(w)
+        let level = 2 * ((1 << n) - 1) + (1 << n)
+        return 2 * level
+    }
+
+    /// How far the small picture made at working scale w reaches, in its pixels: the plain à trous
+    /// after its fine levels.
+    package static func smallReach(_ w: Int) -> Int { 2 * ((1 << (fineLevels - firstLevel(w))) - 1) }
     /// The B3-spline taps.
     package static let taps: [Float] = [1 / 16, 4 / 16, 6 / 16, 4 / 16, 1 / 16]
     /// The gain's window (taps along each axis, at the level's spacing), and the weight of a
@@ -176,6 +200,48 @@ package enum NoiseReduction {
         picture.write(&rgb)
     }
 
+    /// The reduction made at working scale w (2 or 4) of `rgb` (white balanced, interleaved, the whole
+    /// picture): on the picture averaged over w × w blocks, the first of which starts at `origin`
+    /// (each coordinate between 1 − w and 0; blocks at the edges average the pixels they have), with
+    /// the fine levels from `firstLevel(w)` on and the small picture made from it. What it takes
+    /// away from a block is taken away from each of the block's pixels, so the picture averaged over
+    /// any blocks made of these is what the reduction at w leaves.
+    static func apply(
+        _ rgb: inout [Float], width: Int, height: Int, bayer: Bool, model: Model, parameters: Parameters, scale w: Int, origin: (x: Int, y: Int)
+    ) {
+        guard parameters.reducesLuma || parameters.reducesChroma else { return }
+        let start = Picture(blocksOf: rgb, width: width, height: height, scale: w, origin: origin)
+        let tables = Tables.for(bayer: bayer, scale: w)
+        let correction = start.small(scale: w).coarse(parameters, model: model, tables: tables)
+        var picture = start
+        picture.reduceFine(parameters, model: model, tables: tables, sites: nil, first: firstLevel(w))
+        picture.add(correction, origin: (0, 0), scale: w)
+        // What went from each block, in camera colours, onto its pixels.
+        let bw = picture.width
+        var taken = [Float](repeating: 0, count: bw * picture.height * 3)
+        for i in 0..<(bw * picture.height) {
+            let dy = picture.y[i] - start.y[i], da = picture.c1[i] - start.c1[i], db = picture.c2[i] - start.c2[i]
+            let g = dy - (da + db) / 4
+            taken[i * 3] = da + g
+            taken[i * 3 + 1] = g
+            taken[i * 3 + 2] = db + g
+        }
+        rgb.withUnsafeMutableBufferPointer { o in
+            let op = o.baseAddress!
+            taken.withUnsafeBufferPointer { t in
+                Demosaic.rows(height) { y in
+                    let row = (y - origin.y) / w * bw
+                    for x in 0..<width {
+                        let b = (row + (x - origin.x) / w) * 3, i = (y * width + x) * 3
+                        op[i] += t[b]
+                        op[i + 1] += t[b + 1]
+                        op[i + 2] += t[b + 2]
+                    }
+                }
+            }
+        }
+    }
+
     /// What the coarse levels take away from a whole picture, at a quarter of its size: Y, R − G and
     /// B − G of the denoised small picture less the small picture itself. Block (i, j) covers pixels
     /// 4i…4i + 3 and 4j…4j + 3 of the picture.
@@ -250,6 +316,39 @@ extension NoiseReductionPicture {
         self.y = y
         self.c1 = c1
         self.c2 = c2
+    }
+
+    /// `rgb` (interleaved, `width` × `height`) averaged over `scale` × `scale` blocks, the first
+    /// starting at `origin` (each coordinate between 1 − scale and 0); blocks at the edges average
+    /// the pixels they have.
+    init(blocksOf rgb: [Float], width: Int, height: Int, scale w: Int, origin: (x: Int, y: Int)) {
+        let bw = (width - origin.x + w - 1) / w, bh = (height - origin.y + w - 1) / w
+        var averaged = [Float](repeating: 0, count: bw * bh * 3)
+        rgb.withUnsafeBufferPointer { s in
+            averaged.withUnsafeMutableBufferPointer { o in
+                let op = o.baseAddress!
+                Demosaic.rows(bh) { by in
+                    let y0 = max(origin.y + by * w, 0), y1 = min(origin.y + (by + 1) * w, height)
+                    for bx in 0..<bw {
+                        let x0 = max(origin.x + bx * w, 0), x1 = min(origin.x + (bx + 1) * w, width)
+                        var r: Float = 0, g: Float = 0, b: Float = 0
+                        for y in y0..<y1 {
+                            for x in x0..<x1 {
+                                let i = (y * width + x) * 3
+                                r += s[i]
+                                g += s[i + 1]
+                                b += s[i + 2]
+                            }
+                        }
+                        let n = Float((y1 - y0) * (x1 - x0)), j = (by * bw + bx) * 3
+                        op[j] = r / n
+                        op[j + 1] = g / n
+                        op[j + 2] = b / n
+                    }
+                }
+            }
+        }
+        self.init(averaged, width: bw, height: bh)
     }
 
     func write(_ rgb: inout [Float]) {
@@ -373,12 +472,16 @@ extension NoiseReductionPicture {
 
     // MARK: Two scales
 
-    /// The coarse levels' picture: the plain à trous approximation after the fine levels, averaged
-    /// over 4 × 4 blocks (the last row and column of blocks over the pixels there are).
-    func small() -> NoiseReductionPicture {
+    /// The coarse levels' picture, from this picture at working scale w (`NoiseReduction.apply`;
+    /// 1, the picture's own pixels): the plain à trous approximation after its fine levels, averaged
+    /// over blocks of 4 / w (the last row and column of blocks over the pixels there are), so a
+    /// quarter of the whole picture's size either way.
+    func small(scale w: Int = 1) -> NoiseReductionPicture {
         var planes = [y, c1, c2]
-        for j in 0..<NoiseReduction.fineLevels { planes = Self.smooth(planes, width: width, height: height, spacing: 1 << j) }
-        let f = NoiseReduction.coarseFactor
+        for j in 0..<(NoiseReduction.fineLevels - NoiseReduction.firstLevel(w)) {
+            planes = Self.smooth(planes, width: width, height: height, spacing: 1 << j)
+        }
+        let f = NoiseReduction.coarseFactor / w
         let sw = (width + f - 1) / f, sh = (height + f - 1) / f
         let out = planes.map { plane -> [Float] in
             var o = [Float](repeating: 0, count: sw * sh)
@@ -433,41 +536,44 @@ extension NoiseReductionPicture {
         return out
     }
 
-    /// The fine levels, luminance then colour.
-    mutating func reduceFine(_ p: Parameters, model: Model, tables: Tables, sites: [UInt8]?) {
-        let levels = NoiseReduction.fineLevels
+    /// The fine levels from `first` on (at spacings 1, 2… on this picture), luminance then colour.
+    /// `sites`: a Bayer picture's own, for its finest step (level 0 only).
+    mutating func reduceFine(_ p: Parameters, model: Model, tables: Tables, sites: [UInt8]?, first: Int = 0) {
+        let levels = NoiseReduction.fineLevels - first
+        let sites = first == 0 ? sites : nil
         if p.reducesLuma {
             let means = self.means(levels)
-            var first: [Float]?
+            var finest: [Float]?
             if let sites {
-                first = [Float](repeating: 0, count: width * height)
+                finest = [Float](repeating: 0, count: width * height)
                 let local = means[1]
                 for i in 0..<(width * height) {
                     let s = Self.variance(model, local[0][i], local[1][i], local[2][i])
-                    first![i] = max((tables.site[Int(sites[i])] * s).sum(), 1e-20)
+                    finest![i] = max((tables.site[Int(sites[i])] * s).sum(), 1e-20)
                 }
             }
             y = Self.reduceLuma(
-                y, levels: levels, means: means, detail: tables.detail, difference: tables.difference, range: p.lumaRange, bars: Array(p.lumaBars[0..<levels]),
-                amount: p.lumaAmount, power: p.lumaPower, model: model, width: width, height: height,
-                finest: first.map { ($0, sites!, tables.finest) })
+                y, levels: levels, means: means, detail: tables.detail, difference: tables.difference, range: p.lumaRange,
+                bars: Array(p.lumaBars[first..<NoiseReduction.fineLevels]), amount: p.lumaAmount, power: p.lumaPower, model: model, width: width,
+                height: height, finest: finest.map { ($0, sites!, tables.finest) })
         }
         if p.reducesChroma {
             // The colour's local levels and guide come from the denoised luminance.
             (c1, c2) = Self.reduceChroma(
                 c1, c2, guide: y, levels: levels, means: means(levels), detail: tables.detail, difference: tables.difference, rangeLuma: p.chromaRangeLuma,
-                rangeColour: p.chromaRangeColour, bars: Array(p.chromaBars[0..<levels]), amount: p.chromaAmount, power: p.chromaPower, model: model,
-                width: width, height: height)
+                rangeColour: p.chromaRangeColour, bars: Array(p.chromaBars[first..<NoiseReduction.fineLevels]), amount: p.chromaAmount,
+                power: p.chromaPower, model: model, width: width, height: height)
         }
     }
 
     /// Adds a correction made for the whole picture, brought up by Catmull–Rom, to this picture,
-    /// whose pixel (0, 0) is the whole picture's `origin`.
-    mutating func add(_ d: NoiseReduction.Correction, origin: (x: Int, y: Int)) {
+    /// whose pixel (0, 0) is the whole picture's `origin`; both at working scale `scale` (the
+    /// small picture's blocks are 4 / scale of this picture's pixels).
+    mutating func add(_ d: NoiseReduction.Correction, origin: (x: Int, y: Int), scale: Int = 1) {
         if d.isNone { return }
         let w = width, h = height
-        let xs = (0..<w).map { Self.catmullRom(origin.x + $0, count: d.width) }
-        let ys = (0..<h).map { Self.catmullRom(origin.y + $0, count: d.height) }
+        let xs = (0..<w).map { Self.catmullRom(origin.x + $0, count: d.width, scale: scale) }
+        let ys = (0..<h).map { Self.catmullRom(origin.y + $0, count: d.height, scale: scale) }
         func add(_ plane: inout [Float], _ src: [Float]) {
             plane.withUnsafeMutableBufferPointer { pp in
                 let pb = pp.baseAddress!
@@ -493,12 +599,13 @@ extension NoiseReductionPicture {
         add(&c2, d.c2)
     }
 
-    /// Where pixel `i` of the whole picture falls among the small picture's blocks: the four blocks
-    /// Catmull–Rom reads (clamped to the picture) and their weights. Block k's centre is pixel
-    /// 4k + 1.5.
-    static func catmullRom(_ i: Int, count: Int) -> (SIMD4<Int32>, SIMD4<Float>) {
+    /// Where pixel `i` of the whole picture at working scale `scale` falls among the small picture's
+    /// blocks: the four blocks Catmull–Rom reads (clamped to the picture) and their weights. In the
+    /// picture's own pixels, pixel i's centre is scale · i + (scale − 1) / 2 and block k's is
+    /// 4k + 1.5, both from the first block's start.
+    static func catmullRom(_ i: Int, count: Int, scale: Int = 1) -> (SIMD4<Int32>, SIMD4<Float>) {
         let f = Float(NoiseReduction.coarseFactor)
-        let u = (Float(i) - (f - 1) / 2) / f
+        let u = (Float(scale * i) + Float(scale - 1) / 2 - (f - 1) / 2) / f
         let k = Int(u.rounded(.down))
         let t = u - Float(k)
         let t2 = t * t, t3 = t2 * t

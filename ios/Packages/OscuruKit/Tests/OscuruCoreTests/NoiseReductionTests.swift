@@ -5,39 +5,78 @@ import XCTest
 
 final class NoiseReductionTests: XCTestCase {
     /// The tables are what the demosaic and the transforms do to noise: regenerated with
-    /// UPDATE_NOISE_TABLES=1, otherwise the finest levels are measured again (smaller and quicker) and
-    /// must agree.
+    /// UPDATE_NOISE_TABLES=1, otherwise measured again on smaller pictures (at every working scale)
+    /// and must agree.
     func testTables() throws {
         if ProcessInfo.processInfo.environment["UPDATE_NOISE_TABLES"] == "1" {
-            let source = NoiseCalibration.source(bayer: NoiseCalibration.tables(bayer: true), planes: NoiseCalibration.tables(bayer: false))
+            let source = NoiseCalibration.source(NoiseCalibration.all())
             let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
                 .appendingPathComponent("Sources/OscuruCore/Raw/NoiseReductionTables.swift")
             try source.write(to: url, atomically: true, encoding: .utf8)
             return
         }
-        for bayer in [true, false] {
-            let stored = NoiseReduction.Tables.for(bayer: bayer)
-            let (detail, difference, site) = NoiseCalibration.plain(bayer: bayer, side: 384, margin: 64)
-            for j in 0..<NoiseReduction.fineLevels {
-                for k in 0..<3 {
-                    for c in 0..<3 where stored.detail[j][k][c] > 0.01 {
-                        XCTAssertEqual(detail[j][k][c], stored.detail[j][k][c], accuracy: 0.12 * stored.detail[j][k][c], "detail \(j) \(k) \(c)")
-                        XCTAssertEqual(difference[j][k][c], stored.difference[j][k][c], accuracy: 0.12 * stored.difference[j][k][c], "difference \(j) \(k) \(c)")
+        for w in [1, 2, 4] {
+            for bayer in [true, false] {
+                let stored = NoiseReduction.Tables.for(bayer: bayer, scale: w)
+                let (detail, difference, site) = NoiseCalibration.plain(bayer: bayer, side: w == 1 ? 384 : 256, margin: w == 1 ? 64 : 32, scale: w)
+                XCTAssertEqual(detail.count, NoiseReduction.fineLevels - NoiseReduction.firstLevel(w))
+                XCTAssertEqual(stored.detail.count, detail.count)
+                for j in 0..<detail.count {
+                    for k in 0..<3 {
+                        for c in 0..<3 where stored.detail[j][k][c] > 0.01 {
+                            XCTAssertEqual(detail[j][k][c], stored.detail[j][k][c], accuracy: 0.12 * stored.detail[j][k][c], "\(w) detail \(j) \(k) \(c)")
+                            XCTAssertEqual(
+                                difference[j][k][c], stored.difference[j][k][c], accuracy: 0.12 * stored.difference[j][k][c], "\(w) difference \(j) \(k) \(c)")
+                        }
+                    }
+                }
+                XCTAssertEqual(site.count, stored.site.count)
+                for s in 0..<site.count { for c in 0..<3 where stored.site[s][c] > 0.01 { XCTAssertEqual(site[s][c], stored.site[s][c], accuracy: 0.1 * stored.site[s][c]) } }
+                // The coarse levels' first three, on a smaller picture.
+                let (coarseDetail, coarseDifference) = NoiseCalibration.coarse(bayer: bayer, side: 1024, margin: 40, scale: w)
+                for j in 0..<3 {
+                    for k in 0..<3 {
+                        for c in 0..<3 where stored.coarseDetail[j][k][c] > 1e-4 {
+                            XCTAssertEqual(
+                                coarseDetail[j][k][c], stored.coarseDetail[j][k][c], accuracy: 0.2 * stored.coarseDetail[j][k][c], "\(w) coarse detail \(j) \(k) \(c)")
+                            XCTAssertEqual(
+                                coarseDifference[j][k][c], stored.coarseDifference[j][k][c], accuracy: 0.2 * stored.coarseDifference[j][k][c],
+                                "\(w) coarse difference \(j) \(k) \(c)")
+                        }
                     }
                 }
             }
-            for s in 0..<site.count { for c in 0..<3 where stored.site[s][c] > 0.01 { XCTAssertEqual(site[s][c], stored.site[s][c], accuracy: 0.1 * stored.site[s][c]) } }
-            // The coarse levels' first three, on a smaller picture.
-            let (coarseDetail, coarseDifference) = NoiseCalibration.coarse(bayer: bayer, side: 1024, margin: 40)
-            for j in 0..<3 {
-                for k in 0..<3 {
-                    for c in 0..<3 where stored.coarseDetail[j][k][c] > 1e-4 {
-                        XCTAssertEqual(coarseDetail[j][k][c], stored.coarseDetail[j][k][c], accuracy: 0.2 * stored.coarseDetail[j][k][c], "coarse detail \(j) \(k) \(c)")
-                        XCTAssertEqual(
-                            coarseDifference[j][k][c], stored.coarseDifference[j][k][c], accuracy: 0.2 * stored.coarseDifference[j][k][c], "coarse difference \(j) \(k) \(c)")
+        }
+    }
+
+    /// At a working scale, the reduction changes each block's pixels alike (so blocks of a
+    /// development at 1/k made of whole blocks see the reduction of the averaged picture), and takes
+    /// noise away.
+    func testAReductionAtAWorkingScaleChangesWholeBlocks() {
+        let width = 61, height = 46
+        let p = NoiseReduction.Parameters(Self.settings(luminance: 60, color: 40))
+        for (w, origin, bayer) in [(2, (-1, 0), true), (4, (-3, -2), true), (4, (0, -1), false)] {
+            let (start, model) = Self.flat(level: 0.01, side: 64, seed: 5)
+            var rgb = [Float](repeating: 0, count: width * height * 3)
+            for y in 0..<height { for x in 0..<width { for c in 0..<3 { rgb[(y * width + x) * 3 + c] = start[(y * 64 + x) * 3 + c] } } }
+            var out = rgb
+            NoiseReduction.apply(&out, width: width, height: height, bayer: bayer, model: model, parameters: p, scale: w, origin: origin)
+            func block(_ x: Int, _ y: Int) -> Int { ((y - origin.1) / w) * 1000 + (x - origin.0) / w }
+            var change: [Int: SIMD3<Float>] = [:]
+            var moved: Float = 0
+            for y in 0..<height {
+                for x in 0..<width {
+                    let i = (y * width + x) * 3
+                    let d = SIMD3(out[i] - rgb[i], out[i + 1] - rgb[i + 1], out[i + 2] - rgb[i + 2])
+                    moved = Swift.max(moved, Swift.max(Swift.abs(d.x), Swift.abs(d.y), Swift.abs(d.z)))
+                    if let first = change[block(x, y)] {
+                        for c in 0..<3 { XCTAssertEqual(d[c], first[c], accuracy: 1e-6, "scale \(w), (\(x), \(y))") }
+                    } else {
+                        change[block(x, y)] = d
                     }
                 }
             }
+            XCTAssertGreaterThan(moved, 1e-3, "scale \(w)")
         }
     }
 

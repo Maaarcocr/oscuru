@@ -70,11 +70,7 @@ import Testing
 
     /// The same by the CPU reference.
     func developOnCPU(_ data: Data, _ region: PixelRect, k: Int, _ settings: RenderPlan.RawDevelopment) throws -> [Float] {
-        var image = try RawDeveloper(data: data).develop(settings)
-        if k > 1 {
-            let reference = ReferenceRenderer.blockAverage(ReferenceImage(width: image.width, height: image.height, pixels: image.pixels), k)
-            image = ReferenceImage(width: reference.width, height: reference.height, pixels: reference.pixels)
-        }
+        let image = try RawDeveloper(data: data).develop(settings, k: k)
         var out = [Float](repeating: 0, count: region.width * region.height * 3)
         for y in 0..<region.height {
             for x in 0..<region.width {

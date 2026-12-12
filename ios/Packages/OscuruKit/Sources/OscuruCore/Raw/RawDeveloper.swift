@@ -314,15 +314,25 @@ public final class RawDeveloper: Sendable {
         }
     }
 
-    /// The developed picture for `settings`, at scale 1.
-    public func develop(_ settings: RenderPlan.RawDevelopment) throws -> ReferenceImage {
+    /// The developed picture for `settings` at 1/k: the full-size development averaged over k × k
+    /// blocks (`ReferenceRenderer.blockAverage`), except for its noise reduction, which a development
+    /// at 1/k makes at `NoiseReduction.workingScale(k)` on blocks nested in k's (docs/pipeline.md,
+    /// stage 1). At k = 1 every step is made on the picture's own pixels.
+    public func develop(_ settings: RenderPlan.RawDevelopment, k: Int = 1) throws -> ReferenceImage {
         let v = try values(settings)
         let n = negative
         let area = n.activeArea
         let bounds = (width: area.width, height: area.height)
         var rgb = try demosaiced(v)
         // Noise reduction, on the white-balanced camera colours.
-        NoiseReduction.apply(&rgb.samples, width: rgb.width, height: rgb.height, cfa: n.cfa, model: v.noise, parameters: v.reduction)
+        let w = NoiseReduction.workingScale(k)
+        if w == 1 {
+            NoiseReduction.apply(&rgb.samples, width: rgb.width, height: rgb.height, cfa: n.cfa, model: v.noise, parameters: v.reduction)
+        } else {
+            NoiseReduction.apply(
+                &rgb.samples, width: rgb.width, height: rgb.height, bayer: n.cfa != nil, model: v.noise, parameters: v.reduction, scale: w,
+                origin: blockOrigin(k, scale: w))
+        }
         // Opcode list 3, on the demosaiced picture (per-plane gains commute with the balance). With
         // lens corrections on, the colours' own warps and what comes after the warp are the lens
         // correction's; the shared warp is the geometry stage's.
@@ -368,7 +378,23 @@ public final class RawDeveloper: Sendable {
                 }
             }
         }
-        return RawDeveloper.oriented(ReferenceImage(width: crop.width, height: crop.height, pixels: out), n.orientation)
+        let upright = RawDeveloper.oriented(ReferenceImage(width: crop.width, height: crop.height, pixels: out), n.orientation)
+        return k == 1 ? upright : ReferenceRenderer.blockAverage(upright, k)
+    }
+
+    /// Where the w × w blocks nested in the blocks of a development at 1/k start on the active
+    /// area: the first block covering its pixel (0, 0) starts at the returned place, each coordinate
+    /// in 1 − w … 0. (The development's blocks start at the upright picture's corner, and so, on the
+    /// stored picture, at whichever corner the orientation puts there.)
+    package func blockOrigin(_ k: Int, scale w: Int) -> (x: Int, y: Int) {
+        let o = facts.orientation
+        let a = RawDeveloper.stored(0, 0, orientation: o, width: crop.width, height: crop.height)
+        let b = RawDeveloper.stored(k - 1, k - 1, orientation: o, width: crop.width, height: crop.height)
+        func first(_ v: Int) -> Int {
+            let phase = (v % w + w) % w
+            return phase == 0 ? 0 : phase - w
+        }
+        return (first(min(a.x, b.x) + crop.x), first(min(a.y, b.y) + crop.y))
     }
 
     /// The picture as it reaches the noise reduction: white balanced, its clipped photosites
@@ -524,8 +550,23 @@ public final class RawDeveloper: Sendable {
         return RawRect(x: x, y: y, width: width, height: height)
     }
 
-    /// `image` turned upright: TIFF orientation 1 as it is, 2 mirrored, 3 half a turn, 4 flipped,
+    /// Where upright pixel (x, y) is in a stored picture of `width` × `height` turned upright by
+    /// TIFF orientation `orientation`: 1 as it is, 2 mirrored, 3 half a turn, 4 flipped,
     /// 5 transposed, 6 a quarter turn clockwise, 7 transversed, 8 a quarter turn anticlockwise.
+    package static func stored(_ x: Int, _ y: Int, orientation: Int, width w: Int, height h: Int) -> (x: Int, y: Int) {
+        switch orientation {
+        case 2: return (w - 1 - x, y)
+        case 3: return (w - 1 - x, h - 1 - y)
+        case 4: return (x, h - 1 - y)
+        case 5: return (y, x)
+        case 6: return (y, h - 1 - x)
+        case 7: return (w - 1 - y, h - 1 - x)
+        case 8: return (w - 1 - y, x)
+        default: return (x, y)
+        }
+    }
+
+    /// `image` turned upright by TIFF orientation `orientation` (`stored`).
     static func oriented(_ image: ReferenceImage, _ orientation: Int) -> ReferenceImage {
         guard orientation != 1, (2...8).contains(orientation) else { return image }
         let w = image.width, h = image.height
@@ -537,17 +578,7 @@ public final class RawDeveloper: Sendable {
                 let op = o.baseAddress!
                 Demosaic.rows(oh) { y in
                     for x in 0..<ow {
-                        // Where the upright pixel (x, y) is in the stored picture.
-                        let sx: Int, sy: Int
-                        switch orientation {
-                        case 2: (sx, sy) = (w - 1 - x, y)
-                        case 3: (sx, sy) = (w - 1 - x, h - 1 - y)
-                        case 4: (sx, sy) = (x, h - 1 - y)
-                        case 5: (sx, sy) = (y, x)
-                        case 6: (sx, sy) = (y, h - 1 - x)
-                        case 7: (sx, sy) = (w - 1 - y, h - 1 - x)
-                        default: (sx, sy) = (w - 1 - y, x)
-                        }
+                        let (sx, sy) = stored(x, y, orientation: orientation, width: w, height: h)
                         let i = (sy * w + sx) * 3, j = (y * ow + x) * 3
                         op[j] = s[i]
                         op[j + 1] = s[i + 1]

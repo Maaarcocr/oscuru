@@ -206,27 +206,12 @@ final class RawWork {
 
     // MARK: Cores
 
-    /// Where upright pixel (x, y) of the developed image is in the stored picture's crop
-    /// (RawDeveloper.oriented).
-    static func stored(_ x: Int, _ y: Int, orientation: Int, width w: Int, height h: Int) -> (x: Int, y: Int) {
-        switch orientation {
-        case 2: return (w - 1 - x, y)
-        case 3: return (w - 1 - x, h - 1 - y)
-        case 4: return (x, h - 1 - y)
-        case 5: return (y, x)
-        case 6: return (y, h - 1 - x)
-        case 7: return (w - 1 - y, h - 1 - x)
-        case 8: return (w - 1 - y, x)
-        default: return (x, y)
-        }
-    }
-
     /// The active-area pixels upright pixels [x0, x1) × [y0, y1) come from.
     func active(x0: Int, y0: Int, x1: Int, y1: Int) -> RawRect {
         let crop = developer.crop
         let o = developer.facts.orientation
-        let a = RawWork.stored(x0, y0, orientation: o, width: crop.width, height: crop.height)
-        let b = RawWork.stored(x1 - 1, y1 - 1, orientation: o, width: crop.width, height: crop.height)
+        let a = RawDeveloper.stored(x0, y0, orientation: o, width: crop.width, height: crop.height)
+        let b = RawDeveloper.stored(x1 - 1, y1 - 1, orientation: o, width: crop.width, height: crop.height)
         let left = min(a.x, b.x), top = min(a.y, b.y)
         return RawRect(x: left + crop.x, y: top + crop.y, width: max(a.x, b.x) - left + 1, height: max(a.y, b.y) - top + 1)
     }
