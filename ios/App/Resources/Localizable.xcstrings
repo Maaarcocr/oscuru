@@ -1077,13 +1077,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lightroom Preset"
+            "value": "Lightroom Preset or DNG"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Preset di Lightroom"
+            "value": "Preset di Lightroom o DNG"
           }
         }
       },
@@ -3398,13 +3398,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "“%@” isn’t a Lightroom develop preset (.xmp or .lrtemplate) that Oscuru can read."
+            "value": "“%@” has no Lightroom settings Oscuru can read. Choose an .xmp or .lrtemplate preset, or a .dng with Lightroom edits."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "«%@» non è un preset di sviluppo di Lightroom (.xmp o .lrtemplate) che Oscuru sa leggere."
+            "value": "«%@» non contiene regolazioni di Lightroom leggibili da Oscuru. Scegli un preset .xmp o .lrtemplate oppure un file .dng modificato in Lightroom."
           }
         }
       },

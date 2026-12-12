@@ -77,4 +77,39 @@ final class OscuruUITests: XCTestCase {
         XCTAssertTrue(waitUntil(timeout: 30) { styles.count >= 1 }, "the preset is saved as a style")
         capture("10b-preset-style")
     }
+
+    /// Select a DNG in the style composer. Only its embedded preset should be kept.
+    @MainActor
+    func testPickingADNGAsALightroomPreset() throws {
+        continueAfterFailure = false
+        let xmp = """
+            <rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/">
+              <crs:Preset><rdf:Description crs:Name="Winter Light">
+                <crs:Parameters><rdf:Description crs:Contrast2012="+24"/></crs:Parameters>
+              </rdf:Description></crs:Preset>
+            </rdf:Description>
+            """
+        // A little-endian TIFF directory with two entries, XMP and DNGVersion, then the XMP.
+        var dng = Data([73, 73, 42, 0, 8, 0, 0, 0, 2, 0, 0xbc, 0x02, 1, 0])
+        dng += withUnsafeBytes(of: UInt32(xmp.utf8.count).littleEndian) { Data($0) }
+        dng += Data([38, 0, 0, 0, 0x12, 0xc6, 1, 0, 4, 0, 0, 0, 1, 4, 0, 0, 0, 0, 0, 0])
+        dng += Data(xmp.utf8)
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-testing"]
+        app.launchEnvironment["OSCURU_PICKED_DNG"] = dng.base64EncodedString()
+        app.launch()
+        XCTAssertTrue(element(app, "library.photo").waitForExistence(timeout: 120))
+        element(app, "library.newStyle").tap()
+        XCTAssertTrue(element(app, "composer.attach").waitForExistence(timeout: 60))
+        element(app, "composer.attach").tap()
+        XCTAssertTrue(element(app, "composer.attach.preset").waitForExistence(timeout: 10))
+        element(app, "composer.attach.preset").tap()
+        XCTAssertTrue(app.navigationBars["Winter Light"].waitForExistence(timeout: 30))
+        element(app, "style.done").tap()
+        let saved = element(app, "library.style")
+        XCTAssertTrue(saved.waitForExistence(timeout: 30))
+        XCTAssertEqual(saved.label, "Winter Light")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "library.photo").count, 1)
+    }
 }

@@ -34,6 +34,14 @@ enum UITesting {
         showcase.map { pictures(in: $0.appending(path: "references", directoryHint: .isDirectory)) } ?? []
     }
 
+    /// The file the system picker would return after tapping Lightroom Preset.
+    static func pickedPreset() -> URL? {
+        guard isActive, let encoded = ProcessInfo.processInfo.environment["OSCURU_PICKED_DNG"], let data = Data(base64Encoded: encoded),
+            let type = UTType(filenameExtension: "dng"), PresetImport.contentTypes.contains(type) else { return nil }
+        let url = root.appending(path: "Sample.dng")
+        return (try? data.write(to: url)) != nil ? url : nil
+    }
+
     /// A Lightroom preset to open at launch, as if from Files (`-ui-testing-preset`): warm, faded,
     /// with a lens correction and a mask that do not carry over.
     static func samplePreset() -> URL? {

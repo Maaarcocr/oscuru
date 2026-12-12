@@ -88,14 +88,12 @@ final class AppModel {
     /// Reads a file opened from outside the app as a Lightroom preset.
     func openPreset(_ url: URL) {
         guard PresetImport.fileExtensions.contains(url.pathExtension.lowercased()) else { return }
-        let scoped = url.startAccessingSecurityScopedResource()
         defer {
-            if scoped { url.stopAccessingSecurityScopedResource() }
             // iOS hands the app a copy in Documents/Inbox; the style is what is kept.
             if url.deletingLastPathComponent().lastPathComponent == "Inbox" { try? FileManager.default.removeItem(at: url) }
         }
         do {
-            presetRequested = try PresetImport.read(try Data(contentsOf: url), fileName: url.lastPathComponent)
+            presetRequested = try PresetImport.read(from: url)
         } catch {
             unreadablePreset = url.lastPathComponent
         }
@@ -349,6 +347,7 @@ final class AppModel {
     func put(_ preset: ImportedPreset, on canvas: PhotoEditor) async {
         let style = Style(id: UUID().uuidString, name: preset.name, createdAt: Date(), look: preset.look)
         await canvas.apply(style)
+        guard !Task.isCancelled else { return }
         let renderer = canvas.renderer
         let shown = canvas.state
         _ = await Rendering.value(for: renderer.id) { renderer.saveStyle(name: preset.name, look: preset.look, shownOn: shown) }
@@ -400,6 +399,14 @@ final class AppModel {
 struct PhotosAccessDenied: Error {}
 
 extension PresetImport {
-    /// The presets' file types, as Info.plist declares them.
-    static let contentTypes: [UTType] = [UTType(importedAs: "com.adobe.xmp"), UTType(importedAs: "com.adobe.lightroom.lrtemplate")]
+    /// Only the preset picker treats a DNG as a style. Adding a photo still imports the RAW file.
+    static let contentTypes: [UTType] = [
+        UTType(importedAs: "com.adobe.xmp"), UTType(importedAs: "com.adobe.lightroom.lrtemplate"), UTType(filenameExtension: "dng"),
+    ].compactMap { $0 }
+
+    static func read(from url: URL) throws -> ImportedPreset {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return try read(Data(contentsOf: url, options: .mappedIfSafe), fileName: url.lastPathComponent)
+    }
 }
