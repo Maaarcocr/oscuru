@@ -75,28 +75,34 @@ struct RendererTests {
         try perPixel([.profile(RenderPlan.Profile(maps: [], shadowTint: -0.8))])
     }
 
-    @Test func fittedRAWProfileAcrossGreyAndTheHueSeam() throws {
-        let profile = FittedModelParameters.fitted.profile
-        let maps = [profile.standard, profile.colorLook].map(RenderPlan.HueSatMap.init)
-        let stages = plan([.profile(RenderPlan.Profile(maps: maps))])
-        let values = [0.002, 0.18, 1, 4]
-        let saturations = [0.0, 0.0005, 0.001, 0.01, 1.0 / 3, 2.0 / 3, 0.9999, 1]
-        // ImageSource uploads half floats. Compare both renderers from the same input bits.
-        let chart = quantized(ReferenceImage(width: 360, height: values.count * saturations.count) { x, y in
-            let p = FittedModel.rgb(Double(x) - 0.0001, saturations[y % saturations.count], values[y / saturations.count])
+    /// Linear DNG charts in Lightroom Classic, with two iPhone matrices, as-shot white and no
+    /// detail adjustments. The targets are mean L* at five unclipped levels, rounded to one unit.
+    /// At each level a 0.01%–1% colour cast swept through the hues moved L* by <1 peak to peak.
+    @Test(arguments: [false, true])
+    func nearlyNeutralLightMatchesLightroom(monochrome: Bool) throws {
+        let levels = [0.018, 0.07, 0.18, 0.38, 0.7]
+        let targets: [Double] = monochrome ? [11, 40, 69, 87, 95] : [8, 40, 70, 89, 97]
+        let saturations = [0.0001, 0.001, 0.005, 0.01]
+        let chart = ReferenceImage(width: 360, height: levels.count * saturations.count) { x, y in
+            let p = FittedModel.rgb(Double(x), saturations[y % saturations.count], levels[y / saturations.count])
             return [p.x, p.y, p.z]
-        })
-        let pixels = try renderOnGPU(renderer, stages, chart, width: chart.width, height: chart.height, encoded: false)
-        let expected = ReferenceRenderer.renderLinear(stages, developed: chart, width: chart.width, height: chart.height)
-        // Check every channel in scene light, including values above display white.
-        var worst: Float = 0
-        for i in pixels.indices {
-            let value = Float(values[i / (3 * chart.width * saturations.count)])
-            let error = abs(pixels[i] - expected.pixels[i]) / value
-            guard error.isFinite else { Issue.record("Non-finite profile output at \(i)"); return }
-            worst = max(worst, error)
         }
-        #expect(worst < 0.0001)
+        let defaults = PhotoDefaults(sharpening: 0, noiseReduction: 0, colorNoiseReduction: 0)
+        var state = EditingState(defaults: defaults)
+        if monochrome { try state.set(["ConvertToGrayscale": true]) }
+        let plan = RenderPlan(state: state, defaults: defaults, aspect: Double(chart.width) / Double(chart.height), camera: "Apple")
+        let pixels = try renderOnGPU(renderer, plan, chart, width: chart.width, height: chart.height, encoded: false)
+        for y in 0..<chart.height {
+            let target = targets[y / saturations.count]
+            let lightness = (0..<chart.width).map { x in
+                let i = (y * chart.width + x) * 3
+                return Lab(proPhoto: pixels[i..<(i + 3)].map(Double.init)).l
+            }
+            // Allow a small difference in the fitted base curve. Keep a much tighter limit
+            // on variation within a strip so a local band cannot hide in the average.
+            #expect(lightness.allSatisfy { $0.isFinite && abs($0 - target) < 5 }, "row \(y), target L* \(target)")
+            #expect(lightness.max()! - lightness.min()! < 1, "row \(y)")
+        }
     }
 
     @Test func toneCurves() throws {

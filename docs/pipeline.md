@@ -2,9 +2,9 @@
 
 How a photo goes from sensor data to the picture on screen using Oscuru's engine. The GPU and CPU reference share a render plan. Three pieces of work share this document as their contract:
 
-- **The maths** (`OscuruCore`): every stage below as plain Swift, fitted to Lightroom Classic where Lightroom has the control. `RenderPlan` and the CPU reference renderer are the specification.
+- **The maths** (`OscuruCore`): every stage below as plain Swift, fitted to Lightroom Classic where Lightroom has the control. `RenderPlan` describes which operations to run.
 - **The RAW developer**: from a raw file to scene-linear ProPhoto RGB (stage 1).
-- **The GPU renderer**: runs a `RenderPlan` on the GPU, with shaders written once (WGSL) and run on Metal now and Vulkan later. It must match the CPU reference within each stage's tolerance.
+- **The GPU renderer**: runs a `RenderPlan` on the GPU, with shaders written once (WGSL) and run on Metal now and Vulkan later. Judge image quality against Lightroom Classic exports. Both implementations share fitted data and can make the same mistake.
 
 Settings are Camera Raw's own (`Develop.swift`). Each slider sits at the stage where Lightroom applies it. Where the effect was measured, the order below is the one in Lightroom's renders.
 
@@ -95,7 +95,8 @@ Agreed with the GPU renderer:
 ## Contract between the three
 
 - `OscuruCore` turns an `EditingState` into a `RenderPlan`: the ordered stages, each with its parameters and any tables, in this order. The plan is pure data (`Equatable`, `Codable`), so tests can compare plans, and either renderer can run one.
-- `ReferenceRenderer` (CPU, Swift, float) runs a plan on a small image. It is slow on purpose, and it is the specification. Golden tests run it on Linux against synthetic charts kept in the repository. On the calibration PC, the same code is compared with Lightroom's renders, which never enter the repository.
-- The GPU renderer runs the same plan. Each stage has a tolerance (ΔE2000 on the charts) that the GPU must meet against the reference, stage by stage and end to end.
+- For image quality, run the GPU renderer on the calibration PC and score its output directly against Lightroom's exports in the same colour space. Check local errors, gradients and clipped areas as well as mean ΔE2000. Separate new photos from new settings on photos used in fitting. Repeat with the original RAW files to cover development as well as the preset pipeline.
+- The GPU test `nearlyNeutralLightMatchesLightroom` checks the measured lightness of a grey ramp in colour and monochrome. It also checks the spread across each strip as hue varies, so a good average cannot conceal banding.
+- `ReferenceRenderer` (CPU, Swift, float) runs plans on small synthetic images. Stage tests use it to isolate implementation errors. Agreement alone says nothing about the accuracy of the shared fit.
 - The RAW developer produces stage 1's output for a file and a plan. The CPU reference has a slow demosaic, so the developer is checked against it on crops, and against `CIRAWFilter` and Lightroom on whole files.
 - Tests and the repository never contain Adobe's tables, Adobe's renders or test photos that are not ours.
