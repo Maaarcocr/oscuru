@@ -257,8 +257,9 @@ final class RawUpload: @unchecked Sendable {
 
     /// Textures for a development that needs `need`: the ones kept, or larger ones made (and kept).
     func textures(gpu: GPU, _ need: RawTextures.Need) throws -> RawTextures {
-        if let kept = lock.withLock({ kept }), kept.need.covers(need) { return kept }
-        let made = try RawTextures(gpu: gpu, lock.withLock { kept?.need.union(need) } ?? need, clipped: clipped != nil)
+        let previous = lock.withLock { kept }
+        if let previous, previous.need.covers(need) { return previous }
+        let made = try RawTextures(gpu: gpu, previous?.need.union(need) ?? need, clipped: clipped != nil, reusing: previous)
         lock.withLock { kept = made }
         return made
     }

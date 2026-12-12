@@ -863,45 +863,48 @@ final class RawTextures: @unchecked Sendable {
     let chromaB: Texture?
     let chromaLevel: Texture?
 
-    init(gpu: GPU, _ need: Need, clipped: Bool) throws {
+    init(gpu: GPU, _ need: Need, clipped: Bool, reusing previous: RawTextures?) throws {
         self.need = need
         let w = need.width, h = need.height
-        func make(_ format: PixelFormat, _ label: String, _ width: Int = 0, _ height: Int = 0) throws -> Texture {
-            try gpu.texture(width: width > 0 ? width : w, height: height > 0 ? height : h, format: format, label: "raw \(label)")
+        // A later tile can need a wider highlight field even when all other textures fit.
+        // Keep each scratch texture that still fits to avoid holding two full sets at once.
+        func make(_ old: Texture?, _ format: PixelFormat, _ label: String, _ width: Int, _ height: Int) throws -> Texture {
+            if let old, old.width == width && old.height == height && old.format == format { return old }
+            return try gpu.texture(width: width, height: height, format: format, label: "raw \(label)")
         }
-        dummy = try make(.rgba32Float, "nothing", 1, 1)
-        picture = try make(.rgba32Float, "picture")
+        dummy = try make(previous?.dummy, .rgba32Float, "nothing", 1, 1)
+        picture = try make(previous?.picture, .rgba32Float, "picture", w, h)
         if need.bayer {
-            mosaic = try make(.r32Float, "mosaic")
-            differences = try make(.rg32Float, "demosaic differences")
-            sums = try make(.rg32Float, "demosaic sums")
-            green = try make(.r32Float, "demosaic green")
-            colours = try make(.rg32Float, "demosaic colours")
+            mosaic = try make(previous?.mosaic, .r32Float, "mosaic", w, h)
+            differences = try make(previous?.differences, .rg32Float, "demosaic differences", w, h)
+            sums = try make(previous?.sums, .rg32Float, "demosaic sums", w, h)
+            green = try make(previous?.green, .r32Float, "demosaic green", w, h)
+            colours = try make(previous?.colours, .rg32Float, "demosaic colours", w, h)
         } else {
             (mosaic, differences, sums, green, colours) = (nil, nil, nil, nil, nil)
         }
         if clipped {
-            votes = try make(.rgba32Float, "field votes", need.votes.width, need.votes.height)
-            rows = try make(.rgba32Float, "field rows", need.cells.width, need.votes.height)
-            fine = try make(.rgba32Float, "field", need.cells.width, need.cells.height)
+            votes = try make(previous?.votes, .rgba32Float, "field votes", need.votes.width, need.votes.height)
+            rows = try make(previous?.rows, .rgba32Float, "field rows", need.cells.width, need.votes.height)
+            fine = try make(previous?.fine, .rgba32Float, "field", need.cells.width, need.cells.height)
         } else {
             (votes, rows, fine) = (nil, nil, nil)
         }
         if need.reduces {
-            func level(_ format: PixelFormat, _ label: String) throws -> Texture {
-                try make(format, label, need.noise.width, need.noise.height)
+            func level(_ old: Texture?, _ format: PixelFormat, _ label: String) throws -> Texture {
+                try make(old, format, label, need.noise.width, need.noise.height)
             }
-            start = try level(RawWork.noiseStates, "noise start")
-            meansA = try level(RawWork.noiseLevels, "noise levels")
-            meansB = try level(RawWork.noiseLevels, "noise levels")
+            start = try level(previous?.start, RawWork.noiseStates, "noise start")
+            meansA = try level(previous?.meansA, RawWork.noiseLevels, "noise levels")
+            meansB = try level(previous?.meansB, RawWork.noiseLevels, "noise levels")
             // A Bayer picture's luminance steps take the demosaic's textures, free by then.
-            lumaA = try differences ?? level(.rg32Float, "noise luminance")
-            lumaB = try sums ?? level(.rg32Float, "noise luminance")
-            lumaLevel = try colours ?? level(.rg32Float, "noise luminance level")
-            chromaA = try level(RawWork.noiseStates, "noise colour")
-            chromaB = try level(RawWork.noiseStates, "noise colour")
+            lumaA = try differences ?? level(previous?.lumaA, .rg32Float, "noise luminance")
+            lumaB = try sums ?? level(previous?.lumaB, .rg32Float, "noise luminance")
+            lumaLevel = try colours ?? level(previous?.lumaLevel, .rg32Float, "noise luminance level")
+            chromaA = try level(previous?.chromaA, RawWork.noiseStates, "noise colour")
+            chromaB = try level(previous?.chromaB, RawWork.noiseStates, "noise colour")
             // Also holds the spread back over all the original pixels.
-            chromaLevel = try make(RawWork.noiseStates, "noise colour level")
+            chromaLevel = try make(previous?.chromaLevel, RawWork.noiseStates, "noise colour level", w, h)
         } else {
             (start, meansA, meansB, lumaA, lumaB, lumaLevel, chromaA, chromaB, chromaLevel) = (nil, nil, nil, nil, nil, nil, nil, nil, nil)
         }

@@ -145,6 +145,15 @@ import Testing
         #expect(buffers.chromaLevel?.width == w)
         #expect(buffers.chromaA?.width == buffers.need.noise.width)
 
+        // Moving to a tile with a wider highlight must grow only the field.
+        var wider = buffers.need
+        wider.cells.width += 1
+        wider.votes.width += 1
+        let grown = try upload.textures(gpu: gpu, wider)
+        #expect(grown.fine !== buffers.fine)
+        #expect(grown.picture === buffers.picture)
+        #expect(grown.chromaA === buffers.chromaA)
+
         let full = try source.developedSize(at: 1).size
         let export = try developOnGPU(source, full, k: 1, settings)
         #expect(try export == developOnGPU(RawSource(data: data), full, k: 1, settings))
