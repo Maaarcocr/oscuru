@@ -106,6 +106,48 @@ final class NoiseReductionTests: XCTestCase {
         XCTAssertGreaterThan(abs(protected[9]), 0.99 * abs(edge[9]))
     }
 
+    func testShadowResponseNeedsAmplifiedBlueAndMeasuredReadNoise() {
+        let warm = Self.iso3200
+        let daylight = NoiseReduction.Model(scale: SIMD3(0.002, 0.001, 0.001), offset: warm.offset)
+        func weight(_ noise: NoiseReduction.Model?, _ gain: Float, color: Double = 25) -> Float {
+            NoiseReduction.Parameters(Self.settings(luminance: 0, color: color), bayerNoise: noise, baselineGain: gain).shadowWeight
+        }
+        XCTAssertEqual(weight(nil, 32), 0)
+        XCTAssertEqual(weight(daylight, 32), 0)
+        XCTAssertEqual(weight(warm, 1), 0)
+        XCTAssertEqual(weight(warm, .infinity), 0)
+        XCTAssertEqual(weight(warm, 32, color: 0), 0)
+        XCTAssertGreaterThan(weight(warm, 32, color: 1), 0)
+        XCTAssertLessThan(weight(warm, 32, color: 1), weight(warm, 32))
+        XCTAssertGreaterThan(weight(warm, 10), 0)
+        XCTAssertLessThan(weight(warm, 10), 1)
+        XCTAssertEqual(weight(warm, 32), 1)
+    }
+
+    func testShadowResponsePreservesBlackAndPositiveDetail() {
+        let levels: [Float] = [0, 1e-6, 0.0001, 0.001, 0.01, 0.1, 1]
+        for blue: Float in [0, 0.1, 1, 10] {
+            let input = levels.flatMap { [$0 * 0.5, $0, $0 * blue] }
+            var picture = NoiseReductionPicture(input, width: levels.count, height: 1)
+            picture.applyShadowResponse(Self.iso3200, weight: 1)
+            var result = input
+            picture.write(&result)
+            for i in levels.indices {
+                let red = result[3 * i], green = result[3 * i + 1], b = result[3 * i + 2]
+                XCTAssertEqual(red, 0.5 * green, accuracy: 1e-6)
+                XCTAssertGreaterThanOrEqual(green, 0.7999 * levels[i])
+                XCTAssertGreaterThanOrEqual(b, 0.70 * blue * levels[i] - 1e-7)
+                XCTAssertLessThanOrEqual(b, blue * green + 1e-6)
+                if i == 0 {
+                    XCTAssertEqual([red, green, b], [0, 0, 0])
+                } else {
+                    XCTAssertGreaterThan(green, result[3 * i - 2])
+                    if blue > 0 { XCTAssertGreaterThan(b, result[3 * i - 1]) }
+                }
+            }
+        }
+    }
+
     func testOffChangesNothing() {
         let side = 64
         let (rgb, model) = Self.flat(level: 0.01, side: side)

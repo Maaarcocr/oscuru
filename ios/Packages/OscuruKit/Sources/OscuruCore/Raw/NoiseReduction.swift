@@ -131,10 +131,12 @@ package enum NoiseReduction {
         package var chromaCoarseRangeColour: Float = 3
         package var chromaPower: Float = 1
         package var chromaCoarsePower: Float = 1
+        /// Strength of the noise-dependent colour response after reconstruction.
+        package var shadowWeight: Float = 0
 
         package init() {}
 
-        package init(_ s: RenderPlan.RawDevelopment) {
+        package init(_ s: RenderPlan.RawDevelopment, bayerNoise: Model? = nil, baselineGain: Float = 1) {
             let l = Float(min(max(s.luminanceSmoothing, 0), 100) / 100)
             let ld = Float(min(max(s.luminanceNoiseReductionDetail, 0), 100) / 100)
             let lc = Float(min(max(s.luminanceNoiseReductionContrast, 0), 100) / 100)
@@ -143,6 +145,15 @@ package enum NoiseReduction {
             let cs = Float(min(max(s.colorNoiseReductionSmoothness, 0), 100) / 100)
             if l > 0 { self.luma(l, detail: ld, contrast: lc) }
             if c > 0 { self.chroma(c, detail: cd, smoothness: cs) }
+            // In Lightroom Bayer ramps the shadow colour shifts with read noise
+            // after baseline exposure. An exposure edit must not change this fit.
+            if let noise = bayerNoise, chromaAmount > 0 {
+                let deviation = baselineGain * noise.offset.y.squareRoot()
+                if deviation.isFinite {
+                    let t = min(1, max(0, (deviation - 0.004) / 0.012))
+                    shadowWeight = noise.excessBlueNoise * (t * t * (3 - 2 * t)) * min(1, 2 * chromaAmount)
+                }
+            }
         }
 
         /// Luminance (0…1, with its Detail and Contrast) onto the method: `Fitted.luma`, the
@@ -300,6 +311,7 @@ package enum NoiseReduction {
         let correction = Correction(of: picture, model: model, tables: tables, parameters: parameters)
         picture.reduceFine(parameters, model: model, tables: tables, sites: cfa.map { Picture.sites($0, width: width, height: height) })
         picture.add(correction, origin: (0, 0))
+        picture.applyShadowResponse(model, weight: parameters.shadowWeight)
         picture.write(&rgb)
     }
 
@@ -319,6 +331,7 @@ package enum NoiseReduction {
         var picture = start
         picture.reduceFine(parameters, model: model, tables: tables, sites: nil, first: firstLevel(w))
         picture.add(correction, origin: (0, 0), scale: w)
+        picture.applyShadowResponse(model, weight: parameters.shadowWeight)
         // What went from each block, in camera colours, onto its pixels.
         let bw = picture.width
         var taken = [Float](repeating: 0, count: bw * picture.height * 3)
@@ -690,6 +703,26 @@ extension NoiseReductionPicture {
             // deviations of signal and as the detail rises above the expected noise.
             let signal = base * base / (base * base + 16 * v)
             y[i] -= d * min(0.25, amount) * signal * (v / (v + d * d))
+        }
+    }
+
+    /// Matched against noisy Bayer ramps with the colour reduction on and off.
+    /// Reduce excess blue where its variance dominates, then scale all three
+    /// colours together. The first step removes at most 0.4 / 3.5 of positive
+    /// blue, leaving red and green unchanged. The second keeps at least 80%.
+    mutating func applyShadowResponse(_ model: Model, weight: Float) {
+        guard weight > 0 else { return }
+        for i in y.indices {
+            let signal = max(y[i], 0)
+            let variance = model.scale * signal + model.offset
+            let extra = max(0, variance.z - variance.x)
+            let green = y[i] - 0.25 * (c1[i] + c2[i])
+            let blue = max(green + c2[i], 0)
+            let loss = weight * 0.4 * min(signal, blue) * extra / max(signal * signal + 3.5 * variance.z, 1e-14)
+            let gain = 1 - weight * 0.28 * variance.y / max(signal * signal + 1.4 * variance.y, 1e-14)
+            y[i] = (y[i] - 0.25 * loss) * gain
+            c1[i] *= gain
+            c2[i] = (c2[i] - loss) * gain
         }
     }
 

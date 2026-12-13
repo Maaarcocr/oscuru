@@ -75,6 +75,21 @@ fn reduced(p: vec2i) -> vec3f {
         y += d.x;
         differences += d.yz;
     }
+    // NoiseReductionPicture.applyShadowResponse. Subtracting a quarter
+    // of the blue loss from Y keeps red and green unchanged before gain.
+    let weight = params.a.y;
+    if (weight > 0.0) {
+        let signal = max(y, 0.0);
+        let v = params.scale.xyz * signal + params.offset.xyz;
+        let extra = max(0.0, v.b - v.r);
+        let green = y - 0.25 * (differences.x + differences.y);
+        let blue = max(green + differences.y, 0.0);
+        let loss = weight * 0.4 * min(signal, blue) * extra / max(signal * signal + 3.5 * v.b, 1e-14);
+        let gain = 1.0 - weight * 0.28 * v.g / max(signal * signal + 1.4 * v.g, 1e-14);
+        differences.y -= loss;
+        y = (y - 0.25 * loss) * gain;
+        differences *= gain;
+    }
     return vec3f(y, differences);
 }
 

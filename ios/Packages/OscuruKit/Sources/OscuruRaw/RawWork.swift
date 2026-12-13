@@ -645,6 +645,7 @@ final class RawWork {
         let flags = (reducesLuma ? 1 : 0) | (correction != nil ? 2 : 0) | (reducesChroma ? 4 : 0)
         var finish = NoiseStep(flags: flags, amount: values.reduction.jointAmount)
         if bayer && workingScale == 1 { finish.a.x = values.noise.excessBlueNoise }
+        finish.a.y = values.reduction.shadowWeight
         let end = noiseParams(size: size, origin: origin, finish, work: work)
         if workingScale == 1 {
             commands.dispatch(

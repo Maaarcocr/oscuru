@@ -240,7 +240,7 @@ public final class RawDeveloper: Sendable {
         return Values(
             transform: transform, balance: balance, noise: balanced, knee: Demosaic.knee(for: balanced), levels: levels, output: m,
             warpIndex: warpIndex,
-            reduction: NoiseReduction.Parameters(settings))
+            reduction: NoiseReduction.Parameters(settings, bayerNoise: n.isMosaic ? balanced : nil, baselineGain: Float(exposure)))
     }
 
     /// The sensor's samples ready for the white balance: linearized, with every sample that reached
