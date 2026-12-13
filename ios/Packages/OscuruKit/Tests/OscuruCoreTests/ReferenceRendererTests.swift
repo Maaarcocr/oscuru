@@ -48,7 +48,9 @@ final class ReferenceRendererTests: XCTestCase {
                 y == 0 && x < 4 ? order[x] : [0, 0, 0]
             }
             let dark = ReferenceRenderer.channel(proxy) { min($0, $1, $2) }
-            XCTAssertEqual(ReferenceRenderer.airlight(proxy, dark: dark), SIMD3(repeating: 0.75))
+            let light = ReferenceRenderer.airlight(proxy, dark: dark)
+            XCTAssertEqual(light.color, SIMD3(repeating: 0.75))
+            XCTAssertEqual(light.confidence, 0)
         }
     }
 
@@ -61,11 +63,40 @@ final class ReferenceRendererTests: XCTestCase {
         let least = ReferenceRenderer.channel(proxy) { min($0, $1, $2) }
         let dark = ReferenceRenderer.darkChannel(least, width: 101, height: 43, radius: 1)
         XCTAssertEqual(dark.first, Float(0.1))
-        XCTAssertEqual(ReferenceRenderer.airlight(proxy, dark: dark), SIMD3(0.5, 0.625, 0.75))
+        let light = ReferenceRenderer.airlight(proxy, dark: dark)
+        XCTAssertEqual(light.color, SIMD3(0.5, 0.625, 0.75))
+        XCTAssertEqual(light.confidence, 1)
+    }
+
+    func testAirlightSeparatesAColorCastFromCompetingLights() {
+        func estimate(_ a: [Double], _ b: [Double]) -> ReferenceRenderer.Airlight {
+            let image = ReferenceImage(width: 2, height: 1) { x, _ in x == 0 ? a : b }
+            return ReferenceRenderer.airlight(image, dark: [0.25, 0.25])
+        }
+        let mixed = estimate([0.25, 0.5, 1], [0.25, 1, 0.5])
+        let even = estimate([0.25, 0.75, 0.75], [0.25, 0.75, 0.75])
+        XCTAssertEqual(mixed.color, even.color)
+        XCTAssertEqual(even.confidence, 0.5, accuracy: 1e-10)
+        XCTAssertEqual(mixed.confidence, 2.0 / 7, accuracy: 1e-10)
+        XCTAssertEqual(estimate([0, 0, 1], [0, 0, 1]).confidence, 0)
+        XCTAssertEqual(estimate([1, 2, 3], [1, 2, 3]).confidence, 0.25, accuracy: 1e-10)
+    }
+
+    func testLocalDehazeHasMorePositiveRangeAndStopsAtTheMeasuredAir() {
+        let light = ReferenceRenderer.Airlight(color: SIMD3(0.5, 0.625, 0.75), confidence: 1)
+        func adjusted(_ amount: Double) -> SIMD3<Double> {
+            ReferenceRenderer.dehazed(SIMD3(repeating: 0.25), amount: amount, dark: 0.1, air: light)
+        }
+        XCTAssertLessThan(adjusted(1.1).y, adjusted(1).y)
+        XCTAssertGreaterThan(adjusted(1).x, adjusted(1).z)
+        XCTAssertEqual(adjusted(1.35), adjusted(1.1))
+        XCTAssertEqual(adjusted(-1.35), adjusted(-1))
+        let black = ReferenceRenderer.Airlight(color: .zero, confidence: 0)
+        XCTAssertEqual(ReferenceRenderer.dehazed(.zero, amount: 1, dark: 0.1, air: black), .zero)
     }
 
     func testDehazePreservesClearPixelsAndBoundsSaturation() {
-        let light = SIMD3<Double>(0.6, 0.7, 0.8)
+        let light = ReferenceRenderer.Airlight(color: SIMD3(0.6, 0.7, 0.8), confidence: 1)
         let rgb = SIMD3<Double>(1.2, 0.4, 0.1)
         for amount in [-1.0, 0, 1] {
             XCTAssertEqual(ReferenceRenderer.dehazed(rgb, amount: amount, dark: 0, air: light), rgb)

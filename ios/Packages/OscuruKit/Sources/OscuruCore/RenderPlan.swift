@@ -297,6 +297,9 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         public var textureRadius = 0.0025
         public var veilRadius = 0.087
 
+        /// Effective sample count after sharing the last rank across ties.
+        package static func airlightCount(pixels: Int) -> Int { Swift.max(1, pixels / 1000) }
+
         /// Radii on the same proxy in every tile. Estimate the colour of the
         /// air over a wider neighbourhood than the local veil, so isolated
         /// bright points cannot tint the entire picture.

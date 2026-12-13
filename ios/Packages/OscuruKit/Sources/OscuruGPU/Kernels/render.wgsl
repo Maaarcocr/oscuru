@@ -237,20 +237,24 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
         let ab = field_at(coarse2, position, params.frame);
         let d = ab.x * max(luminance(p), 9.5367431640625e-7) + ab.y;
         if (d <= 0.0) { return c; }
-        let air = textureLoad(fine1, vec2i(1, 0), 0).rgb;
+        let light = textureLoad(fine1, vec2i(1, 0), 0);
+        let air = light.rgb;
         let white = max(1e-6, dot(air, vec3f(1.0 / 3.0)));
-        let a = min(1.0, abs(dehaze));
+        let a = min(select(1.0, 1.10, dehaze > 0.0), abs(dehaze));
         let input_rgb = max(c, vec3f(0.0));
         if (dehaze > 0.0) {
             let peak = max(input_rgb.r, max(input_rgb.g, input_rgb.b));
             let least = min(input_rgb.r, min(input_rgb.g, input_rgb.b));
-            let ambient = mix(1.0, mix(white, peak, 0.208), smoothstep(0.207, 0.490, peak));
-            let fog = min(0.999, 0.857 * d / ambient);
-            let slope = 1.0 + a * fog / (1.0 - fog);
-            let top = max(0.0, peak + (peak - ambient) * (slope - 1.0));
+            let tint = vec3f(white) + (air - vec3f(white)) * light.w;
+            let ambient = mix(tint / white, mix(tint, vec3f(peak), 0.208), smoothstep(0.207, 0.490, peak));
+            let mean_air = max(1e-6, dot(ambient, vec3f(1.0 / 3.0)));
+            let fog = min(0.999, 0.857 * d / mean_air);
+            let clear = input_rgb + (input_rgb - ambient) * (a * fog / (1.0 - fog));
+            let top = max(clear.r, max(clear.g, clear.b));
+            let bottom = min(clear.r, min(clear.g, clear.b));
             let floor_value = 0.392 * (least / max(peak, 1e-9)) * top;
-            let scale = min(slope, (top - floor_value) / max(peak - least, 1e-9));
-            c = max(vec3f(0.0), vec3f(top) - (vec3f(peak) - input_rgb) * scale);
+            let scale = clamp((top - floor_value) / max(top - bottom, 1e-9), 0.0, 1.0);
+            c = max(vec3f(0.0), vec3f(top) - (vec3f(top) - clear) * scale);
         } else {
             let hazy = mix(air, input_rgb, exp(-4.75 * d / white));
             let eps = vec3f(1e-6);

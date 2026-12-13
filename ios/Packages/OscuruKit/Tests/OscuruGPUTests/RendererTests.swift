@@ -302,6 +302,19 @@ struct RendererTests {
         }
     }
 
+    @Test func positiveDehazeWithColoredAirlight() throws {
+        let scene = ReferenceImage(width: 160, height: 120) { x, y in
+            if x < 36 && y < 36 { return [0.5, 0.625, 0.75] }
+            let level = 0.1 + 0.6 * Double(y) / 120
+            return [level, level * 0.75, level * 0.25]
+        }
+        for amount in [0.5, 1.35] {
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(dehaze: amount))
+            let difference = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 96), developed: scene, width: 160, height: 120)
+            #expect(difference.meetsSpatial, "\(difference)")
+        }
+    }
+
     @Test func warmHighlightShoulder() throws {
         let defaults = PhotoDefaults(temperature: 2366, tint: -9)
         let warm = RenderPlan(state: EditingState(defaults: defaults), defaults: defaults, aspect: 1.5, camera: "Apple")

@@ -3,7 +3,7 @@
 struct Params {
     pixels: u32,
     bands: u32,
-    finish: u32,
+    count: u32, // Zero for the first pass, the selected sample count for the final reduction.
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -18,14 +18,15 @@ var<workgroup> partial: array<vec4f, 256>;
 fn airlight(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
     let prior = textureLoad(state, vec2i(0), 0);
     var sum = vec4f(0.0);
-    if (params.finish == 0u) {
+    if (params.count == 0u) {
         let w = textureDimensions(source).x;
         for (var i = 256u * group.x + lane; i < params.pixels; i += 256u * params.bands) {
             let p = vec2u(i % w, i / w);
             let d = textureLoad(dark, p, 0).g;
             if (d >= prior.x) {
                 let weight = select(1.0, prior.y, d == prior.x);
-                sum += vec4f(max(textureLoad(source, p, 0).rgb, vec3f(0.0)), 1.0) * weight;
+                let rgb = max(textureLoad(source, p, 0).rgb, vec3f(0.0));
+                sum += vec4f(rgb, dot(rgb, rgb)) * weight;
             }
         }
     } else {
@@ -40,10 +41,22 @@ fn airlight(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index
         workgroupBarrier();
     }
     if (lane != 0u) { return; }
-    if (params.finish == 0u) {
+    if (params.count == 0u) {
         textureStore(output, vec2u(group.x, 0u), partial[0]);
     } else {
         textureStore(output, vec2i(0), prior);
-        textureStore(output, vec2i(1, 0), vec4f(partial[0].rgb / max(1e-6, partial[0].w), 1.0));
+        // Compare the colour cast to the variance of the brightest samples.
+        // Strongly coloured lights and overexposed areas can mislead this estimate.
+        let average = partial[0] / f32(params.count);
+        let white = dot(average.rgb, vec3f(1.0 / 3.0));
+        let difference = average.rgb - vec3f(white);
+        let signal = dot(difference, difference);
+        let scatter = max(0.0, average.w - dot(average.rgb, average.rgb));
+        let confidence = signal / max(1e-12, signal + scatter);
+        let low = min(average.r, min(average.g, average.b));
+        let high = max(average.r, max(average.g, average.b));
+        let limit = min(1.0, low / max(1e-9, high - low));
+        let trust = confidence * limit / max(1.0, white);
+        textureStore(output, vec2i(1, 0), vec4f(average.rgb, trust));
     }
 }

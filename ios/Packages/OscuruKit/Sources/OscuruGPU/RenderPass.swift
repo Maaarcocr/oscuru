@@ -634,7 +634,7 @@ final class RenderPass {
         var finish = Params()
         finish.uint(w * h)
         finish.uint(bands)
-        finish.uint(1)
+        finish.uint(RenderPlan.AdaptiveTone.airlightCount(pixels: w * h))
         commands.dispatch(kernel, width: 256, [.params(finish), .texture(sums), .texture(dark), .texture(middles ?? renderer.nothing), .storage(state)])
         transients.release([dark, cutoff, sums])
         if let middles { transients.release(middles) }
@@ -654,7 +654,7 @@ final class RenderPass {
             params.uint(pixels)
             params.uint(bands)
             params.uint(shift)
-            params.uint(darkChannel ? pixels - Swift.max(1, pixels / 1000) : 9 * (pixels - 1) / 10)
+            params.uint(darkChannel ? pixels - RenderPlan.AdaptiveTone.airlightCount(pixels: pixels) : 9 * (pixels - 1) / 10)
             params.uint(darkChannel ? 1 : 0)
             commands.dispatch(try renderer.kernel("middles", "histogram"), width: 256 * bands,
                               [.params(params), .texture(proxy), .texture(state), .storage(counts)])

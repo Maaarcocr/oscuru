@@ -1050,49 +1050,68 @@ public enum ReferenceRenderer {
         return result
     }
 
+    struct Airlight {
+        let color: SIMD3<Double>
+        let confidence: Double
+    }
+
     /// Mean RGB of the top 0.1% by dark channel. Share the remaining
     /// weight among equal values so the result is independent of scan order.
-    static func airlight(_ proxy: ReferenceImage, dark: [Float]) -> SIMD3<Double> {
-        let n = Swift.max(1, dark.count / 1000)
+    static func airlight(_ proxy: ReferenceImage, dark: [Float]) -> Airlight {
+        let n = RenderPlan.AdaptiveTone.airlightCount(pixels: dark.count)
         let threshold = dark.sorted()[dark.count - n]
-        var sum = SIMD3<Double>.zero, ties = SIMD3<Double>.zero
+        var sum = SIMD4<Double>.zero, ties = SIMD4<Double>.zero
         var above = 0, equal = 0
         for i in dark.indices where dark[i] >= threshold {
             let rgb = SIMD3<Double>(Swift.max(0, Double(proxy.pixels[3 * i])),
                                     Swift.max(0, Double(proxy.pixels[3 * i + 1])),
                                     Swift.max(0, Double(proxy.pixels[3 * i + 2])))
+            let sample = SIMD4(rgb, (rgb * rgb).sum())
             if dark[i] > threshold {
-                sum += rgb
+                sum += sample
                 above += 1
             } else {
-                ties += rgb
+                ties += sample
                 equal += 1
             }
         }
-        return (sum + ties * (Double(n - above) / Double(equal))) / Double(n)
+        let average = (sum + ties * (Double(n - above) / Double(equal))) / Double(n)
+        let color = SIMD3(average.x, average.y, average.z)
+        let white = color.sum() / 3
+        // A consistent tint can be subtracted from the picture. Several
+        // different bright objects are weaker evidence for a cast in the air.
+        let difference = color - white
+        let signal = (difference * difference).sum()
+        let scatter = Swift.max(0, average.w - (color * color).sum())
+        let confidence = signal / Swift.max(1e-12, signal + scatter)
+        let limit = Swift.min(1, color.min() / Swift.max(1e-9, color.max() - color.min()))
+        return Airlight(color: color, confidence: confidence * limit / Swift.max(1, white))
     }
 
     /// Both directions start at the incoming colour. Positive amounts remove
-    /// a neutral veil and limit the change in saturation. Negative amounts
+    /// a veil tinted by the airlight and limit the change in saturation. Negative amounts
     /// interpolate toward the measured air colour in log light.
-    static func dehazed(_ pixel: SIMD3<Double>, amount: Double, dark: Double, air: SIMD3<Double>) -> SIMD3<Double> {
+    static func dehazed(_ pixel: SIMD3<Double>, amount: Double, dark: Double, air: Airlight) -> SIMD3<Double> {
         guard amount != 0, dark > 0 else { return pixel }
-        let white = Swift.max(1e-6, (air.x + air.y + air.z) / 3)
-        let a = Swift.min(1, abs(amount))
+        let white = Swift.max(1e-6, air.color.sum() / 3)
+        // A whole-frame mask can remove more haze than global +100.
+        // Negative amounts still end at the measured hazy colour.
+        let a = Swift.min(amount > 0 ? 1.1 : 1, abs(amount))
         let c = SIMD3<Double>(Swift.max(0, pixel.x), Swift.max(0, pixel.y), Swift.max(0, pixel.z))
         if amount > 0 {
-            let peak = Swift.max(c.x, c.y, c.z)
-            let least = Swift.min(c.x, c.y, c.z)
+            let peak = c.max()
             let weight = ColorPipeline.smoothstep(0.207, 0.490, peak)
-            let ambient = 1 + weight * (white + 0.208 * (peak - white) - 1)
-            let fog = Swift.min(0.999, 0.857 * dark / ambient)
-            let slope = 1 + a * fog / (1 - fog)
-            let top = Swift.max(0, peak + (peak - ambient) * (slope - 1))
-            let floor = 0.392 * (least / Swift.max(peak, 1e-9)) * top
-            let scale = Swift.min(slope, (top - floor) / Swift.max(peak - least, 1e-9))
-            return SIMD3(repeating: top) - (SIMD3(repeating: peak) - c) * scale
+            let tint = white + (air.color - white) * air.confidence
+            let ambient = (tint / white) * (1 - weight) + (tint + 0.208 * (peak - tint)) * weight
+            let fog = Swift.min(0.999, 0.857 * dark / Swift.max(1e-6, ambient.sum() / 3))
+            let clear = c + (c - ambient) * (a * fog / (1 - fog))
+            let top = clear.max()
+            guard top > 0 else { return .zero }
+            let floor = 0.392 * (c.min() / Swift.max(peak, 1e-9)) * top
+            let scale = Swift.min(1, (top - floor) / Swift.max(top - clear.min(), 1e-9))
+            return top - (top - clear) * scale
         }
-        let hazy = air + (c - air) * exp(-4.75 * dark / white)
+        let hazy = air.color + (c - air.color) * exp(-4.75 * dark / white)
         var out = SIMD3<Double>.zero
         for k in 0..<3 {
             let start = log2(Swift.max(c[k], 1e-6))
