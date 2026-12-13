@@ -340,6 +340,13 @@ fn local_cubes(p: vec3f, o: u32, position: vec2i) -> vec3f {
     return c;
 }
 
+// Integral of smoothstep(0, 0.35, x). A low residual takes only the change
+// inside the tone range and cannot turn a dim, nonzero input into black.
+fn sharpen_toe(x: f32) -> f32 {
+    let t = clamp(x / 0.35, 0.0, 1.0);
+    return 0.35 * t * t * t * (1.0 - 0.5 * t) + max(x - 0.35, 0.0);
+}
+
 // [gain, rolloff, threshold, native weight, smoothing, sharpen count, (mask, amount)…, smooth count, (mask, amount)…].
 // fine0 is the local mean of encoded Y and, for an edge mask, of its square.
 // fine1 holds the guided filter's A and B of linear Y.
@@ -367,14 +374,20 @@ fn detail(p: vec3f, o: u32, position: vec2i) -> vec3f {
         let variance = max(0.0, moments.y - moments.x * moments.x);
         mask = variance / (variance + max(1e-12, threshold * threshold));
     }
-    let response = smoothstep(0.0, 0.375, e) * clamp((1.0 - e) / 0.15, 0.0, 1.0);
-    let light = mix(1.0, response, real(o + 3u));
-    let gain = real(o) * light * mask / (1.0 + real(o + 1u) * abs(high));
-    let strength = gain + select(sharpen, 1.5 * sharpen, sharpen > 0.0);
-    let change = srgb_decode(max(0.0, e + strength * high)) - srgb_decode(e);
+    let raw = real(o) * mask * high / (1.0 + real(o + 1u) * abs(high));
+    let end = e + 1.5 * raw;
+    var native = raw;
+    if (min(e, end) < 0.35) {
+        native = (sharpen_toe(end) - sharpen_toe(e)) / 1.5;
+    }
+    let full = native * clamp((1.0 - e) / 0.15, 0.0, 1.0);
+    let global_delta = mix(raw, full, real(o + 3u));
+    let amount = select(sharpen, 1.5 * sharpen, sharpen > 0.0);
+    let delta = global_delta + amount * high;
+    let change = srgb_decode(max(0.0, e + delta)) - srgb_decode(e);
     // Keep channel ratios through sharpening. Softening may lift a black pixel.
     var result = p + vec3f(change);
-    if (strength > 0.0) { result = p * (1.0 + change / max(y, 1e-6)); }
+    if (delta * high > 0.0) { result = p * (1.0 + change / max(y, 1e-6)); }
     if (data[o + 4u] != 0u) {
         let ab = fine_at(fine1, position);
         let smoothed = ab.x * y + ab.y;

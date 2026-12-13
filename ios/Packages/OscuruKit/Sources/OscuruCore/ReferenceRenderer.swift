@@ -1068,6 +1068,14 @@ public enum ReferenceRenderer {
         }
     }
 
+    /// Integral of smoothstep(0, 0.35, x). Paired Lightroom exports show a
+    /// dim line loses much less light than a bright one gains. Average the
+    /// response along the attempted change, so darkening runs out at black.
+    static func sharpeningToe(_ x: Double) -> Double {
+        let t = Swift.min(1, Swift.max(0, x / 0.35))
+        return 0.35 * t * t * t * (1 - 0.5 * t) + Swift.max(x - 0.35, 0)
+    }
+
     /// Sharpen the difference from a Gaussian blur in encoded luminance. The fitted gain falls
     /// off on strong edges and masking suppresses weaker ones. Local sharpness adds separately
     /// (−1 softens to the blur). Smoothing moves Y toward the guided filter of Y with itself
@@ -1101,17 +1109,16 @@ public enum ReferenceRenderer {
                 let variance = Swift.max(0, Double(second[index]) - mean * mean)
                 mask = variance / (variance + Swift.max(1e-12, response.threshold * response.threshold))
             }
-            // In native Lightroom exports a line near black or white receives
-            // much less sharpening than the same contrast in the midtones.
-            let native = ColorPipeline.smoothstep(0, 0.375, e) * Swift.min(1, Swift.max(0, (1 - e) / 0.15))
-            let light = 1 + response.nativeWeight * (native - 1)
-            let gain = response.gain * light * mask / (1 + response.rolloff * abs(high))
-            let strength = gain + (amount > 0 ? 1.5 * amount : amount)
-            let change = Float(ColorPipeline.decode(Swift.max(0, e + strength * high)) - ColorPipeline.decode(e))
+            let raw = response.gain * mask * high / (1 + response.rolloff * abs(high))
+            let end = e + 1.5 * raw
+            let native = Swift.min(e, end) < 0.35 ? (sharpeningToe(end) - sharpeningToe(e)) / 1.5 : raw
+            let full = native * Swift.min(1, Swift.max(0, (1 - e) / 0.15))
+            let delta = raw + response.nativeWeight * (full - raw) + (amount > 0 ? 1.5 * amount : amount) * high
+            let change = Float(ColorPipeline.decode(Swift.max(0, e + delta)) - ColorPipeline.decode(e))
             let smoothing = Float(Swift.min(1, smooth[index]))
             for c in 0..<3 {
                 let p = image.pixels[index * 3 + c]
-                let sharpened = strength > 0 ? p * (1 + change / Swift.max(y[index], 1e-6)) : p + change
+                let sharpened = delta * high > 0 ? p * (1 + change / Swift.max(y[index], 1e-6)) : p + change
                 image.pixels[index * 3 + c] = sharpened + smoothing * (p + (smoothed[index] - y[index]) - sharpened)
             }
         }

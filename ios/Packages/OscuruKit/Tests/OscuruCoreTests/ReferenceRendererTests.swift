@@ -256,6 +256,25 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertGreaterThan(softened[4, 3][0], 0, "softening can still lift pure black")
     }
 
+    func testNativeSharpeningPreservesPositiveShadowSamplesBesideBrightEdges() {
+        var detail = RenderPlan.Detail(sharpen: 95.0 / 150)
+        detail.sharpenRadius = 1
+        detail.sharpenDetail = 55
+        detail.edgeMasking = 0
+        let scene = ReferenceImage(width: 4032, height: 3) { x, _ in
+            let encoded = [0.0, 0.9, 0.001, 0.9, 0.01, 0.9, 0.02, 0.9][x % 8]
+            return Array(repeating: ColorPipeline.decode(encoded), count: 3)
+        }
+        var result = scene
+        ReferenceRenderer.detail(&result, detail, weight: { _ in nil })
+        XCTAssertEqual(result[8, 1][0], 0)
+        for x in [10, 12, 14] {
+            XCTAssertGreaterThan(result[x, 1][0], 0.99 * scene[x, 1][0])
+            XCTAssertLessThanOrEqual(result[x, 1][0], scene[x, 1][0])
+        }
+        XCTAssertGreaterThan(result[11, 1][0], scene[11, 1][0])
+    }
+
     func testNativeSharpeningGetsStrongerWithoutReversingAtHighContrast() {
         for contrast in [0.002, 0.05, 0.5] {
             var last = 0.0

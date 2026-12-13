@@ -55,7 +55,10 @@ public enum FittedModel {
         let fullSigma = interp(r, p.fullRadius, p.fullSigma) * interp(t, p.fullDetail, p.fullDetailSigma)
         let sigma = mix(max(0.35, d.radius * min(longEdge, 1024)), clip(fullSigma, 0.45, 2.6))
         let threshold = mix(interp(m, p.masking, p.threshold), interp(m, p.fullMasking, p.fullThreshold))
-        return (sigma, mix(gain, fullGain), mix(rolloff, fullRolloff), threshold, scale)
+        // A standard 12 MP camera frame is 4032 px wide. Finish fading out
+        // the untapered preview response by 4,000 px to protect its shadows.
+        let lightWeight = clip(log2(longEdge / 1024) / log2(4000.0 / 1024), 0, 1)
+        return (sigma, mix(gain, fullGain), mix(rolloff, fullRolloff), threshold, lightWeight)
     }
 
     /// Grain measured by its spread in L* bands and correlation between adjacent pixels.

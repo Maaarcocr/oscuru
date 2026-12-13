@@ -295,6 +295,25 @@ struct RendererTests {
         }
     }
 
+    /// Sharpening in the paired Lightroom exports leaves the black point
+    /// alone even at a strong edge. Check a 12 MP capture's native width.
+    @Test func nativeDetailRetainsShadowsAtBrightEdges() throws {
+        let scene = ReferenceImage(width: 4032, height: 16) { x, _ in
+            let level = [0.0, 0.9, 0.001, 0.9, 0.01, 0.9, 0.02, 0.9][x % 8]
+            return Array(repeating: ColorPipeline.decode(level), count: 3)
+        }
+        var detail = RenderPlan.Detail(sharpen: 95.0 / 150)
+        detail.sharpenDetail = 55
+        let pixels = try renderOnGPU(renderer, plan([.detail(detail)]), scene, width: 4032, height: 16, encoded: false)
+        for x in [8, 10, 12, 14] {
+            let actual = Double(pixels[(8 * 4032 + x) * 3])
+            let input = Double(scene[x, 8][0])
+            #expect(actual >= 0.99 * input)
+            #expect(actual <= input + 1e-7)
+        }
+        #expect(Double(pixels[(8 * 4032 + 11) * 3]) > Double(scene[11, 8][0]))
+    }
+
     @Test func detail() throws {
         try spatial([.detail(RenderPlan.Detail(sharpen: 0.8, radius: 0.006))], proxyEdges: [1024])
         var masked = RenderPlan.Detail(sharpen: 0.7, radius: 0.004)
