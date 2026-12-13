@@ -1,3 +1,4 @@
+import CUnpack
 import Foundation
 import RawTestFiles
 import Testing
@@ -7,6 +8,31 @@ import Testing
 @testable import OscuruRaw
 
 extension RawSourceTests {
+    @Test func cameraInsetKeepsTheSensorBorderForDemosaic() throws {
+        var sensor = OscuruSensor()
+        sensor.width = 128
+        sensor.height = 96
+        sensor.orientation = 6
+        sensor.white = 4095
+        sensor.cfa = (0, 1, 1, 2)
+        sensor.whiteBalance = (2, 1, 1.5)
+        sensor.xyzToCamera = (1, 0, 0, 0, 1, 0, 0, 0, 1)
+        sensor.cropX = 3
+        sensor.cropY = 5
+        sensor.cropWidth = 120
+        sensor.cropHeight = 86
+        let negative = try CameraFile.describe(sensor)
+        let layout = try RawDeveloper.layout(negative)
+        #expect(negative.activeArea.width == 128 && negative.activeArea.height == 96)
+        #expect(layout.crop.x == 3 && layout.crop.y == 5)
+        #expect(layout.facts.width == 86 && layout.facts.height == 120)
+        for invalid: Int32 in [-1, 10, .max] {
+            sensor.cropX = invalid
+            let full = try RawDeveloper.layout(CameraFile.describe(sensor))
+            #expect(full.facts.width == 96 && full.facts.height == 128)
+        }
+    }
+
     /// Identical sites and calibration, one set unpacked from a DNG and one supplied by
     /// a camera codec. Both must enter the same developer, including after memory pressure.
     @Test func cameraSitesAndDNGUseOneDeveloper() throws {

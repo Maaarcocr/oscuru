@@ -9,6 +9,8 @@ extern "C" {
 // Only the active sites, in sensor order. The raw sample at (0,0) uses cfa[0] and black[0].
 typedef struct {
     uint32_t width, height, orientation, white;
+    // Recommended image within the active sites, before EXIF orientation.
+    int32_t cropX, cropY, cropWidth, cropHeight;
     uint32_t cfa[4], black[4];
     double whiteBalance[3], xyzToCamera[9];
     double iso, seconds, aperture, focalLength;

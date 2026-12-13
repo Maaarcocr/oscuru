@@ -961,11 +961,24 @@ public enum ReferenceRenderer {
 
     /// Highlights follow the bright end of the picture, shadows its key. Measure both before
     /// the guided filter, on the whole coarse tier (including when rendering only a region).
-    static func adaptiveMiddles(_ coarseL: [Float]) -> (highlights: Double, shadows: Double) {
+    static func adaptiveMiddles(_ coarseL: [Float]) -> (highlights: Double, shadows: Double, p90: Double) {
         let middle = log2(0.18)
         let key = coarseL.reduce(0.0) { $0 + Double($1) } / Double(coarseL.count)
         let p90 = Double(coarseL.sorted()[9 * (coarseL.count - 1) / 10])
-        return (middle + 0.75 * (p90 - middle - 1.5), middle + 0.5 * (key - middle))
+        return (middle + 0.75 * (p90 - middle - 1.5), middle + 0.5 * (key - middle), p90)
+    }
+
+    /// Mean saturation and headroom modulate the frame-wide part of negative
+    /// Highlights. Suppress colour ratios near black and back off in bright scenes.
+    static func recoveryWeight(_ coarse: ReferenceImage, p90: Double) -> Double {
+        var sum = 0.0
+        for i in stride(from: 0, to: coarse.pixels.count, by: 3) {
+            let r = coarse.pixels[i], g = coarse.pixels[i + 1], b = coarse.pixels[i + 2]
+            let peak = Swift.max(r, g, b)
+            sum += Double(Swift.min(1, (peak - Swift.min(r, g, b)) / Swift.max(peak, 0.005)))
+        }
+        let saturation = sum / Double(coarse.width * coarse.height)
+        return ColorPipeline.smoothstep(0.4, 0.7, saturation) * (1 - ColorPipeline.smoothstep(-2, 0.5, p90))
     }
 
     /// Changes to log₂ luminance L (of linear ProPhoto, at least 2⁻²⁰), applied by scaling every
@@ -1006,11 +1019,12 @@ public enum ReferenceRenderer {
         let clarityBase = clarity.contains { $0 != 0 } ? up(blur(coarseL, width: coarse.width, height: coarse.height, sigma: tone.clarityRadius * coarseEdge)) : logL
         let textureBase = texture.contains { $0 != 0 } ? blur(logL, width: width, height: height, sigma: tone.textureRadius * Double(image.longEdge)) : logL
         let middle = log2(0.18)
-        let (midH, midS) = adaptiveMiddles(coarseL)
+        let (midH, midS, p90) = adaptiveMiddles(coarseL)
+        let recovery = tone.recoveryEV.map { $0 * recoveryWeight(coarse, p90: p90) } ?? 0
         for index in 0..<count {
             let l = Double(logL[index])
             let base = Double(fullA[index]) * l + Double(fullB[index])
-            var delta = 1.5 * highlights[index] * ColorPipeline.smoothstep(midH - 2, midH + 5, base)
+            var delta = recovery + 1.5 * highlights[index] * ColorPipeline.smoothstep(midH - 2, midH + 5, base)
             delta += 1.5 * shadows[index] * (1 - ColorPipeline.smoothstep(midS - 3, midS + 0.375, base))
             delta += 0.6 * clarity[index] * (l - Double(clarityBase[index])) * (1 - ColorPipeline.smoothstep(1.5, 4, abs(base - middle)))
             delta += 0.5 * texture[index] * (l - Double(textureBase[index]))
@@ -1040,7 +1054,9 @@ public enum ReferenceRenderer {
     /// off on strong edges and masking suppresses weaker ones. Local sharpness adds separately
     /// (−1 softens to the blur). Smoothing moves Y toward the guided filter of Y with itself
     /// (radius 3 × `radius` of the long edge, rounded, at least 1; ε = 0.0025), by the smoothing
-    /// amount. The change in Y is added to every channel.
+    /// amount. Sharpening scales linear RGB by the luminance ratio, as measured in paired
+    /// Camera Raw exports. Adding the same change to each channel instead creates colour
+    /// speckles in saturated shadows. Softening and smoothing can still lift pure black.
     static func detail(_ image: inout ReferenceImage, _ detail: RenderPlan.Detail, weight: (Int) -> [Float]?) {
         let count = image.width * image.height
         let edge = Double(image.longEdge)
@@ -1050,22 +1066,32 @@ public enum ReferenceRenderer {
         let response = FittedModel.sharpening(detail, longEdge: edge)
         let encoded = y.map { Float(ColorPipeline.encode(Swift.max(0, Double($0)))) }
         let blurred = blur(encoded, width: image.width, height: image.height, sigma: response.sigma)
+        // The same Gaussian neighbourhood gives the local contrast for the edge mask.
+        let second = response.threshold > 0
+            ? blur(encoded.map { $0 * $0 }, width: image.width, height: image.height, sigma: response.sigma) : []
         var smoothed = y
         if smooth.contains(where: { $0 != 0 }) {
             let (a, b) = guidedCoefficients(y, guide: y, width: image.width, height: image.height, radius: Swift.max(1, Int((3 * detail.radius * edge).rounded())), epsilon: 0.0025)
             smoothed = (0..<count).map { a[$0] * y[$0] + b[$0] }
         }
         for index in 0..<count {
-            let original = Double(y[index])
             let amount = sharpen[index]
-            let e = Double(encoded[index]), high = e - Double(blurred[index])
-            let mask = response.threshold > 0 ? Swift.min(1, abs(high) / response.threshold) : 1
+            let e = Double(encoded[index]), mean = Double(blurred[index])
+            let high = e - mean
+            var mask = 1.0
+            if response.threshold > 0 {
+                let variance = Swift.max(0, Double(second[index]) - mean * mean)
+                mask = variance / (variance + Swift.max(1e-12, response.threshold * response.threshold))
+            }
             let gain = response.gain * mask / (1 + response.rolloff * abs(high))
-            let changeE = (gain + (amount > 0 ? 1.5 * amount : amount)) * high
-            var value = original + (ColorPipeline.decode(Swift.max(0, e + changeE)) - ColorPipeline.decode(e))
-            value += (Double(smoothed[index]) - value) * Swift.min(1, smooth[index])
-            let change = Float(value - original)
-            for c in 0..<3 { image.pixels[index * 3 + c] += change }
+            let strength = gain + (amount > 0 ? 1.5 * amount : amount)
+            let change = Float(ColorPipeline.decode(Swift.max(0, e + strength * high)) - ColorPipeline.decode(e))
+            let smoothing = Float(Swift.min(1, smooth[index]))
+            for c in 0..<3 {
+                let p = image.pixels[index * 3 + c]
+                let sharpened = strength > 0 ? p * (1 + change / Swift.max(y[index], 1e-6)) : p + change
+                image.pixels[index * 3 + c] = sharpened + smoothing * (p + (smoothed[index] - y[index]) - sharpened)
+            }
         }
     }
 
@@ -1171,22 +1197,15 @@ public enum ReferenceRenderer {
 
     // MARK: Output
 
-    /// Linear ProPhoto to the output primaries (Bradford D50 → D65), fitted into 0…1 by moving each
-    /// pixel toward its own luminance (clamped to 0…1) just enough, then sRGB-encoded.
+    /// Paired Lightroom exports in ProPhoto, Display P3 and sRGB show that an out-of-range
+    /// channel clips independently. Keep the other two intact, particularly around bright lights.
     public static func output(_ image: ReferenceImage, space: RenderPlan.Output.Space) -> ReferenceImage {
         let matrix = RenderPlan.Output.matrix(space)
-        let weights = RenderPlan.Output.lumaWeights(space)
         var out = image
         for y in 0..<image.height {
             for x in 0..<image.width {
                 let c = ProfileTables.times(matrix, image[x, y])
-                let luma = Swift.min(1, Swift.max(0, weights[0] * c[0] + weights[1] * c[1] + weights[2] * c[2]))
-                var t = 1.0
-                for value in c {
-                    if value > 1, value != luma { t = Swift.min(t, (1 - luma) / (value - luma)) }
-                    if value < 0, value != luma { t = Swift.min(t, luma / (luma - value)) }
-                }
-                out[x, y] = c.map { ColorPipeline.encode(Swift.min(1, Swift.max(0, luma + ($0 - luma) * t))) }
+                out[x, y] = c.map { ColorPipeline.encode(Swift.min(1, Swift.max(0, $0))) }
             }
         }
         return out
@@ -1194,13 +1213,6 @@ public enum ReferenceRenderer {
 
     /// Display-light ProPhoto to encoded Display P3, clamped: how ranges are measured.
     static func toDisplayP3(_ image: ReferenceImage) -> ReferenceImage {
-        let matrix = RenderPlan.Output.matrix(.displayP3)
-        var out = image
-        for y in 0..<image.height {
-            for x in 0..<image.width {
-                out[x, y] = ProfileTables.times(matrix, image[x, y]).map { ColorPipeline.encode(Swift.min(1, Swift.max(0, $0))) }
-            }
-        }
-        return out
+        output(image, space: .displayP3)
     }
 }

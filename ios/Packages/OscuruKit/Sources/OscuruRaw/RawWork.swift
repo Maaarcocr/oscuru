@@ -643,7 +643,7 @@ final class RawWork {
             [.params(noiseParams(size: size, origin: origin, NoiseStep(), work: work)), .texture(t.picture), .storage(start)])
         let (luma, colours) = try recordLevels(fineScale, start: start, t, size: size, origin: origin, commands: &commands)
         let flags = (reducesLuma ? 1 : 0) | (correction != nil ? 2 : 0) | (reducesChroma ? 4 : 0)
-        let end = noiseParams(size: size, origin: origin, NoiseStep(flags: flags), work: work)
+        let end = noiseParams(size: size, origin: origin, NoiseStep(flags: flags, amount: values.reduction.jointAmount), work: work)
         if workingScale == 1 {
             commands.dispatch(
                 try RawKernels.kernel(gpu, "noise_end"), width: size.0, height: size.1,

@@ -20,10 +20,19 @@ final class ReferenceRendererTests: XCTestCase {
         for channel in 0..<3 { XCTAssertEqual(out[3, 3][channel], ColorPipeline.encode(0.18), accuracy: 2e-4) }
     }
 
-    func testOutputFitsColoursIntoRangeKeepingTheirLuminance() {
-        let saturated = ReferenceImage(width: 1, height: 1) { _, _ in [0.0, 0.0, 0.6] }
-        let out = ReferenceRenderer.output(saturated, space: .sRGB)
-        for value in out[0, 0] { XCTAssert((0...1).contains(value)) }
+    func testClippingOneChannelLeavesTheOthersAlone() {
+        for space in [RenderPlan.Output.Space.displayP3, .sRGB] {
+            let inverse = ProfileTables.toProPhoto(space == .displayP3 ? 3 : 0)
+            for red in [-0.1, 1.4] {
+                let light = ReferenceImage(width: 1, height: 1) { _, _ in
+                    ProfileTables.times(inverse, [red, 0.25, 0.1])
+                }
+                let pixel = ReferenceRenderer.output(light, space: space)[0, 0]
+                XCTAssertEqual(pixel[0], red < 0 ? 0 : 1, accuracy: 1e-6)
+                XCTAssertEqual(pixel[1], ColorPipeline.encode(0.25), accuracy: 1e-6)
+                XCTAssertEqual(pixel[2], ColorPipeline.encode(0.1), accuracy: 1e-6)
+            }
+        }
     }
 
     func testGeometryFollowsFlipsAndCrops() {
@@ -218,6 +227,49 @@ final class ReferenceRendererTests: XCTestCase {
         var flat = grey(0.3, width: 40, height: 20)
         ReferenceRenderer.detail(&flat, detail, weight: { _ in nil })
         XCTAssertEqual(flat[15, 5][0], 0.3, accuracy: 1e-6)
+    }
+
+    func testSharpeningPreservesTheColourOfSaturatedEdgesAndShadows() {
+        let scene = ReferenceImage(width: 31, height: 7) { x, _ in
+            let red = [0.0, 0.0000008, 0.03, 0.7][x % 4]
+            return [red, red / 8, 0]
+        }
+        for masking in [0.0, 50.0] {
+            var detail = RenderPlan.Detail(sharpen: 0.7, radius: 1.0 / 31)
+            detail.edgeMasking = masking
+            var image = scene
+            ReferenceRenderer.detail(&image, detail, weight: { _ in nil })
+            XCTAssertGreaterThan(image[3, 3][0], scene[3, 3][0])
+            for x in 0..<image.width {
+                let rgb = image[x, 3]
+                XCTAssertTrue(rgb.allSatisfy { $0.isFinite && $0 >= -1e-6 })
+                XCTAssertEqual(rgb[1], rgb[0] / 8, accuracy: 1e-7)
+                XCTAssertEqual(rgb[2], 0)
+            }
+        }
+        var softened = scene
+        ReferenceRenderer.detail(&softened, RenderPlan.Detail(sharpen: -0.5, radius: 1.0 / 31), weight: { _ in nil })
+        XCTAssertGreaterThan(softened[4, 3][0], 0, "softening can still lift pure black")
+    }
+
+    func testSharpeningMaskRespondsToSurroundingEdges() {
+        // Two centres with the same high-pass residual in encoded light. Only the second
+        // is on a real edge. Using the residual itself as the mask sharpens both equally.
+        let scene = ReferenceImage(width: 32, height: 7) { x, _ in
+            let level = x == 8 || x == 24 ? 0.508 : x < 20 ? 0.5 : x < 24 ? 0.25 : 0.75
+            return Array(repeating: ColorPipeline.decode(level), count: 3)
+        }
+        var detail = RenderPlan.Detail(sharpen: 0.7, radius: 1.0 / 32)
+        var open = scene
+        ReferenceRenderer.detail(&open, detail, weight: { _ in nil })
+        let gain = open[8, 3][0] - scene[8, 3][0]
+        XCTAssertGreaterThan(gain, 0)
+        XCTAssertEqual(open[24, 3][0] - scene[24, 3][0], gain, accuracy: 1e-6)
+        var masked = scene
+        detail.edgeMasking = 50
+        ReferenceRenderer.detail(&masked, detail, weight: { _ in nil })
+        XCTAssertLessThan(abs(masked[8, 3][0] - scene[8, 3][0]), gain * 0.2)
+        XCTAssertGreaterThan(masked[24, 3][0] - scene[24, 3][0], gain * 0.8)
     }
 
     func testHeavyGrainSpreadAndAdjacentPixelCorrelation() {

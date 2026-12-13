@@ -25,7 +25,7 @@ struct RendererTests {
             ("blur", "blur_rows_single", .r32Float), ("blur", "blur_columns_single", .r32Float), ("box", "box_rows_tiled", .rgba32Float), ("box", "box_columns_tiled", .rgba32Float),
             ("blur", "blur_rows_pair", .rg32Float), ("blur", "blur_columns_pair", .rg32Float), ("blur", "blur_rows", .rg32Float),
             ("blur", "blur_columns", .rg32Float), ("extract", "extract", .rg32Float),
-            ("blur", "blur_short", .r32Float), ("box", "box_rows_shared", .rgba32Float),
+            ("blur", "blur_short", .r32Float), ("blur", "blur_short", .rg32Float), ("box", "box_rows_shared", .rgba32Float),
             ("box_terms", "box_rows_shared", .rgba32Float), ("box_coefficients", "box_rows_shared", .rg32Float),
             ("box", "box_rows", .rgba32Float), ("box", "box_columns", .rgba32Float),
             ("box_terms", "box_rows", .rgba32Float), ("box_terms", "box_rows_tiled", .rgba32Float), ("box_coefficients", "box_rows", .rg32Float),
@@ -237,6 +237,17 @@ struct RendererTests {
         try spatial([.adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(texture: 0.7)))])
     }
 
+    @Test func lowLightHighlightRecoveryUsesTheWholeFrame() throws {
+        let wall = ReferenceImage(width: 160, height: 120) { x, y in
+            let level = 0.02 + 0.18 * Double(x + y) / 280
+            return x < 36 ? [level, level, level] : [level, level * 0.26, level * 0.17]
+        }
+        var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.68, shadows: 0.35))
+        tone.recoveryEV = -0.5
+        let difference = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 96), developed: wall, width: 160, height: 120)
+        #expect(difference.meetsSpatial, "\(difference)")
+    }
+
     @Test func adaptiveTone() throws {
         try spatial([.adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.7, shadows: 0.6)))])
         try spatial([.adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(clarity: 0.6, texture: 0.7)))])
@@ -250,6 +261,8 @@ struct RendererTests {
         masked.sharpenRadius = 1.8
         masked.sharpenDetail = 65
         masked.edgeMasking = 80
+        try spatial([.detail(masked)], proxyEdges: [1024])
+        masked.radius = 0.01  // Exercise the two-pass blur of both moments as well.
         try spatial([.detail(masked)], proxyEdges: [1024])
         try spatial([.detail(RenderPlan.Detail(sharpen: -0.6, radius: 0.012))], proxyEdges: [1024])
         // Smoothing comes only through a mask.

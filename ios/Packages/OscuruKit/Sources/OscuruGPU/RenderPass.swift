@@ -186,9 +186,9 @@ final class RenderPass {
         main = program.run(plan.stages, frame: frame, locals: true, masks: plan.masks.count, ending: ending)
         func measures(_ mask: Mask) -> Bool { mask.luminance != nil || mask.color != nil || mask.refine > 0 }
         current = plan.masks.contains { measures($0.mask) && $0.mask.measure != "original" }
-            ? program.run(ReferenceRenderer.measurementStages(plan, original: false), frame: frame, locals: false, masks: 0, ending: .measure) : nil
+            ? program.run(ReferenceRenderer.measurementStages(plan, original: false), frame: frame, locals: false, masks: 0, ending: .output(.displayP3)) : nil
         original = plan.masks.contains { measures($0.mask) && $0.mask.measure == "original" }
-            ? program.run(ReferenceRenderer.measurementStages(plan, original: true), frame: frame, locals: false, masks: 0, ending: .measure) : nil
+            ? program.run(ReferenceRenderer.measurementStages(plan, original: true), frame: frame, locals: false, masks: 0, ending: .output(.displayP3)) : nil
 
         // ReferenceRenderer.pictureLevels measures through the "original" measurement's stages.
         var gain = 1.0
@@ -521,8 +521,9 @@ final class RenderPass {
                     }
                 case .detail(let detail, let smoothing):
                     guard drawn else { break }
-                    let sigma = FittedModel.sharpening(detail, longEdge: longEdge).sigma
-                    fine0 = try blur(input.texture, sigma: sigma, format: .r32Float, field: .encodedLuminance, commands: &commands)
+                    let response = FittedModel.sharpening(detail, longEdge: longEdge)
+                    let format: PixelFormat = response.threshold > 0 ? .rg32Float : .r32Float
+                    fine0 = try blur(input.texture, sigma: response.sigma, format: format, field: .encodedLuminance, commands: &commands)
                     spent.append(fine0)
                     if smoothing {
                         fine1 = try guided(
@@ -913,7 +914,7 @@ final class RenderPass {
         params.uint(Field.asIs.rawValue)
         params.float(0.0)
         let out = try transients.texture(width: source.width, height: source.height, format: format, label: "blur")
-        if reach <= 4 && format == .r32Float {
+        if reach <= 4 && (format == .r32Float || format == .rg32Float) {
             commands.dispatch(
                 try renderer.kernel("blur", "blur_short", format: format), over: out.bounds,
                 [.params(across), .texture(source), .buffer(buffer), .storage(out)])

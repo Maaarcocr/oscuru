@@ -59,7 +59,6 @@ const OP_VIGNETTE = 8u;
 const OP_HALATION = 9u;
 const OP_GRAIN = 10u;
 const OP_OUTPUT = 11u;
-const OP_MEASURE = 12u;
 
 // MARK: Resampling
 
@@ -175,14 +174,14 @@ fn profile(p: vec3f, o: u32) -> vec3f {
 
 const MIDDLE = -2.4739311883324122; // log₂ 0.18
 
-// [highlights, shadows, clarity, texture, dehaze, fields, count, (mask, five amounts)…]; fields: 1
+// [highlights, shadows, clarity, texture, dehaze, fields, count, recovery EV, (mask, five amounts)…]; fields: 1
 // clarity's blur (coarse1), 2 texture's blur (fine0), 4 dehaze's veil and white (coarse2). 8 for
 // highlights and shadows (fine1). Only fields 1 and 8 use the base (coarse0).
 fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var local = array<f32, 5>(0.0, 0.0, 0.0, 0.0, 0.0);
     let count = data[o + 6u];
     for (var l = 0u; l < count; l++) {
-        let at = o + 7u + 6u * l;
+        let at = o + 8u + 6u * l;
         let w = mask_weight(data[at], position);
         for (var k = 0u; k < 5u; k++) { local[k] += w * real(at + 1u + k); }
     }
@@ -198,8 +197,9 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
         let ab = field_at(coarse0, position, params.frame);
         let base = ab.x * l + ab.y;
         if ((fields & 8u) != 0u) {
-            let mid = textureLoad(fine1, vec2i(0), 0).xy;
-            delta = 1.5 * highlights * smooth01(mid.x - 2.0, mid.x + 5.0, base);
+            let mid = textureLoad(fine1, vec2i(0), 0).xyz;
+            delta = mid.z * real(o + 7u);
+            delta += 1.5 * highlights * smooth01(mid.x - 2.0, mid.x + 5.0, base);
             delta += 1.5 * shadows * (1.0 - smooth01(mid.y - 3.0, mid.y + 0.375, base));
         }
         if ((fields & 1u) != 0u) {
@@ -338,7 +338,8 @@ fn local_cubes(p: vec3f, o: u32, position: vec2i) -> vec3f {
 }
 
 // [gain, rolloff, threshold, smoothing, sharpen count, (mask, amount)…, smooth count, (mask, amount)…].
-// fine0 is encoded Y blurred, fine1 the guided filter's A and B of linear Y.
+// fine0 is the local mean of encoded Y and, for an edge mask, of its square.
+// fine1 holds the guided filter's A and B of linear Y.
 fn detail(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var sharpen = 0.0;
     let sharpens = data[o + 4u];
@@ -355,19 +356,26 @@ fn detail(p: vec3f, o: u32, position: vec2i) -> vec3f {
     }
     let y = luminance(p);
     let e = srgb_encode(max(0.0, y));
-    let high = e - fine_at(fine0, position).x;
+    let moments = fine_at(fine0, position).xy;
+    let high = e - moments.x;
     let threshold = real(o + 2u);
     var mask = 1.0;
-    if (threshold > 0.0) { mask = min(1.0, abs(high) / threshold); }
+    if (threshold > 0.0) {
+        let variance = max(0.0, moments.y - moments.x * moments.x);
+        mask = variance / (variance + max(1e-12, threshold * threshold));
+    }
     let gain = real(o) * mask / (1.0 + real(o + 1u) * abs(high));
-    let change = (gain + select(sharpen, 1.5 * sharpen, sharpen > 0.0)) * high;
-    var value = y + (srgb_decode(max(0.0, e + change)) - srgb_decode(e));
+    let strength = gain + select(sharpen, 1.5 * sharpen, sharpen > 0.0);
+    let change = srgb_decode(max(0.0, e + strength * high)) - srgb_decode(e);
+    // Keep channel ratios through sharpening. Softening may lift a black pixel.
+    var result = p + vec3f(change);
+    if (strength > 0.0) { result = p * (1.0 + change / max(y, 1e-6)); }
     if (data[o + 3u] != 0u) {
         let ab = fine_at(fine1, position);
         let smoothed = ab.x * y + ab.y;
-        value += (smoothed - value) * min(1.0, smoothing);
+        result = mix(result, p + vec3f(smoothed - y), min(1.0, smoothing));
     }
-    return p + vec3f(value - y);
+    return result;
 }
 
 // [lighten, by radius, to scene, to display]: the value at the pixel's radius over the frame
@@ -454,22 +462,8 @@ fn matrix_at(o: u32) -> mat3x3f {
         vec3f(real(o + 2u), real(o + 5u), real(o + 8u)));
 }
 
-// [matrix (9, row-major), luma weights (3)]: ReferenceRenderer.output.
+// [matrix (9, row-major)]: ReferenceRenderer.output, including Display P3 mask measurements.
 fn output_space(p: vec3f, o: u32) -> vec3f {
-    let c = matrix_at(o) * p;
-    let luma = clamp(dot(vec3f(real(o + 9u), real(o + 10u), real(o + 11u)), c), 0.0, 1.0);
-    var t = 1.0;
-    for (var k = 0u; k < 3u; k++) {
-        let value = c[k];
-        if (value > 1.0 && value != luma) { t = min(t, (1.0 - luma) / (value - luma)); }
-        if (value < 0.0 && value != luma) { t = min(t, luma / (luma - value)); }
-    }
-    let fitted = clamp(luma + (c - luma) * t, vec3f(0.0), vec3f(1.0));
-    return vec3f(srgb_encode(fitted.r), srgb_encode(fitted.g), srgb_encode(fitted.b));
-}
-
-// [matrix (9, row-major)]: ReferenceRenderer.toDisplayP3.
-fn measure(p: vec3f, o: u32) -> vec3f {
     let c = clamp(matrix_at(o) * p, vec3f(0.0), vec3f(1.0));
     return vec3f(srgb_encode(c.r), srgb_encode(c.g), srgb_encode(c.b));
 }
@@ -509,7 +503,6 @@ fn run(@builtin(global_invocation_id) id: vec3u) {
             case OP_HALATION: { p = halation(p, o, position); }
             case OP_GRAIN: { p = grain(p, o, position); }
             case OP_OUTPUT: { p = output_space(p, o); }
-            case OP_MEASURE: { p = measure(p, o); }
             default: {}
         }
     }

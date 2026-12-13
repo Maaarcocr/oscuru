@@ -395,10 +395,8 @@ struct RenderRun {
     enum Ending {
         /// Display-light linear ProPhoto, as the stages leave it.
         case linear
-        /// Encoded in the output space, fitted into range (ReferenceRenderer.output).
+        /// Encoded in the output space, clamped per channel (ReferenceRenderer.output).
         case output(RenderPlan.Output.Space)
-        /// Encoded Display P3, clamped: what masks measure (ReferenceRenderer.toDisplayP3).
-        case measure
     }
 }
 
@@ -460,6 +458,7 @@ extension RenderProgram {
                 amounts(tone.amounts)
                 uint(fields.rawValue)
                 uint(list.count)
+                float(tone.recoveryEV ?? 0)
                 for local in list {
                     uint(local.mask)
                     amounts(local.value)
@@ -560,12 +559,7 @@ extension RenderProgram {
         case .output(let space):
             let at = offset
             floats(RenderPlan.Output.matrix(space), count: 9)
-            floats(RenderPlan.Output.lumaWeights(space), count: 3)
             ops.append((Op.output, at))
-        case .measure:
-            let at = offset
-            floats(RenderPlan.Output.matrix(.displayP3), count: 9)
-            ops.append((Op.measure, at))
         }
         close()
         return RenderRun(segments: segments)
@@ -584,6 +578,5 @@ extension RenderProgram {
         static let halation: UInt32 = 9
         static let grain: UInt32 = 10
         static let output: UInt32 = 11
-        static let measure: UInt32 = 12
     }
 }

@@ -29,6 +29,18 @@ uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor) {
         *sensor = {};
         sensor->width = size.width;
         sensor->height = size.height;
+        // The inset refers to the stored sensor. The samples we return start at the
+        // active area. Some cameras supply only the dimensions of a centred image.
+        const auto &crop = size.raw_inset_crops[0];
+        sensor->cropWidth = crop.cwidth;
+        sensor->cropHeight = crop.cheight;
+        if (crop.cleft == 0xffff && crop.ctop == 0xffff) {
+            sensor->cropX = (int(size.width) - crop.cwidth) / 2;
+            sensor->cropY = (int(size.height) - crop.cheight) / 2;
+        } else {
+            sensor->cropX = int(crop.cleft) - size.left_margin;
+            sensor->cropY = int(crop.ctop) - size.top_margin;
+        }
         switch (size.flip) {
             case 0: sensor->orientation = 1; break;
             case 3: sensor->orientation = 3; break;

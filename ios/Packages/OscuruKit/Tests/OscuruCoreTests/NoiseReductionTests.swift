@@ -88,6 +88,31 @@ final class NoiseReductionTests: XCTestCase {
         XCTAssertEqual(out, rgb)
     }
 
+    func testFineDetailKeepsSaturatedShadowsColouredWithoutTintingNeutralEdges() {
+        let model = NoiseReduction.Model(scale: .zero, offset: SIMD3(repeating: 1e-7))
+        let detail: [Float] = [0, -0.001, 0.001, 0.1, 0.0001]
+        var p = NoiseReductionPicture(
+            width: 5, height: 1, y: [0, 0.002, 0.004, 0.103, 0.0031],
+            c1: [0, 0.002, 0.002, 0, 0], c2: [0, -0.001, -0.001, 0, 0])
+        let original = p
+        p.coupleDetail(detail, model: model, amount: 1)
+        XCTAssertEqual(p.y[0], 0)
+        XCTAssertEqual(p.y[3], original.y[3], accuracy: 1e-6, "preserve a strong edge")
+        XCTAssertLessThan(p.y[4], original.y[4], "attenuate noise near a flat level")
+        // The two shadow samples share a base R − G to Y ratio of 0.002 / 0.003.
+        for i in [1, 2] {
+            let before = original.c1[i] / original.y[i]
+            let after = p.c1[i] / p.y[i]
+            XCTAssertLessThan(abs(after - 2.0 / 3), abs(before - 2.0 / 3))
+            XCTAssertEqual(p.c1[i], -2 * p.c2[i], accuracy: 1e-7, "keep the hue")
+            XCTAssertLessThanOrEqual(abs(p.c1[i] / original.c1[i] - 1), 0.2)
+        }
+        for i in [0, 3, 4] {
+            XCTAssertEqual(p.c1[i], 0)
+            XCTAssertEqual(p.c2[i], 0)
+        }
+    }
+
     func testNoiseGoesDownWithStrength() {
         let side = 256
         let (rgb, model) = Self.flat(level: 0.004, side: side)
@@ -192,6 +217,21 @@ final class NoiseReductionTests: XCTestCase {
         let after = Self.deviation(out, side: side)
         XCTAssertLessThan(after.y, 0.3 * before.y)
         XCTAssertLessThan(after.chroma, 0.2 * before.chroma)
+    }
+
+    func testAnImplausibleNoiseTagCannotEraseFineDetail() {
+        let points = [0.01, 0.02, 0.05, 0.1, 0.25, 0.5].map { (level: $0, variance: 0.00002 * $0 + 0.0000005) }
+        let channels = Array(repeating: points, count: 3)
+        let measured = NoiseReduction.model(channels, profile: [])
+        for bad in [NoiseModel(scale: 0.006, offset: 0.001), NoiseModel(scale: .nan, offset: 0),
+                    NoiseModel(scale: 0, offset: .infinity), NoiseModel(scale: 0, offset: 0)] {
+            let result = NoiseReduction.model(channels, profile: [bad])
+            XCTAssertEqual(result.scale, measured.scale)
+            XCTAssertEqual(result.offset, measured.offset)
+        }
+        // A near-black exposure with too few levels cannot disprove the profile.
+        let sparse = NoiseReduction.model(Array(repeating: [points[0]], count: 3), profile: [NoiseModel(scale: 0.001, offset: 0.00001)])
+        XCTAssertEqual(sparse.scale.x, 0.001)
     }
 
     /// The noise is measured on the photosites: with no profile, a mosaic of known noise per colour

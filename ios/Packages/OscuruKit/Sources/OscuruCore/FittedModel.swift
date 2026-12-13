@@ -31,8 +31,8 @@ public enum FittedModel {
 
     /// Sharpening fitted on the same scenes exported at 1024 pixels and at native size. Between
     /// them interpolate in stops of resolution. The gain falls off with edge contrast, and the
-    /// mask fades it out below a threshold in encoded luminance. Local softening and smoothing
-    /// retain their own radius when there is no global sharpening.
+    /// mask halves it at the threshold in local standard deviation of encoded luminance.
+    /// Local softening and smoothing retain their own radius without global sharpening.
     package static func sharpening(_ d: RenderPlan.Detail, longEdge: Double, _ P: Parameters = .fitted)
         -> (sigma: Double, gain: Double, rolloff: Double, threshold: Double)
     {

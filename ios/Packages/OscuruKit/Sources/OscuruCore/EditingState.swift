@@ -43,11 +43,14 @@ public struct StateError: Error, Equatable, CustomStringConvertible {
 }
 
 /// Where a photo's settings start, when that is not the generic default: the as-shot white balance
-/// and the RAW decoder's own sharpening and noise reduction.
+/// and the initial sharpening and noise reduction for this capture.
 public struct PhotoDefaults: Codable, Equatable, Sendable {
     public var temperature: Double
     public var tint: Double
     public var sharpening: Double
+    // Older saved defaults have only the amount and use the standard radius and mask.
+    public var sharpenRadius: Double?
+    public var sharpenEdgeMasking: Double?
     public var noiseReduction: Double
     public var colorNoiseReduction: Double
     /// How the camera framed the photo when it was zoomed between lenses: its settings start with
@@ -118,14 +121,17 @@ public struct EditingState: Codable, Equatable, Sendable {
     /// balance and the RAW decoder's own sharpening and noise reduction.
     public init(defaults: PhotoDefaults = PhotoDefaults()) {
         var develop = Develop.photo
-        func start(_ name: String, _ value: Double) -> JSONValue {
+        func start(_ name: String, _ value: Double, whole: Bool = true) -> JSONValue {
             let spec = DevelopSpecs.spec(named: name)!
-            return .number(value.isFinite ? Swift.min(spec.max, Swift.max(spec.min, value.rounded())) : spec.defaultValue)
+            let amount = whole ? value.rounded() : value
+            return .number(amount.isFinite ? Swift.min(spec.max, Swift.max(spec.min, amount)) : spec.defaultValue)
         }
         try! develop.set(
             [
                 "Temperature": start("Temperature", defaults.temperature), "Tint": start("Tint", defaults.tint),
                 "Sharpness": start("Sharpness", defaults.sharpening), "LuminanceSmoothing": start("LuminanceSmoothing", defaults.noiseReduction),
+                "SharpenRadius": start("SharpenRadius", defaults.sharpenRadius ?? develop["SharpenRadius"], whole: false),
+                "SharpenEdgeMasking": start("SharpenEdgeMasking", defaults.sharpenEdgeMasking ?? develop["SharpenEdgeMasking"]),
                 "ColorNoiseReduction": start("ColorNoiseReduction", defaults.colorNoiseReduction),
             ], path: "defaults")
         self.develop = develop

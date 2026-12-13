@@ -261,6 +261,9 @@ package enum NoiseReduction {
             static let chromaPowers: (fine: Float, coarse: Float) = (1.1891, 1.8594)
         }
 
+        /// The fine detail correction fades out continuously with either reduction.
+        package var jointAmount: Float { lumaAmount * chromaAmount }
+
         var reducesLuma: Bool { lumaAmount > 0 }
         var reducesChroma: Bool { chromaAmount > 0 }
     }
@@ -612,7 +615,7 @@ extension NoiseReductionPicture {
             let bars = (0..<levels).map { p.lumaBars[fine + $0] }
             reduced.y = Self.reduceLuma(
                 y, levels: levels, means: means(levels), detail: tables.coarseDetail, difference: tables.coarseDifference, range: p.lumaCoarseRange,
-                bars: bars, amount: p.lumaAmount, power: p.lumaCoarsePower, model: model, width: width, height: height)
+                bars: bars, amount: p.lumaAmount, power: p.lumaCoarsePower, model: model, width: width, height: height).reduced
         }
         if p.reducesChroma {
             // The colour's local levels and guide come from the denoised luminance.
@@ -637,6 +640,7 @@ extension NoiseReductionPicture {
     mutating func reduceFine(_ p: Parameters, model: Model, tables: Tables, sites: [UInt8]?, first: Int = 0) {
         let levels = NoiseReduction.fineLevels - first
         let sites = first == 0 ? sites : nil
+        var detail: [Float] = []
         if p.reducesLuma {
             let means = self.means(levels)
             var finest: [Float]?
@@ -648,7 +652,7 @@ extension NoiseReductionPicture {
                     finest![i] = max((tables.site[Int(sites[i])] * s).sum(), 1e-20)
                 }
             }
-            y = Self.reduceLuma(
+            (y, detail) = Self.reduceLuma(
                 y, levels: levels, means: means, detail: tables.detail, difference: tables.difference, range: p.lumaRange,
                 bars: Array(p.lumaBars[first..<NoiseReduction.fineLevels]), amount: p.lumaAmount, power: p.lumaPower, model: model, width: width,
                 height: height, finest: finest.map { ($0, sites!, tables.finest) })
@@ -659,6 +663,27 @@ extension NoiseReductionPicture {
                 c1, c2, guide: y, levels: levels, means: means(levels), detail: tables.detail, difference: tables.difference, rangeLuma: p.chromaRangeLuma,
                 rangeColour: p.chromaRangeColour, bars: Array(p.chromaBars[first..<NoiseReduction.fineLevels]), amount: p.chromaAmount,
                 power: p.chromaPower, model: model, width: width, height: height)
+        }
+        if p.jointAmount > 0 { coupleDetail(detail, model: model, amount: p.jointAmount) }
+    }
+
+    /// Holding R − G and B − G constant while Y varies makes saturated shadows flicker
+    /// between pale and vivid. In paired Lightroom exports the colour partly tracks the fine
+    /// luminance detail. Restore that share with a ratio bounded even at black. Because
+    /// 2 |d| base ≤ d² + base², the gain stays in 0.8…1.2 and preserves the hue.
+    /// The scale factors are fitted on noisy DNGs. The variance uses Y's squared RGB weights.
+    mutating func coupleDetail(_ detail: [Float], model: Model, amount: Float) {
+        for i in y.indices {
+            let d = detail[i], base = max(y[i] - d, 0)
+            let s = Self.variance(model, base, c1[i], c2[i])
+            let v = max((s.x + 4 * s.y + s.z) / 16, 1e-14)
+            let gain = 1 + 0.4 * amount * (d * base / (base * base + v + d * d))
+            c1[i] *= gain
+            c2[i] *= gain
+            // Take a little more noise out of flat areas. Back off below four sensor
+            // deviations of signal and as the detail rises above the expected noise.
+            let signal = base * base / (base * base + 16 * v)
+            y[i] -= d * min(0.25, amount) * signal * (v / (v + d * d))
         }
     }
 
@@ -718,7 +743,7 @@ extension NoiseReductionPicture {
     static func reduceLuma(
         _ start: [Float], levels: Int, means: [[[Float]]], detail eta: [[SIMD3<Float>]], difference dif: [[SIMD3<Float>]], range: Float, bars: [Float],
         amount: Float, power: Float, model: Model, width: Int, height: Int, finest: (variance: [Float], sites: [UInt8], factors: [Float])? = nil
-    ) -> [Float] {
+    ) -> (reduced: [Float], detail: [Float]) {
         let n = width * height
         var c = start
         var detailSum = [Float](repeating: 0, count: n)
@@ -748,7 +773,7 @@ extension NoiseReductionPicture {
             swap(&c, &next)
         }
         for i in 0..<n { c[i] += detailSum[i] }
-        return c
+        return (c, detailSum)
     }
 
     /// The finest luminance level for Bayer pictures: a 3 × 3 guide weighted by each pixel's noise,

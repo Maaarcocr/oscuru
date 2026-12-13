@@ -1,0 +1,140 @@
+import Foundation
+import RawTestFiles
+import XCTest
+
+@testable import OscuruCore
+
+final class RawOpeningTests: XCTestCase {
+    private func phone() throws -> RawFacts {
+        let file = TestRaw(width: 32, height: 24, samples: Array(repeating: 500, count: 32 * 24))
+        var facts = try RawDeveloper(data: file.data()).facts
+        XCTAssertTrue(facts.isMosaic)
+        facts.make = "Apple"
+        facts.capture.iso = 1600
+        return facts
+    }
+
+    func testOpeningAHighISOPhoneCaptureKeepsDetailEditable() throws {
+        var facts = try phone()
+        let defaults = facts.photoDefaults
+        var state = EditingState(defaults: defaults)
+        func plan() -> RenderPlan { RenderPlan(state: state, defaults: defaults, aspect: 1, rawFacts: facts) }
+        let opened = plan()
+        XCTAssertEqual(opened.raw.whiteBalance, .asShot)
+        XCTAssertEqual(opened.raw.luminanceSmoothing, 25)
+        XCTAssertEqual(opened.raw.colorNoiseReduction, 25)
+        guard case .detail(let detail) = opened.stages.last else { return XCTFail("Missing default detail") }
+        XCTAssertEqual(detail.sharpen, 50.0 / 150)
+        XCTAssertEqual(detail.sharpenRadius, 1.4)
+        XCTAssertEqual(detail.edgeMasking, 50)
+        try state.set(["Sharpness": 0, "ColorNoiseReduction": 0, "LuminanceSmoothing": 0])
+        XCTAssertFalse(plan().stages.contains { if case .detail = $0 { return true }; return false })
+        XCTAssertEqual(plan().raw.luminanceSmoothing, 0)
+        XCTAssertEqual(plan().raw.colorNoiseReduction, 0)
+        try state.reset(defaults: defaults)
+        XCTAssertEqual(plan(), opened)
+
+        facts.capture.iso = 50
+        XCTAssertEqual(facts.photoDefaults.noiseReduction, 10)
+        XCTAssertEqual(facts.photoDefaults.sharpenEdgeMasking, 0)
+        facts.isMosaic = false
+        XCTAssertEqual(facts.photoDefaults.noiseReduction, 0)
+        facts.make = "SONY"
+        XCTAssertEqual(facts.photoDefaults.sharpening, 40)
+        XCTAssertNil(facts.photoDefaults.sharpenRadius)
+    }
+
+    func testExistingDefaultsAndRastersKeepTheirSettings() throws {
+        let old = #"{"temperature":4500,"tint":5,"sharpening":0,"noiseReduction":0,"colorNoiseReduction":0}"#
+        let defaults = try JSONDecoder().decode(PhotoDefaults.self, from: Data(old.utf8))
+        let state = EditingState(defaults: defaults)
+        XCTAssertEqual(state.develop["SharpenRadius"], 1)
+        XCTAssertEqual(state.develop["SharpenEdgeMasking"], 0)
+        XCTAssertTrue(RenderPlan(state: state, defaults: defaults, aspect: 1).stages.isEmpty)
+    }
+
+    func testEmbeddedToneReplacesCameraResponseAndKeepsUserExposure() throws {
+        var profile = EmbeddedProfile()
+        profile.toneCurve = [0, 0, 0.25, 0.5, 1, 1]
+        profile.baselineExposureOffset = -0.5
+        var state = EditingState()
+        try state.set(["Exposure2012": 1.5])
+        var facts = try phone()
+        facts.profile = profile
+        let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
+        XCTAssertEqual(plan.stages.count, 2)
+        guard case .exposure(let gain) = plan.stages.first, case .toneCurve(let tone) = plan.stages.last else {
+            return XCTFail("Expected one exposure and one curve")
+        }
+        XCTAssertEqual(gain.gain, 2)
+        XCTAssertEqual(tone.curve.evaluate(0.125), 0.25, accuracy: 0.0001)
+        XCTAssertEqual(tone.curve.evaluate(0.625), 0.75, accuracy: 0.0001)
+    }
+
+    func testInvalidProfileFallsBackAsAWhole() throws {
+        var facts = try phone()
+        func plan(_ profile: EmbeddedProfile?) -> RenderPlan {
+            facts.profile = profile ?? EmbeddedProfile()
+            return RenderPlan(state: EditingState(), defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
+        }
+        let expected = plan(nil)
+        var profile = EmbeddedProfile()
+        profile.baselineExposureOffset = 1
+        for curve: [Float] in [[], [0, 0, 1], [0, 0, 0, 1, 1, 1], [0, 0, 0.5, 1, 1, 0.8],
+                              [0, 0, .nan, 1, 1, 1], [0, 0, 1, .infinity], [0, 0, 0.9, 1]] {
+            profile.toneCurve = curve
+            XCTAssertEqual(plan(profile), expected)
+        }
+        profile.toneCurve = [0, 0, 1, 1]
+        profile.baselineExposureOffset = .nan
+        XCTAssertEqual(plan(profile), expected)
+    }
+
+    func testWiderHighlightRecoveryNeedsNoiseColourAndHeadroom() throws {
+        var facts = try phone()
+        var state = EditingState()
+        func correction() -> Double {
+            let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
+            for case .adaptiveTone(let tone) in plan.stages { return tone.recoveryEV ?? 0 }
+            return 0
+        }
+        try state.set(["Highlights2012": -68])
+        facts.noise = [NoiseModel(scale: 0.00001, offset: 1e-7)]
+        XCTAssertEqual(correction(), 0)
+        facts.noise = [NoiseModel(scale: 0.001, offset: 0.000003)]
+        facts.baselineExposure = 1
+        let recovery = correction()
+        XCTAssertLessThan(recovery, -0.5)
+        try state.set(["Shadows2012": 35])
+        XCTAssertGreaterThan(correction(), recovery)
+        XCTAssertLessThan(correction(), 0)
+        facts.isMosaic = false
+        XCTAssertEqual(correction(), 0)
+        facts.isMosaic = true
+        try state.set(["Highlights2012": 68])
+        XCTAssertEqual(correction(), 0)
+        let red = ReferenceImage(width: 8, height: 8) { _, _ in [0.2, 0.04, 0.03] }
+        let grey = ReferenceImage(width: 8, height: 8) { _, _ in [0.05, 0.05, 0.05] }
+        XCTAssertEqual(ReferenceRenderer.recoveryWeight(red, p90: -3), 1)
+        XCTAssertEqual(ReferenceRenderer.recoveryWeight(grey, p90: -3), 0)
+        XCTAssertEqual(ReferenceRenderer.recoveryWeight(red, p90: 1), 0)
+    }
+
+    func testIlluminantBlendIsContinuousAndSpecificToApple() {
+        let standard = FittedModelParameters.fitted.profile.colorLook
+        XCTAssertEqual(FittedModel.colorLook(make: "SONY", kelvin: 2500).map, standard.map)
+        XCTAssertEqual(FittedModel.colorLook(make: "Apple", kelvin: 5000).map, standard.map)
+        var last = FittedModel.colorLook(make: "Apple", kelvin: 2800)
+        XCTAssertNotEqual(last.map, standard.map)
+        for t in 2801...3601 {
+            let next = FittedModel.colorLook(make: "Apple", kelvin: Double(t))
+            XCTAssertEqual(next.curve.count, standard.curve.count)
+            XCTAssertEqual(next.curve, next.curve.sorted())
+            for (a, b) in zip(last.map + [last.curve], next.map + [next.curve]) {
+                XCTAssertTrue(zip(a, b).allSatisfy { abs($1 - $0) < 0.03 })
+            }
+            last = next
+        }
+        XCTAssertEqual(last.map, standard.map)
+    }
+}

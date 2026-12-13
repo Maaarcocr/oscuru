@@ -60,6 +60,16 @@ fn reduced(p: vec2i) -> vec3f {
     // The colour differences' last levels and their kept details, or the start's differences.
     let c = textureLoad(colours, p, 0);
     var differences = select(c.yz, c.xy + c.zw, (params.flags & 4) != 0);
+    // NoiseReductionPicture.coupleDetail, before adding the coarse correction.
+    if (params.amount > 0.0) {
+        let base = max(l.x, 0.0);
+        let d = l.y;
+        let s = variance(vec3f(base, differences));
+        let v = max((s.x + 4.0 * s.y + s.z) / 16.0, 1e-14);
+        differences *= 1.0 + 0.4 * params.amount * (d * base / (base * base + v + d * d));
+        let signal = base * base / (base * base + 16.0 * v);
+        y -= d * min(0.25, params.amount) * signal * (v / (v + d * d));
+    }
     if ((params.flags & 2) != 0) {
         let d = corrected(params.origin + p);
         y += d.x;

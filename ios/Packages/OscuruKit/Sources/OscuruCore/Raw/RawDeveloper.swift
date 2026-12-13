@@ -27,6 +27,27 @@ public struct RawFacts: Equatable, Sendable {
     public var capture: CaptureDetails
     public var make: String
     public var model: String
+    public var isMosaic: Bool
+
+    /// Where a RAW edit starts. These are ordinary develop values, so setting a control to
+    /// zero really disables it. The capture, stored samples and frame merge are untouched.
+    public var photoDefaults: PhotoDefaults {
+        var defaults = PhotoDefaults(temperature: asShotTemperature.kelvin, tint: asShotTemperature.tint)
+        // Measured on fresh Lightroom imports. Small phone sensors need colour smoothing
+        // even at base ISO. Luminance smoothing and edge protection rise with sensitivity.
+        let phone = make.lowercased() == "apple" || make.lowercased() == "google"
+        defaults.sharpening = phone ? 50 : 40
+        defaults.colorNoiseReduction = 25
+        if phone {
+            defaults.sharpenRadius = 1.4
+            if isMosaic {
+                let iso = capture.iso ?? 0
+                defaults.sharpenEdgeMasking = iso >= 200 ? 50 : iso >= 100 ? 40 : 0
+                defaults.noiseReduction = iso >= 800 ? 25 : iso >= 400 ? 20 : 10
+            }
+        }
+        return defaults
+    }
 }
 
 /// Stage 1 of docs/pipeline.md, as the CPU reference: a raw file developed to scene-linear ProPhoto
@@ -174,7 +195,8 @@ public final class RawDeveloper: Sendable {
             width: quarter ? crop.height : crop.width, height: quarter ? crop.width : crop.height, orientation: n.orientation,
             asShotWhite: color.asShotWhite, asShotTemperature: color.asShotTemperature, baselineExposure: n.baselineExposure,
             lens: identity ? nil : lens?.shared.upright(crop: crop, orientation: n.orientation),
-            noise: n.noiseProfile, profile: n.profile, shadowScale: n.shadowScale, capture: n.capture, make: n.make, model: n.model)
+            noise: n.noiseProfile, profile: n.profile, shadowScale: n.shadowScale, capture: n.capture, make: n.make, model: n.model,
+            isMosaic: n.isMosaic)
         return Layout(color: color, crop: crop, lens: lens, facts: facts)
     }
 
