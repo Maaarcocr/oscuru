@@ -78,7 +78,8 @@ extension NoiseReduction {
 
         /// A position's plane: its size, and where its sample (x, y) is among the sensor's.
         func plane(_ p: Int) -> (width: Int, height: Int) {
-            cfa == nil ? (width, height) : ((width - (p & 1)) / 2, (height - (p >> 1)) / 2)
+            // Count every other site, including the final one when the remaining length is odd.
+            cfa == nil ? (width, height) : ((width + 1 - (p & 1)) / 2, (height + 1 - (p >> 1)) / 2)
         }
 
         /// Rows of blocks: the most any position has.

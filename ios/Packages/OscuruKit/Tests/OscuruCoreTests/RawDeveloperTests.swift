@@ -272,6 +272,42 @@ final class RawDeveloperTests: XCTestCase {
         XCTAssertEqual(Highlights.clipLevels(image, cfa: nil, isFloat: true), [.infinity])
     }
 
+    func testNoisePlanesIncludeEveryBayerSite() {
+        let cfa = ColorFilterArray(rows: 2, columns: 2, colors: [0, 1, 1, 2])
+        for (width, height) in [(16, 16), (17, 16), (16, 17), (31, 31), (4032, 3024)] {
+            let blocks = NoiseReduction.NoiseBlocks(width: width, height: height, planes: 1, cfa: cfa)
+            var sites = 0
+            for p in 0..<4 {
+                let size = blocks.plane(p)
+                XCTAssertEqual(size.width, Array(stride(from: p & 1, to: width, by: 2)).count)
+                XCTAssertEqual(size.height, Array(stride(from: p >> 1, to: height, by: 2)).count)
+                sites += size.width * size.height
+            }
+            XCTAssertEqual(sites, width * height)
+        }
+    }
+
+    func testLastGreenBlockContributesToNoiseSurvey() {
+        let cfa = ColorFilterArray(rows: 2, columns: 2, colors: [0, 1, 1, 2])
+        // Leave only the last complete block of one green below the clipping threshold.
+        // At 31 sites the two greens have different numbers of complete rows and columns.
+        for (side, phase, left, top) in [(16, 1, 1, 0), (16, 2, 0, 1), (31, 1, 1, 16), (31, 2, 16, 1)] {
+            var samples = [Float](repeating: 1, count: side * side)
+            for y in stride(from: top, to: top + 16, by: 2) {
+                for x in stride(from: left, to: left + 16, by: 2) { samples[y * side + x] = 0.25 }
+            }
+            var blocks = NoiseReduction.NoiseBlocks(width: side, height: side, planes: 1, cfa: cfa)
+            samples.withUnsafeBufferPointer {
+                for row in 0..<blocks.blockRows {
+                    let start = max(0, row * blocks.rowsPerBlockRow - blocks.margin)
+                    let end = min(side, (row + 1) * blocks.rowsPerBlockRow + blocks.margin)
+                    blocks.add(row..<(row + 1), samples: $0.baseAddress! + start * side, rows: start..<end)
+                }
+            }
+            XCTAssertEqual(blocks.medianGreen, 0.25, "side \(side), green \(phase)")
+        }
+    }
+
     /// Opening a file finds its clip levels and noise a band of rows at a time: the same as on the
     /// whole linearized picture, whatever the bands.
     func testTheSurveyOfTheSensorDoesNotDependOnItsBands() throws {
