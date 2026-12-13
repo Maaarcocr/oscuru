@@ -891,17 +891,23 @@ public enum ReferenceRenderer {
 
     static func prophotoLuminance(_ p: [Double]) -> Double { 0.2880402 * p[0] + 0.7118741 * p[1] + 0.0000857 * p[2] }
 
-    /// Blacks, then Whites, then Contrast on the sRGB-encoded luminance (`FittedModel.toneLevel`),
-    /// colour carried by the luminance's ratio (a black pixel becomes a grey of the new luminance).
+    /// Blacks and Whites scale by luminance. Global Contrast acts on the
+    /// lightest and darkest primaries and keeps the middle one in proportion.
     static func toneLevels(_ p: [Double], _ levels: RenderPlan.Levels, _ image: FittedModel.ImageLevels) -> [Double] {
-        let luminance = Swift.max(0, prophotoLuminance(p))
-        var e = FittedModel.srgbEncode(luminance)
-        e = FittedModel.toneLevel(e, .blacks, levels.blacks, levels: image)
-        e = FittedModel.toneLevel(e, .whites, levels.whites, levels: image)
-        e = FittedModel.toneLevel(e, .contrast, levels.contrast, levels: image)
-        let target = FittedModel.srgbDecode(e)
-        guard luminance > 1e-9 else { return [target, target, target] }
-        return p.map { $0 * target / luminance }
+        var rgb = p
+        if levels.blacks != 0 || levels.whites != 0 {
+            let luminance = Swift.max(0, prophotoLuminance(p))
+            var e = FittedModel.srgbEncode(luminance)
+            e = FittedModel.toneLevel(e, .blacks, levels.blacks, levels: image)
+            e = FittedModel.toneLevel(e, .whites, levels.whites, levels: image)
+            let target = FittedModel.srgbDecode(e)
+            rgb = luminance > 1e-9 ? p.map { $0 * target / luminance } : [target, target, target]
+        }
+        guard levels.contrast != 0 else { return rgb }
+        return rgbTone(rgb) { value in
+            let e = FittedModel.srgbEncode(Swift.max(0, value))
+            return FittedModel.srgbDecode(FittedModel.toneLevel(e, .contrast, levels.contrast, levels: image))
+        }
     }
 
     static func toneCurve(_ image: inout ReferenceImage, _ tone: RenderPlan.ToneCurve, levels: FittedModel.ImageLevels? = nil, weight: (Int) -> [Float]?) {

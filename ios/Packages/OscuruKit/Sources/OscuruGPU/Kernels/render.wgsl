@@ -263,27 +263,42 @@ fn tone_level_row(e: f32, slider: u32, r: u32, model: u32) -> f32 {
     return clamp(y, -0.1, 1.1);
 }
 
-// ReferenceRenderer.toneLevels: Blacks, then Whites, then Contrast on the sRGB-encoded luminance,
-// each between the two fitted rows its value lies between (`RenderProgram.levels`: [model, then per
-// slider blend, row a, row b]), colour carried by the luminance's ratio (a black pixel becomes a
-// grey).
+// Each slider stores a blend weight and two fitted rows after the model offset.
+// Two missing rows mean that the slider is at zero.
+fn level_active(setting: u32, slider: u32) -> bool {
+    let at = setting + 1u + 3u * slider;
+    return data[at + 1u] != NONE || data[at + 2u] != NONE;
+}
+
+fn level_adjust(e: f32, s: u32, setting: u32) -> f32 {
+    let at = setting + 1u + 3u * s;
+    let row_a = data[at + 1u];
+    let row_b = data[at + 2u];
+    if (row_a == NONE && row_b == NONE) { return e; }
+    let w = real(at);
+    let a = tone_level_row(e, s, row_a, data[setting]);
+    let b = tone_level_row(e, s, row_b, data[setting]);
+    return clamp((1.0 - w) * a + w * b, 0.0, 1.0);
+}
+
+// ReferenceRenderer.toneLevels. Blacks and Whites scale by luminance.
+// Contrast bends the extremes of RGB with the middle channel in proportion.
 fn tone_levels(c: vec3f, setting: u32) -> vec3f {
-    let model = data[setting];
-    let y = max(0.0, luminance(c));
-    var e = srgb_encode(y);
-    for (var s = 0u; s < 3u; s++) {
-        let at = setting + 1u + 3u * s;
-        let row_a = data[at + 1u];
-        let row_b = data[at + 2u];
-        if (row_a == NONE && row_b == NONE) { continue; }
-        let w = real(at);
-        let a = tone_level_row(e, s, row_a, model);
-        let b = tone_level_row(e, s, row_b, model);
-        e = clamp((1.0 - w) * a + w * b, 0.0, 1.0);
+    var p = c;
+    if (level_active(setting, 0u) || level_active(setting, 1u)) {
+        let y = max(0.0, luminance(c));
+        let e = level_adjust(srgb_encode(y), 0u, setting);
+        let toned = srgb_decode(level_adjust(e, 1u, setting));
+        p = vec3f(toned);
+        if (y > 1e-9) { p = c * toned / y; }
     }
-    let toned = srgb_decode(e);
-    if (!(y > 1e-9)) { return vec3f(toned); }
-    return c * toned / y;
+    if (!level_active(setting, 2u)) { return p; }
+    let low = min(p.r, min(p.g, p.b));
+    let high = max(p.r, max(p.g, p.b));
+    let a = srgb_decode(level_adjust(srgb_encode(max(0.0, low)), 2u, setting));
+    let b = srgb_decode(level_adjust(srgb_encode(max(0.0, high)), 2u, setting));
+    if (high == low) { return vec3f(a); }
+    return vec3f(a) + (p - vec3f(low)) / (high - low) * (b - a);
 }
 
 // Local adjustments' Temperature and Tint at `b` ([to scene table, to display table, count, (mask,

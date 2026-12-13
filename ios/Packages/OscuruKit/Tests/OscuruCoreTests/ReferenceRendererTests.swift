@@ -162,6 +162,36 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertEqual(ReferenceRenderer.mask(Mask(area: background), width: 10, height: 10, measured: nil, inputs: inputs)[5 * 10 + 9], 1)
     }
 
+    /// Centre samples from the dark synthetic Bayer chart at the 0.25 step,
+    /// Lightroom Classic 16.0.1, Adobe Color, with all detail and other tone
+    /// adjustments off. Test the change from Lightroom's own base colour.
+    func testGlobalContrastOnColouredPatches() {
+        let levels = FittedModel.ImageLevels(p1: 0, p50: 0.146, p999: 0.98494, mean: 0.35324)
+        let patches: [(base: [Double], less: [Double], more: [Double])] = [
+            ([0.49672, 0.41460, 0.25702], [0.39743, 0.35343, 0.26310], [0.63995, 0.49910, 0.24857]),
+            ([0.28419, 0.33032, 0.56373], [0.27543, 0.30509, 0.44597], [0.29915, 0.36544, 0.72253]),
+            ([0.41102, 0.62412, 0.09637], [0.36090, 0.48016, 0.15261], [0.46969, 0.82224, 0.04407]),
+            ([0.42338, 0.17446, 0.04570], [0.35365, 0.19951, 0.09754], [0.52854, 0.14747, 0.01016]),
+            ([0.43329, 0.15207, 0.46329], [0.36143, 0.19868, 0.37691], [0.53626, 0.09928, 0.58969]),
+            ([0.25542, 0.50284, 0.55170], [0.26262, 0.40815, 0.43498], [0.24500, 0.63120, 0.71319])
+        ]
+        for contrast in [-100.0, 100.0] {
+            let settings = RenderPlan.Levels(whites: 0, blacks: 0, contrast: contrast)
+            var error = 0.0
+            for patch in patches {
+                let rgb = ReferenceRenderer.toneLevels(patch.base, settings, levels)
+                let expected = contrast < 0 ? patch.less : patch.more
+                for c in 0..<3 { error += abs(rgb[c] - expected[c]) }
+                let order = (0..<3).sorted { patch.base[$0] < patch.base[$1] }
+                func fraction(_ p: [Double]) -> Double {
+                    (p[order[1]] - p[order[0]]) / (p[order[2]] - p[order[0]])
+                }
+                XCTAssertEqual(fraction(rgb), fraction(patch.base), accuracy: 1e-10)
+            }
+            XCTAssertLessThan(error / Double(patches.count * 3), contrast < 0 ? 0.030 : 0.037)
+        }
+    }
+
     func testToneCurvesKeepHues() {
         let curve = RenderPlan.table(.sRGB) { pow($0, 0.5) }
         let p = ReferenceRenderer.rgbTone([0.4, 0.1, 0.2], curve.evaluate)
