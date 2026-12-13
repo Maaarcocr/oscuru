@@ -80,6 +80,32 @@ final class NoiseReductionTests: XCTestCase {
         }
     }
 
+    func testAmplifiedBlueGrainOnlyAffectsFinestBlueSites() {
+        let n = 64
+        let sites = NoiseReductionPicture.sites(NoiseCalibration.rggb, width: 8, height: 8)
+        func run(_ blue: Float, amplitude: Float = 0.003, amount: Float = 0.5) -> [Float] {
+            // Fixed site variances isolate the gain from the guide and the energy estimate.
+            let model = NoiseReduction.Model(scale: SIMD3(1, 1, blue), offset: .zero)
+            let start: [Float] = (0..<n).map { $0.isMultiple(of: 2) ? 0.5 + amplitude : 0.5 - amplitude }
+            return NoiseReductionPicture.reduceLuma(
+                start, levels: 1, means: [], detail: [], difference: [], range: 1000, bars: [1],
+                amount: amount, power: 1, model: model, width: 8, height: 8,
+                finest: (Array(repeating: 1e-6, count: n), sites, [1, 1, 1, 1])).detail
+        }
+        let equal = run(1), warm = run(2)
+        XCTAssertEqual(run(0.5), equal)
+        XCTAssertEqual(run(2, amount: 0), run(1, amount: 0))
+        for i in sites.indices {
+            if sites[i] == 3 {
+                XCTAssertLessThan(abs(warm[i]), 0.7 * abs(equal[i]))
+            } else {
+                XCTAssertEqual(warm[i], equal[i])
+            }
+        }
+        let edge = run(1, amplitude: 0.1), protected = run(2, amplitude: 0.1)
+        XCTAssertGreaterThan(abs(protected[9]), 0.99 * abs(edge[9]))
+    }
+
     func testOffChangesNothing() {
         let side = 64
         let (rgb, model) = Self.flat(level: 0.01, side: side)

@@ -98,6 +98,10 @@ package enum NoiseReduction {
             scale * pointwiseMax(level, .zero) + offset
         }
 
+        /// White balance can amplify blue-site grain far beyond red. Compare the balanced
+        /// shot-noise slopes at equal signal, fading in up to a 1.5:1 ratio.
+        package var excessBlueNoise: Float { min(1, max(0, 3 * (scale.z - scale.x) / max(scale.z, 1e-14))) }
+
         /// The model after each colour is multiplied by `balance`.
         package func balanced(_ balance: SIMD3<Float>) -> Model { Model(scale: scale * balance, offset: offset * balance * balance) }
     }
@@ -664,20 +668,22 @@ extension NoiseReductionPicture {
                 rangeColour: p.chromaRangeColour, bars: Array(p.chromaBars[first..<NoiseReduction.fineLevels]), amount: p.chromaAmount,
                 power: p.chromaPower, model: model, width: width, height: height)
         }
-        if p.jointAmount > 0 { coupleDetail(detail, model: model, amount: p.jointAmount) }
+        if p.jointAmount > 0 { coupleDetail(detail, model: model, amount: p.jointAmount, excessBlue: sites == nil ? 0 : model.excessBlueNoise) }
     }
 
     /// Holding R − G and B − G constant while Y varies makes saturated shadows flicker
     /// between pale and vivid. In paired Lightroom exports the colour partly tracks the fine
     /// luminance detail. Restore that share with a ratio bounded even at black. Because
-    /// 2 |d| base ≤ d² + base², the gain stays in 0.8…1.2 and preserves the hue.
+    /// 2 |d| base ≤ d² + base², the gain stays in 0.6…1.4 and preserves the hue.
     /// The scale factors are fitted on noisy DNGs. The variance uses Y's squared RGB weights.
-    mutating func coupleDetail(_ detail: [Float], model: Model, amount: Float) {
+    mutating func coupleDetail(_ detail: [Float], model: Model, amount: Float, excessBlue: Float = 0) {
+        // Make colour follow the cleaned luminance more closely under strong blue amplification.
+        let coupling = 0.4 * (1 + excessBlue) * amount
         for i in y.indices {
             let d = detail[i], base = max(y[i] - d, 0)
             let s = Self.variance(model, base, c1[i], c2[i])
             let v = max((s.x + 4 * s.y + s.z) / 16, 1e-14)
-            let gain = 1 + 0.4 * amount * (d * base / (base * base + v + d * d))
+            let gain = 1 + coupling * (d * base / (base * base + v + d * d))
             c1[i] *= gain
             c2[i] *= gain
             // Take a little more noise out of flat areas. Back off below four sensor
@@ -751,9 +757,13 @@ extension NoiseReductionPicture {
         for j in 0..<levels {
             if j == 0, let finest {
                 Self.finestLuma(c, variance: finest.variance, range: range, width: width, height: height, into: &next)
+                let suppression = model.excessBlueNoise * min(0.55, amount)
                 for i in 0..<n {
                     detail[i] = c[i] - next[i]
                     z[i] = detail[i] * detail[i] / (finest.factors[Int(finest.sites[i])] * finest.variance[i])
+                    // A shared neighbourhood gain otherwise retains much more blue-site grain.
+                    // Keep the original energies for the neighbours. Protect detail above eight σ.
+                    if finest.sites[i] == 3 { detail[i] *= 1 - suppression * (64 / (64 + min(z[i], 60000))) }
                 }
             } else {
                 let local = means[j]

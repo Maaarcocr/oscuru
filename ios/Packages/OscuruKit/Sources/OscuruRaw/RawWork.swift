@@ -643,7 +643,9 @@ final class RawWork {
             [.params(noiseParams(size: size, origin: origin, NoiseStep(), work: work)), .texture(t.picture), .storage(start)])
         let (luma, colours) = try recordLevels(fineScale, start: start, t, size: size, origin: origin, commands: &commands)
         let flags = (reducesLuma ? 1 : 0) | (correction != nil ? 2 : 0) | (reducesChroma ? 4 : 0)
-        let end = noiseParams(size: size, origin: origin, NoiseStep(flags: flags, amount: values.reduction.jointAmount), work: work)
+        var finish = NoiseStep(flags: flags, amount: values.reduction.jointAmount)
+        if bayer && workingScale == 1 { finish.a.x = values.noise.excessBlueNoise }
+        let end = noiseParams(size: size, origin: origin, finish, work: work)
         if workingScale == 1 {
             commands.dispatch(
                 try RawKernels.kernel(gpu, "noise_end"), width: size.0, height: size.1,
@@ -766,6 +768,7 @@ final class RawWork {
                 keep.bar = pow(bar * bar, scale.lumaPower)
                 keep.power = scale.lumaPower
                 keep.amount = r.lumaAmount
+                if j == 0, scale.finest { keep.a.x = values.noise.excessBlueNoise * min(0.55, r.lumaAmount) }
                 let next = j % 2 == 0 ? lumaA : lumaB
                 try dispatch("noise_luma_keep", format: .rg32Float, keep, [.texture(state), .texture(lumaLevel), .storage(next)])
                 state = next

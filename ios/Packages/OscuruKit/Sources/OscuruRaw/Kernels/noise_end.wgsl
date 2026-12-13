@@ -66,7 +66,7 @@ fn reduced(p: vec2i) -> vec3f {
         let d = l.y;
         let s = variance(vec3f(base, differences));
         let v = max((s.x + 4.0 * s.y + s.z) / 16.0, 1e-14);
-        differences *= 1.0 + 0.4 * params.amount * (d * base / (base * base + v + d * d));
+        differences *= 1.0 + 0.4 * (1.0 + params.a.x) * params.amount * (d * base / (base * base + v + d * d));
         let signal = base * base / (base * base + 16.0 * v);
         y -= d * min(0.25, params.amount) * signal * (v / (v + d * d));
     }
