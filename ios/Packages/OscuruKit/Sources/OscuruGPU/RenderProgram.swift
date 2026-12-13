@@ -483,6 +483,7 @@ extension RenderProgram {
                 uint(balanced)
                 uint(list.count)
                 float(tone.shoulder ?? 0)
+                float(tone.greenKnee ?? 0)
                 for (mask, channels, toned) in list {
                     uint(mask)
                     uint(channels)

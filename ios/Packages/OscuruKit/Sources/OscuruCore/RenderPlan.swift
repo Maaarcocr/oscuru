@@ -369,6 +369,9 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// How far the middle channel follows its own curve in bright colours.
         /// Older plans and ordinary curves preserve its place between the other two.
         public var shoulder: Double?
+        /// In the fitted RAW look, how far green must depart from the hue line
+        /// in warm colours for half the difference to follow its own curve.
+        public var greenKnee: Double?
         /// The photo's Whites, Blacks and Contrast, which follow the picture's own levels; nil when all are 0.
         public var levels: Levels?
         /// Local adjustments' Whites, Blacks and Contrast: fixed curves (measured: the same on
@@ -795,7 +798,10 @@ extension RenderPlan {
             var tone = ToneCurve(
                 curve: baseCurve ?? RenderPlan.table(.sRGB) { $0 }, levels: levels, localTones: localLevels,
                 balance: localBalance.isEmpty ? nil : Balance.fitted(localBalance))
-            if look != nil, warm > 0 { tone.shoulder = 0.8 * warm }
+            if look != nil {
+                if warm > 0 { tone.shoulder = 0.8 * warm }
+                tone.greenKnee = 0.035
+            }
             stages.append(.toneCurve(tone))
         }
 

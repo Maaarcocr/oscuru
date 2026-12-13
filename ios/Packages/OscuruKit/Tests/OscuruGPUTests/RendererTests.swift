@@ -134,6 +134,19 @@ struct RendererTests {
         }
     }
 
+    @Test func fittedWarmRamp() throws {
+        let ramp = ReferenceImage(width: 96, height: 12) { x, y in
+            [Double(y + 1) / 8, Double(x) / 64, Double(y - 2) / 32]
+        }
+        for weight in [0.0, 0.5, 1.0] {
+            var tone = RenderPlan.ToneCurve(curve: RenderPlan.baseToneCurve(FittedModel.colorLook(tungstenWeight: weight)))
+            tone.shoulder = 0.8 * weight
+            tone.greenKnee = 0.035
+            let difference = try compare(renderer, plan([.toneCurve(tone)]), developed: ramp, width: ramp.width, height: ramp.height)
+            #expect(difference.meetsPerPixel, "\(difference)")
+        }
+    }
+
     @Test func cubes() throws {
         func cube(_ size: Int, input: RenderPlan.Encoding, output: RenderPlan.Encoding) -> RenderPlan.Cube {
             var values: [Float] = []

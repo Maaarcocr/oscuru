@@ -861,18 +861,31 @@ public enum ReferenceRenderer {
         }
     }
 
-    /// Camera Raw's way of applying a curve to RGB: the largest and smallest channels go through
-    /// it, the middle one keeps its place between them, so hues hold.
-    public static func rgbTone(_ p: [Double], _ curve: (Double) -> Double, shoulder: Double = 0) -> [Double] {
+    /// Normally the middle channel keeps its place between the two extremes.
+    /// The fitted RAW look lets it follow its own response in bright colours.
+    public static func rgbTone(_ p: [Double], _ curve: (Double) -> Double, shoulder: Double = 0, greenKnee: Double = 0) -> [Double] {
         let order = [0, 1, 2].sorted { p[$0] > p[$1] || (p[$0] == p[$1] && $0 < $1) }
         let (hi, mid, lo) = (order[0], order[1], order[2])
         var out = p
         out[hi] = curve(p[hi])
         out[lo] = curve(p[lo])
         out[mid] = p[hi] == p[lo] ? out[hi] : out[lo] + (out[hi] - out[lo]) * (p[mid] - p[lo]) / (p[hi] - p[lo])
-        if shoulder > 0, p[hi] > 0.1 {
-            let weight = shoulder * ColorPipeline.smoothstep(0.1, 0.5, p[hi])
-            out[mid] += weight * (curve(p[mid]) - out[mid])
+        let warm = greenKnee > 0 && p[0] > p[1] && p[1] > p[2] && p[2] > 0
+        if warm || (shoulder > 0 && p[hi] > 0.1) {
+            let independent = curve(p[mid])
+            if shoulder > 0 {
+                let weight = shoulder * ColorPipeline.smoothstep(0.1, 0.5, p[hi])
+                out[mid] += weight * (independent - out[mid])
+            }
+            // On warm RAW ramps the hue line leaves bright orange too red.
+            // Ease into the remaining rise with zero slope at the join.
+            if warm {
+                let rise = Swift.max(0, independent - out[mid])
+                // Fade out near the gamut edge, where lifting green can
+                // exaggerate false colour in fine Bayer patterns.
+                let weight = ColorPipeline.smoothstep(0.05, 0.20, p[2] / p[0])
+                out[mid] += weight * rise * rise / (rise + greenKnee)
+            }
         }
         return out
     }
@@ -918,7 +931,7 @@ public enum ReferenceRenderer {
         for index in 0..<(image.width * image.height) {
             let x = index % image.width
             let y = index / image.width
-            var p = rgbTone(image[x, y], tone.curve.evaluate, shoulder: tone.shoulder ?? 0)
+            var p = rgbTone(image[x, y], tone.curve.evaluate, shoulder: tone.shoulder ?? 0, greenKnee: tone.greenKnee ?? 0)
             if let balance = tone.balance {
                 for local in balance.local {
                     guard let w = weight(local.mask)?[index], w > 0 else { continue }

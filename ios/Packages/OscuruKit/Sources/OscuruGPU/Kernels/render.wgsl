@@ -332,18 +332,18 @@ fn tone_balance(p: vec3f, b: u32, position: vec2i) -> vec3f {
 }
 
 // ReferenceRenderer.toneCurve: [curve table, the photo's Whites, Blacks and Contrast (or NONE),
-// local Temperature and Tint (or NONE), count, shoulder, (mask, Whites and Blacks table or NONE, Contrast
+// local Temperature and Tint (or NONE), count, shoulder, green knee, (mask, Whites and Blacks table or NONE, Contrast
 // table or NONE)…]. After the curve, each local adjustment's Temperature and Tint
 // (`tone_balance`); then each one's Whites and Blacks (one table on each channel alike) and then
 // its Contrast (hue-preserving), blended in by its mask in turn; then the photo's own Whites,
 // Blacks and Contrast, which follow the picture's levels.
 fn tone_curve(p: vec3f, o: u32, position: vec2i) -> vec3f {
-    var c = base_tone(p, data[o], real(o + 4u));
+    var c = base_tone(p, data[o], real(o + 4u), real(o + 5u));
     let balance = data[o + 2u];
     if (balance != NONE) { c = tone_balance(c, balance, position); }
     let count = data[o + 3u];
     for (var l = 0u; l < count; l++) {
-        let at = o + 5u + 3u * l;
+        let at = o + 6u + 3u * l;
         let w = mask_weight(data[at], position);
         if (w > 0.0) {
             var adjusted = c;

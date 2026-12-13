@@ -94,6 +94,7 @@ final class RawOpeningTests: XCTestCase {
         XCTAssertTrue(base.maps.isEmpty)
         XCTAssertEqual(base.blackFloorWeight, 1)
         XCTAssertEqual(gain.gain, 2)
+        XCTAssertNil(tone.greenKnee)
         XCTAssertEqual(tone.curve.evaluate(0.125), 0.25, accuracy: 0.0001)
         XCTAssertEqual(tone.curve.evaluate(0.625), 0.75, accuracy: 0.0001)
     }

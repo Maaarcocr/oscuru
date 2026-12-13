@@ -221,6 +221,50 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertEqual((p[2] - p[1]) / (p[0] - p[1]), (0.2 - 0.1) / (0.4 - 0.1), accuracy: 1e-9)
     }
 
+    /// Orange patches of a synthetic Bayer exposure ladder, Adobe Color at +1.25 EV,
+    /// detail and other adjustments zero. Input after our profile, target green
+    /// from the centres of Lightroom's 16-bit ProPhoto patches, decoded to linear.
+    func testFittedRawCurveFollowsTheWarmRamp() throws {
+        let plan = RenderPlan(state: EditingState(), defaults: PhotoDefaults(), aspect: 1, camera: "")
+        guard case .toneCurve(let tone) = plan.stages.last else { return XCTFail("Missing fitted RAW tone") }
+        let knee = try XCTUnwrap(tone.greenKnee)
+        let patches: [([Double], Double)] = [
+            ([0.409462, 0.174828, 0.081472], 0.43436),
+            ([0.589396, 0.251703, 0.117319], 0.56791),
+            ([0.818924, 0.349656, 0.162943], 0.69084),
+            ([1.113361, 0.475438, 0.221557], 0.79389),
+            ([1.408844, 0.601510, 0.280267], 0.85955),
+            ([1.637848, 0.699312, 0.325886], 0.89557),
+        ]
+        for (input, green) in patches {
+            let result = ReferenceRenderer.rgbTone(input, tone.curve.evaluate, greenKnee: knee)
+            XCTAssertEqual(result[1], green, accuracy: 0.04)
+        }
+    }
+
+    func testWarmResponseStaysMonotoneAndMeetsTheHueLineAtTies() {
+        let curve = RenderPlan.baseToneCurve(FittedModel.colorLook(tungstenWeight: 0))
+        for shoulder in [0.0, 0.8] {
+            for blue in [-0.05, 0, 0.25] {
+                var previous = -1.0
+                for i in 0...1024 {
+                    let p = [1.25, blue + (1.25 - blue) * Double(i) / 1024, blue]
+                    let normal = ReferenceRenderer.rgbTone(p, curve.evaluate, shoulder: shoulder)
+                    let warm = ReferenceRenderer.rgbTone(p, curve.evaluate, shoulder: shoulder, greenKnee: 0.035)
+                    XCTAssertEqual(warm[0], normal[0])
+                    XCTAssertEqual(warm[2], normal[2])
+                    XCTAssertGreaterThanOrEqual(warm[1], previous - 1e-12)
+                    XCTAssertLessThanOrEqual(warm[1], max(normal[1], curve.evaluate(p[1])) + 1e-12)
+                    if i == 0 || i == 1024 { XCTAssertEqual(warm, normal) }
+                    previous = warm[1]
+                }
+            }
+        }
+        for p in [[0.4, 0.4, 0.4], [0.2, 0.4, 0.8], [0.8, 0.2, 0.4], [0.4, 0.8, 0.2], [0.8, 0.4, 0], [1, 0.5, 0.05], [1, 0.5, -0.02]] {
+            XCTAssertEqual(ReferenceRenderer.rgbTone(p, curve.evaluate, greenKnee: 0.035), ReferenceRenderer.rgbTone(p, curve.evaluate))
+        }
+    }
+
     func testAnIdentityCubeChangesNothing() {
         for encoding in [RenderPlan.Encoding.sRGB, .gamma18] {
             let n = 17
@@ -527,7 +571,13 @@ final class ReferenceRendererTests: XCTestCase {
             let gain = pow(2, FittedModel.defaultExposure(make: ""))
             var p = FittedModel.RGB(colour[0] * gain, colour[1] * gain, colour[2] * gain)
             p = FittedModel.hueSatMap(FittedModel.hueSatMap(p, fitted.standard), fitted.colorLook)
-            let expected = FittedModel.rgbTone(FittedModel.RGB(max(p.x, 0), max(p.y, 0), max(p.z, 0))) { FittedModel.interp($0, fitted.curveKnots, fitted.colorLook.curve) }
+            func curve(_ value: Double) -> Double { FittedModel.interp(value, fitted.curveKnots, fitted.colorLook.curve) }
+            var expected = FittedModel.rgbTone(FittedModel.RGB(max(p.x, 0), max(p.y, 0), max(p.z, 0)), curve)
+            if p.x > p.y, p.y > p.z, p.z > 0 {
+                let gap = max(0, curve(p.y) - expected.y)
+                let fraction = ColorPipeline.smoothstep(0.05, 0.20, p.z / p.x) * gap / (gap + 0.035)
+                expected.y += fraction * gap
+            }
             for c in 0..<3 { XCTAssertEqual(out[c], expected[c], accuracy: 2e-4) }
         }
     }
