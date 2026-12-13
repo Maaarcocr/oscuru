@@ -645,7 +645,8 @@ final class RawWork {
         let flags = (reducesLuma ? 1 : 0) | (correction != nil ? 2 : 0) | (reducesChroma ? 4 : 0)
         var finish = NoiseStep(flags: flags, amount: values.reduction.jointAmount)
         if bayer && workingScale == 1 { finish.a.x = values.noise.excessBlueNoise }
-        finish.a.y = values.reduction.shadowWeight
+        finish.a.y = values.reduction.shadowWeights.x
+        finish.a.z = values.reduction.shadowWeights.y
         let end = noiseParams(size: size, origin: origin, finish, work: work)
         if workingScale == 1 {
             commands.dispatch(
@@ -769,7 +770,7 @@ final class RawWork {
                 keep.bar = pow(bar * bar, scale.lumaPower)
                 keep.power = scale.lumaPower
                 keep.amount = r.lumaAmount
-                if j == 0, scale.finest { keep.a.x = values.noise.excessBlueNoise * min(0.55, r.lumaAmount) }
+                if j == 0, scale.finest { keep.a = values.noise.siteSuppression(amount: r.lumaAmount) }
                 let next = j % 2 == 0 ? lumaA : lumaB
                 try dispatch("noise_luma_keep", format: .rg32Float, keep, [.texture(state), .texture(lumaLevel), .storage(next)])
                 state = next

@@ -102,6 +102,22 @@ package enum NoiseReduction {
         /// shot-noise slopes at equal signal, fading in up to a 1.5:1 ratio.
         package var excessBlueNoise: Float { min(1, max(0, 3 * (scale.z - scale.x) / max(scale.z, 1e-14))) }
 
+        /// A strong shot-noise slope at green makes the relative amplification
+        /// of both other channels visible, including red in cooler light.
+        var shotWeight: Float {
+            let t = min(1, max(0, (scale.y - 0.00015) / 0.00060))
+            return t * t * (3 - 2 * t)
+        }
+
+        /// Fractions of the finest detail to take away at each Bayer site,
+        /// fitted to the residual contrast on red, green and blue sites in
+        /// Lightroom. Both green sites keep the neighbourhood gain.
+        package func siteSuppression(amount: Float) -> SIMD4<Float> {
+            let red = min(0.85, max(0, 2 * (scale.x - 1.5 * scale.y) / max(scale.x, 1e-14)))
+            let blue = min(0.90, max(0, 2 * (scale.z - 1.45 * scale.y) / max(scale.z, 1e-14)))
+            return SIMD4(shotWeight * red, 0, 0, max(shotWeight * blue, excessBlueNoise)) * min(0.55, amount)
+        }
+
         /// The model after each colour is multiplied by `balance`.
         package func balanced(_ balance: SIMD3<Float>) -> Model { Model(scale: scale * balance, offset: offset * balance * balance) }
     }
@@ -131,8 +147,9 @@ package enum NoiseReduction {
         package var chromaCoarseRangeColour: Float = 3
         package var chromaPower: Float = 1
         package var chromaCoarsePower: Float = 1
-        /// Strength of the noise-dependent colour response after reconstruction.
-        package var shadowWeight: Float = 0
+        /// Contributions of read noise under blue amplification and of shot
+        /// noise in both colour planes. Their sum cannot exceed one.
+        package var shadowWeights: SIMD2<Float> = .zero
 
         package init() {}
 
@@ -151,7 +168,8 @@ package enum NoiseReduction {
                 let deviation = baselineGain * noise.offset.y.squareRoot()
                 if deviation.isFinite {
                     let t = min(1, max(0, (deviation - 0.004) / 0.012))
-                    shadowWeight = noise.excessBlueNoise * (t * t * (3 - 2 * t)) * min(1, 2 * chromaAmount)
+                    let read = noise.excessBlueNoise * (t * t * (3 - 2 * t))
+                    shadowWeights = SIMD2(read, max(0, noise.shotWeight - read)) * min(1, 2 * chromaAmount)
                 }
             }
         }
@@ -311,7 +329,7 @@ package enum NoiseReduction {
         let correction = Correction(of: picture, model: model, tables: tables, parameters: parameters)
         picture.reduceFine(parameters, model: model, tables: tables, sites: cfa.map { Picture.sites($0, width: width, height: height) })
         picture.add(correction, origin: (0, 0))
-        picture.applyShadowResponse(model, weight: parameters.shadowWeight)
+        picture.applyShadowResponse(model, weights: parameters.shadowWeights)
         picture.write(&rgb)
     }
 
@@ -331,7 +349,7 @@ package enum NoiseReduction {
         var picture = start
         picture.reduceFine(parameters, model: model, tables: tables, sites: nil, first: firstLevel(w))
         picture.add(correction, origin: (0, 0), scale: w)
-        picture.applyShadowResponse(model, weight: parameters.shadowWeight)
+        picture.applyShadowResponse(model, weights: parameters.shadowWeights)
         // What went from each block, in camera colours, onto its pixels.
         let bw = picture.width
         var taken = [Float](repeating: 0, count: bw * picture.height * 3)
@@ -707,22 +725,25 @@ extension NoiseReductionPicture {
     }
 
     /// Matched against noisy Bayer ramps with the colour reduction on and off.
-    /// Reduce excess blue where its variance dominates, then scale all three
-    /// colours together. The first step removes at most 0.4 / 3.5 of positive
-    /// blue, leaving red and green unchanged. The second keeps at least 80%.
-    mutating func applyShadowResponse(_ model: Model, weight: Float) {
+    /// With two green samples per Bayer cell the fitted threshold for each
+    /// colour plane is twice the green variance. Under strong blue read noise
+    /// use red as the reference instead. Remove at most 0.4 / 3.5 of either
+    /// positive channel before the common gain, which keeps at least 80%.
+    mutating func applyShadowResponse(_ model: Model, weights: SIMD2<Float>) {
+        let weight = weights.x + weights.y
         guard weight > 0 else { return }
         for i in y.indices {
             let signal = max(y[i], 0)
-            let variance = model.scale * signal + model.offset
-            let extra = max(0, variance.z - variance.x)
+            let v = model.scale * signal + model.offset
             let green = y[i] - 0.25 * (c1[i] + c2[i])
-            let blue = max(green + c2[i], 0)
-            let loss = weight * 0.4 * min(signal, blue) * extra / max(signal * signal + 3.5 * variance.z, 1e-14)
-            let gain = 1 - weight * 0.28 * variance.y / max(signal * signal + 1.4 * variance.y, 1e-14)
-            y[i] = (y[i] - 0.25 * loss) * gain
-            c1[i] *= gain
-            c2[i] = (c2[i] - loss) * gain
+            let red = weights.y * max(0, v.x - 2 * v.y)
+            let blue = weights.y * max(0, v.z - 2 * v.y) + weights.x * max(0, v.z - v.x)
+            let r = 0.4 * min(signal, max(green + c1[i], 0)) * red / max(signal * signal + 3.5 * v.x, 1e-14)
+            let b = 0.4 * min(signal, max(green + c2[i], 0)) * blue / max(signal * signal + 3.5 * v.z, 1e-14)
+            let gain = 1 - weight * 0.28 * v.y / max(signal * signal + 1.4 * v.y, 1e-14)
+            y[i] = (y[i] - 0.25 * (r + b)) * gain
+            c1[i] = (c1[i] - r) * gain
+            c2[i] = (c2[i] - b) * gain
         }
     }
 
@@ -790,13 +811,13 @@ extension NoiseReductionPicture {
         for j in 0..<levels {
             if j == 0, let finest {
                 Self.finestLuma(c, variance: finest.variance, range: range, width: width, height: height, into: &next)
-                let suppression = model.excessBlueNoise * min(0.55, amount)
+                let suppression = model.siteSuppression(amount: amount)
                 for i in 0..<n {
+                    let site = Int(finest.sites[i])
                     detail[i] = c[i] - next[i]
-                    z[i] = detail[i] * detail[i] / (finest.factors[Int(finest.sites[i])] * finest.variance[i])
-                    // A shared neighbourhood gain otherwise retains much more blue-site grain.
+                    z[i] = detail[i] * detail[i] / (finest.factors[site] * finest.variance[i])
                     // Keep the original energies for the neighbours. Protect detail above eight σ.
-                    if finest.sites[i] == 3 { detail[i] *= 1 - suppression * (64 / (64 + min(z[i], 60000))) }
+                    detail[i] *= 1 - suppression[site] * (64 / (64 + min(z[i], 60000)))
                 }
             } else {
                 let local = means[j]

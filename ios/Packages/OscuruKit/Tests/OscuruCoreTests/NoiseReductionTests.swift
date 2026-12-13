@@ -106,11 +106,30 @@ final class NoiseReductionTests: XCTestCase {
         XCTAssertGreaterThan(abs(protected[9]), 0.99 * abs(edge[9]))
     }
 
-    func testShadowResponseNeedsAmplifiedBlueAndMeasuredReadNoise() {
+    func testFinestGrainSuppressionUsesTheSiteAndMeasuredNoise() {
+        let cool = NoiseReduction.Model(scale: SIMD3(3, 1, 1.8) * 0.001, offset: .zero)
+        let both = NoiseReduction.Model(scale: SIMD3(2, 1, 2) * 0.001, offset: .zero)
+        let quiet = NoiseReduction.Model(scale: cool.scale / 10, offset: .zero)
+        XCTAssertEqual(quiet.siteSuppression(amount: 1), .zero)
+        XCTAssertEqual(cool.siteSuppression(amount: 0), .zero)
+        for model in [cool, both] {
+            let s = model.siteSuppression(amount: 1)
+            XCTAssertGreaterThan(s.x, 0)
+            XCTAssertGreaterThan(s.w, 0)
+            XCTAssertEqual(s.y, 0)
+            XCTAssertEqual(s.z, 0)
+            XCTAssertLessThanOrEqual(s.max(), 0.55)
+        }
+        let s = cool.siteSuppression(amount: 0.5)
+        XCTAssertGreaterThan(s.x, s.w)
+        XCTAssertEqual(s.x, 0.425, accuracy: 1e-6)
+    }
+
+    func testReadNoiseResponseNeedsAmplifiedBlueAndMeasuredReadNoise() {
         let warm = Self.iso3200
         let daylight = NoiseReduction.Model(scale: SIMD3(0.002, 0.001, 0.001), offset: warm.offset)
         func weight(_ noise: NoiseReduction.Model?, _ gain: Float, color: Double = 25) -> Float {
-            NoiseReduction.Parameters(Self.settings(luminance: 0, color: color), bayerNoise: noise, baselineGain: gain).shadowWeight
+            NoiseReduction.Parameters(Self.settings(luminance: 0, color: color), bayerNoise: noise, baselineGain: gain).shadowWeights.x
         }
         XCTAssertEqual(weight(nil, 32), 0)
         XCTAssertEqual(weight(daylight, 32), 0)
@@ -124,12 +143,37 @@ final class NoiseReductionTests: XCTestCase {
         XCTAssertEqual(weight(warm, 32), 1)
     }
 
+    func testShotAndReadResponsesShareABoundedWeight() {
+        let daylight = NoiseReduction.Model(scale: SIMD3(3, 1, 1) * 0.001, offset: .zero)
+        let warm = NoiseReduction.Model(scale: SIMD3(1, 1, 3) * 0.001, offset: Self.iso3200.offset)
+        func weights(_ model: NoiseReduction.Model?, gain: Float = 1, color: Double = 25) -> SIMD2<Float> {
+            NoiseReduction.Parameters(Self.settings(luminance: 0, color: color), bayerNoise: model, baselineGain: gain).shadowWeights
+        }
+        XCTAssertEqual(weights(nil), .zero)
+        XCTAssertEqual(weights(daylight, color: 0), .zero)
+        XCTAssertEqual(weights(daylight), SIMD2(0, 1))
+        XCTAssertEqual(weights(warm, gain: 32), SIMD2(1, 0))
+        for g in 1...32 {
+            let w = weights(warm, gain: Float(g))
+            XCTAssertGreaterThanOrEqual(w.min(), 0)
+            XCTAssertEqual(w.x + w.y, 1, accuracy: 1e-6)
+        }
+        let input: [Float] = [0.001, 0.001, 0.001]
+        var picture = NoiseReductionPicture(input, width: 1, height: 1)
+        picture.applyShadowResponse(daylight, weights: weights(daylight))
+        var result = input
+        picture.write(&result)
+        XCTAssertEqual(result[1], result[2], accuracy: 1e-7)
+        XCTAssertLessThan(result[0], result[1])
+        XCTAssertGreaterThan(result[0], 0.7 * input[0])
+    }
+
     func testShadowResponsePreservesBlackAndPositiveDetail() {
         let levels: [Float] = [0, 1e-6, 0.0001, 0.001, 0.01, 0.1, 1]
         for blue: Float in [0, 0.1, 1, 10] {
             let input = levels.flatMap { [$0 * 0.5, $0, $0 * blue] }
             var picture = NoiseReductionPicture(input, width: levels.count, height: 1)
-            picture.applyShadowResponse(Self.iso3200, weight: 1)
+            picture.applyShadowResponse(Self.iso3200, weights: SIMD2(1, 0))
             var result = input
             picture.write(&result)
             for i in levels.indices {
