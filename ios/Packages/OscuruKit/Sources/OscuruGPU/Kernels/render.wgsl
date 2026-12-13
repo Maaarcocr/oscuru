@@ -205,11 +205,19 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
             delta = recovery + protect * (1.0 - smoothstep(mid.x - 1.5, mid.x + 0.75, base));
             delta += 1.5 * highlights * smooth01(mid.x - 2.0, mid.x + 5.0, base);
             let ordinary = 1.0 - smooth01(mid.y - 3.0, mid.y + 0.375, base);
-            delta += 1.5 * shadows * ordinary;
+            // Invert the two midpoints from middles.select_byte.
+            let p90 = (mid.x - 0.25 * MIDDLE) / 0.75 + 1.5;
+            if (shadows < 0.0) {
+                let key = 2.0 * mid.y - MIDDLE;
+                let anchor = key - 0.8108 + 0.634 * (p90 - key);
+                let x = anchor - base;
+                let depth = max(x, 0.0) + 0.691 * log(1.0 + exp(-abs(x) / 0.691));
+                delta += shadows * (0.0277 + 0.4772 * depth);
+            } else {
+                delta += 1.5 * shadows * ordinary;
+            }
             if ((fields & 16u) != 0u) {
                 let exposure = real(o + 9u);
-                // Invert the highlight midpoint from middles.select_byte.
-                let p90 = (mid.x - 0.25 * MIDDLE) / 0.75 + 1.5;
                 let backlit = smoothstep(-1.5, 0.5, p90 - exposure);
                 let lift = 2.25 * (1.0 + 0.33 * min(real(o), 0.0)) * (1.0 - smoothstep(-6.0, -0.1, base - exposure));
                 let amount = max(0.0, min(real(o + 1u), shadows));

@@ -1108,9 +1108,10 @@ public enum ReferenceRenderer {
     /// - base B = A↑ · L + B↑, A and B the guided filter's coefficients of the coarse tier's L
     ///   with itself (radius `baseRadius` of its long edge, rounded, at least 1; ε = 0.25);
     /// - highlights: ΔL += 1.5 · amount · smoothstep(midH − 2, midH + 5, B);
-    /// - shadows: ΔL += 1.5 · amount · (1 − smoothstep(midS − 3, midS + 0.375, B));
+    /// - positive shadows: ΔL += 1.5 · amount · (1 − smoothstep(midS − 3, midS + 0.375, B));
     ///   midH and midS from `adaptiveMiddles`. Blend positive global Bayer Shadows
     ///   toward `backlitShadows` as the original 90th percentile approaches white.
+    ///   Negative amounts darken progressively below a scene-dependent anchor.
     /// - clarity: ΔL += 0.6 · amount · (L − C↑) · (1 − smoothstep(1.5, 4, |B − m|)), C the coarse
     ///   tier's L blurred by σ = `clarityRadius` of its long edge;
     /// - texture: ΔL += 0.5 · amount · (L − G(L)), G a blur of σ = `textureRadius` of the full long edge;
@@ -1140,6 +1141,7 @@ public enum ReferenceRenderer {
         let textureBase = texture.contains { $0 != 0 } ? blur(logL, width: width, height: height, sigma: tone.textureRadius * Double(image.longEdge)) : logL
         let middle = log2(0.18)
         let (midH, midS, p90, key) = adaptiveMiddles(coarseL)
+        let shadowAnchor = key - 0.8108 + 0.634 * (p90 - key)
         let recovery = tone.recoveryEV.map { ev in
             let weight = recoveryWeight(coarse, p90: p90, key: key)
             // Extra headroom allows deeper recovery. Don't double the lift in the same scene.
@@ -1153,7 +1155,14 @@ public enum ReferenceRenderer {
             let protected = protection * (1 - ColorPipeline.smoothstep(midH - 1.5, midH + 0.75, base))
             var delta = recovery + protected + 1.5 * highlights[index] * ColorPipeline.smoothstep(midH - 2, midH + 5, base)
             let ordinary = 1 - ColorPipeline.smoothstep(midS - 3, midS + 0.375, base)
-            delta += 1.5 * shadows[index] * ordinary
+            if shadows[index] < 0 {
+                // Softplus in stops. Keep the exponent nonpositive even at a black edge.
+                let x = shadowAnchor - base
+                let depth = Swift.max(x, 0) + 0.691 * log1p(exp(-abs(x) / 0.691))
+                delta += shadows[index] * (0.0277 + 0.4772 * depth)
+            } else {
+                delta += 1.5 * shadows[index] * ordinary
+            }
             if backlit > 0, let ev = tone.shadowExposureEV {
                 let amount = Swift.max(0, Swift.min(tone.amounts.shadows, shadows[index]))
                 let lift = backlitShadows(base - ev, highlights: tone.amounts.highlights)

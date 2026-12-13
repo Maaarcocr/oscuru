@@ -85,13 +85,7 @@ import Testing
     /// noise controls off. Mean green in linear ProPhoto over the 8 × 8
     /// centre of each neutral patch in the 16-bit TIFF. Only the surrounding
     /// light changes between the two DNGs.
-    @Test func dehazeInTwoSurroundings() throws {
-        let readings: [(Double, [Double], [Double])] = [
-            (-100, [0.32818, 0.67238, 0.79984, 0.88516, 0.93527, 0.95706], [0.44741, 0.81325, 0.89874, 0.93652, 0.95724, 0.96522]),
-            (-50, [0.13275, 0.44052, 0.60092, 0.72503, 0.83705, 0.90654], [0.16238, 0.51877, 0.66756, 0.77172, 0.86262, 0.91493]),
-            (50, [0.02765, 0.17243, 0.30078, 0.43058, 0.59647, 0.73955], [0.02063, 0.11827, 0.20899, 0.31911, 0.47100, 0.63437]),
-            (100, [0.01119, 0.11031, 0.20392, 0.30877, 0.46934, 0.63045], [0.00391, 0.02133, 0.04233, 0.07062, 0.12366, 0.26464])
-        ]
+    private func checkResponse(_ key: String, limit: Double, readings: [(Double, [Double], [Double])]) throws {
         let gpu = try GPU.shared()
         let renderer = try Renderer(gpu: gpu)
         for bright in [false, true] {
@@ -100,7 +94,7 @@ import Testing
             let defaults = raw.facts.photoDefaults
             for (amount, dim, lit) in readings {
                 var state = EditingState(defaults: defaults)
-                try state.set(["Sharpness": 0, "ColorNoiseReduction": 0, "LuminanceSmoothing": 0, "Dehaze": .number(amount)])
+                try state.set(.object(["Sharpness": 0, "ColorNoiseReduction": 0, "LuminanceSmoothing": 0, key: .number(amount)]))
                 let plan = RenderPlan(state: state, defaults: defaults, aspect: 4.0 / 3, camera: raw.facts.make,
                                       orientation: raw.facts.orientation, output: .init(space: .sRGB), rawFacts: raw.facts)
                 let texture = try renderer.render(plan, source: source, width: Self.width, height: Self.height, output: .linear)
@@ -118,9 +112,26 @@ import Testing
                     }
                 }
                 let error = zip(patches, bright ? lit : dim).reduce(0.0) { $0 + abs($1.0 - $1.1) } / Double(patches.count)
-                #expect(error < 0.05, "Dehaze \(amount), bright \(bright), mean error \(error)")
+                #expect(error < limit, "\(key) \(amount), bright \(bright), mean error \(error)")
             }
         }
+    }
+
+    @Test func negativeShadowsInTwoSurroundings() throws {
+        try checkResponse("Shadows2012", limit: 0.017, readings: [
+            (-100, [0.007298, 0.180435, 0.324330, 0.473817, 0.650805, 0.797412], [0.011618, 0.143346, 0.275150, 0.425617, 0.615346, 0.775959]),
+            (-50, [0.019145, 0.208336, 0.356322, 0.503747, 0.672061, 0.810174], [0.024313, 0.185905, 0.329930, 0.479152, 0.654622, 0.799699]),
+            (-35, [0.025568, 0.217503, 0.366209, 0.512733, 0.678404, 0.813905], [0.030084, 0.200856, 0.347378, 0.495494, 0.666248, 0.806675])
+        ])
+    }
+
+    @Test func dehazeInTwoSurroundings() throws {
+        try checkResponse("Dehaze", limit: 0.05, readings: [
+            (-100, [0.32818, 0.67238, 0.79984, 0.88516, 0.93527, 0.95706], [0.44741, 0.81325, 0.89874, 0.93652, 0.95724, 0.96522]),
+            (-50, [0.13275, 0.44052, 0.60092, 0.72503, 0.83705, 0.90654], [0.16238, 0.51877, 0.66756, 0.77172, 0.86262, 0.91493]),
+            (50, [0.02765, 0.17243, 0.30078, 0.43058, 0.59647, 0.73955], [0.02063, 0.11827, 0.20899, 0.31911, 0.47100, 0.63437]),
+            (100, [0.01119, 0.11031, 0.20392, 0.30877, 0.46934, 0.63045], [0.00391, 0.02133, 0.04233, 0.07062, 0.12366, 0.26464])
+        ])
     }
 
     @Test func daylight() throws {

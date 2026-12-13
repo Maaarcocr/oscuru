@@ -20,6 +20,25 @@ final class ReferenceRendererTests: XCTestCase {
         for channel in 0..<3 { XCTAssertEqual(out[3, 3][channel], ColorPipeline.encode(0.18), accuracy: 2e-4) }
     }
 
+    func testNegativeShadowsFollowTheSceneAndRemainFiniteAtBlack() {
+        let values = [0.0, 0.001, 0.03, 0.18, 0.72]
+        let scene = ReferenceImage(width: 50, height: 12) { x, _ in
+            Array(repeating: values[x / 10], count: 3)
+        }
+        func develop(amount: Double) -> ReferenceImage {
+            var result = scene
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(shadows: amount))
+            ReferenceRenderer.adaptiveTone(&result, tone, weight: { _ in nil }, coarse: scene)
+            return result
+        }
+        let full = develop(amount: -1)
+        let half = develop(amount: -0.5)
+        XCTAssertEqual(full[4, 6][0], 0)
+        XCTAssertGreaterThan(full[14, 6][0], 0)
+        XCTAssertLessThan(full[14, 6][0] / 0.001, full[34, 6][0] / 0.18)
+        XCTAssertEqual(pow(half[24, 6][0], 2), 0.03 * full[24, 6][0], accuracy: 1e-8)
+    }
+
     func testAirlightSharesTiesAtTheCutoff() {
         // Two pixels' worth of light. One is above the cutoff and three
         // differently coloured samples share the second place.
