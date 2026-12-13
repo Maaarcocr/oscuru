@@ -244,8 +244,14 @@ struct RendererTests {
         }
         var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.68, shadows: 0.35))
         tone.recoveryEV = -0.5
-        let difference = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 96), developed: wall, width: 160, height: 120)
-        #expect(difference.meetsSpatial, "\(difference)")
+        let subject = ReferenceImage(width: 160, height: 120) { x, _ in
+            let level = x < 96 ? 0.01 : 0.13
+            return [level, level * 0.8, level * 0.56]
+        }
+        for scene in [wall, subject] {
+            let difference = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 96), developed: scene, width: 160, height: 120)
+            #expect(difference.meetsSpatial, "\(difference)")
+        }
     }
 
     @Test func adaptiveTone() throws {

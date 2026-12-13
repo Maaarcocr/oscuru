@@ -961,16 +961,16 @@ public enum ReferenceRenderer {
 
     /// Highlights follow the bright end of the picture, shadows its key. Measure both before
     /// the guided filter, on the whole coarse tier (including when rendering only a region).
-    static func adaptiveMiddles(_ coarseL: [Float]) -> (highlights: Double, shadows: Double, p90: Double) {
+    static func adaptiveMiddles(_ coarseL: [Float]) -> (highlights: Double, shadows: Double, p90: Double, key: Double) {
         let middle = log2(0.18)
         let key = coarseL.reduce(0.0) { $0 + Double($1) } / Double(coarseL.count)
         let p90 = Double(coarseL.sorted()[9 * (coarseL.count - 1) / 10])
-        return (middle + 0.75 * (p90 - middle - 1.5), middle + 0.5 * (key - middle), p90)
+        return (middle + 0.75 * (p90 - middle - 1.5), middle + 0.5 * (key - middle), p90, key)
     }
 
     /// Mean saturation and headroom modulate the frame-wide part of negative
     /// Highlights. Suppress colour ratios near black and back off in bright scenes.
-    static func recoveryWeight(_ coarse: ReferenceImage, p90: Double) -> Double {
+    static func recoveryWeight(_ coarse: ReferenceImage, p90: Double, key: Double) -> Double {
         var sum = 0.0
         for i in stride(from: 0, to: coarse.pixels.count, by: 3) {
             let r = coarse.pixels[i], g = coarse.pixels[i + 1], b = coarse.pixels[i + 2]
@@ -978,7 +978,11 @@ public enum ReferenceRenderer {
             sum += Double(Swift.min(1, (peak - Swift.min(r, g, b)) / Swift.max(peak, 0.005)))
         }
         let saturation = sum / Double(coarse.width * coarse.height)
-        return ColorPipeline.smoothstep(0.4, 0.7, saturation) * (1 - ColorPipeline.smoothstep(-2, 0.5, p90))
+        // Dark surroundings dilute a small bright subject's contribution to mean
+        // saturation. Allow for up to two stops of separation from the scene key.
+        // A neutral scene still receives no extra correction at any contrast.
+        let contrast = ColorPipeline.smoothstep(1, 2, p90 - key)
+        return ColorPipeline.smoothstep(0.4, 0.7, saturation + 0.2 * contrast) * (1 - ColorPipeline.smoothstep(-2, 0.5, p90))
     }
 
     /// Changes to log₂ luminance L (of linear ProPhoto, at least 2⁻²⁰), applied by scaling every
@@ -1019,8 +1023,8 @@ public enum ReferenceRenderer {
         let clarityBase = clarity.contains { $0 != 0 } ? up(blur(coarseL, width: coarse.width, height: coarse.height, sigma: tone.clarityRadius * coarseEdge)) : logL
         let textureBase = texture.contains { $0 != 0 } ? blur(logL, width: width, height: height, sigma: tone.textureRadius * Double(image.longEdge)) : logL
         let middle = log2(0.18)
-        let (midH, midS, p90) = adaptiveMiddles(coarseL)
-        let recovery = tone.recoveryEV.map { $0 * recoveryWeight(coarse, p90: p90) } ?? 0
+        let (midH, midS, p90, key) = adaptiveMiddles(coarseL)
+        let recovery = tone.recoveryEV.map { $0 * recoveryWeight(coarse, p90: p90, key: key) } ?? 0
         for index in 0..<count {
             let l = Double(logL[index])
             let base = Double(fullA[index]) * l + Double(fullB[index])

@@ -74,7 +74,8 @@ fn select_byte(@builtin(local_invocation_index) lane: u32) {
     if (params.shift == 0u) {
         let m = -2.4739311883324122; // log₂ 0.18
         let p90 = log2(y);
-        let weight = smoothstep(0.4, 0.7, saturation) * (1.0 - smoothstep(-2.0, 0.5, p90));
+        let contrast = smoothstep(1.0, 2.0, p90 - key);
+        let weight = smoothstep(0.4, 0.7, saturation + 0.2 * contrast) * (1.0 - smoothstep(-2.0, 0.5, p90));
         state = vec4f(m + 0.75 * (p90 - m - 1.5), 0.5 * (m + key), weight, 0.0);
     }
     textureStore(written, vec2i(0), state);

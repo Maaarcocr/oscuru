@@ -115,9 +115,20 @@ final class RawOpeningTests: XCTestCase {
         XCTAssertEqual(correction(), 0)
         let red = ReferenceImage(width: 8, height: 8) { _, _ in [0.2, 0.04, 0.03] }
         let grey = ReferenceImage(width: 8, height: 8) { _, _ in [0.05, 0.05, 0.05] }
-        XCTAssertEqual(ReferenceRenderer.recoveryWeight(red, p90: -3), 1)
-        XCTAssertEqual(ReferenceRenderer.recoveryWeight(grey, p90: -3), 0)
-        XCTAssertEqual(ReferenceRenderer.recoveryWeight(red, p90: 1), 0)
+        XCTAssertEqual(ReferenceRenderer.recoveryWeight(red, p90: -3, key: -3), 1)
+        XCTAssertEqual(ReferenceRenderer.recoveryWeight(grey, p90: -3, key: -7), 0)
+        XCTAssertEqual(ReferenceRenderer.recoveryWeight(red, p90: 1, key: -4), 0)
+    }
+
+    func testHighlightRecoveryFollowsSubjectContrastInDimLight() {
+        let warm = ReferenceImage(width: 8, height: 8) { _, _ in [0.125, 0.1, 0.0625] }
+        func weight(_ stops: Double) -> Double {
+            ReferenceRenderer.recoveryWeight(warm, p90: -3, key: -3 - stops)
+        }
+        XCTAssertLessThan(weight(1), weight(1.5))
+        XCTAssertLessThan(weight(1.5), weight(2))
+        XCTAssertEqual(weight(2), weight(6))
+        XCTAssertEqual(weight(0), weight(1))
     }
 
     func testIlluminantBlendIsContinuousAndSpecificToApple() {
