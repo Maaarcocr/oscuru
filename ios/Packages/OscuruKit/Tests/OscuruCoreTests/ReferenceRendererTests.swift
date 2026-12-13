@@ -222,8 +222,12 @@ final class ReferenceRendererTests: XCTestCase {
         detail.sharpenDetail = 100
         detail.edgeMasking = 100
         let full = FittedModel.sharpening(detail, longEdge: 4096)
-        XCTAssertEqual(full.sigma, 1.6, accuracy: 1e-6)
+        XCTAssertEqual(full.sigma, 1.8, accuracy: 1e-6)
         XCTAssertGreaterThan(full.threshold, 0)
+        XCTAssertEqual(preview.nativeWeight, 0)
+        XCTAssertEqual(full.nativeWeight, 1)
+        detail.sharpenDetail = 0
+        XCTAssertGreaterThan(FittedModel.sharpening(detail, longEdge: 4096).sigma, full.sigma)
         var flat = grey(0.3, width: 40, height: 20)
         ReferenceRenderer.detail(&flat, detail, weight: { _ in nil })
         XCTAssertEqual(flat[15, 5][0], 0.3, accuracy: 1e-6)
@@ -250,6 +254,19 @@ final class ReferenceRendererTests: XCTestCase {
         var softened = scene
         ReferenceRenderer.detail(&softened, RenderPlan.Detail(sharpen: -0.5, radius: 1.0 / 31), weight: { _ in nil })
         XCTAssertGreaterThan(softened[4, 3][0], 0, "softening can still lift pure black")
+    }
+
+    func testNativeSharpeningGetsStrongerWithoutReversingAtHighContrast() {
+        for contrast in [0.002, 0.05, 0.5] {
+            var last = 0.0
+            for amount in 0...150 {
+                let detail = RenderPlan.Detail(sharpen: Double(amount) / 150)
+                let response = FittedModel.sharpening(detail, longEdge: 4096)
+                let change = contrast * response.gain / (1 + response.rolloff * contrast)
+                XCTAssertGreaterThanOrEqual(change, last)
+                last = change
+            }
+        }
     }
 
     func testSharpeningMaskRespondsToSurroundingEdges() {

@@ -1101,7 +1101,11 @@ public enum ReferenceRenderer {
                 let variance = Swift.max(0, Double(second[index]) - mean * mean)
                 mask = variance / (variance + Swift.max(1e-12, response.threshold * response.threshold))
             }
-            let gain = response.gain * mask / (1 + response.rolloff * abs(high))
+            // In native Lightroom exports a line near black or white receives
+            // much less sharpening than the same contrast in the midtones.
+            let native = ColorPipeline.smoothstep(0, 0.375, e) * Swift.min(1, Swift.max(0, (1 - e) / 0.15))
+            let light = 1 + response.nativeWeight * (native - 1)
+            let gain = response.gain * light * mask / (1 + response.rolloff * abs(high))
             let strength = gain + (amount > 0 ? 1.5 * amount : amount)
             let change = Float(ColorPipeline.decode(Swift.max(0, e + strength * high)) - ColorPipeline.decode(e))
             let smoothing = Float(Swift.min(1, smooth[index]))

@@ -515,7 +515,7 @@ extension RenderProgram {
                 start(.detail(detail, smoothing: !smooth.isEmpty))
                 let at = offset
                 let response = FittedModel.sharpening(detail, longEdge: longEdge)
-                floats([response.gain, response.rolloff, response.threshold])
+                floats([response.gain, response.rolloff, response.threshold, response.nativeWeight])
                 flag(!smooth.isEmpty)
                 uint(sharpen.count)
                 for local in sharpen {

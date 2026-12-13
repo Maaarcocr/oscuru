@@ -34,22 +34,28 @@ public enum FittedModel {
     /// mask halves it at the threshold in local standard deviation of encoded luminance.
     /// Local softening and smoothing retain their own radius without global sharpening.
     package static func sharpening(_ d: RenderPlan.Detail, longEdge: Double, _ P: Parameters = .fitted)
-        -> (sigma: Double, gain: Double, rolloff: Double, threshold: Double)
+        -> (sigma: Double, gain: Double, rolloff: Double, threshold: Double, nativeWeight: Double)
     {
-        guard d.sharpen > 0 else { return (d.radius * longEdge, d.sharpen, 0, 0) }
+        guard d.sharpen > 0 else { return (d.radius * longEdge, d.sharpen, 0, 0, 0) }
         let p = P.sharpening
         let a = d.sharpen * 150, r = d.sharpenRadius, t = d.sharpenDetail, m = d.edgeMasking
         let scale = clip(log2(longEdge / 1024) / 2, 0, 1)
         func mix(_ preview: Double, _ full: Double) -> Double { preview + scale * (full - preview) }
         let gain = interp(a, p.amount, p.gain) * interp(r, p.radius, p.radiusGain)
             * interp(t, p.detail, p.detailGain) * interp(m, p.masking, p.maskGain)
-        let fullGain = interp(a, p.fullAmount, p.fullGain) * interp(r, p.fullRadius, p.fullRadiusGain)
-            * interp(t, p.fullDetail, p.fullDetailGain) * interp(m, p.fullMasking, p.fullMaskGain)
         let rolloff = interp(a, p.amount, p.rolloff) * interp(r, p.radius, p.radiusRolloff) * interp(t, p.detail, p.detailRolloff)
-        let fullRolloff = interp(a, p.fullAmount, p.fullRolloff) * interp(r, p.fullRadius, p.fullRadiusRolloff)
+        // Paired native Lightroom exports show that increasing Detail moves
+        // the response toward finer features. Keep the radius independent of
+        // Amount and scale the rolloff with it so a stronger setting never
+        // sharpens a strong edge less at full size.
+        let amount = interp(a, p.fullAmount, p.fullGain)
+        let fullGain = amount * interp(r, p.fullRadius, p.fullRadiusGain) * interp(t, p.fullDetail, p.fullDetailGain)
+        let fullRolloff = 5 * amount * interp(r, p.fullRadius, p.fullRadiusRolloff)
             * interp(t, p.fullDetail, p.fullDetailRolloff)
-        let sigma = mix(max(0.35, d.radius * min(longEdge, 1024)), interp(r, p.fullRadius, [0.55, 1, 1.6]))
-        return (sigma, mix(gain, fullGain), mix(rolloff, fullRolloff), mix(interp(m, p.masking, p.threshold), interp(m, p.fullMasking, p.fullThreshold)))
+        let fullSigma = interp(r, p.fullRadius, p.fullSigma) * interp(t, p.fullDetail, p.fullDetailSigma)
+        let sigma = mix(max(0.35, d.radius * min(longEdge, 1024)), clip(fullSigma, 0.45, 2.6))
+        let threshold = mix(interp(m, p.masking, p.threshold), interp(m, p.fullMasking, p.fullThreshold))
+        return (sigma, mix(gain, fullGain), mix(rolloff, fullRolloff), threshold, scale)
     }
 
     /// Grain measured by its spread in L* bands and correlation between adjacent pixels.

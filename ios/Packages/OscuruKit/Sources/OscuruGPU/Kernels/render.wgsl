@@ -340,17 +340,17 @@ fn local_cubes(p: vec3f, o: u32, position: vec2i) -> vec3f {
     return c;
 }
 
-// [gain, rolloff, threshold, smoothing, sharpen count, (mask, amount)…, smooth count, (mask, amount)…].
+// [gain, rolloff, threshold, native weight, smoothing, sharpen count, (mask, amount)…, smooth count, (mask, amount)…].
 // fine0 is the local mean of encoded Y and, for an edge mask, of its square.
 // fine1 holds the guided filter's A and B of linear Y.
 fn detail(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var sharpen = 0.0;
-    let sharpens = data[o + 4u];
+    let sharpens = data[o + 5u];
     for (var l = 0u; l < sharpens; l++) {
-        let at = o + 5u + 2u * l;
+        let at = o + 6u + 2u * l;
         sharpen += mask_weight(data[at], position) * real(at + 1u);
     }
-    let smooths_at = o + 5u + 2u * sharpens;
+    let smooths_at = o + 6u + 2u * sharpens;
     var smoothing = 0.0;
     let smooths = data[smooths_at];
     for (var l = 0u; l < smooths; l++) {
@@ -367,13 +367,15 @@ fn detail(p: vec3f, o: u32, position: vec2i) -> vec3f {
         let variance = max(0.0, moments.y - moments.x * moments.x);
         mask = variance / (variance + max(1e-12, threshold * threshold));
     }
-    let gain = real(o) * mask / (1.0 + real(o + 1u) * abs(high));
+    let response = smoothstep(0.0, 0.375, e) * clamp((1.0 - e) / 0.15, 0.0, 1.0);
+    let light = mix(1.0, response, real(o + 3u));
+    let gain = real(o) * light * mask / (1.0 + real(o + 1u) * abs(high));
     let strength = gain + select(sharpen, 1.5 * sharpen, sharpen > 0.0);
     let change = srgb_decode(max(0.0, e + strength * high)) - srgb_decode(e);
     // Keep channel ratios through sharpening. Softening may lift a black pixel.
     var result = p + vec3f(change);
     if (strength > 0.0) { result = p * (1.0 + change / max(y, 1e-6)); }
-    if (data[o + 3u] != 0u) {
+    if (data[o + 4u] != 0u) {
         let ab = fine_at(fine1, position);
         let smoothed = ab.x * y + ab.y;
         result = mix(result, p + vec3f(smoothed - y), min(1.0, smoothing));

@@ -270,6 +270,31 @@ struct RendererTests {
         try spatial([.adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(dehaze: -0.7)))])
     }
 
+    /// Lightroom Classic 16.0.1, a 4096-wide linear DNG with single-column
+    /// lines 32% brighter than the surround. Feed the unsharpened export
+    /// directly into Detail to isolate it from the choice of camera profile.
+    @Test(arguments: [false, true])
+    func nativeLineContrastMatchesLightroom(masked: Bool) throws {
+        let surround = [0.07094, 0.21450, 0.40529, 0.58556, 0.75939, 0.86811, 0.93730, 0.97485]
+        let line = [0.10409, 0.27289, 0.48826, 0.67455, 0.83022, 0.91862, 0.96595, 0.98643]
+        let target = masked
+            ? [0.10409, 0.27646, 0.50158, 0.69247, 0.84206, 0.92155, 0.96602, 0.98643]
+            : [0.11038, 0.30809, 0.53568, 0.72448, 0.87141, 0.93594, 0.96765, 0.98643]
+        let lines = ReferenceImage(width: 4096, height: 16) { x, _ in
+            let level = x % 512 == 256 ? line[x / 512] : surround[x / 512]
+            return Array(repeating: ColorPipeline.decode(level), count: 3)
+        }
+        var detail = RenderPlan.Detail(sharpen: 50.0 / 150)
+        detail.sharpenRadius = 1.4
+        detail.edgeMasking = masked ? 50 : 0
+        let result = try renderOnGPU(renderer, plan([.detail(detail)]), lines, width: 4096, height: 16, encoded: false)
+        for i in target.indices {
+            let at = (8 * 4096 + i * 512 + 256) * 3
+            let value = ColorPipeline.encode(Double(result[at + 1]))
+            #expect(abs(value - target[i]) < 0.008, "line \(i), encoded \(value), Lightroom \(target[i])")
+        }
+    }
+
     @Test func detail() throws {
         try spatial([.detail(RenderPlan.Detail(sharpen: 0.8, radius: 0.006))], proxyEdges: [1024])
         var masked = RenderPlan.Detail(sharpen: 0.7, radius: 0.004)
