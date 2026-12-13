@@ -131,6 +131,36 @@ final class RawOpeningTests: XCTestCase {
         XCTAssertEqual(weight(0), weight(1))
     }
 
+    func testWhiteBalanceDoesNotTurnDaylightIntoALowLightCapture() throws {
+        var facts = try phone()
+        func stages(captured: Double, edited: Double) throws -> [RenderPlan.Stage] {
+            let defaults = PhotoDefaults(temperature: captured, tint: 0)
+            var state = EditingState(defaults: defaults)
+            try state.set(["Temperature": .number(edited)])
+            let plan = RenderPlan(state: state, defaults: defaults, aspect: 1, rawFacts: facts)
+            if edited != captured {
+                XCTAssertEqual(plan.raw.whiteBalance, .temperature(kelvin: edited, tint: 0))
+            }
+            return plan.stages
+        }
+        facts.baselineExposure = 1
+        facts.noise = [NoiseModel(scale: 0.001, offset: 0.000003)]
+        let standard = try stages(captured: 5000, edited: 5000)
+        XCTAssertEqual(try stages(captured: 5000, edited: 2800), standard)
+        XCTAssertEqual(try stages(captured: 2800, edited: 5000), standard)
+        let warm = try stages(captured: 2800, edited: 2800)
+        XCTAssertNotEqual(warm, standard)
+        // A well-exposed colour chart under tungsten stays on the standard response.
+        facts.noise = [NoiseModel(scale: 0.0000262, offset: 0.00000035)]
+        facts.baselineExposure = -0.53
+        XCTAssertEqual(try stages(captured: 3080, edited: 3080), standard)
+        facts.noise = [NoiseModel(scale: 0.0004, offset: 0.0000007)]
+        facts.baselineExposure = 0
+        let intermediate = try stages(captured: 2800, edited: 2800)
+        XCTAssertNotEqual(intermediate, warm)
+        XCTAssertNotEqual(intermediate, standard)
+    }
+
     func testIlluminantBlendIsContinuousAndSpecificToApple() {
         let standard = FittedModelParameters.fitted.profile.colorLook
         XCTAssertEqual(FittedModel.colorLook(make: "SONY", kelvin: 2500).map, standard.map)

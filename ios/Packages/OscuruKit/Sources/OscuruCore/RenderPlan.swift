@@ -592,6 +592,19 @@ public struct RenderPlan: Codable, Equatable, Sendable {
 
 // MARK: - From settings
 
+private extension RawFacts {
+    /// Standard deviation at 18% grey after baseline exposure. Use the capture's
+    /// green channel so edits to exposure or white balance cannot change this weight.
+    var lowLightWeight: Double {
+        guard isMosaic, let model = noise.dropFirst().first ?? noise.first,
+              (0...1).contains(model.scale), (0...1).contains(model.offset) else { return 0 }
+        let gain = pow(2, baselineExposure)
+        guard gain.isFinite, gain > 0 else { return 0 }
+        let deviation = gain * model.deviation(at: 0.18 / gain)
+        return deviation.isFinite ? ColorPipeline.smoothstep(0.004, 0.016, deviation) : 0
+    }
+}
+
 private extension EmbeddedProfile {
     /// ProfileToneCurve is a list of linear input/output pairs. Validate it as a whole
     /// before replacing the fitted curve, including its accompanying exposure offset.
@@ -683,8 +696,12 @@ extension RenderPlan {
 
         // A RAW gets the fitted base: profile maps and base curve. Any other file is already a
         // picture, so like Camera Raw's embedded profile it keeps its own colours and tones.
+        // The extra warm fit describes a noisy capture under tungsten light.
+        // Setting a cool white balance on daylight must not introduce it. As the
+        // edit moves away from tungsten, fade back to the ordinary response.
+        let lowLight = rawFacts?.lowLightWeight
         let look = embedded == nil ? camera.map {
-            FittedModel.colorLook(make: $0, kelvin: asShot ? defaults.temperature : d["Temperature"])
+            FittedModel.colorLook(make: $0, kelvin: Swift.max(defaults.temperature, d["Temperature"]), strength: lowLight ?? 1)
         } : nil
         let maps = look.map { [HueSatMap(FittedModelParameters.fitted.profile.standard), HueSatMap($0)] } ?? []
         if !maps.isEmpty || d["ShadowTint"] != 0 { stages.append(.profile(Profile(maps: maps, shadowTint: d["ShadowTint"] / 100))) }
@@ -704,18 +721,9 @@ extension RenderPlan {
         let global = amounts(d, prefix: "")
         if !global.isZero || !localTone.isEmpty {
             var tone = AdaptiveTone(amounts: global, local: localTone)
-            if global.highlights < 0, let facts = rawFacts, facts.isMosaic, let noise = facts.noise.dropFirst().first ?? facts.noise.first,
-               (0...1).contains(noise.scale), (0...1).contains(noise.offset) {
-                // Standard deviation at 18% grey after the file's baseline exposure.
-                // Use the capture's green channel. Changes to Exposure and WB must
-                // not change how noisy the sensor was. Positive Shadows offsets
-                // some of the wider recovery, as measured in paired edits.
-                let gain = pow(2, facts.baselineExposure)
-                let deviation = gain * noise.deviation(at: 0.18 / gain)
-                if deviation.isFinite {
-                    let weight = ColorPipeline.smoothstep(0.004, 0.016, deviation)
-                    tone.recoveryEV = weight * global.highlights * (0.95 - 0.6 * Swift.max(0, global.shadows))
-                }
+            if global.highlights < 0, let lowLight, lowLight > 0 {
+                // Positive Shadows offsets some of the wider recovery, as measured in paired edits.
+                tone.recoveryEV = lowLight * global.highlights * (0.95 - 0.6 * Swift.max(0, global.shadows))
             }
             stages.append(.adaptiveTone(tone))
         }
