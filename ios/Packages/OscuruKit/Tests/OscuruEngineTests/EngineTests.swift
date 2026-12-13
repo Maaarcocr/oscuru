@@ -909,10 +909,14 @@ final class EngineTests: XCTestCase {
     for space in [RenderPlan.Output.Space.displayP3, .sRGB] {
       let plan = session.plan(state, defaults: defaults, space: space)
       XCTAssertEqual(plan.raw.colorNoiseReduction, 25)
-      XCTAssertEqual(plan.stages.count, 2)
-      guard case .toneCurve(let tone) = plan.stages.first, case .detail(let detail) = plan.stages.last else {
-        return XCTFail("The camera look would apply a second tone treatment")
+      guard plan.stages.count == 3, case .profile(let base) = plan.stages[0],
+        case .toneCurve(let tone) = plan.stages[1], case .detail(let detail) = plan.stages[2]
+      else {
+        return XCTFail("Expected the embedded black floor, one file tone curve and editable detail")
       }
+      XCTAssertTrue(base.maps.isEmpty, "A camera look would apply a second colour treatment")
+      XCTAssertEqual(base.blackFloorWeight, 1)
+      XCTAssertEqual(base.shadowTint, 0)
       XCTAssertEqual(tone.curve.evaluate(0.125), 0.25, accuracy: 0.0001)
       XCTAssertEqual(detail.sharpen, 40.0 / 150)
     }
