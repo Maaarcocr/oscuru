@@ -937,8 +937,13 @@ extension NoiseReductionPicture {
                 rvY[i] = max((dy * s).sum(), 1e-20)
                 rvA[i] = max((da * s).sum(), 1e-20)
                 rvB[i] = max((db * s).sum(), 1e-20)
-                vA[i] = max((ea * s).sum(), 1e-20)
-                vB[i] = max((eb * s).sum(), 1e-20)
+                // Near black a noisy channel (often blue after white balance) can lift both
+                // differences' shared gain. Raise the variance for the detail decision only,
+                // by up to 2× as the local luminance falls below that channel's noise.
+                let noise = max(s.x, s.y, s.z), signal = max(local[0][i], 0)
+                let factor = 1 + noise / max(signal * signal + noise, 1e-20)
+                vA[i] = max((ea * s).sum(), 1e-20) * factor
+                vB[i] = max((eb * s).sum(), 1e-20) * factor
             }
             Self.edgeAvoidingColour(
                 a, b, guide: guide, lumaVariance: rvY, aVariance: rvA, bVariance: rvB, lumaRange: rangeLuma, colourRange: rangeColour, spacing: spacing,

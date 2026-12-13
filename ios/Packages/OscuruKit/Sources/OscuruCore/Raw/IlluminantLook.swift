@@ -4,14 +4,22 @@ extension FittedModel {
     /// A second illuminant for the Apple RAW colour look. Interpolate in reciprocal
     /// temperature, on the same grid as the daylight fit. Blending the coefficients
     /// once per plan leaves the per-pixel work unchanged.
-    static func colorLook(make: String, kelvin: Double, strength: Double = 1) -> FittedModelParameters.ProfileMap {
-        let daylight = FittedModelParameters.fitted.profile.colorLook
+    static func tungstenWeight(make: String, kelvin: Double, strength: Double) -> Double {
         guard strength > 0, make.trimmingCharacters(in: .whitespaces).lowercased() == "apple",
-              kelvin > 0, kelvin < 3600 else { return daylight }
+              kelvin > 0, kelvin < 3600 else { return 0 }
+        return min(strength, 1) * min(1, (3600 / kelvin - 1) / (3600.0 / 2856 - 1))
+    }
+
+    static func colorLook(make: String, kelvin: Double, strength: Double = 1) -> FittedModelParameters.ProfileMap {
+        colorLook(tungstenWeight: tungstenWeight(make: make, kelvin: kelvin, strength: strength))
+    }
+
+    static func colorLook(tungstenWeight weight: Double) -> FittedModelParameters.ProfileMap {
+        let daylight = FittedModelParameters.fitted.profile.colorLook
+        guard weight > 0 else { return daylight }
         let warm = tungsten
         guard daylight.hueNodes == warm.hueNodes, daylight.satNodes == warm.satNodes,
               daylight.curve.count == warm.curve.count else { return daylight }
-        let weight = min(strength, 1) * min(1, (3600 / kelvin - 1) / (3600.0 / 2856 - 1))
         if weight == 1 { return warm }
         func blend(_ a: [Double], _ b: [Double]) -> [Double] {
             zip(a, b).map { $0 + weight * ($1 - $0) }

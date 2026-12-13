@@ -39,6 +39,44 @@ final class RawProfileTests: XCTestCase {
         XCTAssertLessThan(error / Double(3 * patches.count), 0.012)
     }
 
+    /// Three brighter patches on one ray of the same 2366 K Lightroom chart.
+    /// Pin the hue separately from brightness. The green channel catches up to red
+    /// in the shoulder, even though the input hue is constant.
+    func testWarmHighlightHueAgainstLightroom() {
+        let samples: [([Double], [Double])] = [
+            ([0.45000, 0.14062, 0.11251], [0.65484, 0.26346, 0.14032]),
+            ([0.67000, 0.20938, 0.16750], [0.73879, 0.40825, 0.24450]),
+            ([0.90001, 0.28126, 0.22501], [0.80010, 0.56590, 0.36201]),
+        ]
+        let defaults = PhotoDefaults(temperature: 2366, tint: -9)
+        let plan = RenderPlan(state: EditingState(defaults: defaults), defaults: defaults, aspect: 3, camera: "Apple")
+        let input = ReferenceImage(width: 3, height: 1) { x, _ in samples[x].0 }
+        let output = ReferenceRenderer.renderLinear(plan, developed: input, width: 3, height: 1)
+        func hue(_ p: [Double]) -> Double { FittedModel.hsv(.init(p[0], p[1], p[2])).h }
+        var error = 0.0
+        for i in samples.indices {
+            if i > 0 { XCTAssertGreaterThan(hue(output[i, 0]), hue(output[i - 1, 0])) }
+            error += abs(hue(output[i, 0]) - hue(samples[i].1))
+        }
+        XCTAssertLessThan(error / Double(samples.count), 4)
+    }
+
+    func testMiddleChannelStaysOrderedAndNeutralThroughTheShoulder() {
+        let curve = { (x: Double) in x / (1 + x) }
+        for n in 0...200 {
+            let level = Double(n) / 100
+            let grey = [Double](repeating: level, count: 3)
+            XCTAssertEqual(ReferenceRenderer.rgbTone(grey, curve, shoulder: 0.8), grey.map(curve))
+            for order in [[0, 1, 2], [1, 2, 0], [2, 0, 1], [1, 0, 2], [0, 2, 1], [2, 1, 0]] {
+                let p = order.map { [0.1, 0.35, 1.0][$0] * level }
+                let out = ReferenceRenderer.rgbTone(p, curve, shoulder: 0.8)
+                XCTAssertEqual(out.min(), curve(level * 0.1))
+                XCTAssertEqual(out.max(), curve(level))
+                if level <= 0.1 { XCTAssertEqual(out, ReferenceRenderer.rgbTone(p, curve)) }
+            }
+        }
+    }
+
     func testWarmLightAndIntermediateIlluminantsRespectTheSameColourBounds() {
         for temperature in [2350.0, 3200] {
             profile.colorLook = FittedModel.colorLook(make: "Apple", kelvin: temperature)

@@ -163,6 +163,7 @@ fn exposure(p: vec3f, o: u32, position: vec2i) -> vec3f {
 fn profile(p: vec3f, o: u32) -> vec3f {
     var c = p;
     let count = data[o];
+    if (count > 0u) { c = max(c, vec3f(0.0)); }
     for (var m = 0u; m < count; m++) { c = hue_sat_map(c, data[o + 2u + m]); }
     let tint = real(o + 1u);
     if (tint != 0.0) {
@@ -174,14 +175,14 @@ fn profile(p: vec3f, o: u32) -> vec3f {
 
 const MIDDLE = -2.4739311883324122; // log₂ 0.18
 
-// [highlights, shadows, clarity, texture, dehaze, fields, count, recovery EV, (mask, five amounts)…]; fields: 1
+// [highlights, shadows, clarity, texture, dehaze, fields, count, recovery EV, shadow protection, (mask, five amounts)…]; fields: 1
 // clarity's blur (coarse1), 2 texture's blur (fine0), 4 dehaze's veil and white (coarse2). 8 for
 // highlights and shadows (fine1). Only fields 1 and 8 use the base (coarse0).
 fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var local = array<f32, 5>(0.0, 0.0, 0.0, 0.0, 0.0);
     let count = data[o + 6u];
     for (var l = 0u; l < count; l++) {
-        let at = o + 8u + 6u * l;
+        let at = o + 9u + 6u * l;
         let w = mask_weight(data[at], position);
         for (var k = 0u; k < 5u; k++) { local[k] += w * real(at + 1u + k); }
     }
@@ -197,8 +198,11 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
         let ab = field_at(coarse0, position, params.frame);
         let base = ab.x * l + ab.y;
         if ((fields & 8u) != 0u) {
-            let mid = textureLoad(fine1, vec2i(0), 0).xyz;
-            delta = mid.z * real(o + 7u);
+            let mid = textureLoad(fine1, vec2i(0), 0);
+            let ev = real(o + 7u);
+            let recovery = ev * select(mid.z, min(mid.z, 1.0), ev > 0.0);
+            let protect = min(real(o + 8u), max(-recovery, 0.0)) * mid.w;
+            delta = recovery + protect * (1.0 - smoothstep(mid.x - 1.5, mid.x + 0.75, base));
             delta += 1.5 * highlights * smooth01(mid.x - 2.0, mid.x + 5.0, base);
             delta += 1.5 * shadows * (1.0 - smooth01(mid.y - 3.0, mid.y + 0.375, base));
         }
@@ -293,18 +297,18 @@ fn tone_balance(p: vec3f, b: u32, position: vec2i) -> vec3f {
 }
 
 // ReferenceRenderer.toneCurve: [curve table, the photo's Whites, Blacks and Contrast (or NONE),
-// local Temperature and Tint (or NONE), count, (mask, Whites and Blacks table or NONE, Contrast
+// local Temperature and Tint (or NONE), count, shoulder, (mask, Whites and Blacks table or NONE, Contrast
 // table or NONE)…]. After the curve, each local adjustment's Temperature and Tint
 // (`tone_balance`); then each one's Whites and Blacks (one table on each channel alike) and then
 // its Contrast (hue-preserving), blended in by its mask in turn; then the photo's own Whites,
 // Blacks and Contrast, which follow the picture's levels.
 fn tone_curve(p: vec3f, o: u32, position: vec2i) -> vec3f {
-    var c = rgb_tone(p, data[o]);
+    var c = base_tone(p, data[o], real(o + 4u));
     let balance = data[o + 2u];
     if (balance != NONE) { c = tone_balance(c, balance, position); }
     let count = data[o + 3u];
     for (var l = 0u; l < count; l++) {
-        let at = o + 4u + 3u * l;
+        let at = o + 5u + 3u * l;
         let w = mask_weight(data[at], position);
         if (w > 0.0) {
             var adjusted = c;

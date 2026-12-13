@@ -243,15 +243,24 @@ struct RendererTests {
             return x < 36 ? [level, level, level] : [level, level * 0.26, level * 0.17]
         }
         var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.68, shadows: 0.35))
-        tone.recoveryEV = -0.5
         let subject = ReferenceImage(width: 160, height: 120) { x, _ in
             let level = x < 96 ? 0.01 : 0.13
             return [level, level * 0.8, level * 0.56]
         }
-        for scene in [wall, subject] {
-            let difference = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 96), developed: scene, width: 160, height: 120)
-            #expect(difference.meetsSpatial, "\(difference)")
+        for ev in [-0.5, 0.45] {
+            tone.recoveryEV = ev
+            tone.shadowProtection = ev < 0 ? 0.4 : nil
+            for scene in [wall, subject] {
+                let difference = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 96), developed: scene, width: 160, height: 120)
+                #expect(difference.meetsSpatial, "\(difference)")
+            }
         }
+    }
+
+    @Test func warmHighlightShoulder() throws {
+        let defaults = PhotoDefaults(temperature: 2366, tint: -9)
+        let warm = RenderPlan(state: EditingState(defaults: defaults), defaults: defaults, aspect: 1.5, camera: "Apple")
+        try perPixel(warm.stages)
     }
 
     @Test func adaptiveTone() throws {

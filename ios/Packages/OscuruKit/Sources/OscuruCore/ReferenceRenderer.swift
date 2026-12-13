@@ -848,6 +848,9 @@ public enum ReferenceRenderer {
             for x in 0..<image.width {
                 let value = image[x, y]
                 var p = FittedModel.RGB(value[0], value[1], value[2])
+                // Negative converted primaries have no hue in the profile's HSV domain.
+                // Keep the headroom above white for the highlight curve.
+                if !maps.isEmpty { p = FittedModel.RGB(max(0, p.x), max(0, p.y), max(0, p.z)) }
                 for map in maps { p = FittedModel.hueSatMap(p, map) }
                 if profile.shadowTint != 0 {
                     let w = 1 - ColorPipeline.smoothstep(0, 0.18, luminance(p.x, p.y, p.z))
@@ -860,13 +863,17 @@ public enum ReferenceRenderer {
 
     /// Camera Raw's way of applying a curve to RGB: the largest and smallest channels go through
     /// it, the middle one keeps its place between them, so hues hold.
-    public static func rgbTone(_ p: [Double], _ curve: (Double) -> Double) -> [Double] {
+    public static func rgbTone(_ p: [Double], _ curve: (Double) -> Double, shoulder: Double = 0) -> [Double] {
         let order = [0, 1, 2].sorted { p[$0] > p[$1] || (p[$0] == p[$1] && $0 < $1) }
         let (hi, mid, lo) = (order[0], order[1], order[2])
         var out = p
         out[hi] = curve(p[hi])
         out[lo] = curve(p[lo])
         out[mid] = p[hi] == p[lo] ? out[hi] : out[lo] + (out[hi] - out[lo]) * (p[mid] - p[lo]) / (p[hi] - p[lo])
+        if shoulder > 0, p[hi] > 0.1 {
+            let weight = shoulder * ColorPipeline.smoothstep(0.1, 0.5, p[hi])
+            out[mid] += weight * (curve(p[mid]) - out[mid])
+        }
         return out
     }
 
@@ -901,7 +908,7 @@ public enum ReferenceRenderer {
         for index in 0..<(image.width * image.height) {
             let x = index % image.width
             let y = index / image.width
-            var p = rgbTone(image[x, y], tone.curve.evaluate)
+            var p = rgbTone(image[x, y], tone.curve.evaluate, shoulder: tone.shoulder ?? 0)
             if let balance = tone.balance {
                 for local in balance.local {
                     guard let w = weight(local.mask)?[index], w > 0 else { continue }
@@ -982,7 +989,8 @@ public enum ReferenceRenderer {
         // saturation. Allow for up to two stops of separation from the scene key.
         // A neutral scene still receives no extra correction at any contrast.
         let contrast = ColorPipeline.smoothstep(1, 2, p90 - key)
-        return ColorPipeline.smoothstep(0.4, 0.7, saturation + 0.2 * contrast) * (1 - ColorPipeline.smoothstep(-2, 0.5, p90))
+        let headroom = 1 - ColorPipeline.smoothstep(-3, 0.6, p90) + contrast * ColorPipeline.smoothstep(1.75, 4.25, -p90)
+        return ColorPipeline.smoothstep(0.45, 0.62, saturation + 0.25 * contrast) * headroom
     }
 
     /// Changes to log₂ luminance L (of linear ProPhoto, at least 2⁻²⁰), applied by scaling every
@@ -1024,11 +1032,17 @@ public enum ReferenceRenderer {
         let textureBase = texture.contains { $0 != 0 } ? blur(logL, width: width, height: height, sigma: tone.textureRadius * Double(image.longEdge)) : logL
         let middle = log2(0.18)
         let (midH, midS, p90, key) = adaptiveMiddles(coarseL)
-        let recovery = tone.recoveryEV.map { $0 * recoveryWeight(coarse, p90: p90, key: key) } ?? 0
+        let recovery = tone.recoveryEV.map { ev in
+            let weight = recoveryWeight(coarse, p90: p90, key: key)
+            // Extra headroom allows deeper recovery. Don't double the lift in the same scene.
+            return ev * (ev > 0 ? Swift.min(1, weight) : weight)
+        } ?? 0
+        let protection = Swift.min(tone.shadowProtection ?? 0, Swift.max(-recovery, 0)) * ColorPipeline.smoothstep(2, 3, p90 - key)
         for index in 0..<count {
             let l = Double(logL[index])
             let base = Double(fullA[index]) * l + Double(fullB[index])
-            var delta = recovery + 1.5 * highlights[index] * ColorPipeline.smoothstep(midH - 2, midH + 5, base)
+            let protected = protection * (1 - ColorPipeline.smoothstep(midH - 1.5, midH + 0.75, base))
+            var delta = recovery + protected + 1.5 * highlights[index] * ColorPipeline.smoothstep(midH - 2, midH + 5, base)
             delta += 1.5 * shadows[index] * (1 - ColorPipeline.smoothstep(midS - 3, midS + 0.375, base))
             delta += 0.6 * clarity[index] * (l - Double(clarityBase[index])) * (1 - ColorPipeline.smoothstep(1.5, 4, abs(base - middle)))
             delta += 0.5 * texture[index] * (l - Double(textureBase[index]))

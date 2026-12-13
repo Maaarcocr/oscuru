@@ -459,6 +459,7 @@ extension RenderProgram {
                 uint(fields.rawValue)
                 uint(list.count)
                 float(tone.recoveryEV ?? 0)
+                float(tone.shadowProtection ?? 0)
                 for local in list {
                     uint(local.mask)
                     amounts(local.value)
@@ -478,6 +479,7 @@ extension RenderProgram {
                 uint(global)
                 uint(balanced)
                 uint(list.count)
+                float(tone.shoulder ?? 0)
                 for (mask, channels, toned) in list {
                     uint(mask)
                     uint(channels)

@@ -113,6 +113,25 @@ final class NoiseReductionTests: XCTestCase {
         }
     }
 
+    /// The same colour noise against two levels of light, with equal noise variance.
+    /// The dark field has a blue channel near the noise floor. Its speckles should not
+    /// be preserved as if they were detail in the bright field.
+    func testColourNoiseInDeepShadows() {
+        let side = 192
+        let (rgb, camera) = Self.flat(level: 0.003, side: side)
+        let model = NoiseReduction.Model(scale: .zero, offset: camera.variance(SIMD3(repeating: 0.003)))
+        func reduced(_ offset: Float) -> (y: Float, chroma: Float) {
+            var field = rgb.map { $0 + offset }
+            NoiseReduction.apply(
+                &field, width: side, height: side, cfa: NoiseCalibration.rggb, model: model,
+                settings: Self.settings(luminance: 0, color: 25))
+            return Self.deviation(field, side: side)
+        }
+        let shadow = reduced(0), light = reduced(0.2)
+        XCTAssertLessThan(shadow.chroma, light.chroma * 0.8)
+        XCTAssertEqual(shadow.y, light.y, accuracy: 1e-6, "colour reduction must not smooth luminance")
+    }
+
     func testNoiseGoesDownWithStrength() {
         let side = 256
         let (rgb, model) = Self.flat(level: 0.004, side: side)

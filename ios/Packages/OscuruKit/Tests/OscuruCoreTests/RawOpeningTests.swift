@@ -111,7 +111,15 @@ final class RawOpeningTests: XCTestCase {
         facts.isMosaic = false
         XCTAssertEqual(correction(), 0)
         facts.isMosaic = true
-        try state.set(["Highlights2012": 68])
+        try state.set(["Highlights2012": 0])
+        let lift = correction()
+        XCTAssertGreaterThan(lift, 0)
+        try state.set(["Shadows2012": 0, "Highlights2012": 68])
+        XCTAssertEqual(correction(), 0)
+        try state.set(["Shadows2012": -35, "Highlights2012": 0])
+        XCTAssertEqual(correction(), 0)
+        try state.set(["Shadows2012": 35])
+        facts.noise = []
         XCTAssertEqual(correction(), 0)
         let red = ReferenceImage(width: 8, height: 8) { _, _ in [0.2, 0.04, 0.03] }
         let grey = ReferenceImage(width: 8, height: 8) { _, _ in [0.05, 0.05, 0.05] }
@@ -129,6 +137,40 @@ final class RawOpeningTests: XCTestCase {
         XCTAssertLessThan(weight(1.5), weight(2))
         XCTAssertEqual(weight(2), weight(6))
         XCTAssertEqual(weight(0), weight(1))
+    }
+
+    func testUnfilteredShadowProtectionIsContinuousAndBounded() throws {
+        var facts = try phone()
+        facts.baselineExposure = 1
+        facts.noise = [NoiseModel(scale: 0.001, offset: 0.000003)]
+        func protection(_ reduction: Double, _ highlights: Double = -68) throws -> Double {
+            var state = EditingState()
+            try state.set(["Highlights2012": .number(highlights), "Shadows2012": 35, "ColorNoiseReduction": .number(reduction)])
+            let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
+            for case .adaptiveTone(let tone) in plan.stages { return tone.shadowProtection ?? 0 }
+            return 0
+        }
+        let off = try protection(0)
+        XCTAssertGreaterThan(off, 0)
+        XCTAssertEqual(try protection(0.5), 0.5 * off, accuracy: 1e-8)
+        XCTAssertEqual(try protection(1), 0)
+        XCTAssertEqual(try protection(25), 0)
+        XCTAssertEqual(try protection(0, 0), 0)
+        facts.isMosaic = false
+        XCTAssertEqual(try protection(0), 0)
+    }
+
+    func testGlobalRecoveryCannotReverseALuminanceRamp() {
+        // Bound the slope even if all three smoothsteps hit their steepest
+        // point together. Sweep the entire range of the two global amounts.
+        for hi in -100...0 {
+            for sh in 0...100 {
+                let h = Double(hi) / 100, s = Double(sh) / 100
+                let limit = RenderPlan.AdaptiveTone.protectionLimit(highlights: h, shadows: s)
+                let slope = 1 + 1.5 * (1.5 * h / 7 - 1.5 * s / 3.375 - limit / 2.25)
+                XCTAssertGreaterThan(slope, 0)
+            }
+        }
     }
 
     func testWhiteBalanceDoesNotTurnDaylightIntoALowLightCapture() throws {

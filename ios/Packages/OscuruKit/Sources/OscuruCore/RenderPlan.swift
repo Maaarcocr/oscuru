@@ -270,9 +270,20 @@ public struct RenderPlan: Codable, Equatable, Sendable {
 
         public var amounts: Amounts
         public var local: [Local<Amounts>] = []
-        /// Global highlight recovery extends into the midtones on noisy negatives.
+        /// Global highlight recovery and shadow lift extend into the midtones on noisy negatives.
         /// Its final weight depends on the frame's colours and highlight headroom.
         public var recoveryEV: Double?
+        /// Maximum EV restored in deep shadows when unfiltered chroma can
+        /// dominate the frame's saturation.
+        public var shadowProtection: Double?
+
+        /// A smoothstep's steepest slope is 1.5 / width. After the ordinary
+        /// Highlights and Shadows terms (widths 7 and 3.375), reserve enough
+        /// slope for the 2.25-stop transition back into full recovery. Round
+        /// down from 1.5 − 0.482 |h| − s so the global curve stays increasing.
+        static func protectionLimit(highlights h: Double, shadows s: Double) -> Double {
+            Swift.max(0, 1.4 + 0.5 * Swift.min(h, 0) - Swift.max(s, 0))
+        }
         /// The base layer's radius (guided filter), clarity's and texture's blur radii, dehaze's veil radius.
         public var baseRadius = 0.03
         public var clarityRadius = 0.012
@@ -348,6 +359,9 @@ public struct RenderPlan: Codable, Equatable, Sendable {
     /// (display light to display light) follow, each blended in by its mask.
     public struct ToneCurve: Codable, Equatable, Sendable {
         public var curve: Table
+        /// How far the middle channel follows its own curve in bright colours.
+        /// Older plans and ordinary curves preserve its place between the other two.
+        public var shoulder: Double?
         /// The photo's Whites, Blacks and Contrast, which follow the picture's own levels; nil when all are 0.
         public var levels: Levels?
         /// Local adjustments' Whites, Blacks and Contrast: fixed curves (measured: the same on
@@ -700,9 +714,9 @@ extension RenderPlan {
         // Setting a cool white balance on daylight must not introduce it. As the
         // edit moves away from tungsten, fade back to the ordinary response.
         let lowLight = rawFacts?.lowLightWeight
-        let look = embedded == nil ? camera.map {
-            FittedModel.colorLook(make: $0, kelvin: Swift.max(defaults.temperature, d["Temperature"]), strength: lowLight ?? 1)
-        } : nil
+        let warm = FittedModel.tungstenWeight(
+            make: camera ?? "", kelvin: Swift.max(defaults.temperature, d["Temperature"]), strength: lowLight ?? 1)
+        let look = embedded == nil && camera != nil ? FittedModel.colorLook(tungstenWeight: warm) : nil
         let maps = look.map { [HueSatMap(FittedModelParameters.fitted.profile.standard), HueSatMap($0)] } ?? []
         if !maps.isEmpty || d["ShadowTint"] != 0 { stages.append(.profile(Profile(maps: maps, shadowTint: d["ShadowTint"] / 100))) }
 
@@ -721,9 +735,20 @@ extension RenderPlan {
         let global = amounts(d, prefix: "")
         if !global.isZero || !localTone.isEmpty {
             var tone = AdaptiveTone(amounts: global, local: localTone)
-            if global.highlights < 0, let lowLight, lowLight > 0 {
-                // Positive Shadows offsets some of the wider recovery, as measured in paired edits.
-                tone.recoveryEV = lowLight * global.highlights * (0.95 - 0.6 * Swift.max(0, global.shadows))
+            if let lowLight, lowLight > 0 {
+                // Fit the two responses separately. Lifting shadows also moves midtones
+                // when Highlights is untouched, but only on the noisiest captures.
+                let h = Swift.min(0, global.highlights), s = Swift.max(0, global.shadows)
+                let recover = h * (1 + 0.55 * ColorPipeline.smoothstep(0, 0.55, -h))
+                let lift = s * (1 + 0.55 * s * s)
+                let ev = lowLight * (recover + lowLight * lift)
+                if ev != 0 { tone.recoveryEV = ev }
+                if ev < 0, raw.colorNoiseReduction < 1 {
+                    // The largest change in the measured shadow response occurs
+                    // between Colour Noise Reduction 0 and 1. Keep fractional edits continuous.
+                    let unfiltered = 1 - ColorPipeline.smoothstep(0, 1, raw.colorNoiseReduction)
+                    tone.shadowProtection = unfiltered * AdaptiveTone.protectionLimit(highlights: h, shadows: s)
+                }
             }
             stages.append(.adaptiveTone(tone))
         }
@@ -743,9 +768,11 @@ extension RenderPlan {
         let levels = ["Whites2012", "Blacks2012", "Contrast2012"].contains { d[$0] != 0 }
             ? Levels(whites: d["Whites2012"], blacks: d["Blacks2012"], contrast: d["Contrast2012"]) : nil
         if baseCurve != nil || levels != nil || !localLevels.isEmpty || !localBalance.isEmpty {
-            stages.append(.toneCurve(ToneCurve(
+            var tone = ToneCurve(
                 curve: baseCurve ?? RenderPlan.table(.sRGB) { $0 }, levels: levels, localTones: localLevels,
-                balance: localBalance.isEmpty ? nil : Balance.fitted(localBalance))))
+                balance: localBalance.isEmpty ? nil : Balance.fitted(localBalance))
+            if look != nil, warm > 0 { tone.shoulder = 0.8 * warm }
+            stages.append(.toneCurve(tone))
         }
 
         if let profile = state.profile, let cube = ColorPipeline.profileCube(profile, size: 33) {
