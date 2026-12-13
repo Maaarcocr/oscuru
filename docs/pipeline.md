@@ -69,7 +69,7 @@ From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM p
    3. `Vibrance`
    4. point curves: parametric, then RGB (hue-preserving), then red, green and blue
    5. colour grading
-   6. with `ConvertToGrayscale`, the gray mixer (`GrayMixer*`) in place of HSL; for a RAW, the fitted monochrome treatment (`FittedModel.monochrome`: a default grey mix with the mixer, then the monochrome curve)
+   6. with `ConvertToGrayscale`, the gray mixer (`GrayMixer*`) in place of HSL. A RAW with no explicit profile uses the same fitted Adobe Monochrome treatment as a preset selecting it by name. Its own Clarity +8 is added once while building the plan. The fitted grey mix and curve were measured with that adjustment cancelled. The saved settings and raster conversion stay unchanged.
 
    Each local adjustment's curves, HSL, grading and toning are a cube of their own, blended by its mask.
 9. **Detail** uses the difference between encoded luminance and its Gaussian blur. `FittedModel.sharpening` maps `Sharpness`, `SharpenRadius`, `SharpenDetail` and `SharpenEdgeMasking` to width, gain, rolloff and threshold. Masking measures variance in the same neighbourhood using the first two moments. The gain falls as edges get stronger. `LocalSharpness` adds its own gain through the mask. Sharpening scales all three channels by the ratio of new to old linear luminance to preserve colour. Softening and local smoothing can still lift pure black.

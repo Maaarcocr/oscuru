@@ -660,6 +660,11 @@ extension RenderPlan {
         self.orientation = orientation
         // A creative profile's own settings add to the photo's, at its amount (Camera Raw keeps them in the look).
         var state = state
+        // The default RAW grey mixer was fitted with Adobe Monochrome's own
+        // settings cancelled. Apply them once, just as for a named preset.
+        if camera != nil, state.develop.convertToGrayscale, state.profile == nil {
+            state.profile = CreativeProfile(name: "Adobe Monochrome", tables: nil)
+        }
         if let profile = state.profile, case let own = profile.effectiveSettings, !own.isEmpty {
             state.develop = state.develop.adding(own, times: profile.amount)
         }

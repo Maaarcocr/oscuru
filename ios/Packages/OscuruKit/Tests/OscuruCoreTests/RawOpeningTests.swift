@@ -44,6 +44,30 @@ final class RawOpeningTests: XCTestCase {
         XCTAssertNil(facts.photoDefaults.sharpenRadius)
     }
 
+    func testRawMonochromeUsesTheSameProfileWithOrWithoutAPreset() throws {
+        let facts = try phone()
+        let defaults = facts.photoDefaults
+        var state = EditingState(defaults: defaults)
+        try state.set(["ConvertToGrayscale": true, "GrayMixerOrange": 6, "Clarity2012": -3])
+        func plan() -> RenderPlan { RenderPlan(state: state, defaults: defaults, aspect: 1, rawFacts: facts) }
+        func clarity(_ plan: RenderPlan) -> Double {
+            for case .adaptiveTone(let tone) in plan.stages { return tone.amounts.clarity }
+            return 0
+        }
+        let implicit = plan()
+        XCTAssertEqual(clarity(implicit), 0.05, accuracy: 1e-10)
+        XCTAssertNil(state.profile)
+        XCTAssertEqual(state.develop["Clarity2012"], -3)
+        let raster = RenderPlan(state: state, defaults: defaults, aspect: 1)
+        XCTAssertEqual(clarity(raster), -0.03, accuracy: 1e-10)
+        state.profile = CreativeProfile(name: "Adobe Monochrome", tables: nil)
+        XCTAssertEqual(plan(), implicit)
+        state.profile = CreativeProfile(name: "Adobe Monochrome", amount: 0.5, tables: nil)
+        XCTAssertEqual(clarity(plan()), 0.01, accuracy: 1e-10)
+        state.profile = CreativeProfile(name: "B&W 11", tables: nil, settings: ["Clarity2012": 1])
+        XCTAssertEqual(clarity(plan()), -0.02, accuracy: 1e-10)
+    }
+
     func testExistingDefaultsAndRastersKeepTheirSettings() throws {
         let old = #"{"temperature":4500,"tint":5,"sharpening":0,"noiseReduction":0,"colorNoiseReduction":0}"#
         let defaults = try JSONDecoder().decode(PhotoDefaults.self, from: Data(old.utf8))
