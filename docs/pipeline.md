@@ -31,7 +31,7 @@ From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM p
    - Baseline exposure, from the file.
    - ProRAW's ProfileGainTableMap (DNG 1.6, tag 52525) is applied here, after baseline exposure, as the DNG specification describes (measured: without it a ProRAW's shadows come out 0.9–1.0 stop darker than Lightroom's).
    - A camera unpacker's valid recommended inset becomes the default crop. The surrounding active sites still contribute to demosaic. A camera that supplies both dimensions and neither origin uses a centred inset.
-   - The embedded profile travels to the plan. A valid ProfileToneCurve and its BaselineExposureOffset take the place of the generic camera response in stages 3, 4 and 6. HueSatMap and LookTable tags remain unapplied.
+   - The embedded profile travels to the plan. A valid ProfileToneCurve and its BaselineExposureOffset take the place of the generic camera response in stages 3, 4 and 6. At stage 4, floor converted primaries at zero before forming the hue ratio. An embedded identity curve otherwise brightens green as blue drops below zero. Keep values above white for the highlight stages. HueSatMap and LookTable tags remain unapplied.
 
    Out: scene-linear ProPhoto, upright (the file's orientation applied, its warp reported in upright terms), Y = 1 a neutral at the sensor's clip point, and the file's facts.
 

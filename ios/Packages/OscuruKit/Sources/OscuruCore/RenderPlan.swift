@@ -209,8 +209,8 @@ public struct RenderPlan: Codable, Equatable, Sendable {
     public struct Profile: Codable, Equatable, Sendable {
         public var maps: [HueSatMap]
         /// How much of the negative tail to remove before computing hue.
-        /// The tungsten fit assumes nonnegative primaries. The standard fit
-        /// was measured on the signed camera conversion.
+        /// Embedded curves and the tungsten fit use nonnegative primaries.
+        /// The standard fit was measured on the signed camera conversion.
         public var blackFloorWeight: Double?
         /// −1 (green) … 1 (magenta), in the shadows.
         public var shadowTint: Double
@@ -727,9 +727,12 @@ extension RenderPlan {
             make: camera ?? "", kelvin: Swift.max(defaults.temperature, d["Temperature"]), strength: lowLight ?? 1)
         let look = embedded == nil && camera != nil ? FittedModel.colorLook(tungstenWeight: warm) : nil
         let maps = look.map { [HueSatMap(FittedModelParameters.fitted.profile.standard), HueSatMap($0)] } ?? []
-        if !maps.isEmpty || d["ShadowTint"] != 0 {
+        if embedded != nil || !maps.isEmpty || d["ShadowTint"] != 0 {
             var profile = Profile(maps: maps, shadowTint: d["ShadowTint"] / 100)
-            if look != nil, warm > 0 { profile.blackFloorWeight = warm }
+            // Even an identity DNG curve moves the middle channel if a negative
+            // primary enters the hue ratio. Preserve headroom above white.
+            if embedded != nil { profile.blackFloorWeight = 1 }
+            else if look != nil, warm > 0 { profile.blackFloorWeight = warm }
             stages.append(.profile(profile))
         }
 

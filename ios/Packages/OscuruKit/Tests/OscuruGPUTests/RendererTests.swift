@@ -105,6 +105,22 @@ struct RendererTests {
         }
     }
 
+    /// Linear DNG with its own identity curve at −1 EV. Compare the GPU
+    /// directly with the Lightroom patch centres in RawOpeningTests.
+    @Test func embeddedCurveWithNegativePrimary() throws {
+        var floor = RenderPlan.Profile()
+        floor.blackFloorWeight = 1
+        let curve = RenderPlan.Table(encoding: .linear(min: 0, max: 1), values: [0, 1])
+        let stages: [RenderPlan.Stage] = [.exposure(.init(gain: 0.5)), .profile(floor), .toneCurve(.init(curve: curve))]
+        let chart = ReferenceImage(width: 5, height: 1) { x, _ in [0.25, 0.065, Double(x - 4) * 0.01] }
+        let pixels = try renderOnGPU(renderer, plan(stages), chart, width: 5, height: 1, encoded: false)
+        for x in 0..<5 {
+            #expect(abs(pixels[x * 3] - 0.12525) < 0.0004)
+            #expect(abs(pixels[x * 3 + 1] - 0.03257) < 0.0001)
+            #expect(abs(pixels[x * 3 + 2]) < 0.00003)
+        }
+    }
+
     @Test func toneCurves() throws {
         let encodings: [RenderPlan.TableEncoding] = [.log2(minEV: -12, maxEV: 4), .linear(min: 0, max: 2), .gamma18, .sRGB]
         for encoding in encodings {

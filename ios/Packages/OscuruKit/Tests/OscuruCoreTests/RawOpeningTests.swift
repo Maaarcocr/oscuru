@@ -86,13 +86,34 @@ final class RawOpeningTests: XCTestCase {
         var facts = try phone()
         facts.profile = profile
         let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
-        XCTAssertEqual(plan.stages.count, 2)
-        guard case .exposure(let gain) = plan.stages.first, case .toneCurve(let tone) = plan.stages.last else {
-            return XCTFail("Expected one exposure and one curve")
+        XCTAssertEqual(plan.stages.count, 3)
+        guard case .exposure(let gain) = plan.stages.first, case .toneCurve(let tone) = plan.stages.last,
+              case .profile(let base) = plan.stages[1] else {
+            return XCTFail("Expected exposure, the embedded profile's black floor and its curve")
         }
+        XCTAssertTrue(base.maps.isEmpty)
+        XCTAssertEqual(base.blackFloorWeight, 1)
         XCTAssertEqual(gain.gain, 2)
         XCTAssertEqual(tone.curve.evaluate(0.125), 0.25, accuracy: 0.0001)
         XCTAssertEqual(tone.curve.evaluate(0.625), 0.75, accuracy: 0.0001)
+    }
+
+    /// Lightroom Classic 16.0.1, process 15.4, embedded linear DNG profile,
+    /// no look or detail adjustments, −1 EV. The blue primary crossed zero
+    /// during the camera conversion. Green stayed at 0.03255…0.03259.
+    func testEmbeddedCurveKeepsNegativeBlueOutOfTheHueRatio() throws {
+        var facts = try phone()
+        facts.profile.toneCurve = [0, 0, 1, 1]
+        var state = EditingState()
+        try state.set(["Exposure2012": -1])
+        let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 5, rawFacts: facts)
+        let patches = ReferenceImage(width: 5, height: 1) { x, _ in [0.25, 0.065, Double(x - 4) * 0.01] }
+        let result = ReferenceRenderer.renderLinear(plan, developed: patches, width: 5, height: 1)
+        for x in 0..<5 {
+            XCTAssertEqual(result[x, 0][0], 0.12525, accuracy: 0.0004)
+            XCTAssertEqual(result[x, 0][1], 0.03257, accuracy: 0.0001)
+            XCTAssertEqual(result[x, 0][2], 0, accuracy: 0.00003)
+        }
     }
 
     func testInvalidProfileFallsBackAsAWhole() throws {
