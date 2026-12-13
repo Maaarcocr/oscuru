@@ -192,6 +192,27 @@ final class NoiseReductionTests: XCTestCase {
         }
     }
 
+    func testDemosaicProtectsGreenFromAmplifiedBlueWithoutChangingMeasuredSamples() {
+        let w = 17, n = w * w
+        let blue = 7 * w + 7
+        let noise = NoiseReduction.Model(scale: .zero, offset: SIMD3(1e-6, 1e-6, 9e-6))
+        for value: Float in [0.02, 0.023, 0.8] {
+            var mosaic = [Float](repeating: 0.02, count: n)
+            mosaic[blue] = value
+            let reference = Demosaic.bayer(mosaic, width: w, height: w, cfa: NoiseCalibration.rggb)
+            let result = Demosaic.bayer(
+                mosaic, width: w, height: w, cfa: NoiseCalibration.rggb, greenBlend: SIMD2(0, 2.0 / 3), noise: noise)
+            for i in 0..<n {
+                let c = NoiseCalibration.rggb.color(i % w, i / w)
+                XCTAssertEqual(result[3 * i + c], mosaic[i], accuracy: 1e-6)
+            }
+            let g = result[3 * blue + 1], before = reference[3 * blue + 1]
+            if value == 0.02 { XCTAssertEqual(g, value, accuracy: 1e-6) }
+            else if value < 0.03 { XCTAssertLessThan(abs(g - 0.02), 0.5 * abs(before - 0.02)) }
+            else { XCTAssertLessThan(abs(g - before), 0.01 * abs(before - 0.02)) }
+        }
+    }
+
     func testOffChangesNothing() {
         let side = 64
         let (rgb, model) = Self.flat(level: 0.01, side: side)

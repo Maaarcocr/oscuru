@@ -211,6 +211,8 @@ public final class RawDeveloper: Sendable {
         package var noise: NoiseReduction.Model
         /// The demosaic's knee for that noise (`Demosaic.knee(for:)`).
         package var knee: Float
+        /// How far to trust the neighbouring greens at red and blue sites.
+        package var greenBlend: SIMD2<Float>
         /// Each colour's clip level before the balance: the lowest over its Bayer positions, or each
         /// plane's.
         package var levels: [Float]
@@ -237,8 +239,18 @@ public final class RawDeveloper: Sendable {
         var m = [Float](repeating: 0, count: 9)
         for r in 0..<3 { for c in 0..<3 { m[r * 3 + c] = Float(transform.cameraToProPhoto[r * 3 + c] * transform.cameraWhite[c] * exposure) } }
         let warpIndex = lens != nil && settings.lensProfileEnable ? n.opcodes3.firstIndex(where: { $0.warp != nil }) : nil
+        // A colour multiplied more than green by white balance brings proportionally
+        // more read noise into the green estimate. With colour noise reduction on,
+        // its calibrated colour differences need the original interpolation.
+        let unfiltered = 1 - ColorPipeline.smoothstep(0, 1, settings.colorNoiseReduction)
+        // Standard deviation at 18% grey after baseline gain. Use the measured
+        // green model here, since the file's noise tags can be unreliable.
+        let deviation = sqrt(exposure * (0.18 * Double(balanced.scale.y) + exposure * Double(balanced.offset.y)))
+        let noisy = deviation.isFinite ? ColorPipeline.smoothstep(0.004, 0.016, deviation) : 0
+        let strength = Float(unfiltered * noisy)
+        let greenBlend = strength * SIMD2(max(0, 1 - balance[1] / balance[0]), max(0, 1 - balance[1] / balance[2]))
         return Values(
-            transform: transform, balance: balance, noise: balanced, knee: Demosaic.knee(for: balanced), levels: levels, output: m,
+            transform: transform, balance: balance, noise: balanced, knee: Demosaic.knee(for: balanced), greenBlend: greenBlend, levels: levels, output: m,
             warpIndex: warpIndex,
             reduction: NoiseReduction.Parameters(settings, bayerNoise: n.isMosaic ? balanced : nil, baselineGain: Float(exposure)))
     }
@@ -452,7 +464,8 @@ public final class RawDeveloper: Sendable {
             }
         }
         Highlights.reconstruct(&mosaic, clipped: clipped, cfa: cfa, balance: balance, levels: v.levels)
-        let planes = Demosaic.bayer(mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa, knee: v.knee)
+        let planes = Demosaic.bayer(
+            mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa, knee: v.knee, greenBlend: v.greenBlend, noise: v.noise)
         return RawImage(width: sensor.width, height: sensor.height, planes: 3, samples: planes)
     }
 

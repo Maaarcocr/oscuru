@@ -60,7 +60,10 @@ enum Demosaic {
     /// Demosaics `mosaic` (one sample per photosite, row after row) whose photosite (x, y) is behind
     /// `cfa.color(x, y)`: 0 red, 1 green, 2 blue, on the curve of `knee`. Returns red, green and blue
     /// interleaved.
-    static func bayer(_ mosaic: [Float], width: Int, height: Int, cfa: ColorFilterArray, knee: Float = Demosaic.knee) -> [Float] {
+    static func bayer(
+        _ mosaic: [Float], width: Int, height: Int, cfa: ColorFilterArray, knee: Float = Demosaic.knee,
+        greenBlend: SIMD2<Float> = .zero, noise: NoiseReduction.Model? = nil
+    ) -> [Float] {
         precondition(cfa.isBayer && width >= 4 && height >= 4)
         let curve = Curve(knee: knee)
         let w = width, h = height, n = w * h
@@ -150,7 +153,26 @@ enum Demosaic {
                                             let west: Float = (dh[y0 + mx(x - 2)] + dh[y0 + mx(x - 1)] + dh[y0 + x]) / 3
                                             let east: Float = (dh[y0 + x] + dh[y0 + mx(x + 1)] + dh[y0 + mx(x + 2)]) / 3
                                             let difference: Float = (wn * north + ws * south + ww * west + we * east) / (wn + ws + ww + we)
-                                            gp[y0 + x] = f[y0 + x] + difference
+                                            let estimate = f[y0 + x] + difference
+                                            let channel = color(x, y)
+                                            let blend = channel == 0 ? greenBlend.x : greenBlend.y
+                                            guard blend > 0, let noise else {
+                                                gp[y0 + x] = estimate
+                                                continue
+                                            }
+                                            // With colour noise reduction off, an amplified sample can pass
+                                            // too much noise to green. Use the same directional weights on
+                                            // the measured greens. Protect real structure when the estimates
+                                            // disagree by over four sensor deviations on the sqrt curve.
+                                            let vertical = wn * f[ym1 + x] + ws * f[yp1 + x]
+                                            let horizontal = ww * f[y0 + mx(x - 1)] + we * f[y0 + mx(x + 1)]
+                                            let base = (vertical + horizontal) / (wn + ws + ww + we)
+                                            let m = max(base, 0)
+                                            let level = m * (m + 2 * curve.root)
+                                            let v = max(4 * (noise.scale[channel] * level + noise.offset[channel]), 1e-14)
+                                            let residual = estimate - base
+                                            let weight = blend * (v / (v + residual * residual * (curve.knee + level)))
+                                            gp[y0 + x] = estimate - weight * residual
                                         }
                                     }
                                 }

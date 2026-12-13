@@ -445,6 +445,8 @@ final class RawWork {
             d.ivec2(work.x, work.y)
             d.ivec4(pattern[0], pattern[1], pattern[2], pattern[3])
             d.vec2(values.knee, values.knee.squareRoot())
+            d.vec2(values.greenBlend.x, values.greenBlend.y)
+            d.vec4(values.noise.scale.x, values.noise.offset.x, values.noise.scale.z, values.noise.offset.z)
             let mosaic = t.mosaic!, differences = t.differences!, sums = t.sums!, green = t.green!, colours = t.colours!
             commands.dispatch(try RawKernels.kernel(gpu, "demosaic_differences"), width: w, height: h, [.params(d), .texture(mosaic), .storage(differences)])
             commands.dispatch(try RawKernels.kernel(gpu, "demosaic_sums"), width: w, height: h, [.params(d), .texture(differences), .storage(sums)])

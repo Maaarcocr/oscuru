@@ -8,6 +8,10 @@ struct Params {
     pattern: vec4i,
     // The curve the interpolation works on: knee, √knee.
     curve: vec2f,
+    // At red and blue sites: green interpolation weights, then the balanced
+    // shot-noise slope and read-noise variance for each channel.
+    green_blend: vec2f,
+    model: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
