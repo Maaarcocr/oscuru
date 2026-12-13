@@ -135,6 +135,42 @@ final class RawOpeningTests: XCTestCase {
         XCTAssertEqual(plan(profile), expected)
     }
 
+    func testBacklitLiftTracksTheBayerExposureEditOnlyForPositiveGlobalShadows() throws {
+        var facts = try phone()
+        var state = EditingState()
+        func exposure() -> Double? {
+            let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
+            for case .adaptiveTone(let tone) in plan.stages { return tone.shadowExposureEV }
+            return nil
+        }
+        try state.set(["Exposure2012": 1.25, "Highlights2012": -68])
+        XCTAssertNil(exposure())
+        try state.set(["Shadows2012": -15])
+        XCTAssertNil(exposure())
+        try state.set(["Shadows2012": 35])
+        XCTAssertEqual(exposure(), 1.25)
+        try state.set(["Exposure2012": -0.75])
+        XCTAssertEqual(exposure(), -0.75)
+        facts.isMosaic = false
+        XCTAssertNil(exposure())
+        facts.isMosaic = true
+        facts.profile.toneCurve = [0, 0, 1, 1]
+        XCTAssertNil(exposure())
+    }
+
+    /// Lightroom 16.0.1, process 15.4, backlit Bayer capture at ISO 100.
+    /// Across both 0 EV and +1.25 EV, the linear-profile change at −6…−5
+    /// stops averaged +0.78 EV. With Highlights −68, Shadows added +0.60
+    /// stops relative to Highlights alone. Both exclude the bright roll-off.
+    func testMeasuredBacklitShadowLiftAndItsInteractionWithHighlights() {
+        let lift = ReferenceRenderer.backlitShadows
+        XCTAssertEqual(0.35 * lift(-5.5, 0), 0.78, accuracy: 0.03)
+        XCTAssertEqual(0.35 * lift(-5.5, -0.68), 0.60, accuracy: 0.03)
+        XCTAssertEqual(lift(0, 0), 0)
+        XCTAssertEqual(lift(1, -1), 0)
+        XCTAssertEqual(lift(-20, 0), lift(-6, 0))
+    }
+
     func testWiderHighlightRecoveryNeedsNoiseColourAndHeadroom() throws {
         var facts = try phone()
         let defaults = PhotoDefaults(temperature: 2500, tint: 0)
@@ -216,6 +252,10 @@ final class RawOpeningTests: XCTestCase {
                 let limit = RenderPlan.AdaptiveTone.protectionLimit(highlights: h, shadows: s)
                 let slope = 1 + 1.5 * (1.5 * h / 7 - 1.5 * s / 3.375 - limit / 2.25)
                 XCTAssertGreaterThan(slope, 0)
+                // The backlit curve has a wider transition. Both endpoints
+                // of the blend must stay increasing at maximum strength.
+                let backlit = ReferenceRenderer.backlitShadows(-6, highlights: h)
+                XCTAssertGreaterThan(1 + 1.5 * (1.5 * h / 7 - backlit * s / 5.9 - limit / 2.25), 0)
             }
         }
     }

@@ -993,6 +993,13 @@ public enum ReferenceRenderer {
         return ColorPipeline.smoothstep(0.45, 0.62, saturation + 0.25 * contrast) * headroom
     }
 
+    /// With the brightest tenth near or above white, Lightroom lifts more
+    /// of the midtones. Its lift in stops stays nearly fixed across exposures
+    /// in the shadows and falls when highlights are also being recovered.
+    static func backlitShadows(_ base: Double, highlights: Double) -> Double {
+        2.25 * (1 + 0.33 * Swift.min(highlights, 0)) * (1 - ColorPipeline.smoothstep(-6, -0.1, base))
+    }
+
     /// Changes to log₂ luminance L (of linear ProPhoto, at least 2⁻²⁰), applied by scaling every
     /// channel by 2^ΔL. With m = log₂ 0.18 and amounts the global ones plus each local one times
     /// its mask's weight:
@@ -1000,7 +1007,8 @@ public enum ReferenceRenderer {
     ///   with itself (radius `baseRadius` of its long edge, rounded, at least 1; ε = 0.25);
     /// - highlights: ΔL += 1.5 · amount · smoothstep(midH − 2, midH + 5, B);
     /// - shadows: ΔL += 1.5 · amount · (1 − smoothstep(midS − 3, midS + 0.375, B));
-    ///   midH and midS from `adaptiveMiddles`;
+    ///   midH and midS from `adaptiveMiddles`. Blend positive global Bayer Shadows
+    ///   toward `backlitShadows` as the original 90th percentile approaches white.
     /// - clarity: ΔL += 0.6 · amount · (L − C↑) · (1 − smoothstep(1.5, 4, |B − m|)), C the coarse
     ///   tier's L blurred by σ = `clarityRadius` of its long edge;
     /// - texture: ΔL += 0.5 · amount · (L − G(L)), G a blur of σ = `textureRadius` of the full long edge;
@@ -1038,12 +1046,19 @@ public enum ReferenceRenderer {
             return ev * (ev > 0 ? Swift.min(1, weight) : weight)
         } ?? 0
         let protection = Swift.min(tone.shadowProtection ?? 0, Swift.max(-recovery, 0)) * ColorPipeline.smoothstep(2, 3, p90 - key)
+        let backlit = tone.shadowExposureEV.map { ColorPipeline.smoothstep(-1.5, 0.5, p90 - $0) } ?? 0
         for index in 0..<count {
             let l = Double(logL[index])
             let base = Double(fullA[index]) * l + Double(fullB[index])
             let protected = protection * (1 - ColorPipeline.smoothstep(midH - 1.5, midH + 0.75, base))
             var delta = recovery + protected + 1.5 * highlights[index] * ColorPipeline.smoothstep(midH - 2, midH + 5, base)
-            delta += 1.5 * shadows[index] * (1 - ColorPipeline.smoothstep(midS - 3, midS + 0.375, base))
+            let ordinary = 1 - ColorPipeline.smoothstep(midS - 3, midS + 0.375, base)
+            delta += 1.5 * shadows[index] * ordinary
+            if backlit > 0, let ev = tone.shadowExposureEV {
+                let amount = Swift.max(0, Swift.min(tone.amounts.shadows, shadows[index]))
+                let lift = backlitShadows(base - ev, highlights: tone.amounts.highlights)
+                delta += amount * backlit * (lift - 1.5 * ordinary)
+            }
             delta += 0.6 * clarity[index] * (l - Double(clarityBase[index])) * (1 - ColorPipeline.smoothstep(1.5, 4, abs(base - middle)))
             delta += 0.5 * texture[index] * (l - Double(textureBase[index]))
             let gain = Float(pow(2, delta))

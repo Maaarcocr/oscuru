@@ -174,14 +174,15 @@ fn profile(p: vec3f, o: u32) -> vec3f {
 
 const MIDDLE = -2.4739311883324122; // log₂ 0.18
 
-// [highlights, shadows, clarity, texture, dehaze, fields, count, recovery EV, shadow protection, (mask, five amounts)…]; fields: 1
-// clarity's blur (coarse1), 2 texture's blur (fine0), 4 dehaze's veil and white (coarse2). 8 for
-// highlights and shadows (fine1). Only fields 1 and 8 use the base (coarse0).
+// [highlights, shadows, clarity, texture, dehaze, fields, count, recovery EV, shadow protection,
+// shadow exposure EV, (mask, five amounts)…]. 1 clarity's blur (coarse1), 2 texture's blur
+// (fine0), 4 dehaze's veil and white (coarse2), 8 highlights and shadows (fine1).
+// 16 adjusts global Bayer shadow lift using the same fields as 8.
 fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var local = array<f32, 5>(0.0, 0.0, 0.0, 0.0, 0.0);
     let count = data[o + 6u];
     for (var l = 0u; l < count; l++) {
-        let at = o + 9u + 6u * l;
+        let at = o + 10u + 6u * l;
         let w = mask_weight(data[at], position);
         for (var k = 0u; k < 5u; k++) { local[k] += w * real(at + 1u + k); }
     }
@@ -203,7 +204,17 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
             let protect = min(real(o + 8u), max(-recovery, 0.0)) * mid.w;
             delta = recovery + protect * (1.0 - smoothstep(mid.x - 1.5, mid.x + 0.75, base));
             delta += 1.5 * highlights * smooth01(mid.x - 2.0, mid.x + 5.0, base);
-            delta += 1.5 * shadows * (1.0 - smooth01(mid.y - 3.0, mid.y + 0.375, base));
+            let ordinary = 1.0 - smooth01(mid.y - 3.0, mid.y + 0.375, base);
+            delta += 1.5 * shadows * ordinary;
+            if ((fields & 16u) != 0u) {
+                let exposure = real(o + 9u);
+                // Invert the highlight midpoint from middles.select_byte.
+                let p90 = (mid.x - 0.25 * MIDDLE) / 0.75 + 1.5;
+                let backlit = smoothstep(-1.5, 0.5, p90 - exposure);
+                let lift = 2.25 * (1.0 + 0.33 * min(real(o), 0.0)) * (1.0 - smoothstep(-6.0, -0.1, base - exposure));
+                let amount = max(0.0, min(real(o + 1u), shadows));
+                delta += amount * backlit * (lift - 1.5 * ordinary);
+            }
         }
         if ((fields & 1u) != 0u) {
             let blurred = field_at(coarse1, position, params.frame).x;

@@ -273,6 +273,22 @@ struct RendererTests {
         }
     }
 
+    @Test func positiveShadowsInABacklitFrame() throws {
+        let scene = ReferenceImage(width: 160, height: 120) { x, _ in
+            let level = x < 128 ? exp2(-7 + 7 * Double(x) / 128) : 1.8
+            return [level, level, level]
+        }
+        for exposure in [-0.75, 0, 1.25] {
+            for recovery in [0.0, -0.68] {
+                var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: recovery, shadows: 0.35))
+                tone.shadowExposureEV = exposure
+                let stages: [RenderPlan.Stage] = [.exposure(.init(gain: exp2(exposure))), .adaptiveTone(tone)]
+                let difference = try compare(renderer, plan(stages, proxyEdge: 96), developed: scene, width: 160, height: 120)
+                #expect(difference.meetsSpatial, "\(difference)")
+            }
+        }
+    }
+
     @Test func warmHighlightShoulder() throws {
         let defaults = PhotoDefaults(temperature: 2366, tint: -9)
         let warm = RenderPlan(state: EditingState(defaults: defaults), defaults: defaults, aspect: 1.5, camera: "Apple")

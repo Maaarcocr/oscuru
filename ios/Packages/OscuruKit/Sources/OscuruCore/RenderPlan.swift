@@ -280,6 +280,9 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// Maximum EV restored in deep shadows when unfiltered chroma can
         /// dominate the frame's saturation.
         public var shadowProtection: Double?
+        /// A RAW exposure edit moves the picture and its bright-end statistic
+        /// together. Measure backlit shadow lift before that edit.
+        public var shadowExposureEV: Double?
 
         /// A smoothstep's steepest slope is 1.5 / width. After the ordinary
         /// Highlights and Shadows terms (widths 7 and 3.375), reserve enough
@@ -751,6 +754,9 @@ extension RenderPlan {
         let global = amounts(d, prefix: "")
         if !global.isZero || !localTone.isEmpty {
             var tone = AdaptiveTone(amounts: global, local: localTone)
+            if look != nil, rawFacts?.isMosaic == true, global.shadows > 0 {
+                tone.shadowExposureEV = d["Exposure2012"]
+            }
             // The wider response was measured under the same conditions as
             // the tungsten profile. Noise tags alone can be wildly overstated.
             if look != nil, let lowLight, warm > 0 {

@@ -363,6 +363,7 @@ struct RenderRun {
         static let texture = Self(rawValue: 2)
         static let dehaze = Self(rawValue: 4)
         static let middles = Self(rawValue: 8)
+        static let backlitShadows = Self(rawValue: 16)
 
         var needsBase: Bool { !isDisjoint(with: [.clarity, .middles]) }
         var needsProxy: Bool { needsBase || contains(.dehaze) }
@@ -457,10 +458,11 @@ extension RenderProgram {
                 let at = offset
                 func amounts(_ a: RenderPlan.AdaptiveTone.Amounts) { floats([a.highlights, a.shadows, a.clarity, a.texture, a.dehaze]) }
                 amounts(tone.amounts)
-                uint(fields.rawValue)
+                uint(tone.shadowExposureEV == nil ? fields.rawValue : fields.union(.backlitShadows).rawValue)
                 uint(list.count)
                 float(tone.recoveryEV ?? 0)
                 float(tone.shadowProtection ?? 0)
+                float(tone.shadowExposureEV ?? 0)
                 for local in list {
                     uint(local.mask)
                     amounts(local.value)
