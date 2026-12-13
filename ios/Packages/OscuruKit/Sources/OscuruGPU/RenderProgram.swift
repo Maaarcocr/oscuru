@@ -444,6 +444,7 @@ extension RenderProgram {
                 let at = offset
                 uint(maps.count)
                 float(profile.shadowTint)
+                float(profile.blackFloorWeight ?? 0)
                 for map in maps { uint(map) }
                 ops.append((Op.profile, at))
             case .adaptiveTone(let tone):

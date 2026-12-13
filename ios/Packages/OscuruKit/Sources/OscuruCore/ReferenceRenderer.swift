@@ -848,9 +848,9 @@ public enum ReferenceRenderer {
             for x in 0..<image.width {
                 let value = image[x, y]
                 var p = FittedModel.RGB(value[0], value[1], value[2])
-                // Negative converted primaries have no hue in the profile's HSV domain.
-                // Keep the headroom above white for the highlight curve.
-                if !maps.isEmpty { p = FittedModel.RGB(max(0, p.x), max(0, p.y), max(0, p.z)) }
+                if let weight = profile.blackFloorWeight {
+                    for c in 0..<3 { p[c] -= weight * Swift.min(p[c], 0) }
+                }
                 for map in maps { p = FittedModel.hueSatMap(p, map) }
                 if profile.shadowTint != 0 {
                     let w = 1 - ColorPipeline.smoothstep(0, 0.18, luminance(p.x, p.y, p.z))

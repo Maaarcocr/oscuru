@@ -92,9 +92,10 @@ final class RawOpeningTests: XCTestCase {
 
     func testWiderHighlightRecoveryNeedsNoiseColourAndHeadroom() throws {
         var facts = try phone()
-        var state = EditingState()
+        let defaults = PhotoDefaults(temperature: 2500, tint: 0)
+        var state = EditingState(defaults: defaults)
         func correction() -> Double {
-            let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
+            let plan = RenderPlan(state: state, defaults: defaults, aspect: 1, rawFacts: facts)
             for case .adaptiveTone(let tone) in plan.stages { return tone.recoveryEV ?? 0 }
             return 0
         }
@@ -141,12 +142,13 @@ final class RawOpeningTests: XCTestCase {
 
     func testUnfilteredShadowProtectionIsContinuousAndBounded() throws {
         var facts = try phone()
+        let defaults = PhotoDefaults(temperature: 2500, tint: 0)
         facts.baselineExposure = 1
         facts.noise = [NoiseModel(scale: 0.001, offset: 0.000003)]
         func protection(_ reduction: Double, _ highlights: Double = -68) throws -> Double {
-            var state = EditingState()
+            var state = EditingState(defaults: defaults)
             try state.set(["Highlights2012": .number(highlights), "Shadows2012": 35, "ColorNoiseReduction": .number(reduction)])
-            let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
+            let plan = RenderPlan(state: state, defaults: defaults, aspect: 1, rawFacts: facts)
             for case .adaptiveTone(let tone) in plan.stages { return tone.shadowProtection ?? 0 }
             return 0
         }
@@ -173,12 +175,25 @@ final class RawOpeningTests: XCTestCase {
         }
     }
 
+    func testExaggeratedNoiseInDaylightDoesNotChangeToneOrClipSignedColour() throws {
+        var facts = try phone()
+        let defaults = PhotoDefaults(temperature: 4695, tint: 32)
+        var state = EditingState(defaults: defaults)
+        try state.set(["Shadows2012": 60, "Highlights2012": -35])
+        func plan() -> RenderPlan { RenderPlan(state: state, defaults: defaults, aspect: 1, rawFacts: facts) }
+        facts.noise = []
+        let ordinary = plan()
+        facts.noise = [NoiseModel(scale: 0.0132341, offset: 0.00197563)]
+        XCTAssertEqual(plan(), ordinary)
+    }
+
     func testWhiteBalanceDoesNotTurnDaylightIntoALowLightCapture() throws {
         var facts = try phone()
         func stages(captured: Double, edited: Double) throws -> [RenderPlan.Stage] {
             let defaults = PhotoDefaults(temperature: captured, tint: 0)
             var state = EditingState(defaults: defaults)
             try state.set(["Temperature": .number(edited)])
+            try state.set(["Highlights2012": -55, "Shadows2012": 35])
             let plan = RenderPlan(state: state, defaults: defaults, aspect: 1, rawFacts: facts)
             if edited != captured {
                 XCTAssertEqual(plan.raw.whiteBalance, .temperature(kelvin: edited, tint: 0))
@@ -188,6 +203,14 @@ final class RawOpeningTests: XCTestCase {
         facts.baselineExposure = 1
         facts.noise = [NoiseModel(scale: 0.001, offset: 0.000003)]
         let standard = try stages(captured: 5000, edited: 5000)
+        for stage in standard {
+            switch stage {
+            case .profile(let profile): XCTAssertNil(profile.blackFloorWeight)
+            case .adaptiveTone(let tone): XCTAssertNil(tone.recoveryEV)
+            case .toneCurve(let tone): XCTAssertNil(tone.shoulder)
+            default: break
+            }
+        }
         XCTAssertEqual(try stages(captured: 5000, edited: 2800), standard)
         XCTAssertEqual(try stages(captured: 2800, edited: 5000), standard)
         let warm = try stages(captured: 2800, edited: 2800)

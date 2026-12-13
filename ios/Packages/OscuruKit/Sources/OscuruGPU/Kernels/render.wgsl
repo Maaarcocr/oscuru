@@ -159,12 +159,11 @@ fn exposure(p: vec3f, o: u32, position: vec2i) -> vec3f {
     return p * gains;
 }
 
-// [map count, shadow tint, map offsets…]
+// [map count, shadow tint, black floor weight, map offsets…]
 fn profile(p: vec3f, o: u32) -> vec3f {
-    var c = p;
+    var c = p - real(o + 2u) * min(p, vec3f(0.0));
     let count = data[o];
-    if (count > 0u) { c = max(c, vec3f(0.0)); }
-    for (var m = 0u; m < count; m++) { c = hue_sat_map(c, data[o + 2u + m]); }
+    for (var m = 0u; m < count; m++) { c = hue_sat_map(c, data[o + 3u + m]); }
     let tint = real(o + 1u);
     if (tint != 0.0) {
         let w = 1.0 - smooth01(0.0, 0.18, luminance(c));

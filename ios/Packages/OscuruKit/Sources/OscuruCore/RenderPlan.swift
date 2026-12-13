@@ -208,6 +208,10 @@ public struct RenderPlan: Codable, Equatable, Sendable {
     /// fitted base, `FittedModel`), then Camera Raw's shadow tint.
     public struct Profile: Codable, Equatable, Sendable {
         public var maps: [HueSatMap]
+        /// How much of the negative tail to remove before computing hue.
+        /// The tungsten fit assumes nonnegative primaries. The standard fit
+        /// was measured on the signed camera conversion.
+        public var blackFloorWeight: Double?
         /// −1 (green) … 1 (magenta), in the shadows.
         public var shadowTint: Double
 
@@ -718,7 +722,11 @@ extension RenderPlan {
             make: camera ?? "", kelvin: Swift.max(defaults.temperature, d["Temperature"]), strength: lowLight ?? 1)
         let look = embedded == nil && camera != nil ? FittedModel.colorLook(tungstenWeight: warm) : nil
         let maps = look.map { [HueSatMap(FittedModelParameters.fitted.profile.standard), HueSatMap($0)] } ?? []
-        if !maps.isEmpty || d["ShadowTint"] != 0 { stages.append(.profile(Profile(maps: maps, shadowTint: d["ShadowTint"] / 100))) }
+        if !maps.isEmpty || d["ShadowTint"] != 0 {
+            var profile = Profile(maps: maps, shadowTint: d["ShadowTint"] / 100)
+            if look != nil, warm > 0 { profile.blackFloorWeight = warm }
+            stages.append(.profile(profile))
+        }
 
         func amounts(_ develop: Develop, prefix: String) -> AdaptiveTone.Amounts {
             AdaptiveTone.Amounts(
@@ -735,13 +743,15 @@ extension RenderPlan {
         let global = amounts(d, prefix: "")
         if !global.isZero || !localTone.isEmpty {
             var tone = AdaptiveTone(amounts: global, local: localTone)
-            if let lowLight, lowLight > 0 {
+            // The wider response was measured under the same conditions as
+            // the tungsten profile. Noise tags alone can be wildly overstated.
+            if look != nil, let lowLight, warm > 0 {
                 // Fit the two responses separately. Lifting shadows also moves midtones
                 // when Highlights is untouched, but only on the noisiest captures.
                 let h = Swift.min(0, global.highlights), s = Swift.max(0, global.shadows)
                 let recover = h * (1 + 0.55 * ColorPipeline.smoothstep(0, 0.55, -h))
                 let lift = s * (1 + 0.55 * s * s)
-                let ev = lowLight * (recover + lowLight * lift)
+                let ev = warm * (recover + lowLight * lift)
                 if ev != 0 { tone.recoveryEV = ev }
                 if ev < 0, raw.colorNoiseReduction < 1 {
                     // The largest change in the measured shadow response occurs
