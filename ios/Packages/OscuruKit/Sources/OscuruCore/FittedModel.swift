@@ -244,12 +244,11 @@ public enum FittedModel {
 
     enum HSLKind { case hue, saturation, luminance }
 
-    static func hslOne(_ lin: RGB, _ P: Parameters.HSL, _ ci: Int, _ kind: HSLKind, _ a: Double) -> RGB {
+    static func hslOne(_ lin: RGB, _ P: Parameters.HSL, _ ci: Int, _ kind: HSLKind, _ a: Double, weight: Double) -> RGB {
         let win = P.windows
         let colour = P.colours[ci]
         let (h, s, v) = hsv(lin)
-        let w = windowWeights(h, win)[ci]
-        let e = w * a / 100
+        let e = weight * a / 100
         let F = feat(s, v)
         let A = F.map { $0 * e } + F.map { $0 * (e * e) }
         switch kind {
@@ -281,11 +280,15 @@ public enum FittedModel {
     }
 
     static func hsl(_ x: RGB, _ P: Parameters.HSL, _ st: Settings) -> RGB {
+        // A neutral has no hue. The zero returned by hsv must not select reds.
+        let input = hsv(x)
+        guard input.s > 0 else { return x }
+        let weights = windowWeights(input.h, P.windows)
         var lin = x
         for (kind, key) in [(HSLKind.hue, "HueAdjustment"), (.saturation, "SaturationAdjustment"), (.luminance, "LuminanceAdjustment")] {
             for (ci, name) in colourNames.enumerated() {
                 let a = st[key + name]
-                if a != 0 { lin = hslOne(lin, P, ci, kind, a) }
+                if a != 0 && weights[ci] != 0 { lin = hslOne(lin, P, ci, kind, a, weight: weights[ci]) }
             }
         }
         return lin

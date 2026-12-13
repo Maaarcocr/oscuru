@@ -4,6 +4,34 @@ import XCTest
 
 /// `PointModel` is `point` with the settings worked out once: it must give the same numbers.
 final class FittedPointTests: XCTestCase {
+    func testColourRangesLeaveEveryNeutralCubeNodeAlone() {
+        for key in ["HueAdjustmentRed", "LuminanceAdjustmentRed", "SaturationAdjustmentRed"] {
+            for amount in [-100.0, 100.0] {
+                let settings = FittedSettings([key: amount])
+                let model = FittedModel.PointModel(settings)
+                let cube = RenderPlan.displayCube { model.apply($0) }
+                for i in 0..<cube.size {
+                    let grey = Double(i) / Double(cube.size - 1)
+                    let index = 3 * (i + cube.size * (i + cube.size * i))
+                    for channel in 0..<3 {
+                        XCTAssertEqual(cube.values[index + channel], Float(grey), accuracy: 1e-6, "\(key) \(amount), node \(i)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testShiftingGreenTowardAquaDoesNotSelectItForASecondAdjustment() {
+        let green = FittedModel.rgb(93, 0.6, 0.5)
+        let shift = FittedSettings(["HueAdjustmentGreen": 100])
+        let both = FittedSettings(["HueAdjustmentGreen": 100, "SaturationAdjustmentAqua": -100])
+        let shifted = FittedModel.point(shift, green)
+        XCTAssertGreaterThan(FittedModel.hsv(shifted).h, 145)
+        XCTAssertEqual(FittedModel.point(both, green), shifted)
+        XCTAssertEqual(FittedModel.pointByStage(both, green), FittedModel.pointByStage(shift, green))
+        XCTAssertNotEqual(FittedModel.point(both, shifted), FittedModel.point(shift, shifted))
+    }
+
     func testThePreparedModelGivesWhatEachStageGives() {
         let colours = (0..<300).map { i -> FittedModel.RGB in
             let t = Double(i)

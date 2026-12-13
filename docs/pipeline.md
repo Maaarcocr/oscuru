@@ -74,7 +74,7 @@ From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM p
 7. **Creative profile**: a preset's own `RGBTable` and `LookTable` (`CreativeProfile.swift`), at its amount, as a cube. A profile's own develop settings (`CreativeProfile.settings`, the sliders Camera Raw keeps in the look) add to the photo's, times its amount, before the plan is made, so they run through the same stages as the photo's own. This is where Camera Raw applies them: after the base tone curve. Lightroom's black and white profiles are the exception: Oscuru renders them by name from its own fit (`FittedModel.monochrome`, its look and amount) inside point colour's grey step, with no tables.
 8. **Point colour**, in Lightroom's measured order, as one cube:
    1. `Saturation`
-   2. HSL (`HueAdjustment*`, `SaturationAdjustment*`, `LuminanceAdjustment*`), on HSV of linear ProPhoto, with the fitted range centres
+   2. HSL (`HueAdjustment*`, `SaturationAdjustment*`, `LuminanceAdjustment*`) uses HSV of linear ProPhoto. The hue entering this stage selects the fitted ranges once. Adjustments to that colour accumulate in sequence. Neutral colours belong to no range.
    3. `Vibrance`
    4. point curves: parametric, then RGB (hue-preserving), then red, green and blue
    5. colour grading
