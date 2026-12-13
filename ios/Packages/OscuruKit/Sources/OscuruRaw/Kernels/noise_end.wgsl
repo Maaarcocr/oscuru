@@ -13,9 +13,9 @@
 // (NoiseReduction.Correction: Y, R − G, B − G), when there is one (flags bit 1).
 @group(0) @binding(3) var correction: texture_2d<f32>;
 @group(0) @binding(4) var output: texture_storage_2d<rgba32float, write>;
-// At a working scale: the work area's own pixels, and the blocks' start (`spread`).
-@group(0) @binding(5) var picture: texture_2d<f32>;
-@group(0) @binding(6) var start: texture_2d<f32>;
+// Original luminance and differences at this scale. Only spread needs the full picture.
+@group(0) @binding(5) var start: texture_2d<f32>;
+@group(0) @binding(6) var picture: texture_2d<f32>;
 
 // NoiseReductionPicture.catmullRom: where block i of the whole picture at working scale w (its
 // pixel i at w = 1) falls among the correction's blocks, in their units. In the active area's
@@ -74,6 +74,13 @@ fn reduced(p: vec2i) -> vec3f {
         let d = corrected(params.origin + p);
         y += d.x;
         differences += d.yz;
+    }
+    // NoiseReductionPicture.removeBlueDetail. With colour reduction alone,
+    // the luma texture is the start, already loaded above.
+    if (params.a.w > 0.0) {
+        var blue = l.z;
+        if ((params.flags & 1) != 0) { blue = textureLoad(start, p, 0).z; }
+        y -= params.a.w * (blue - differences.y);
     }
     // NoiseReductionPicture.applyShadowResponse. Green stays unchanged
     // before the common gain because Y carries a quarter of each loss.

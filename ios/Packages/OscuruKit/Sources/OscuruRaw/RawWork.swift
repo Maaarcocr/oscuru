@@ -649,17 +649,18 @@ final class RawWork {
         if bayer && workingScale == 1 { finish.a.x = values.noise.excessBlueNoise }
         finish.a.y = values.reduction.shadowWeights.x
         finish.a.z = values.reduction.shadowWeights.y
+        finish.a.w = values.reduction.blueDetailWeight
         let end = noiseParams(size: size, origin: origin, finish, work: work)
         if workingScale == 1 {
             commands.dispatch(
                 try RawKernels.kernel(gpu, "noise_end"), width: size.0, height: size.1,
-                [.params(end), .texture(luma), .texture(colours), .texture(correction ?? t.dummy), .storage(t.picture)])
+                [.params(end), .texture(luma), .texture(colours), .texture(correction ?? t.dummy), .storage(t.picture), .texture(start)])
             return t.picture
         }
         let spread = t.chromaLevel!
         commands.dispatch(
             try RawKernels.kernel(gpu, "noise_end", entry: "spread"), width: size.0, height: size.1,
-            [.params(end), .texture(luma), .texture(colours), .texture(correction ?? t.dummy), .storage(spread), .texture(t.picture), .texture(start)])
+            [.params(end), .texture(luma), .texture(colours), .texture(correction ?? t.dummy), .storage(spread), .texture(start), .texture(t.picture)])
         return spread
     }
 

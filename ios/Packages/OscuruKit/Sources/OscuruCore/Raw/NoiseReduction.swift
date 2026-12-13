@@ -150,6 +150,8 @@ package enum NoiseReduction {
         /// Contributions of read noise under blue amplification and of shot
         /// noise in both colour planes. Their sum cannot exceed one.
         package var shadowWeights: SIMD2<Float> = .zero
+        /// Share of the rejected B − G detail to remove from Y.
+        package var blueDetailWeight: Float = 0
 
         package init() {}
 
@@ -165,6 +167,10 @@ package enum NoiseReduction {
             // In Lightroom Bayer ramps the shadow colour shifts with read noise
             // after baseline exposure. An exposure edit must not change this fit.
             if let noise = bayerNoise, chromaAmount > 0 {
+                // In paired Lightroom patches with strong blue amplification,
+                // about 1/8 of blue noise reaches brightness. Our starting Y
+                // includes 1/4. Account only for the part left by luma NR.
+                blueDetailWeight = 0.125 * noise.excessBlueNoise * (1 - lumaAmount)
                 let deviation = baselineGain * noise.offset.y.squareRoot()
                 if deviation.isFinite {
                     let t = min(1, max(0, (deviation - 0.004) / 0.012))
@@ -327,8 +333,10 @@ package enum NoiseReduction {
         var picture = Picture(rgb, width: width, height: height)
         let tables = Tables.for(bayer: cfa != nil)
         let correction = Correction(of: picture, model: model, tables: tables, parameters: parameters)
+        let blue = picture.c2
         picture.reduceFine(parameters, model: model, tables: tables, sites: cfa.map { Picture.sites($0, width: width, height: height) })
         picture.add(correction, origin: (0, 0))
+        picture.removeBlueDetail(from: blue, weight: parameters.blueDetailWeight)
         picture.applyShadowResponse(model, weights: parameters.shadowWeights)
         picture.write(&rgb)
     }
@@ -349,6 +357,7 @@ package enum NoiseReduction {
         var picture = start
         picture.reduceFine(parameters, model: model, tables: tables, sites: nil, first: firstLevel(w))
         picture.add(correction, origin: (0, 0), scale: w)
+        picture.removeBlueDetail(from: start.c2, weight: parameters.blueDetailWeight)
         picture.applyShadowResponse(model, weights: parameters.shadowWeights)
         // What went from each block, in camera colours, onto its pixels.
         let bw = picture.width
@@ -722,6 +731,12 @@ extension NoiseReductionPicture {
             let signal = base * base / (base * base + 16 * v)
             y[i] -= d * min(0.25, amount) * signal * (v / (v + d * d))
         }
+    }
+
+    /// Only the change in B − G matters. A retained edge contributes nothing.
+    mutating func removeBlueDetail(from original: [Float], weight: Float) {
+        guard weight > 0 else { return }
+        for i in y.indices { y[i] -= weight * (original[i] - c2[i]) }
     }
 
     /// Matched against noisy Bayer ramps with the colour reduction on and off.

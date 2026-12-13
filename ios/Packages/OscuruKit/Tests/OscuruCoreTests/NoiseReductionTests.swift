@@ -125,6 +125,31 @@ final class NoiseReductionTests: XCTestCase {
         XCTAssertEqual(s.x, 0.425, accuracy: 1e-6)
     }
 
+    func testRejectedBlueAffectsBrightnessOnlyWithAmplifiedBlueAndColourReduction() {
+        func weight(_ blue: Float?, color: Double = 25, luma: Double = 0) -> Float {
+            let noise = blue.map { NoiseReduction.Model(scale: SIMD3(1, 1, $0) * 0.001, offset: .zero) }
+            return NoiseReduction.Parameters(Self.settings(luminance: luma, color: color), bayerNoise: noise).blueDetailWeight
+        }
+        XCTAssertEqual(weight(nil), 0)
+        XCTAssertEqual(weight(1), 0)
+        XCTAssertEqual(weight(0.5), 0)
+        XCTAssertEqual(weight(3, color: 0), 0)
+        XCTAssertEqual(weight(1.2), 0.0625, accuracy: 1e-6)
+        XCTAssertEqual(weight(3), 0.125)
+        XCTAssertLessThan(weight(3, luma: 25), weight(3))
+        XCTAssertGreaterThanOrEqual(weight(3, luma: 100), 0)
+    }
+
+    func testBlueCorrectionLeavesRetainedEdgesAndColourDifferencesAlone() {
+        var picture = NoiseReductionPicture([0.25, 0.5, 0.75, 0.25, 0.5, 0.25, 0.25, 0.5, 1], width: 3, height: 1)
+        let before = picture
+        picture.c2 = [0, 0, before.c2[2]]
+        picture.removeBlueDetail(from: before.c2, weight: 0.125)
+        XCTAssertEqual(picture.y, [before.y[0] - 0.03125, before.y[1] + 0.03125, before.y[2]])
+        XCTAssertEqual(picture.c1, before.c1)
+        XCTAssertEqual(picture.c2, [0, 0, before.c2[2]])
+    }
+
     func testReadNoiseResponseNeedsAmplifiedBlueAndMeasuredReadNoise() {
         let warm = Self.iso3200
         let daylight = NoiseReduction.Model(scale: SIMD3(0.002, 0.001, 0.001), offset: warm.offset)
