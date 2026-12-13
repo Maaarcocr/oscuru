@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from experiment import GROUPS, blocks, check_settings, effects, treatments
+from experiment import GROUPS, blocks, check_settings, effects, phase_counts, replay_error, sample_grid, treatments
 
 
 class ExperimentTests(unittest.TestCase):
@@ -21,6 +21,28 @@ class ExperimentTests(unittest.TestCase):
                     other = i ^ (1 << bit)
                     a, b = self.rows[indices[i]], self.rows[indices[other]]
                     self.assertEqual([k for k in a if a[k] != b[k]], [control])
+
+    def test_native_sampling_covers_all_phases_after_rotation(self):
+        y, x = sample_grid(4032, 3024)
+        self.assertEqual(phase_counts(y, x), (47628,) * 4)
+        self.assertEqual(phase_counts(3023 - x, y), (47628,) * 4)
+        offsets = 8 * (y[:8, :8] % 8) + x[:8, :8] % 8
+        np.testing.assert_array_equal(np.sort(offsets.ravel()), np.arange(64))
+        with self.assertRaisesRegex(ValueError, "Unbalanced"):
+            phase_counts(y.ravel()[::4], x.ravel()[::4])
+        with self.assertRaises(ValueError):
+            sample_grid(17, 16)
+
+    def test_replay_exposes_cancellation(self):
+        a = np.array([[1, 0]], dtype=np.uint8)
+        b = np.array([[3, 0]], dtype=np.uint8)
+        c = np.array([[0, 0]], dtype=np.uint8)
+        self.assertEqual(replay_error(a, b, c), dict(total=1, moved=4, remaining=9, cross=-12))
+        self.assertEqual(replay_error(b, a, c)["cross"], 4)
+        with self.assertRaises(ValueError):
+            replay_error(a, b, c[:, :1])
+        with self.assertRaises(ValueError):
+            replay_error(a, b, [[np.nan, 0]])
 
     def test_effective_settings_must_match(self):
         rows = [r | {"Profile": "Color"} for r in self.rows]

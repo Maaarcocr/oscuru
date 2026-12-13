@@ -16,6 +16,57 @@ GROUPS = (
 )
 
 
+def sample_grid(height, width):
+    """Return one native (row, column) per 8 × 8 cell, in output orientation.
+
+    The within-cell transform has odd determinant, so an 8 × 8 array of
+    cells visits every offset once. Neither axis is a fixed Bayer phase.
+    """
+    import numpy as np
+
+    if height <= 0 or width <= 0 or height % 8 or width % 8:
+        raise ValueError("Expected complete 8 × 8 cells")
+    y, x = np.indices((height // 8, width // 8))
+    return 8 * y + (y + 2 * x) % 8, 8 * x + (3 * y + x) % 8
+
+
+def phase_counts(rows, columns):
+    """Reject a sample that skips or overweights a Bayer phase."""
+    import numpy as np
+
+    y, x = np.asarray(rows), np.asarray(columns)
+    if (y.shape != x.shape or not y.size or y.dtype.kind not in "iu" or x.dtype.kind not in "iu"
+            or np.any(y < 0) or np.any(x < 0)):
+        raise ValueError("Expected paired native pixel indices")
+    phase = (y % 2).astype(int) * 2 + (x % 2).astype(int)
+    counts = np.bincount(phase.ravel(), minlength=4)
+    if counts.min() == 0 or counts.max() - counts.min() > 1:
+        raise ValueError(f"Unbalanced Bayer phases {counts.tolist()}")
+    return tuple(map(int, counts))
+
+
+def replay_error(observed, replay, reference):
+    """Split the error at a controlled substitution, in a common vector space.
+
+    Replay is the same downstream code run on a reference-derived input.
+    The cross term is negative when the two residuals partly cancel.
+    """
+    import numpy as np
+
+    a, b, c = (np.asarray(z, dtype=np.float64) for z in (observed, replay, reference))
+    if a.shape != b.shape or a.shape != c.shape or a.ndim < 2 or not a.size:
+        raise ValueError("Expected three aligned arrays with channels last")
+    if not all(np.isfinite(z).all() for z in (a, b, c)):
+        raise ValueError("Non-finite measurements")
+
+    def dot(u, v):
+        return float(np.mean(np.sum(u * v, axis=-1)))
+
+    moved, remaining = a - b, b - c
+    return dict(total=dot(a - c, a - c), moved=dot(moved, moved),
+                remaining=dot(remaining, remaining), cross=2 * dot(moved, remaining))
+
+
 def treatments(target, groups=GROUPS):
     """Yield every state once. Adjacent groups share one boundary."""
     keys = [key for group in groups for key in group]

@@ -27,6 +27,11 @@ from a calibration runner. They do not operate Lightroom or change the editor.
    in linear ProPhoto, then convert to Lab D50. For detail, subtract each
    cell's Lab value from corresponding native pixel samples. Use the same
    sample coordinates across treatments and engines, covering every Bayer phase.
+   For frames divisible by eight, `rows, columns = sample_grid(height, width)`
+   gives one site per cell. Run `phase_counts(rows, columns)` **after** any
+   subsampling, before masking by colour. For a 4032 × 3024 frame this gives
+   47,628 samples per phase. Keeping every fourth entry of the flattened grid
+   drops two phases. For geometric edits verify registration separately.
 5. For each group, run `effects` on those paired vectors. Score final images
    separately with CIEDE2000 and direct sRGB exports. Report mean absolute
    error, tails and exact RGB counts, with and without black. A clipped black
@@ -68,6 +73,31 @@ patches, matched mosaic and linear DNGs, profile bypasses and signed exposure
 sweeps to isolate it. The design measures two levels per control and only
 within-group interactions. Change the groups or take intermediate samples to
 test cross-group interactions and nonlinear response.
+
+## Detect compensating errors
+
+Save the scene-linear RGB just before the colour stages. Run the downstream
+stages again with the same values. Check that the result reproduces the original
+render within the precision of the capture. Repeat with the corresponding
+values from a controlled reference export. Only pointwise stages can run on
+isolated samples. Keep whole frames for local and image-dependent stages.
+
+One useful reference is a private copy of a DNG with its sensor samples intact,
+a named identity profile, no creative look and no sharpening. Check the actual
+profile and settings Lightroom used. Repeat at a lower exposure and undo its gain.
+Reject clipped samples, the highlight roll-off and black-floor ambiguities. A
+linear-profile TIFF is a proxy. Camera identification, denoising and negative
+channels can all differ from the original RAW path. Check those assumptions
+before assigning the residual to any one component.
+
+Pass three aligned Lab arrays to `replay_error(observed, replay, reference)`.
+The original squared error equals `moved + remaining + cross`. The first
+two terms are the squared size of the substitution and the squared error
+after it. A negative cross term measures cancellation. If it is large, a
+change that improves the input alone may make the final image worse. Evaluate
+the upstream and downstream changes together, including both changes alone
+as controls. Keep the end-to-end comparison against Lightroom as the decision
+criterion.
 
 Keep the check set fixed while comparing candidates. Inspect per-scene and
 per-control regressions, repeat on fresh holdouts and retain earlier results.
