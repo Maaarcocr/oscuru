@@ -81,6 +81,48 @@ import Testing
         "dark-exposure": (5.5, 16.2, 4.4), "bright-exposure": (5.5, 16.2, 4.4)
     ]
 
+    /// Lightroom Classic, process 15.4, Adobe Color, sharpening and both
+    /// noise controls off. Mean green in linear ProPhoto over the 8 × 8
+    /// centre of each neutral patch in the 16-bit TIFF. Only the surrounding
+    /// light changes between the two DNGs.
+    @Test func dehazeInTwoSurroundings() throws {
+        let readings: [(Double, [Double], [Double])] = [
+            (-100, [0.32818, 0.67238, 0.79984, 0.88516, 0.93527, 0.95706], [0.44741, 0.81325, 0.89874, 0.93652, 0.95724, 0.96522]),
+            (-50, [0.13275, 0.44052, 0.60092, 0.72503, 0.83705, 0.90654], [0.16238, 0.51877, 0.66756, 0.77172, 0.86262, 0.91493]),
+            (50, [0.02765, 0.17243, 0.30078, 0.43058, 0.59647, 0.73955], [0.02063, 0.11827, 0.20899, 0.31911, 0.47100, 0.63437]),
+            (100, [0.01119, 0.11031, 0.20392, 0.30877, 0.46934, 0.63045], [0.00391, 0.02133, 0.04233, 0.07062, 0.12366, 0.26464])
+        ]
+        let gpu = try GPU.shared()
+        let renderer = try Renderer(gpu: gpu)
+        for bright in [false, true] {
+            let raw = try RawSource(data: Self.negative(bright: bright))
+            let source = KeptDevelopments(raw)
+            let defaults = raw.facts.photoDefaults
+            for (amount, dim, lit) in readings {
+                var state = EditingState(defaults: defaults)
+                try state.set(["Sharpness": 0, "ColorNoiseReduction": 0, "LuminanceSmoothing": 0, "Dehaze": .number(amount)])
+                let plan = RenderPlan(state: state, defaults: defaults, aspect: 4.0 / 3, camera: raw.facts.make,
+                                      orientation: raw.facts.orientation, output: .init(space: .sRGB), rawFacts: raw.facts)
+                let texture = try renderer.render(plan, source: source, width: Self.width, height: Self.height, output: .linear)
+                var commands = Commands()
+                let read = commands.read(texture)
+                try gpu.run(commands)
+                let patches = read.data.withUnsafeBytes { bytes in
+                    let pixels = bytes.bindMemory(to: SIMD4<Float>.self)
+                    return [6, 8, 9, 10, 11, 12].map { column in
+                        var sum = 0.0
+                        for y in 76..<84 {
+                            for x in 12..<20 { sum += Double(pixels[y * Self.width + 32 * column + x].y) }
+                        }
+                        return sum / 64
+                    }
+                }
+                let error = zip(patches, bright ? lit : dim).reduce(0.0) { $0 + abs($1.0 - $1.1) } / Double(patches.count)
+                #expect(error < 0.05, "Dehaze \(amount), bright \(bright), mean error \(error)")
+            }
+        }
+    }
+
     @Test func daylight() throws {
         // Lightroom Classic 16.0.1, process 15.4, Adobe Color.
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

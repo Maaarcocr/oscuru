@@ -295,7 +295,15 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         public var baseRadius = 0.03
         public var clarityRadius = 0.012
         public var textureRadius = 0.0025
-        public var veilRadius = 0.02
+        public var veilRadius = 0.087
+
+        /// Radii on the same proxy in every tile. Estimate the colour of the
+        /// air over a wider neighbourhood than the local veil, so isolated
+        /// bright points cannot tint the entire picture.
+        public func hazeRadii(edge: Int) -> (veil: Int, air: Int, guide: Int) {
+            func pixels(_ fraction: Double) -> Int { Swift.max(1, Int((fraction * Double(edge)).rounded())) }
+            return (pixels(0.00545), pixels(0.008), pixels(veilRadius))
+        }
 
         public init(amounts: Amounts, local: [Local<Amounts>] = []) {
             self.amounts = amounts

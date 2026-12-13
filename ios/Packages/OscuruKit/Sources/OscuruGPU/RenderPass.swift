@@ -586,23 +586,64 @@ final class RenderPass {
     }
 
     /// The adaptive tone's coarse-tier fields: the guided filter's A and B of log luminance with
-    /// itself, its blur for clarity, and the blurred least and greatest channels for dehaze.
+    /// itself, a blur for clarity and the guided dark channel for dehaze.
     func adaptiveToneFields(_ proxy: Texture, _ tone: RenderPlan.AdaptiveTone, needs: RenderRun.ToneFields, commands: inout Commands) throws -> StageFields {
         let edge = Double(Swift.max(proxy.width, proxy.height))
-        // Log luminance, and the least and greatest channels (two), each taken from the proxy as
-        // it is read.
         let base = needs.needsBase ? try guided(
             proxy, valuesField: .logLuminance, guide: proxy, guideField: .logLuminance, radius: Swift.max(1, Int((tone.baseRadius * edge).rounded())),
             epsilon: 0.25, commands: &commands) : nil
         let blurred = needs.contains(.clarity) ? try blur(proxy, sigma: tone.clarityRadius * edge, format: .r32Float, field: .logLuminance, commands: &commands) : nil
-        let veil = needs.contains(.dehaze) ? try blur(proxy, sigma: tone.veilRadius * edge, format: .rg32Float, field: .extremes, commands: &commands) : nil
         let middles = needs.contains(.middles) ? try adaptiveMiddles(proxy, commands: &commands) : nil
-        return .adaptiveTone(base: base, clarity: blurred, veil: veil, middles: middles)
+        if needs.contains(.dehaze) {
+            let (veil, state) = try atmosphere(proxy, tone: tone, middles: middles, commands: &commands)
+            return .adaptiveTone(base: base, clarity: blurred, veil: veil, middles: state)
+        }
+        return .adaptiveTone(base: base, clarity: blurred, veil: nil, middles: middles)
     }
 
-    /// Select the 90th percentile one byte at a time, keeping the rank within the selected
-    /// prefix and the mean of log luminance on the GPU. Every tile reads the same final texel.
-    func adaptiveMiddles(_ proxy: Texture, commands: inout Commands) throws -> Texture {
+    /// One airlight colour for every tile. Take the average over the top
+    /// 0.1% of the dark channel, sharing boundary ties across the frame.
+    func atmosphere(_ proxy: Texture, tone: RenderPlan.AdaptiveTone, middles: Texture?, commands: inout Commands) throws -> (Texture, Texture) {
+        let w = proxy.width, h = proxy.height
+        let radii = tone.hazeRadii(edge: Swift.max(w, h))
+        func minimum(_ source: Texture, vertical: Bool) throws -> Texture {
+            let out = try transients.texture(width: w, height: h, format: .rg32Float, label: "dark channel")
+            var params = Params()
+            params.int(radii.veil)
+            params.int(radii.air)
+            params.uint(vertical ? 1 : 0)
+            commands.dispatch(try renderer.kernel("dark", "minimum"), over: out.bounds,
+                              [.params(params), .texture(source), .storage(out)])
+            return out
+        }
+        let rows = try minimum(proxy, vertical: false)
+        let dark = try minimum(rows, vertical: true)
+        transients.release(rows)
+        let veil = try guided(dark, guide: proxy, guideField: .luminance,
+                              radius: radii.guide, epsilon: 0.0075, commands: &commands)
+        let cutoff = try adaptiveMiddles(dark, darkChannel: true, commands: &commands)
+        let bands = (w * h + 4095) / 4096
+        let sums = try transients.texture(width: bands, height: 1, format: .rgba32Float, label: "airlight sums")
+        let state = try transients.texture(width: 2, height: 1, format: .rgba32Float, label: "tone and airlight")
+        var params = Params()
+        params.uint(w * h)
+        params.uint(bands)
+        params.uint(0)
+        let kernel = try renderer.kernel("airlight", "airlight")
+        commands.dispatch(kernel, width: 256 * bands, [.params(params), .texture(proxy), .texture(dark), .texture(cutoff), .storage(sums)])
+        var finish = Params()
+        finish.uint(w * h)
+        finish.uint(bands)
+        finish.uint(1)
+        commands.dispatch(kernel, width: 256, [.params(finish), .texture(sums), .texture(dark), .texture(middles ?? renderer.nothing), .storage(state)])
+        transients.release([dark, cutoff, sums])
+        if let middles { transients.release(middles) }
+        return (veil, state)
+    }
+
+    /// Select a percentile one byte at a time. For tone, return the frame's
+    /// statistics around p90. For airlight, return the cutoff and its tie weight.
+    func adaptiveMiddles(_ proxy: Texture, darkChannel: Bool = false, commands: inout Commands) throws -> Texture {
         let pixels = proxy.width * proxy.height
         let bands = (pixels + 8191) / 8192
         let counts = try transients.texture(width: 256, height: bands, format: .rgba32Float, label: "tone histogram")
@@ -613,7 +654,8 @@ final class RenderPass {
             params.uint(pixels)
             params.uint(bands)
             params.uint(shift)
-            params.uint(9 * (pixels - 1) / 10)
+            params.uint(darkChannel ? pixels - Swift.max(1, pixels / 1000) : 9 * (pixels - 1) / 10)
+            params.uint(darkChannel ? 1 : 0)
             commands.dispatch(try renderer.kernel("middles", "histogram"), width: 256 * bands,
                               [.params(params), .texture(proxy), .texture(state), .storage(counts)])
             commands.dispatch(try renderer.kernel("middles", "select_byte"), width: 256,
@@ -1032,7 +1074,6 @@ final class RenderPass {
     /// The fields `fields.wgsl` works out from a picture.
     enum Field: Int {
         case logLuminance = 0
-        case extremes = 1
         case bright = 2
         case luminance = 3
         case luma = 4

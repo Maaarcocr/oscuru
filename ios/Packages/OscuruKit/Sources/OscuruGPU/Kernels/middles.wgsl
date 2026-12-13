@@ -7,6 +7,7 @@ struct Params {
     bands: u32,
     shift: u32,
     rank: u32,
+    dark: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -28,8 +29,8 @@ fn histogram(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_inde
     var chroma = 0.0;
     for (var i = 256u * group.x + lane; i < params.pixels; i += 256u * params.bands) {
         let rgb = textureLoad(source, vec2u(i % width, i / width), 0).rgb;
-        let y = max(luminance(rgb), 9.5367431640625e-7);
-        if (params.shift == 24u) {
+        let y = select(max(luminance(rgb), 9.5367431640625e-7), rgb.g, params.dark != 0u);
+        if (params.shift == 24u && params.dark == 0u) {
             sum += log2(y);
             let peak = max(rgb.r, max(rgb.g, rgb.b));
             let least = min(rgb.r, min(rgb.g, rgb.b));
@@ -53,6 +54,7 @@ fn select_byte(@builtin(local_invocation_index) lane: u32) {
     let first = params.shift == 24u;
     let rank = select(u32(old.y), params.rank, first);
     var remaining = rank;
+    var tied = 0u;
     var prefix = select(bitcast<u32>(old.x), 0u, first);
     var sum = 0.0;
     var below = 0u;
@@ -62,6 +64,7 @@ fn select_byte(@builtin(local_invocation_index) lane: u32) {
         if (below <= rank && rank < below + count) {
             prefix |= i << params.shift;
             remaining = rank - below;
+            tied = count;
         }
         below += count;
         sum += totals[i].y;
@@ -71,7 +74,9 @@ fn select_byte(@builtin(local_invocation_index) lane: u32) {
     let y = bitcast<f32>(prefix);
     let saturation = select(old.w, chroma / f32(params.pixels), first);
     var state = vec4f(y, f32(remaining), key, saturation);
-    if (params.shift == 0u) {
+    if (params.shift == 0u && params.dark != 0u) {
+        state = vec4f(y, f32(tied - remaining) / f32(max(tied, 1u)), 0.0, 0.0);
+    } else if (params.shift == 0u) {
         let m = -2.4739311883324122; // log₂ 0.18
         let p90 = log2(y);
         let contrast = smoothstep(1.0, 2.0, p90 - key);

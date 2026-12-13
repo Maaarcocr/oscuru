@@ -176,7 +176,7 @@ const MIDDLE = -2.4739311883324122; // log₂ 0.18
 
 // [highlights, shadows, clarity, texture, dehaze, fields, count, recovery EV, shadow protection,
 // shadow exposure EV, (mask, five amounts)…]. 1 clarity's blur (coarse1), 2 texture's blur
-// (fine0), 4 dehaze's veil and white (coarse2), 8 highlights and shadows (fine1).
+// (fine0), 4 guided veil (coarse2) and airlight (fine1[1]), 8 highlights and shadows (fine1).
 // 16 adjusts global Bayer shadow lift using the same fields as 8.
 fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var local = array<f32, 5>(0.0, 0.0, 0.0, 0.0, 0.0);
@@ -226,14 +226,27 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     }
     var c = p * exp2(delta);
     if ((fields & 4u) != 0u && dehaze != 0.0) {
-        let veil = field_at(coarse2, position, params.frame);
-        let v = veil.x;
-        let w = max(veil.y, v + 0.001);
+        let ab = field_at(coarse2, position, params.frame);
+        let d = ab.x * max(luminance(p), 9.5367431640625e-7) + ab.y;
+        if (d <= 0.0) { return c; }
+        let air = textureLoad(fine1, vec2i(1, 0), 0).rgb;
+        let white = max(1e-6, dot(air, vec3f(1.0 / 3.0)));
+        let a = min(1.0, abs(dehaze));
+        let input_rgb = max(c, vec3f(0.0));
         if (dehaze > 0.0) {
-            let k = 0.8 * min(1.0, dehaze);
-            c = max(vec3f(0.0), (c - k * v) / (1.0 - k * v / w));
+            let peak = max(input_rgb.r, max(input_rgb.g, input_rgb.b));
+            let least = min(input_rgb.r, min(input_rgb.g, input_rgb.b));
+            let ambient = mix(1.0, mix(white, peak, 0.208), smoothstep(0.207, 0.490, peak));
+            let fog = min(0.999, 0.857 * d / ambient);
+            let slope = 1.0 + a * fog / (1.0 - fog);
+            let top = max(0.0, peak + (peak - ambient) * (slope - 1.0));
+            let floor_value = 0.392 * (least / max(peak, 1e-9)) * top;
+            let scale = min(slope, (top - floor_value) / max(peak - least, 1e-9));
+            c = max(vec3f(0.0), vec3f(top) - (vec3f(peak) - input_rgb) * scale);
         } else {
-            c = c + (w - c) * 0.5 * min(1.0, -dehaze);
+            let hazy = mix(air, input_rgb, exp(-4.75 * d / white));
+            let eps = vec3f(1e-6);
+            c = exp2(mix(log2(max(input_rgb, eps)), log2(max(hazy, eps)), a));
         }
     }
     return c;

@@ -1023,6 +1023,85 @@ public enum ReferenceRenderer {
         2.25 * (1 + 0.33 * Swift.min(highlights, 0)) * (1 - ColorPipeline.smoothstep(-6, -0.1, base))
     }
 
+    /// Least primary in a square, in two separable minimum passes. A small
+    /// light surrounded by dark pixels cannot set the colour of the air.
+    static func darkChannel(_ values: [Float], width: Int, height: Int, radius: Int) -> [Float] {
+        var rows = values
+        for y in 0..<height {
+            let at = y * width
+            for x in 0..<width {
+                var low = values[at + x]
+                for i in Swift.max(0, x - radius)...Swift.min(width - 1, x + radius) {
+                    low = Swift.min(low, values[at + i])
+                }
+                rows[at + x] = low
+            }
+        }
+        var result = rows
+        for y in 0..<height {
+            for x in 0..<width {
+                var low = rows[y * width + x]
+                for i in Swift.max(0, y - radius)...Swift.min(height - 1, y + radius) {
+                    low = Swift.min(low, rows[i * width + x])
+                }
+                result[y * width + x] = low
+            }
+        }
+        return result
+    }
+
+    /// Mean RGB of the top 0.1% by dark channel. Share the remaining
+    /// weight among equal values so the result is independent of scan order.
+    static func airlight(_ proxy: ReferenceImage, dark: [Float]) -> SIMD3<Double> {
+        let n = Swift.max(1, dark.count / 1000)
+        let threshold = dark.sorted()[dark.count - n]
+        var sum = SIMD3<Double>.zero, ties = SIMD3<Double>.zero
+        var above = 0, equal = 0
+        for i in dark.indices where dark[i] >= threshold {
+            let rgb = SIMD3<Double>(Swift.max(0, Double(proxy.pixels[3 * i])),
+                                    Swift.max(0, Double(proxy.pixels[3 * i + 1])),
+                                    Swift.max(0, Double(proxy.pixels[3 * i + 2])))
+            if dark[i] > threshold {
+                sum += rgb
+                above += 1
+            } else {
+                ties += rgb
+                equal += 1
+            }
+        }
+        return (sum + ties * (Double(n - above) / Double(equal))) / Double(n)
+    }
+
+    /// Both directions start at the incoming colour. Positive amounts remove
+    /// a neutral veil and limit the change in saturation. Negative amounts
+    /// interpolate toward the measured air colour in log light.
+    static func dehazed(_ pixel: SIMD3<Double>, amount: Double, dark: Double, air: SIMD3<Double>) -> SIMD3<Double> {
+        guard amount != 0, dark > 0 else { return pixel }
+        let white = Swift.max(1e-6, (air.x + air.y + air.z) / 3)
+        let a = Swift.min(1, abs(amount))
+        let c = SIMD3<Double>(Swift.max(0, pixel.x), Swift.max(0, pixel.y), Swift.max(0, pixel.z))
+        if amount > 0 {
+            let peak = Swift.max(c.x, c.y, c.z)
+            let least = Swift.min(c.x, c.y, c.z)
+            let weight = ColorPipeline.smoothstep(0.207, 0.490, peak)
+            let ambient = 1 + weight * (white + 0.208 * (peak - white) - 1)
+            let fog = Swift.min(0.999, 0.857 * dark / ambient)
+            let slope = 1 + a * fog / (1 - fog)
+            let top = Swift.max(0, peak + (peak - ambient) * (slope - 1))
+            let floor = 0.392 * (least / Swift.max(peak, 1e-9)) * top
+            let scale = Swift.min(slope, (top - floor) / Swift.max(peak - least, 1e-9))
+            return SIMD3(repeating: top) - (SIMD3(repeating: peak) - c) * scale
+        }
+        let hazy = air + (c - air) * exp(-4.75 * dark / white)
+        var out = SIMD3<Double>.zero
+        for k in 0..<3 {
+            let start = log2(Swift.max(c[k], 1e-6))
+            let end = log2(Swift.max(hazy[k], 1e-6))
+            out[k] = exp2(start + a * (end - start))
+        }
+        return out
+    }
+
     /// Changes to log₂ luminance L (of linear ProPhoto, at least 2⁻²⁰), applied by scaling every
     /// channel by 2^ΔL. With m = log₂ 0.18 and amounts the global ones plus each local one times
     /// its mask's weight:
@@ -1035,10 +1114,8 @@ public enum ReferenceRenderer {
     /// - clarity: ΔL += 0.6 · amount · (L − C↑) · (1 − smoothstep(1.5, 4, |B − m|)), C the coarse
     ///   tier's L blurred by σ = `clarityRadius` of its long edge;
     /// - texture: ΔL += 0.5 · amount · (L − G(L)), G a blur of σ = `textureRadius` of the full long edge;
-    /// - dehaze, after the rest: V↑ and W↑, the coarse tier's least and greatest channel blurred by
-    ///   σ = `veilRadius` of its long edge; above 0 each channel becomes (c − k V) / (1 − k V /
-    ///   max(W, V + 0.001)), clamped at 0, k = 0.8 · min(1, amount); below 0 it moves toward W by
-    ///   0.5 · min(1, −amount).
+    /// - dehaze uses the incoming luminance to guide the dark channel, then
+    ///   removes or adds haze on the result of the other adjustments.
     static func adaptiveTone(_ image: inout ReferenceImage, _ tone: RenderPlan.AdaptiveTone, weight: (Int) -> [Float]?, coarse: ReferenceImage) {
         let (width, height) = (image.width, image.height)
         let count = width * height
@@ -1088,21 +1165,22 @@ public enum ReferenceRenderer {
             for c in 0..<3 { image.pixels[index * 3 + c] *= gain }
         }
         guard dehaze.contains(where: { $0 != 0 }) else { return }
-        let sigma = tone.veilRadius * coarseEdge
-        let veil = up(blur(channel(coarse) { Swift.min($0, $1, $2) }, width: coarse.width, height: coarse.height, sigma: sigma))
-        let white = up(blur(channel(coarse) { Swift.max($0, $1, $2) }, width: coarse.width, height: coarse.height, sigma: sigma))
-        for index in 0..<count where dehaze[index] != 0 {
-            let v = Double(veil[index])
-            let w = Swift.max(Double(white[index]), v + 0.001)
-            for c in 0..<3 {
-                let value = Double(image.pixels[index * 3 + c])
-                if dehaze[index] > 0 {
-                    let k = 0.8 * Swift.min(1, dehaze[index])
-                    image.pixels[index * 3 + c] = Float(Swift.max(0, (value - k * v) / (1 - k * v / w)))
-                } else {
-                    image.pixels[index * 3 + c] = Float(value + (w - value) * 0.5 * Swift.min(1, -dehaze[index]))
-                }
-            }
+        let radii = tone.hazeRadii(edge: coarse.longEdge)
+        let least = channel(coarse) { Swift.max(0, Swift.min($0, $1, $2)) }
+        func dark(_ radius: Int) -> [Float] {
+            darkChannel(least, width: coarse.width, height: coarse.height, radius: radius)
+        }
+        let light = airlight(coarse, dark: dark(radii.air))
+        let coefficients = guidedCoefficients(dark(radii.veil), guide: channel(coarse, luminance),
+                                              width: coarse.width, height: coarse.height,
+                                              radius: radii.guide, epsilon: 0.0075)
+        let veilA = up(coefficients.0), veilB = up(coefficients.1)
+        for i in 0..<count where dehaze[i] != 0 {
+            let at = i * 3
+            let rgb = SIMD3<Double>(Double(image.pixels[at]), Double(image.pixels[at + 1]), Double(image.pixels[at + 2]))
+            let d = Double(veilA[i]) * exp2(Double(logL[i])) + Double(veilB[i])
+            let result = dehazed(rgb, amount: dehaze[i], dark: d, air: light)
+            for c in 0..<3 { image.pixels[at + c] = Float(result[c]) }
         }
     }
 

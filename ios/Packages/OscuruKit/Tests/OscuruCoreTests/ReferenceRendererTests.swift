@@ -20,6 +20,49 @@ final class ReferenceRendererTests: XCTestCase {
         for channel in 0..<3 { XCTAssertEqual(out[3, 3][channel], ColorPipeline.encode(0.18), accuracy: 2e-4) }
     }
 
+    func testAirlightSharesTiesAtTheCutoff() {
+        // Two pixels' worth of light. One is above the cutoff and three
+        // differently coloured samples share the second place.
+        let colours: [[Double]] = [[1, 1, 1], [1, 0.25, 0.25], [0.25, 1, 0.25], [0.25, 0.25, 1]]
+        for order in [colours, Array(colours.reversed())] {
+            let proxy = ReferenceImage(width: 50, height: 40) { x, y in
+                y == 0 && x < 4 ? order[x] : [0, 0, 0]
+            }
+            let dark = ReferenceRenderer.channel(proxy) { min($0, $1, $2) }
+            XCTAssertEqual(ReferenceRenderer.airlight(proxy, dark: dark), SIMD3(repeating: 0.75))
+        }
+    }
+
+    func testASmallColouredLightCannotSetTheAirlightForTheWholeFrame() {
+        let proxy = ReferenceImage(width: 101, height: 43) { x, y in
+            if x == 0 && y == 0 { return [5, 2, 4] }
+            if x > 40 && x < 60 && y > 10 && y < 30 { return [0.5, 0.625, 0.75] }
+            return [0.1, 0.1, 0.1]
+        }
+        let least = ReferenceRenderer.channel(proxy) { min($0, $1, $2) }
+        let dark = ReferenceRenderer.darkChannel(least, width: 101, height: 43, radius: 1)
+        XCTAssertEqual(dark.first, Float(0.1))
+        XCTAssertEqual(ReferenceRenderer.airlight(proxy, dark: dark), SIMD3(0.5, 0.625, 0.75))
+    }
+
+    func testDehazePreservesClearPixelsAndBoundsSaturation() {
+        let light = SIMD3<Double>(0.6, 0.7, 0.8)
+        let rgb = SIMD3<Double>(1.2, 0.4, 0.1)
+        for amount in [-1.0, 0, 1] {
+            XCTAssertEqual(ReferenceRenderer.dehazed(rgb, amount: amount, dark: 0, air: light), rgb)
+        }
+        let clear = ReferenceRenderer.dehazed(rgb, amount: 1, dark: 0.6, air: light)
+        XCTAssertGreaterThan(clear.x, 1)
+        XCTAssertGreaterThan(clear.x, clear.y)
+        XCTAssertGreaterThan(clear.y, clear.z)
+        XCTAssertEqual(clear.z / clear.x, 0.392 * rgb.z / rgb.x, accuracy: 1e-10)
+        let hazy = ReferenceRenderer.dehazed(rgb, amount: -1, dark: 0.6, air: light)
+        let half = ReferenceRenderer.dehazed(rgb, amount: -0.5, dark: 0.6, air: light)
+        for c in 0..<3 {
+            XCTAssertEqual(half[c] * half[c], rgb[c] * hazy[c], accuracy: 1e-10)
+        }
+    }
+
     func testClippingOneChannelLeavesTheOthersAlone() {
         for space in [RenderPlan.Output.Space.displayP3, .sRGB] {
             let inverse = ProfileTables.toProPhoto(space == .displayP3 ? 3 : 0)
