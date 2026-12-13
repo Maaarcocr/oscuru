@@ -281,16 +281,26 @@ fn level_adjust(e: f32, s: u32, setting: u32) -> f32 {
     return clamp((1.0 - w) * a + w * b, 0.0, 1.0);
 }
 
-// ReferenceRenderer.toneLevels. Blacks and Whites scale by luminance.
-// Contrast bends the extremes of RGB with the middle channel in proportion.
+fn lower_black(v: f32, setting: u32) -> f32 {
+    return srgb_decode(level_adjust(srgb_encode(max(0.0, v)), 0u, setting));
+}
+
+// ReferenceRenderer.toneLevels. RenderProgram.levels packs the lower row
+// of Blacks at setting + 2. Only negative amounts have row 0 or 1 there.
 fn tone_levels(c: vec3f, setting: u32) -> vec3f {
     var p = c;
-    if (level_active(setting, 0u) || level_active(setting, 1u)) {
-        let y = max(0.0, luminance(c));
-        let e = level_adjust(srgb_encode(y), 0u, setting);
+    let lower = data[setting + 2u] < 2u;
+    if (lower) {
+        p = vec3f(lower_black(p.r, setting), lower_black(p.g, setting), lower_black(p.b, setting));
+    }
+    let lift = !lower && level_active(setting, 0u);
+    if (lift || level_active(setting, 1u)) {
+        let y = max(0.0, luminance(p));
+        var e = srgb_encode(y);
+        if (lift) { e = level_adjust(e, 0u, setting); }
         let toned = srgb_decode(level_adjust(e, 1u, setting));
-        p = vec3f(toned);
-        if (y > 1e-9) { p = c * toned / y; }
+        if (y > 1e-9) { p = p * toned / y; }
+        else { p = vec3f(toned); }
     }
     if (!level_active(setting, 2u)) { return p; }
     let low = min(p.r, min(p.g, p.b));

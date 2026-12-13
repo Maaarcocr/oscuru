@@ -672,11 +672,11 @@ public enum FittedModel {
 
     public enum ToneSlider: Sendable { case whites, blacks, contrast }
 
-    /// Whites2012, Blacks2012 or Contrast2012 at `value` (-100...100) on encoded luminance `E`, for
+    /// Whites2012, Blacks2012 or Contrast2012 at `value` (-100...100) on encoded input `E`, for
     /// an image with `levels`. Whites and Blacks move a curve placed between the image's black and
     /// white levels; Contrast turns about a pivot set by the image's median and mean. Fitted at
     /// -100, -50, 50 and 100 on single-slider renders; between those (and 0, no change) the
-    /// outputs blend linearly. Returns encoded luminance in 0...1. Each was fitted alone: applied
+    /// outputs blend linearly. Returns an encoded value in 0...1. Each was fitted alone: applied
     /// together, they are applied one after another.
     public static func toneLevel(_ E: Double, _ slider: ToneSlider, _ value: Double, levels L: ImageLevels, _ P: Parameters = .fitted) -> Double {
         if value == 0 { return E }

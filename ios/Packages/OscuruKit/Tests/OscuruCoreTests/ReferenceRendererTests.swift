@@ -192,6 +192,27 @@ final class ReferenceRendererTests: XCTestCase {
         }
     }
 
+    /// Same six Lightroom patches as the Contrast test. The weakest channel
+    /// can go to zero while the other two still carry colour.
+    func testLowerBlacksOnColouredPatches() {
+        let levels = FittedModel.ImageLevels(p1: 0, p50: 0.146, p999: 0.98494, mean: 0.35324)
+        let settings = RenderPlan.Levels(whites: 0, blacks: -100, contrast: 0)
+        let patches: [(base: [Double], lowered: [Double])] = [
+            ([0.49672, 0.41460, 0.25702], [0.40567, 0.31303, 0.15398]),
+            ([0.28419, 0.33032, 0.56373], [0.18149, 0.22645, 0.48497]),
+            ([0.41102, 0.62412, 0.09637], [0.30325, 0.55178, 0.01924]),
+            ([0.42338, 0.17446, 0.04570], [0.30745, 0.06644, 0.00000]),
+            ([0.43329, 0.15207, 0.46329], [0.33409, 0.06351, 0.36656]),
+            ([0.25542, 0.50284, 0.55170], [0.15520, 0.41478, 0.47002])
+        ]
+        var error = 0.0
+        for patch in patches {
+            let rgb = ReferenceRenderer.toneLevels(patch.base, settings, levels)
+            for c in 0..<3 { error += abs(rgb[c] - patch.lowered[c]) }
+        }
+        XCTAssertLessThan(error / Double(patches.count * 3), 0.011)
+    }
+
     func testToneCurvesKeepHues() {
         let curve = RenderPlan.table(.sRGB) { pow($0, 0.5) }
         let p = ReferenceRenderer.rgbTone([0.4, 0.1, 0.2], curve.evaluate)

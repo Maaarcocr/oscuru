@@ -891,23 +891,27 @@ public enum ReferenceRenderer {
 
     static func prophotoLuminance(_ p: [Double]) -> Double { 0.2880402 * p[0] + 0.7118741 * p[1] + 0.0000857 * p[2] }
 
-    /// Blacks and Whites scale by luminance. Global Contrast acts on the
-    /// lightest and darkest primaries and keeps the middle one in proportion.
+    /// Lowering Blacks bends each primary independently. Raising Blacks and
+    /// adjusting Whites scale by luminance. Contrast preserves hue.
     static func toneLevels(_ p: [Double], _ levels: RenderPlan.Levels, _ image: FittedModel.ImageLevels) -> [Double] {
+        func adjust(_ value: Double, _ slider: FittedModel.ToneSlider, _ amount: Double) -> Double {
+            let e = FittedModel.srgbEncode(Swift.max(0, value))
+            return FittedModel.srgbDecode(FittedModel.toneLevel(e, slider, amount, levels: image))
+        }
         var rgb = p
-        if levels.blacks != 0 || levels.whites != 0 {
-            let luminance = Swift.max(0, prophotoLuminance(p))
+        if levels.blacks < 0 {
+            rgb = rgb.map { adjust($0, .blacks, levels.blacks) }
+        }
+        if levels.blacks > 0 || levels.whites != 0 {
+            let luminance = Swift.max(0, prophotoLuminance(rgb))
             var e = FittedModel.srgbEncode(luminance)
-            e = FittedModel.toneLevel(e, .blacks, levels.blacks, levels: image)
+            if levels.blacks > 0 { e = FittedModel.toneLevel(e, .blacks, levels.blacks, levels: image) }
             e = FittedModel.toneLevel(e, .whites, levels.whites, levels: image)
             let target = FittedModel.srgbDecode(e)
-            rgb = luminance > 1e-9 ? p.map { $0 * target / luminance } : [target, target, target]
+            rgb = luminance > 1e-9 ? rgb.map { $0 * target / luminance } : [target, target, target]
         }
         guard levels.contrast != 0 else { return rgb }
-        return rgbTone(rgb) { value in
-            let e = FittedModel.srgbEncode(Swift.max(0, value))
-            return FittedModel.srgbDecode(FittedModel.toneLevel(e, .contrast, levels.contrast, levels: image))
-        }
+        return rgbTone(rgb) { adjust($0, .contrast, levels.contrast) }
     }
 
     static func toneCurve(_ image: inout ReferenceImage, _ tone: RenderPlan.ToneCurve, levels: FittedModel.ImageLevels? = nil, weight: (Int) -> [Float]?) {

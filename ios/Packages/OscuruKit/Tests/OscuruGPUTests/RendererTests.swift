@@ -388,6 +388,7 @@ struct RendererTests {
             .init(whites: 100, blacks: 0, contrast: 0), .init(whites: -100, blacks: 0, contrast: 0), .init(whites: 0, blacks: 100, contrast: 0),
             .init(whites: 0, blacks: -100, contrast: 0), .init(whites: 0, blacks: 0, contrast: 100), .init(whites: 0, blacks: 0, contrast: -100),
             .init(whites: 50, blacks: -50, contrast: 50), .init(whites: 30, blacks: -65, contrast: 20), .init(whites: -75, blacks: 80, contrast: -35),
+            .init(whites: 15, blacks: -10, contrast: 0), .init(whites: -8, blacks: -10, contrast: 0),
             .init(whites: 12, blacks: 8, contrast: -80), .init(whites: 0, blacks: 0, contrast: 0),
         ]
         var ring = Mask(area: MaskArea(type: "radial"))
