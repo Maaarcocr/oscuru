@@ -433,6 +433,37 @@ final class NoiseReductionTests: XCTestCase {
         XCTAssertLessThan(after.chroma, 0.2 * before.chroma)
     }
 
+    func testFlatPatchesCannotSilenceNoiseInTheRestOfTheFrame() {
+        let side = 768
+        let levels: [Float] = [0.012, 0.032, 0.063, 0.125, 0.25, 0.5]
+        let profile = NoiseModel(scale: 0.00063, offset: 0.00000225)
+        func estimate(_ tag: [NoiseModel], flat: (Int, Int) -> Bool) -> NoiseReduction.Model {
+            var samples = [Float](repeating: 0, count: side * side)
+            var random = NoiseCalibration.Gaussian(seed: 9)
+            for y in 0..<side {
+                let level = levels[y / 128]
+                let sigma = Float(profile.scale * Double(level) + profile.offset).squareRoot()
+                for x in 0..<side {
+                    samples[y * side + x] = level + (flat(x, y) ? 0 : sigma * random.next())
+                }
+            }
+            let sensor = RawImage(width: side, height: side, planes: 1, samples: samples)
+            return NoiseReduction.estimate(sensor, cfa: NoiseCalibration.rggb, profile: tag)
+        }
+        let model = estimate([profile]) { x, _ in x < side / 4 }
+        for c in 0..<3 {
+            XCTAssertEqual(model.scale[c], Float(profile.scale), accuracy: 0.0001)
+            XCTAssertEqual(model.offset[c], Float(profile.offset), accuracy: 0.0000005)
+        }
+
+        // Without a tag the noisy levels must still drive the fit. Make the
+        // three dim levels entirely constant and keep noise in the bright ones.
+        let measured = estimate([]) { _, y in y < side / 2 }
+        for c in 0..<3 {
+            XCTAssertEqual(measured.scale[c], Float(profile.scale), accuracy: 0.00015)
+        }
+    }
+
     func testAnImplausibleNoiseTagCannotEraseFineDetail() {
         let points = [0.01, 0.02, 0.05, 0.1, 0.25, 0.5].map { (level: $0, variance: 0.00002 * $0 + 0.0000005) }
         let channels = Array(repeating: points, count: 3)
