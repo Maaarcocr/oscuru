@@ -1001,8 +1001,6 @@ public enum FittedModel {
 
     /// Points are centred and measured in half diagonals. The calibration grid is 3:2.
     public static func perspectiveMatrix(_ st: Settings, _ P: Parameters = .fitted, imageAspect: Double = 1.5, focalLength35mm: Double? = nil) -> Matrix3 {
-        let L = P.lens
-        func sign(_ v: Double) -> Double { v > 0 ? 1 : (v < 0 ? -1 : 0) }
         // A single tilt in the direction of the combined controls. Only that axis
         // foreshortens. Use the angle of view, so a phone and a full-frame lens
         // framing the same scene produce the same transform.
@@ -1025,14 +1023,18 @@ public enum FittedModel {
         let t = st["PerspectiveRotate"] * .pi / 180
         let R = Matrix3([cos(t), sin(t), 0, -sin(t), cos(t), 0, 0, 0, 1])
         let av = st["PerspectiveAspect"]
-        let a = sign(av) * interp(abs(av), L.aspectValues, L.aspectLog)
+        // Aspect changes the ratio of the two axes while preserving area.
+        let stretch = sqrt(1 + 0.002 * abs(av))
+        let a = av < 0 ? 1 / stretch : stretch
         let sc = 100.0 / (st.has("PerspectiveScale") ? st["PerspectiveScale"] : 100)
-        let A = Matrix3.diagonal(RGB(sc * exp(a), sc * exp(-a), 1))
+        let A = Matrix3.diagonal(RGB(sc * a, sc / a, 1))
         var T = Matrix3.identity
         // The same frame fraction on each axis, normalized by the shorter side.
         T[0, 2] = -0.009 * max(imageAspect, 1) * st["PerspectiveX"]
         T[1, 2] = 0.009 * max(1 / imageAspect, 1) * st["PerspectiveY"]
-        return T * A * R * K
+        // Output to source. Shift the pivot in the output frame before scaling
+        // and tilting. The tilt's depth depends on that scaled displacement.
+        return R * K * A * T
     }
 }
 

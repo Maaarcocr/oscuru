@@ -933,6 +933,28 @@ final class ReferenceRendererTests: XCTestCase {
         }
     }
 
+    func testTransformMovesThePivotBeforeScalingAndTilting() {
+        let ratio = 4.0 / 3
+        let m = FittedModel.perspective(vertical: -27, horizontal: 50, rotate: 7, scale: 64, aspect: -54,
+                                        x: -21, y: 14, imageAspect: ratio)
+        let g = RenderPlan.Geometry(outputAspect: ratio, homography: m)
+        // The shifted origin still maps to the source centre after any of these operations.
+        let unit = 0.009 * hypot(ratio, 1.0) / 2
+        let pivot = ReferenceRenderer.place(g, 0.5 - 21 * unit, 0.5 - 14 * unit, sourceWidth: 768, sourceHeight: 576)
+        XCTAssertEqual(pivot.0, 0.5, accuracy: 1e-12)
+        XCTAssertEqual(pivot.1, 0.5, accuracy: 1e-12)
+        // Two independent grid combinations checked against Lightroom's checkerboard and borders.
+        let centre = ReferenceRenderer.place(g, 0.5, 0.5, sourceWidth: 768, sourceHeight: 576)
+        XCTAssertEqual(centre.0, 0.7174432, accuracy: 1e-6)
+        XCTAssertEqual(centre.1, 0.6386738, accuracy: 1e-6)
+        let n = FittedModel.perspective(vertical: 60, horizontal: -50, rotate: -6, scale: 135, aspect: 72,
+                                        x: 16, y: -24, imageAspect: ratio)
+        let other = RenderPlan.Geometry(outputAspect: ratio, homography: n)
+        let p = ReferenceRenderer.place(other, 0.24, 0.76, sourceWidth: 768, sourceHeight: 576)
+        XCTAssertEqual(p.0, 0.2676372, accuracy: 1e-6)
+        XCTAssertEqual(p.1, 0.4625411, accuracy: 1e-6)
+    }
+
     func testHorizontalTiltFollowsTheSensorOnAPortrait() throws {
         var state = EditingState()
         try state.set(["PerspectiveHorizontal": 100])
