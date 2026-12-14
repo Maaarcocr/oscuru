@@ -8,6 +8,68 @@ import Testing
 @testable import OscuruRaw
 
 extension RawSourceTests {
+    @Test func missingNEFInsetUsesTheFullSizePreviewDimensionsInSensorCoordinates() throws {
+        var sensor = OscuruSensor()
+        sensor.white = 4095
+        sensor.cfa = (0, 1, 1, 2)
+        sensor.whiteBalance = (2, 1, 1.5)
+        sensor.xyzToCamera = (1, 0, 0, 0, 1, 0, 0, 0, 1)
+        sensor.width = 3899
+        sensor.height = 2616
+        sensor.leftMargin = 2
+        sensor.nikonPreviewWidth = 3872
+        sensor.nikonPreviewHeight = 2592
+        sensor.orientation = 1
+        let negative = try CameraFile.describe(sensor)
+        let layout = try RawDeveloper.layout(negative)
+        #expect(negative.activeArea.width == 3899 && negative.activeArea.height == 2616)
+        #expect(layout.crop.x == 14 && layout.crop.y == 12)
+        #expect(layout.facts.width == 3872 && layout.facts.height == 2592)
+
+        sensor.width = 4948
+        sensor.height = 3280
+        sensor.leftMargin = 0
+        sensor.nikonPreviewWidth = 4928
+        sensor.nikonPreviewHeight = 3264
+        sensor.orientation = 8
+        let turned = try RawDeveloper.layout(CameraFile.describe(sensor))
+        #expect(turned.crop.x == 8 && turned.crop.y == 8)
+        #expect(turned.facts.width == 3264 && turned.facts.height == 4928)
+
+        // An explicit crop always wins, even if the embedded preview is a different size.
+        sensor.cropX = 1
+        sensor.cropY = 3
+        sensor.cropWidth = 4940
+        sensor.cropHeight = 3272
+        let tagged = try RawDeveloper.layout(CameraFile.describe(sensor))
+        #expect(tagged.crop.x == 1 && tagged.crop.y == 3)
+        #expect(tagged.facts.width == 3272 && tagged.facts.height == 4940)
+    }
+
+    @Test func thumbnailOrIncompleteNEFMetadataCannotTrimTheRaw() throws {
+        var sensor = OscuruSensor()
+        sensor.width = 4948
+        sensor.height = 3280
+        sensor.white = 4095
+        sensor.cfa = (0, 1, 1, 2)
+        sensor.whiteBalance = (2, 1, 1.5)
+        sensor.xyzToCamera = (1, 0, 0, 0, 1, 0, 0, 0, 1)
+        sensor.orientation = 1
+        for (w, h) in [(0, 0), (160, 120), (4096, 3264), (4928, 3200), (4928, 3288), (4927, 3264), (3264, 4928)] {
+            sensor.nikonPreviewWidth = UInt16(w)
+            sensor.nikonPreviewHeight = UInt16(h)
+            let layout = try RawDeveloper.layout(CameraFile.describe(sensor))
+            #expect(layout.facts.width == 4948 && layout.facts.height == 3280)
+        }
+        sensor.nikonPreviewWidth = 4928
+        sensor.nikonPreviewHeight = 3264
+        sensor.frameWidth = 4000
+        sensor.frameHeight = 3000
+        let framed = try RawDeveloper.layout(CameraFile.describe(sensor))
+        #expect(framed.facts.width == 4948 && framed.facts.height == 3280)
+        #expect(framed.facts.photoDefaults.framing != nil)
+    }
+
     @Test func secondCameraInsetFramesTheRecommendedImageWithoutTrimmingIt() throws {
         var sensor = OscuruSensor()
         sensor.width = 4640

@@ -45,6 +45,11 @@ uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor) {
         };
         inset(0, sensor->cropX, sensor->cropY, sensor->cropWidth, sensor->cropHeight);
         inset(1, sensor->frameX, sensor->frameY, sensor->frameWidth, sensor->frameHeight);
+        if (id.maker_index == LIBRAW_CAMERAMAKER_Nikon) {
+            sensor->nikonPreviewWidth = data.thumbnail.twidth;
+            sensor->nikonPreviewHeight = data.thumbnail.theight;
+            sensor->leftMargin = size.left_margin;
+        }
         switch (size.flip) {
             case 0: sensor->orientation = 1; break;
             case 3: sensor->orientation = 3; break;

@@ -37,8 +37,7 @@ enum CameraFile {
             white: Double(sensor.white), gains: [r, g, b], xyzToCamera: [xx, xy, xz, yx, yy, yz, zx, zy, zz])
         // Leave the border in place for demosaic. The developer crops after interpolation,
         // exactly as it does for a DNG, so an odd origin cannot change the Bayer phase.
-        let x = Int(sensor.cropX), y = Int(sensor.cropY)
-        let w = Int(sensor.cropWidth), h = Int(sensor.cropHeight)
+        let (x, y, w, h) = recommendedImage(sensor)
         if x >= 0, y >= 0, w >= 16, h >= 16, x + w <= negative.width, y + h <= negative.height {
             negative.defaultCrop = (Double(x), Double(y), Double(w), Double(h))
         }
@@ -63,5 +62,24 @@ enum CameraFile {
         negative.capture.fNumber = positive(sensor.aperture)
         negative.capture.focalLength = positive(sensor.focalLength)
         return negative
+    }
+
+    private static func recommendedImage(_ sensor: OscuruSensor) -> (Int, Int, Int, Int) {
+        let inset = (Int(sensor.cropX), Int(sensor.cropY), Int(sensor.cropWidth), Int(sensor.cropHeight))
+        // Some NEFs give only the sensor extent. Trust a full-size preview's dimensions
+        // only for a narrow border when both inset tags are absent. All pixels still
+        // come from the mosaic, with the border available during demosaic.
+        let w = Int(sensor.nikonPreviewWidth), h = Int(sensor.nikonPreviewHeight)
+        let dx = Int(sensor.width) - w, dy = Int(sensor.height) - h
+        guard sensor.cropWidth == 0, sensor.cropHeight == 0, sensor.frameWidth == 0, sensor.frameHeight == 0,
+              w >= 1024, h >= 1024, w.isMultiple(of: 8), h.isMultiple(of: 8),
+              (0...32).contains(dx), (0...32).contains(dy) else { return inset }
+
+        // The measured horizontal origins line up on eight-site boundaries in the
+        // stored sensor. Round there before translating back to active sites.
+        let margin = Int(sensor.leftMargin)
+        let left = ((2 * margin + dx + 8) / 16) * 8 - margin
+        guard (0...dx).contains(left) else { return inset }
+        return (left, dy / 2, w, h)
     }
 }
