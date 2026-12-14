@@ -391,9 +391,7 @@ extension RawOpcode {
     /// is the mosaic's pattern from the stage image's origin (for the bad-pixel fixes); `stage` is
     /// 1 for the stored samples (logical range 0…65535) or 2 and 3 after linearization (0…1, but
     /// left unclipped: Oscuru keeps light above the sensor's white for highlight recovery).
-    /// Warps are not applied here; the developer handles them. Gains that correct the lens's
-    /// vignetting (GainMap, FixVignetteRadial) apply as the file says, always: Lightroom applies
-    /// them in full whatever its lens profile settings (measured).
+    /// The developer handles warps and supplies any camera calibration before applying the list.
     func apply(to image: inout RawImage, bounds: (width: Int, height: Int), cfa: ColorFilterArray?, stage: Int, pixelAspect: Double = 1) {
         let top: Float = stage == 1 ? 65535 : .infinity
         let unit: Double = stage == 1 ? 65535 : 1

@@ -374,6 +374,29 @@ import Testing
         }
     }
 
+    @Test func measuredRadialGainAppliesOnceAndLeavesTheNegativeIntact() throws {
+        let w = 96, h = 64
+        let samples = TestRaw.mosaic(width: w, height: h, black: 0) { _, _ in SIMD3(repeating: 0.12) }
+        func file(_ coefficient: Double) -> Data {
+            var writer = DNGWriter(width: w, height: h)
+            writer.make = "Apple"
+            writer.uniqueCameraModel = "iPhone10,1 back camera"
+            writer.opcodeList3 = TestOpcodes.list([TestOpcodes.fixVignetteRadial([coefficient], centre: (0.5, 0.5))])
+            return writer.data(samples: samples)
+        }
+        let data = file(2.5)
+        let developer = try RawDeveloper(data: data)
+        #expect(developer.negative.opcodes3 == (try RawNegative(dng: data)).opcodes3)
+        let region = PixelRect(x: 0, y: 0, width: w, height: h)
+        let source = try RawSource(data: data)
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        let expected = try developOnGPU(RawSource(data: file(1.5)), region, k: 1, settings)
+        for enabled in [false, true] {
+            settings.lensProfileEnable = enabled
+            #expect(try developOnGPU(source, region, k: 1, settings) == expected)
+        }
+    }
+
     @Test func listThreesGainsAndTheLensDevelopAsTheReferenceDoes() throws {
         let w = 120, h = 90
         var raw = Self.bayer(width: w, height: h)

@@ -43,7 +43,7 @@ final class RawWork {
 
         init?(developer: RawDeveloper, values: RawDeveloper.Values) {
             let n = developer.negative
-            let list = n.opcodes3
+            let list = developer.lensOpcodes
             let bounds = (width: n.activeArea.width, height: n.activeArea.height)
             let pixelAspect = n.defaultScale.h / n.defaultScale.v
             /// Whether the kernels apply list 3's opcode `i` (nil: they can't).

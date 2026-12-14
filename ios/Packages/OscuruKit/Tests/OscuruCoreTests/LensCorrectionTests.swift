@@ -149,9 +149,8 @@ final class LensCorrectionTests: XCTestCase {
         XCTAssertLessThan(error, 2e-5)
     }
 
-    /// As Lightroom does (measured on iPhone DNGs): the file's own vignetting applies in full with
-    /// the lens profile on or off, optional or not.
-    func testTheFilesOwnVignettingAppliesInFullWhateverTheLensSettings() throws {
+    /// The file's own vignetting applies with the lens profile on or off, optional or required.
+    func testTheFilesOwnVignettingAppliesWhateverTheLensSettings() throws {
         var radial = TestOpcodes.fixVignetteRadial([0.3, -0.1], centre: (0.45, 0.55))
         radial.optional = true
         for opcodes in [[radial], [TestOpcodes.fixVignetteRadial([0.2], centre: (0.5, 0.5))]] {

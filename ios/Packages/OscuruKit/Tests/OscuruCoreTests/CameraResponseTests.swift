@@ -88,6 +88,49 @@ final class CameraResponseTests: XCTestCase {
         XCTAssertNil(CameraResponse.Capture(other))
     }
 
+    /// Two Lightroom Classic exports of a neutral 1024 × 768 Bayer chart with the
+    /// same lens coefficients. Invert each profile's zero-vignette ramp to get
+    /// the linear gain at three held-out patch centres. All three are inside the corner.
+    func testRadialGainAgainstLightroom() throws {
+        let k = [2.2471700637, -5.6995921826, 20.5382293455, -27.6591365783, 12.8413840635]
+        let op = TestOpcodes.fixVignetteRadial(k, centre: (0.4948704886, 0.5056305607))
+        var n = try negative()
+        n.opcodes3 = try RawOpcode.list(TestOpcodes.list([op]))
+        for (camera, expected) in [
+            ("iPhone10,1 back camera", [1.080616, 1.301034, 1.918219]),
+            ("iPhone14,3 back camera", [1.122265, 1.455337, 2.388778]),
+        ] {
+            n.uniqueCameraModel = camera
+            let list = n.lensOpcodes
+            guard case let .fixVignetteRadial(coefficients, centre) = list[0].operation else {
+                return XCTFail("Missing radial correction")
+            }
+            let gain = RawOpcode.vignetteGains(coefficients, centre: centre, bounds: (1024, 768))
+            for ((x, y), target) in zip([(37, 32), (39, 43), (60, 5)], expected) {
+                XCTAssertEqual(gain(Double(16 * x) + 7.5, Double(16 * y) + 7.5), target, accuracy: 0.0005, camera)
+            }
+        }
+    }
+
+    func testOnlyTheMeasuredRadialCorrectionChanges() throws {
+        var n = try negative()
+        n.uniqueCameraModel = "iPhone10,1 back camera"
+        let strong = TestOpcodes.fixVignetteRadial([2.5], centre: (0.5, 0.5))
+        let weak = TestOpcodes.fixVignetteRadial([1.25], centre: (0.5, 0.5))
+        for ops in [[weak], [strong, weak]] {
+            n.opcodes3 = try RawOpcode.list(TestOpcodes.list(ops))
+            XCTAssertEqual(n.lensOpcodes, n.opcodes3)
+        }
+        n.opcodes3 = try RawOpcode.list(TestOpcodes.list([strong]))
+        let expected = TestOpcodes.fixVignetteRadial([1.5], centre: (0.5, 0.5))
+        XCTAssertEqual(n.lensOpcodes, try RawOpcode.list(TestOpcodes.list([expected])))
+        n.make = "Other"
+        XCTAssertEqual(n.lensOpcodes, n.opcodes3)
+        n.make = "Apple"
+        n.cfa = nil
+        XCTAssertEqual(n.lensOpcodes, n.opcodes3)
+    }
+
     func testAllCameraMapsPreserveNeutralsHeadroomAndHueWrap() throws {
         XCTAssertTrue(CameraResponse.cameras.keys.contains(cameraName))
         for (camera, data) in CameraResponse.cameras {

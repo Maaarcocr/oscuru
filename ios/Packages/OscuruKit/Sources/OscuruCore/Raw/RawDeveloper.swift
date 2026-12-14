@@ -81,6 +81,8 @@ public final class RawDeveloper: Sendable {
     /// The file's own lens warp, split between this stage and the geometry stage; nil when it has
     /// none.
     package let lens: LensCorrection?
+    /// List 3 with camera calibration applied once. The negative retains the file's coefficients.
+    package let lensOpcodes: [RawOpcode]
 
     public convenience init(data: Data, codecs: RawCodecs = RawCodecs()) throws {
         try self.init(file: RawFile(data: data), codecs: codecs)
@@ -98,6 +100,7 @@ public final class RawDeveloper: Sendable {
         crop = layout.crop
         lens = layout.lens
         facts = layout.facts
+        lensOpcodes = n.lensOpcodes
         let stored = try file.stored(codecs: codecs)
         picture = Picture(file: file, codecs: codecs, stored: stored)
         (clipLevels, noise, medianGreen) = RawDeveloper.survey(n, stored)
@@ -262,7 +265,7 @@ public final class RawDeveloper: Sendable {
         let exposure = pow(2, n.baselineExposure)
         var m = [Float](repeating: 0, count: 9)
         for r in 0..<3 { for c in 0..<3 { m[r * 3 + c] = Float(transform.cameraToProPhoto[r * 3 + c] * transform.cameraWhite[c] * exposure) } }
-        let warpIndex = lens != nil && settings.lensProfileEnable ? n.opcodes3.firstIndex(where: { $0.warp != nil }) : nil
+        let warpIndex = lens != nil && settings.lensProfileEnable ? lensOpcodes.firstIndex(where: { $0.warp != nil }) : nil
         // A colour multiplied more than green by white balance brings proportionally
         // more read noise into the green estimate. With colour noise reduction on,
         // its calibrated colour differences need the original interpolation.
@@ -407,17 +410,17 @@ public final class RawDeveloper: Sendable {
         // lens corrections on, the colours' own warps and what comes after the warp are the lens
         // correction's; the shared warp is the geometry stage's.
         if let lens, let w = v.warpIndex {
-            apply(Array(n.opcodes3[..<w]), to: &rgb, bounds: bounds, stage: 3)
-            let after = (w + 1)..<n.opcodes3.count
+            apply(Array(lensOpcodes[..<w]), to: &rgb, bounds: bounds, stage: 3)
+            let after = (w + 1)..<lensOpcodes.count
             let kept = after.filter { i in
-                switch n.opcodes3[i].operation {
+                switch lensOpcodes[i].operation {
                 case .warpRectilinear, .warpFisheye, .trimBounds: return false
                 default: return true
                 }
             }
-            lens.apply(to: &rgb, crop: crop, after: kept.map { n.opcodes3[$0] }, cfa: n.cfa)
+            lens.apply(to: &rgb, crop: crop, after: kept.map { lensOpcodes[$0] }, cfa: n.cfa)
         } else {
-            apply(n.opcodes3, to: &rgb, bounds: bounds, stage: 3)
+            apply(lensOpcodes, to: &rgb, bounds: bounds, stage: 3)
         }
         // Camera colours (balanced) to ProPhoto, with the baseline exposure; then the profile's
         // gain table map, which lies on the picture as the file's warp corrects it.
@@ -589,10 +592,8 @@ public final class RawDeveloper: Sendable {
 
     // MARK: Opcodes
 
-    /// Applies an opcode list. The file's own vignetting (gain maps, FixVignetteRadial) applies in
-    /// full, always: Lightroom does so whatever its lens profile settings, on or off and at any
-    /// vignetting scale (measured on iPhone DNGs). Warps and trims are skipped: the lens
-    /// corrections stage handles them.
+    /// The file's own shading applies independently of the lens profile switch.
+    /// The lens corrections stage handles warps and trims.
     package func apply(_ list: [RawOpcode], to image: inout RawImage, bounds: (width: Int, height: Int), stage: Int) {
         for opcode in list {
             switch opcode.operation {
