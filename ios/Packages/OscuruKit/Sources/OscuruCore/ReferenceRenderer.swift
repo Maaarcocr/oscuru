@@ -1066,6 +1066,25 @@ public enum ReferenceRenderer {
         return recovery * (1 - 0.85 * tail * ColorPipeline.smoothstep(4, 5.25, dark))
     }
 
+    /// Bright regions can be too small to move the 90th percentile. The
+    /// arithmetic mean responds to them long before the geometric mean.
+    /// Cap each contribution one stop above white before the Exposure edit.
+    static func brightSpread(_ logLight: [Float], key: Double, exposure: Double) -> Double {
+        let ceiling = exposure + 1
+        let sum = logLight.reduce(0.0) { $0 + exp2(Swift.min(ceiling, Double($1))) }
+        return Swift.min(5, Swift.max(0, log2(sum / Double(logLight.count)) - key))
+    }
+
+    /// The ordinary lift levels off at 1.5 stops. In a dim scene with small,
+    /// bright sources, extend it smoothly into the shadows. The extra stops
+    /// taper off near black and as the strongest channel approaches middle gray.
+    static func extraShadowLift(depth: Double, spread: Double, logPeak: Double, ordinary: Double) -> Double {
+        let x = -0.60 + 0.76 * spread + 0.58 * depth
+        let toe = 0.025 + 0.085 * spread + Swift.max(0, x) + 0.175 * log1p(exp(-abs(x) / 0.175))
+        let lift = Swift.min(toe, 0.625 * Swift.max(0, -2.5 - logPeak))
+        return ColorPipeline.smoothstep(-14, -10, logPeak) * Swift.min(3, Swift.max(0, lift - ordinary))
+    }
+
     /// With the brightest tenth near or above white, Lightroom lifts more
     /// of the midtones. Its lift in stops stays nearly fixed across exposures
     /// in the shadows and falls when highlights are also being recovered.
@@ -1280,6 +1299,12 @@ public enum ReferenceRenderer {
         let recovery = frameRecovery(tone, coarse: coarse, logLight: coarseL, key: key, p90: p90, p99: p99)
         let protection = Swift.min(tone.shadowProtection ?? 0, Swift.max(-recovery, 0)) * ColorPipeline.smoothstep(2, 3, p90 - key)
         let backlit = tone.shadowExposureEV.map { ColorPipeline.smoothstep(-1.5, 0.5, p90 - $0) } ?? 0
+        var range = 0.0, dim = 0.0
+        if let exposure = tone.shadowExposureEV, tone.shadowBalance > 0 {
+            range = brightSpread(coarseL, key: key, exposure: exposure)
+            let sparse = 1 - ColorPipeline.smoothstep(-1.75, -0.75, p90 - exposure)
+            dim = ColorPipeline.smoothstep(4.25, 5.75, exposure - key) * sparse * ColorPipeline.smoothstep(1.5, 2.25, range)
+        }
         for index in 0..<count {
             let l = Double(logL[index])
             let base = Double(fullA[index]) * l + Double(fullB[index])
@@ -1300,10 +1325,20 @@ public enum ReferenceRenderer {
             } else {
                 delta += 1.5 * shadows[index] * ordinary
             }
-            if backlit > 0, let ev = tone.shadowExposureEV {
+            if (backlit > 0 || dim > 0), let ev = tone.shadowExposureEV {
                 let amount = Swift.max(0, Swift.min(tone.amounts.shadows, shadows[index]))
-                let lift = backlitShadows(base - ev, highlights: tone.amounts.highlights)
-                delta += amount * backlit * (lift - 1.5 * ordinary)
+                let balance = Swift.max(0, Swift.min(tone.amounts.highlights, 0) + amount)
+                if backlit > 0 {
+                    let lift = backlitShadows(base - ev, highlights: tone.amounts.highlights)
+                    delta += amount * backlit * (lift - 1.5 * ordinary)
+                }
+                if balance * dim > 0 {
+                    let i = index * 3
+                    let peak = Swift.max(image.pixels[i], image.pixels[i + 1], image.pixels[i + 2])
+                    let logPeak = log2(Swift.max(Double(peak), 0x1p-20))
+                    let extra = extraShadowLift(depth: key - base, spread: range, logPeak: logPeak, ordinary: 1.5 * ordinary)
+                    delta += balance * dim * extra
+                }
             }
             delta += 0.6 * clarity[index] * (l - Double(clarityBase[index])) * (1 - ColorPipeline.smoothstep(1.5, 4, abs(base - middle)))
             delta += 0.5 * texture[index] * (l - Double(textureBase[index]))

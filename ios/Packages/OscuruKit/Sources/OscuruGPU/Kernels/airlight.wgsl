@@ -77,6 +77,9 @@ fn airlight(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index
         textureStore(output, vec2u(group.x, 1u), surrounds[0]);
     } else {
         textureStore(output, vec2i(0), prior);
+        if (textureDimensions(state).x > 1u) {
+            textureStore(output, vec2i(1, 0), textureLoad(state, vec2i(1, 0), 0));
+        }
         // Compare the colour cast to the variance of the brightest samples.
         // Strongly coloured lights and overexposed areas can mislead this estimate.
         let average = partial[0] / f32(params.count);
@@ -101,6 +104,6 @@ fn airlight(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index
         let colour = rim - vec3f(0.5 * floor_rgb);
         let level = dot(rim, vec3f(1.0 / 3.0));
         let light = colour * (level / max(dot(colour, vec3f(1.0 / 3.0)), 1e-12));
-        textureStore(output, vec2i(1, 0), mix(vec4f(average.rgb, trust), vec4f(light, 1.0), weight));
+        textureStore(output, vec2i(2, 0), mix(vec4f(average.rgb, trust), vec4f(light, 1.0), weight));
     }
 }

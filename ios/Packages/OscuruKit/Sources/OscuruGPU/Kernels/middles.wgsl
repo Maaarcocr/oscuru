@@ -41,7 +41,9 @@ fn histogram(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_inde
     var chroma = 0.0;
     // The first pass finds mean log light. Reuse its accumulator on
     // the last pass for the reciprocal mean, bounded relative to that key.
+    // The saturation accumulator is free then for the arithmetic mean.
     let meter = params.shift == 0u && params.meter_shadows != 0u;
+    let ceiling = 2.0 * exp2(params.exposure);
     var lower = 0.0;
     if (meter) { lower = exp2(textureLoad(previous, vec2i(0), 0).z - 6.0); }
     for (var i = 256u * group.x + lane; i < params.pixels; i += 256u * params.bands) {
@@ -53,7 +55,10 @@ fn histogram(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_inde
             let least = min(rgb.r, min(rgb.g, rgb.b));
             chroma += clamp((peak - least) / max(peak, 0.005), 0.0, 1.0);
         }
-        if (meter) { sum += 1.0 / max(y, lower); }
+        if (meter) {
+            sum += 1.0 / max(y, lower);
+            chroma += min(ceiling, y);
+        }
         let bits = bitcast<u32>(y);
         if ((bits & mask) == prefix) { atomicAdd(&bins[(bits >> params.shift) & 255u], 1u); }
         if (upper_prefix != prefix && (bits & mask) == upper_prefix) {
@@ -146,6 +151,10 @@ fn select_byte(@builtin(local_invocation_index) lane: u32) {
         let p99 = log2(bitcast<f32>(select(prefix, upper_prefix, params.tail_rank != 0u)));
         let recovery = frame_recovery(key, p90, p99, saturation, sum);
         state = vec4f(m + 0.75 * (p90 - m - 1.5), 0.5 * (m + key), recovery, p99);
+        if (params.meter_shadows != 0u) {
+            let spread = clamp(log2(chroma / f32(params.pixels)) - key, 0.0, 5.0);
+            textureStore(written, vec2i(1, 0), vec4f(spread, 0.0, 0.0, 0.0));
+        }
     } else if (params.tail_rank != 0u) {
         textureStore(written, vec2i(1, 0), vec4f(bitcast<f32>(upper_prefix), f32(upper_remaining), 0.0, 0.0));
     }

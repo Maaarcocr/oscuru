@@ -329,6 +329,24 @@ struct RendererTests {
         }
     }
 
+    @Test func deepShadowsInADimFrameWithBrightLights() throws {
+        let scene = ReferenceImage(width: 160, height: 120) { x, y in
+            let stop = x < 128 ? -12 + 8 * Double(x) / 128 : -1.5
+            let light = exp2(stop)
+            return y < 60 ? [light, light, light] : [1.5 * light, light, 0.6 * light]
+        }
+        for exposure in [-1.0, 0, 1.25] {
+            for (highlights, shadows) in [(0.0, 1.0), (-0.35, 0.68), (-0.68, 0.35), (-0.1, 0.9)] {
+                var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: highlights, shadows: shadows))
+                tone.shadowExposureEV = exposure
+                if highlights == -0.1 { tone.amounts.dehaze = 0.4 }
+                let stages: [RenderPlan.Stage] = [.exposure(.init(gain: exp2(exposure))), .adaptiveTone(tone)]
+                let difference = try compare(renderer, plan(stages, proxyEdge: 96), developed: scene, width: 160, height: 120)
+                #expect(difference.meetsSpatial, "\(difference)")
+            }
+        }
+    }
+
     @Test func positiveShadowsInABacklitFrame() throws {
         let scene = ReferenceImage(width: 160, height: 120) { x, _ in
             let level = x < 128 ? exp2(-7 + 7 * Double(x) / 128) : 1.8

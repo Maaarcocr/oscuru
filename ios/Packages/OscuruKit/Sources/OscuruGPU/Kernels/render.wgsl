@@ -233,8 +233,8 @@ const MIDDLE = -2.4739311883324122; // log₂ 0.18
 
 // [highlights, shadows, clarity, texture, dehaze, fields, count, shadow protection,
 // shadow exposure EV, (mask, five amounts)…]. 1 clarity's blur (coarse1), 2 texture's blur
-// (fine0), 4 guided veil (coarse2) and airlight (fine1[1]), 8 highlights and shadows (fine1).
-// 16 adjusts global Bayer shadow lift using the same fields as 8.
+// (fine0), 4 guided veil (coarse2) and airlight (fine1[2]), 8 highlights and shadows (fine1[0]).
+// 16 adjusts global Bayer shadow lift using the frame's spread of light (fine1[1]).
 fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var local = array<f32, 5>(0.0, 0.0, 0.0, 0.0, 0.0);
     let count = data[o + 6u];
@@ -295,6 +295,23 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
                 let lift = 2.25 * (1.0 + 0.33 * min(real(o), 0.0)) * (1.0 - smoothstep(-6.0, -0.1, base - exposure));
                 let amount = max(0.0, min(real(o + 1u), shadows));
                 delta += amount * backlit * (lift - 1.5 * ordinary);
+                // A local adjustment can cancel the extra lift, but cannot
+                // apply the whole frame's metering to a purely local edit.
+                let balance = max(0.0, min(real(o), 0.0) + amount);
+                if (balance > 0.0) {
+                    let spread = textureLoad(fine1, vec2i(1, 0), 0).x;
+                    let dim = smoothstep(4.25, 5.75, exposure - key);
+                    let sparse = 1.0 - smoothstep(-1.75, -0.75, p90 - exposure);
+                    if (dim > 0.0 && spread > 1.5 && sparse > 0.0) {
+                        let x = -0.60 + 0.76 * spread + 0.58 * (key - base);
+                        let toe = 0.025 + 0.085 * spread + max(x, 0.0) + 0.175 * log(1.0 + exp(-abs(x) / 0.175));
+                        let peak = max(max(p.r, p.g), max(p.b, 9.5367431640625e-7));
+                        let log_peak = log2(peak);
+                        let lift = min(toe, 0.625 * max(0.0, -2.5 - log_peak));
+                        let weight = balance * dim * sparse * smoothstep(1.5, 2.25, spread);
+                        delta += weight * smoothstep(-14.0, -10.0, log_peak) * clamp(lift - 1.5 * ordinary, 0.0, 3.0);
+                    }
+                }
             }
         }
         if ((fields & 1u) != 0u) {
@@ -311,7 +328,7 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
         let ab = field_at(coarse2, position, params.frame);
         let d = ab.x * max(luminance(p), 9.5367431640625e-7) + ab.y;
         if (d <= 0.0) { return c; }
-        let light = textureLoad(fine1, vec2i(1, 0), 0);
+        let light = textureLoad(fine1, vec2i(2, 0), 0);
         let air = light.rgb;
         let white = max(1e-6, dot(air, vec3f(1.0 / 3.0)));
         let a = min(select(1.0, 1.10, dehaze > 0.0), abs(dehaze));

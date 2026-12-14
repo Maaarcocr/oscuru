@@ -217,6 +217,36 @@ final class RawOpeningTests: XCTestCase {
         XCTAssertEqual(lift(-20, 0), lift(-6, 0))
     }
 
+    func testDeepShadowLiftStaysBoundedAndPreservesOrdering() {
+        let lift = ReferenceRenderer.extraShadowLift
+        let flat: [Float] = [-8, -8, -8, -8]
+        XCTAssertEqual(ReferenceRenderer.brightSpread(flat, key: -8, exposure: 0), 0)
+        let stops: [Float] = [-8, -8, -8, 4]
+        let range = ReferenceRenderer.brightSpread(stops, key: -5, exposure: 0)
+        XCTAssertEqual(range, log2((3.0 / 256 + 2) / 4) + 5, accuracy: 1e-10)
+        XCTAssertEqual(range, ReferenceRenderer.brightSpread(stops.map { $0 + 1 }, key: -4, exposure: 1), accuracy: 1e-10)
+        XCTAssertEqual(ReferenceRenderer.brightSpread([-12, -12, -12, 4], key: -8, exposure: 0), 5)
+        XCTAssertEqual(lift(5, 4, -2.5, 0), 0)
+        XCTAssertEqual(lift(5, 4, -3.5, 0), 0.625)
+        XCTAssertEqual(lift(5, 4, 0, 0), 0)
+        XCTAssertEqual(lift(20, 4, -20, 1.5), 0)
+        XCTAssertEqual(lift(20, 4, -12, 1.5), 1.5)
+        XCTAssertEqual(lift(20, 4, -10, 1.5), 3)
+        XCTAssertEqual(lift(-2, 2, -8, 1.5), 0)
+        // Both limits and the soft knee must preserve the order of a ramp.
+        for anchor in stride(from: -8.0, through: -1, by: 0.5) {
+            var previous = -Double.infinity
+            for value in stride(from: -20.0, through: 2, by: 0.02) {
+                let ordinary = 1.5 * (1 - ColorPipeline.smoothstep(-7, -3.625, value))
+                let extra = lift(anchor - value, 4, value, ordinary)
+                XCTAssertTrue((0...3.0).contains(extra))
+                let result = value + ordinary + extra
+                XCTAssertGreaterThan(result, previous)
+                previous = result
+            }
+        }
+    }
+
     func testWiderHighlightRecoveryNeedsNoiseColourAndHeadroom() throws {
         var facts = try phone()
         let defaults = PhotoDefaults(temperature: 2500, tint: 0)

@@ -12,7 +12,7 @@ import Foundation
 /// an export of the same plan look the same.
 public struct RenderPlan: Codable, Equatable, Sendable {
     /// Bumped whenever the meaning of a stage changes, so renderers can refuse a plan they predate.
-    public static let version = 6
+    public static let version = 7
     public var version = RenderPlan.version
 
     /// What the RAW developer does before the stages (pipeline stage 1).

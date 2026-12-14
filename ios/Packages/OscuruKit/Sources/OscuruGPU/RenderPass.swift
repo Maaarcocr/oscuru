@@ -624,7 +624,7 @@ final class RenderPass {
         let cutoff = try adaptiveMiddles(dark, tone: nil, commands: &commands)
         let bands = (w * h + 4095) / 4096
         let sums = try transients.texture(width: bands, height: 2, format: .rgba32Float, label: "airlight sums")
-        let state = try transients.texture(width: 2, height: 1, format: .rgba32Float, label: "tone and airlight")
+        let state = try transients.texture(width: 3, height: 1, format: .rgba32Float, label: "tone and airlight")
         var params = Params()
         params.uint(w * h)
         params.uint(bands)
@@ -654,7 +654,10 @@ final class RenderPass {
         let counts = try transients.texture(width: 256, height: bands, format: .rgba32Float, label: "tone histogram")
         var state = renderer.nothing
         for shift in [24, 16, 8, 0] {
-            let next = try transients.texture(width: brightTail && shift != 0 ? 2 : 1, height: 1, format: .rgba32Float, label: "tone middles")
+            // The intermediate second texel holds the p99 search. On
+            // the final pass it carries the spread of light for Shadows.
+            let second = shift == 0 ? tone?.shadowExposureEV != nil : brightTail
+            let next = try transients.texture(width: second ? 2 : 1, height: 1, format: .rgba32Float, label: "tone middles")
             var params = Params()
             params.uint(pixels)
             params.uint(bands)
