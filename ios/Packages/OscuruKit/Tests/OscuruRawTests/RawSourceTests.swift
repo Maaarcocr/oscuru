@@ -349,6 +349,26 @@ import Testing
         #expect(w.difference < 1e-3, "\(w.difference) at (\(w.x), \(w.y))")
     }
 
+    @Test func changingColourNoiseReductionRebuildsTheSmallDemosaic() throws {
+        let data = Self.bayer(width: 300, height: 200, noise: 0.06).data()
+        let developer = try RawDeveloper(data: data)
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .temperature(kelvin: 4200, tint: 12))
+        settings.luminanceSmoothing = 30
+        settings.colorNoiseReduction = 0
+        let unfiltered = try developer.values(settings).greenBlend
+        try #require(unfiltered != .zero)
+        let shared = try RawSource(data: data)
+        let region = try shared.developedSize(at: 1).size
+        // Keep luminance reduction active so the small picture is used on both sides.
+        for amount in [0.0, 25, 0, 0.5, 1] {
+            settings.colorNoiseReduction = amount
+            let previous = try developOnGPU(shared, region, k: 1, settings)
+            let fresh = try developOnGPU(RawSource(data: data), region, k: 1, settings)
+            let error = worst(previous, fresh, width: region.width)
+            #expect(error.difference == 0, "colour reduction \(amount) after editing")
+        }
+    }
+
     @Test func whatASourceKeepsFollowsTheSettings() throws {
         // A source keeps the coarse levels' small picture for a white balance and their correction
         // for the noise settings too: changing either develops as a new source does.

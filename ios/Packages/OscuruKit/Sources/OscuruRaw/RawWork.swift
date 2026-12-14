@@ -508,12 +508,13 @@ final class RawWork {
 
     /// Makes the textures `cores` need and, when the noise reduction runs, finds its coarse levels'
     /// correction: the one the upload keeps for these settings, or one made now into `commands`
-    /// (from the small picture the upload keeps for this white balance, or one made now too).
+    /// (from the small picture kept for this demosaic, or one made now too).
     func prepare(for cores: [Core], mostPixels: Int, commands: inout Commands) throws {
         let works = cores.map(\.work)
         guard reducesLuma || reducesChroma else { return try makeTextures(for: works) }
         let smallKey = RawUpload.NoiseKey(
-            balance: values.balance, knee: values.knee, reduction: nil, scale: workingScale, origin: [blockOrigin.x, blockOrigin.y])
+            balance: values.balance, knee: values.knee, greenBlend: values.greenBlend,
+            reduction: nil, scale: workingScale, origin: [blockOrigin.x, blockOrigin.y])
         var key = smallKey
         key.reduction = values.reduction
         if let found = upload.kept(key) {

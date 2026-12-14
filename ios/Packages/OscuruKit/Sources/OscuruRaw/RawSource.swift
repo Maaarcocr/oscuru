@@ -204,6 +204,7 @@ final class RawUpload: @unchecked Sendable {
     struct NoiseKey: Equatable {
         var balance: [Float]
         var knee: Float
+        var greenBlend: SIMD2<Float>
         var reduction: NoiseReduction.Parameters?
         var scale: Int
         var origin: [Int]
