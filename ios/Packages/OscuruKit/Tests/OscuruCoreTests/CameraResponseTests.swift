@@ -142,6 +142,77 @@ final class CameraResponseTests: XCTestCase {
         XCTAssertNil(CameraResponse.Capture(n))
     }
 
+    func testMatrixToneRequiresAnUnprofiledMosaicDNG() throws {
+        var n = try negative()
+        n.make = "Other"
+        n.uniqueCameraModel = "Unlisted phone"
+        XCTAssertTrue(try RawDeveloper.layout(n).facts.usesMatrixTone)
+        n.make = ""
+        XCTAssertTrue(try RawDeveloper.layout(n).facts.usesMatrixTone)
+        n.profile.name = "Embedded"
+        XCTAssertTrue(try RawDeveloper.layout(n).facts.usesMatrixTone)
+        var invalid = n
+        invalid.asShotNeutral = [1, 0, 1]
+        XCTAssertFalse(CameraResponse.unlistedDNG(invalid))
+        invalid.asShotNeutral = nil
+        XCTAssertFalse(CameraResponse.unlistedDNG(invalid))
+        invalid = n
+        invalid.cfa = nil
+        XCTAssertFalse(CameraResponse.unlistedDNG(invalid))
+        for change: (inout RawNegative) -> Void in [
+            { $0.dngVersion = [] }, { $0.make = "Apple" }, { $0.uniqueCameraModel = "" },
+            { $0.uniqueCameraModel = self.cameraName },
+            { $0.uniqueCameraModel = "Nikon Z 6" }, { $0.uniqueCameraModel = "Google Pixel 7 Pro" },
+            { $0.profile.name = "Adobe Standard" }, { $0.profile.lookTable = [1] },
+            { $0.profile.defaultBlackRender = 1 }, { $0.profile.toneCurve = [0, 0, 1] },
+            { $0.profile.baselineExposureOffset = 0.5 }, { $0.profile.hueSatMaps = [[1]] },
+        ] {
+            var other = n
+            change(&other)
+            XCTAssertFalse(try RawDeveloper.layout(other).facts.usesMatrixTone)
+        }
+    }
+
+    /// An independent matrix and colour patches from a second synthetic DNG,
+    /// with the Embedded profile in Lightroom. Both columns are linear ProPhoto.
+    func testMatrixToneAgainstLightroom() throws {
+        var n = try negative()
+        n.make = "Other"
+        n.uniqueCameraModel = "Unlisted phone"
+        let render = try plan(n)
+        guard render.stages.count == 2, case .profile(let profile) = render.stages.first,
+              case .toneCurve(let tone) = render.stages.last else { return XCTFail("Expected profile and tone only") }
+        XCTAssertTrue(profile.maps.isEmpty)
+        XCTAssertEqual(profile.blackFloorWeight, 1)
+        XCTAssertNil(tone.greenKnee)
+        XCTAssertEqual(tone.curve.evaluate(0), 0)
+        XCTAssertGreaterThan(tone.curve.evaluate(2), tone.curve.evaluate(1))
+        let values = tone.curve.values
+        XCTAssertTrue(zip(values, values.dropFirst()).allSatisfy { $0 <= $1 })
+        let samples: [([Double], [Double])] = [
+            ([0.000904, 0.001987, 0.000287], [0.000381, 0.001185, 0.000024]),
+            ([0.003546, 0.003538, 0.003544], [0.002328, 0.002328, 0.002311]),
+            ([0.015335, 0.015671, 0.013283], [0.012626, 0.012990, 0.010293]),
+            ([0.069702, 0.069641, 0.069702], [0.114684, 0.114537, 0.114757]),
+            ([0.138550, 0.138672, 0.138550], [0.286050, 0.285530, 0.286160]),
+            ([0.222290, 0.250732, 0.231323], [0.466631, 0.515569, 0.482371]),
+            ([0.726074, 0.726562, 0.726074], [0.877455, 0.877273, 0.877507]),
+        ]
+        let chart = ReferenceImage(width: samples.count, height: 1) { x, _ in samples[x].0 }
+        let output = ReferenceRenderer.renderLinear(render, developed: chart, width: chart.width, height: 1)
+        for (x, sample) in samples.enumerated() {
+            for c in 0..<3 {
+                let expected = sample.1[c]
+                XCTAssertEqual(output[x, 0][c], expected, accuracy: 0.00008 + 0.01 * expected)
+            }
+        }
+        let adjusted = try plan(n, settings: ["Exposure2012": -1, "Shadows2012": 30])
+        guard adjusted.stages.count == 4, case .exposure(let edit) = adjusted.stages.first,
+              case .adaptiveTone(let adaptive) = adjusted.stages[2] else { return XCTFail("Expected exposure and shadow recovery") }
+        XCTAssertEqual(edit.gain, 0.5)
+        XCTAssertEqual(adaptive.shadowExposureEV, -1)
+    }
+
     func testLibraryRejectsWrongIndexEvenAfterCacheHit() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()

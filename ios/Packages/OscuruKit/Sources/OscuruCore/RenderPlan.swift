@@ -657,6 +657,29 @@ private extension RawFacts {
 }
 
 private extension EmbeddedProfile {
+    // Neutral ramp measured on a matrix-only Bayer DNG. Linear ProPhoto
+    // in and out. Quarter stops near black, then uniform steps to white. Extrapolate the shoulder.
+    static let matrixTone: RenderPlan.Table = {
+        var inputs = [0.0]
+        for i in -52 ... -14 { inputs.append(exp2(Double(i) / 4)) }
+        for i in 4 ... 40 { inputs.append(Double(i) / 40) }
+        inputs += [1.25, 1.5, 2, 3, 4, 8]
+        let outputs: [Double] = [
+            0.0000000, 0.0000003, 0.0000030, 0.0000031, 0.0000080, 0.0000126, 0.0000207, 0.0000361,
+            0.0000579, 0.0000790, 0.0001399, 0.0001980, 0.0002859, 0.0004047, 0.0005516, 0.0007229,
+            0.0009133, 0.0011339, 0.0013994, 0.0017216, 0.0021133, 0.0025657, 0.0030521, 0.0036345,
+            0.0043547, 0.0052842, 0.0064650, 0.0080340, 0.0101035, 0.0128869, 0.0165925, 0.0214949,
+            0.0279416, 0.0362887, 0.0469224, 0.0603204, 0.0771479, 0.0983544, 0.1249395, 0.1582735,
+            0.1870489, 0.2517259, 0.3133826, 0.3702998, 0.4229190, 0.4710845, 0.5144818, 0.5534085,
+            0.5880351, 0.6195546, 0.6477941, 0.6736657, 0.6971767, 0.7185916, 0.7383698, 0.7563943,
+            0.7731335, 0.7886140, 0.8028437, 0.8158558, 0.8280944, 0.8394245, 0.8499822, 0.8597902,
+            0.8688213, 0.8773583, 0.8853059, 0.8927398, 0.8996726, 0.9060897, 0.9121763, 0.9178514,
+            0.9231903, 0.9281915, 0.9328131, 0.9372220, 0.9413488, 0.9690000, 0.9818000, 0.9923000,
+            0.9978000, 0.9990000, 1.0000000,
+        ]
+        return RenderPlan.table(.log2(minEV: -16, maxEV: 8)) { FittedModel.interp($0, inputs, outputs) }
+    }()
+
     /// ProfileToneCurve is a list of linear input/output pairs. Validate it as a whole
     /// before replacing the fitted curve, including its accompanying exposure offset.
     var renderCurve: (curve: RenderPlan.Table, offset: Double)? {
@@ -754,7 +777,9 @@ extension RenderPlan {
         // A DNG with its own tone response (notably ProRAW) has already had its baseline
         // exposure and gain map applied by the developer. Its profile and the fitted camera
         // response are alternatives. Stacking them lifts shadows by more than a stop.
-        let embedded = rawFacts?.profile.renderCurve
+        let supplied = rawFacts?.profile.renderCurve
+        let matrixOnly = rawFacts?.usesMatrixTone == true && !d.convertToGrayscale
+        let embedded = supplied ?? (matrixOnly ? (curve: EmbeddedProfile.matrixTone, offset: 0.0) : nil)
         let offset = embedded?.offset ?? (response == nil ? camera.map { FittedModel.defaultExposure(make: $0) } ?? 0 : 0)
         let exposure = d["Exposure2012"] + offset
         if exposure != 0 || !localGains.isEmpty { stages.append(.exposure(Exposure(gain: pow(2, exposure), local: localGains))) }
@@ -767,8 +792,8 @@ extension RenderPlan {
         let lowLight = rawFacts?.lowLightWeight
         let warm = FittedModel.tungstenWeight(
             make: camera ?? "", kelvin: Swift.max(defaults.temperature, d["Temperature"]), strength: lowLight ?? 1)
-        let fitted = embedded == nil && camera != nil
-        let look = fitted && response == nil ? FittedModel.colorLook(tungstenWeight: warm) : nil
+        let fitted = supplied == nil && camera != nil
+        let look = fitted && !matrixOnly && response == nil ? FittedModel.colorLook(tungstenWeight: warm) : nil
         let maps = look.map { [HueSatMap(FittedModelParameters.fitted.profile.standard), HueSatMap($0)] } ?? []
         if embedded != nil || fitted || d["ShadowTint"] != 0 {
             var profile = Profile(maps: maps, shadowTint: d["ShadowTint"] / 100)

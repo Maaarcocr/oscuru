@@ -7,6 +7,16 @@ package struct CameraResponse: Codable, Equatable, Sendable {
     let name: String
     let x, y: Double
 
+    static func unlistedDNG(_ n: RawNegative) -> Bool {
+        // Make and Model can be absent while UniqueCameraModel is intact.
+        guard !n.dngVersion.isEmpty, n.isMosaic,
+              !n.uniqueCameraModel.lowercased().hasPrefix("iphone"),
+              let color = n.color, color.planes == 3, color.analogBalance == [1, 1, 1],
+              let neutral = n.asShotNeutral, neutral.count == 3,
+              neutral.allSatisfy({ $0.isFinite && $0 > 0 }), let library else { return false }
+        return library.hasNoProfile(for: n.uniqueCameraModel)
+    }
+
     struct Capture: Equatable, Sendable {
         let name: String
         let asShot: Chromaticity
@@ -325,6 +335,14 @@ package struct CameraResponse: Codable, Equatable, Sendable {
             // Native files and DNGs differ in spaces and underscores. Keep
             // punctuation such as + which distinguishes otherwise identical names.
             name.lowercased().filter { !$0.isWhitespace && $0 != "_" }
+        }
+
+        /// Some phones give only the body name, though the library identifies
+        /// each lens. Never guess a lens from a body name.
+        func hasNoProfile(for name: String) -> Bool {
+            let body = key(name)
+            guard !body.isEmpty, index[body] == nil else { return false }
+            return index[body + "frontcamera"] == nil && index[body + "rearcamera"] == nil
         }
 
         func camera(named name: String) -> Camera? {

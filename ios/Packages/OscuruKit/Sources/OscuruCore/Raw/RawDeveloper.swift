@@ -28,8 +28,17 @@ public struct RawFacts: Equatable, Sendable {
     public var make: String
     public var model: String
     public var isMosaic: Bool
+    var unlistedDNG = false
     var measuredCapture: CameraResponse.Capture?
     var framing: Crop?
+
+    /// A file named "Embedded" can still belong to a measured camera or carry its own look.
+    var usesMatrixTone: Bool {
+        guard unlistedDNG, isMosaic, make.lowercased() != "apple" else { return false }
+        var metadata = profile
+        if metadata.name == "Embedded" { metadata.name = nil }
+        return metadata == EmbeddedProfile()
+    }
 
     /// Where a RAW edit starts. These are ordinary develop values, so setting a control to
     /// zero really disables it. The capture, stored samples and frame merge are untouched.
@@ -201,7 +210,8 @@ public final class RawDeveloper: Sendable {
             asShotWhite: color.asShotWhite, asShotTemperature: color.asShotTemperature, baselineExposure: n.baselineExposure,
             lens: identity ? nil : lens?.shared.upright(crop: crop, orientation: n.orientation),
             noise: n.noiseProfile, profile: n.profile, shadowScale: n.shadowScale, capture: n.capture, make: n.make, model: n.model,
-            isMosaic: n.isMosaic, measuredCapture: CameraResponse.Capture(n), framing: framing(n))
+            isMosaic: n.isMosaic, unlistedDNG: CameraResponse.unlistedDNG(n),
+            measuredCapture: CameraResponse.Capture(n), framing: framing(n))
         return Layout(color: color, crop: crop, lens: lens, facts: facts)
     }
 
