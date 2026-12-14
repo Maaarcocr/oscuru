@@ -153,6 +153,49 @@ extension RawSourceTests {
         }
     }
 
+    @Test func adjacentPedestalsSelectDistinctSensorModes() throws {
+        var sensor = cameraSensor(make: "Panasonic", model: "DMC-LX7")
+        for (low, high, white): (UInt32, UInt32, Double) in [(142, 142, 3971), (143, 143, 3956), (144, 145, 3956)] {
+            sensor.black = (low, high, high, low)
+            let n = try CameraFile.describe(sensor)
+            #expect(n.whiteLevels == [white])
+            #expect(n.black.levels == [low, high, high, low].map(Double.init))
+            #expect(n.baselineExposure == -0.25)
+        }
+        sensor.black = (142, 143, 143, 142)
+        let other = try CameraFile.describe(sensor)
+        #expect(other.whiteLevels == [4095])
+        #expect(other.baselineExposure == 0)
+    }
+
+    @Test func extendedSensitivityAndHeadroomFollowTheReadout() throws {
+        var nikon = cameraSensor(make: "Nikon", model: "D800")
+        nikon.black = (0, 0, 0, 0)
+        for (maximum, white): (UInt32, Double) in [(4095, 3880), (16383, 15520)] {
+            nikon.white = maximum
+            for iso in [50.0, 400] {
+                nikon.iso = iso
+                let n = try CameraFile.describe(nikon)
+                #expect(n.whiteLevels == [white])
+                #expect(n.baselineExposure == (iso == 50 ? -0.65 : 0.35))
+            }
+        }
+        nikon.iso = 50
+        nikon.black = (400, 400, 400, 400)
+        #expect(try CameraFile.describe(nikon).baselineExposure == 0)
+        var canon = cameraSensor(make: "Canon", model: "EOS R8")
+        canon.white = 16383
+        canon.black = (511, 511, 512, 512)
+        canon.canonHighlightTonePriority = 1
+        let r8 = try CameraFile.describe(canon)
+        #expect(r8.whiteLevels == [16384])
+        #expect(r8.baselineExposure == 1.27)
+        canon.black = (2048, 2048, 2048, 2048)
+        let other = try CameraFile.describe(canon)
+        #expect(other.whiteLevels == [16383])
+        #expect(other.baselineExposure == 1)
+    }
+
     @Test func nativeCalibrationPreservesSiteBlacksAndAddsCaptureHeadroomOnce() throws {
         var sensor = cameraSensor(make: "Canon", model: "EOS 700D")
         sensor.white = 15360
