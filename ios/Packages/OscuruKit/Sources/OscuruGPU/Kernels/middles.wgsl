@@ -9,6 +9,10 @@ struct Params {
     rank: u32,
     dark: u32,
     tail_rank: u32,
+    ev: f32,
+    exposure: f32,
+    balance: f32,
+    meter_shadows: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -35,6 +39,11 @@ fn histogram(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_inde
     }
     var sum = 0.0;
     var chroma = 0.0;
+    // The first pass finds mean log light. Reuse its accumulator on
+    // the last pass for the reciprocal mean, bounded relative to that key.
+    let meter = params.shift == 0u && params.meter_shadows != 0u;
+    var lower = 0.0;
+    if (meter) { lower = exp2(textureLoad(previous, vec2i(0), 0).z - 6.0); }
     for (var i = 256u * group.x + lane; i < params.pixels; i += 256u * params.bands) {
         let rgb = textureLoad(source, vec2u(i % width, i / width), 0).rgb;
         let y = select(max(luminance(rgb), 9.5367431640625e-7), rgb.g, params.dark != 0u);
@@ -44,6 +53,7 @@ fn histogram(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_inde
             let least = min(rgb.r, min(rgb.g, rgb.b));
             chroma += clamp((peak - least) / max(peak, 0.005), 0.0, 1.0);
         }
+        if (meter) { sum += 1.0 / max(y, lower); }
         let bits = bitcast<u32>(y);
         if ((bits & mask) == prefix) { atomicAdd(&bins[(bits >> params.shift) & 255u], 1u); }
         if (upper_prefix != prefix && (bits & mask) == upper_prefix) {
@@ -54,6 +64,30 @@ fn histogram(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_inde
     let count = f32(atomicLoad(&bins[lane]));
     let tail = select(f32(atomicLoad(&upper[lane])), count, upper_prefix == prefix);
     textureStore(written, vec2u(lane, group.x), vec4f(count, sum, chroma, tail));
+}
+
+// ReferenceRenderer.frameRecovery. Evaluate the frame-wide term once, before
+// the same exposure correction is applied to every pixel in every tile.
+fn frame_recovery(key: f32, p90: f32, p99: f32, saturation: f32, sum: f32) -> f32 {
+    let contrast = smoothstep(1.0, 2.0, p90 - key);
+    let level = select(p90, p90 - 0.5 * params.exposure, params.ev > 0.0);
+    let headroom = 1.0 - smoothstep(-3.0, 0.6, level) + contrast * smoothstep(1.75, 4.25, -level);
+    let weight = smoothstep(0.45, 0.62, saturation + 0.25 * contrast) * headroom;
+    let isolated = smoothstep(0.65, 1.8, p99 - p90) * (1.0 - smoothstep(-1.5, -0.25, p90));
+    let ev = params.ev - 0.38 * min(0.0, params.ev) * isolated;
+    var recovery = ev * select(weight, min(weight, 1.0), ev > 0.0);
+    if (params.meter_shadows != 0u) {
+        let dark = params.exposure - p90;
+        let gap = max(1.0, p90 - key);
+        let excess = key + log2(sum / f32(params.pixels)) - 0.422 * gap * gap;
+        let tail = smoothstep(1.0 / 3.0, 0.5, excess);
+        let dim = smoothstep(2.5, 4.0, dark);
+        let balance = params.balance - max(0.0, params.balance) * dim * (1.0 - contrast);
+        let shared_ev = 1.0 / 3.0 * balance * tail * smoothstep(1.0, 2.5, dark);
+        recovery += shared_ev - clamp(shared_ev, min(0.0, recovery), max(0.0, recovery));
+        recovery *= 1.0 - 0.85 * tail * smoothstep(4.0, 5.25, dark);
+    }
+    return recovery;
 }
 
 @compute @workgroup_size(256)
@@ -109,11 +143,9 @@ fn select_byte(@builtin(local_invocation_index) lane: u32) {
     } else if (params.shift == 0u) {
         let m = -2.4739311883324122; // log₂ 0.18
         let p90 = log2(y);
-        let contrast = smoothstep(1.0, 2.0, p90 - key);
-        let headroom = 1.0 - smoothstep(-3.0, 0.6, p90) + contrast * smoothstep(1.75, 4.25, -p90);
-        let weight = smoothstep(0.45, 0.62, saturation + 0.25 * contrast) * headroom;
         let p99 = log2(bitcast<f32>(select(prefix, upper_prefix, params.tail_rank != 0u)));
-        state = vec4f(m + 0.75 * (p90 - m - 1.5), 0.5 * (m + key), weight, p99);
+        let recovery = frame_recovery(key, p90, p99, saturation, sum);
+        state = vec4f(m + 0.75 * (p90 - m - 1.5), 0.5 * (m + key), recovery, p99);
     } else if (params.tail_rank != 0u) {
         textureStore(written, vec2i(1, 0), vec4f(bitcast<f32>(upper_prefix), f32(upper_remaining), 0.0, 0.0));
     }

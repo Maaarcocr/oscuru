@@ -136,7 +136,7 @@ final class RawOpeningTests: XCTestCase {
         XCTAssertEqual(plan(profile), expected)
     }
 
-    func testBacklitLiftTracksTheBayerExposureEditOnlyForPositiveGlobalShadows() throws {
+    func testShadowMeteringTracksExposureOnlyForFittedBayerRecoveryOrLift() throws {
         var facts = try phone()
         var state = EditingState()
         func exposure() -> Double? {
@@ -144,11 +144,13 @@ final class RawOpeningTests: XCTestCase {
             for case .adaptiveTone(let tone) in plan.stages { return tone.shadowExposureEV }
             return nil
         }
-        try state.set(["Exposure2012": 1.25, "Highlights2012": -68])
+        try state.set(["Exposure2012": 1.25, "Highlights2012": 68])
         XCTAssertNil(exposure())
         try state.set(["Shadows2012": -15])
         XCTAssertNil(exposure())
-        try state.set(["Shadows2012": 35])
+        try state.set(["Highlights2012": -68])
+        XCTAssertEqual(exposure(), 1.25)
+        try state.set(["Highlights2012": 0, "Shadows2012": 35])
         XCTAssertEqual(exposure(), 1.25)
         try state.set(["Exposure2012": -0.75])
         XCTAssertEqual(exposure(), -0.75)
@@ -157,6 +159,49 @@ final class RawOpeningTests: XCTestCase {
         facts.isMosaic = true
         facts.profile.toneCurve = [0, 0, 1, 1]
         XCTAssertNil(exposure())
+    }
+
+    func testDimSubjectWithADarkTailUsesOneFrameWideCorrection() {
+        func adjustment(_ highlights: Double, _ shadows: Double, exposure: Double = 0,
+                        level: Double = -2.5, warm: Double? = nil, raw: Bool = true) -> Double {
+            var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: highlights, shadows: shadows))
+            tone.shadowExposureEV = raw ? exposure : nil
+            tone.recoveryEV = warm
+            let logs = (0..<100).map { Float(level + exposure - ($0 < 5 ? 7 : 0)) }
+            let image = ReferenceImage(width: 10, height: 10) { x, y in
+                let light = exp2(Double(logs[10 * y + x]))
+                return warm == nil ? [light, light, light] : [light, light * 0.1, light * 0.1]
+            }
+            let m = ReferenceRenderer.adaptiveMiddles(logs)
+            return ReferenceRenderer.frameRecovery(tone, coarse: image, logLight: logs, key: m.key, p90: m.p90, p99: m.p99)
+        }
+        for exposure in [-2.0, 0, 1.25] {
+            XCTAssertEqual(adjustment(-0.68, 0, exposure: exposure), -0.68 / 3, accuracy: 1e-6)
+            XCTAssertEqual(adjustment(0, 0.35, exposure: exposure), 0.35 / 3, accuracy: 1e-6)
+            XCTAssertEqual(adjustment(-0.68, 0.35, exposure: exposure), -0.11, accuracy: 1e-6)
+            XCTAssertEqual(adjustment(-0.68, 0.68, exposure: exposure), 0)
+            // Same distribution two stops darker. A few nearly black pixels
+            // cannot justify a global lift on a low-contrast subject.
+            XCTAssertEqual(adjustment(0, 0.65, exposure: exposure, level: -4.5), 0)
+            XCTAssertEqual(adjustment(-0.38, 0.55, exposure: exposure, level: -4.5), 0)
+            XCTAssertLessThan(adjustment(-0.68, 0.35, exposure: exposure, level: -4.5), 0)
+            XCTAssertEqual(adjustment(0, 0.35, exposure: exposure, level: -4, warm: 0.4), 0.4, accuracy: 1e-6)
+        }
+        // Starting at −3, a +1.25 edit meters the warm lift at −2.375 stops.
+        let weight = 1 - ColorPipeline.smoothstep(-3, 0.6, -2.375)
+        XCTAssertEqual(adjustment(0, 0.35, exposure: 1.25, level: -3, warm: 0.4), 0.4 * weight, accuracy: 1e-6)
+        XCTAssertEqual(adjustment(-1, 0, level: -3, warm: -0.8), -0.8, accuracy: 1e-6)
+        XCTAssertEqual(adjustment(-1, 0, raw: false), 0)
+        XCTAssertEqual(adjustment(-1, 0, level: -1), 0)
+        XCTAssertEqual(adjustment(-1, 0, level: -6), -0.05, accuracy: 1e-6)
+    }
+
+    func testShadowMeterRejectsFlatLightWideContrastAndSingleBlackPixels() {
+        let flat = [Float](repeating: -3, count: 1000)
+        for light in [flat, [-20] + flat, (0..<1000).map({ $0 < 500 ? Float(-9) : -2 })] {
+            let m = ReferenceRenderer.adaptiveMiddles(light)
+            XCTAssertEqual(ReferenceRenderer.shadowTail(light, key: m.key, p90: m.p90), 0)
+        }
     }
 
     /// Lightroom 16.0.1, process 15.4, backlit Bayer capture at ISO 100.

@@ -1022,6 +1022,50 @@ public enum ReferenceRenderer {
         return ColorPipeline.smoothstep(0.45, 0.62, saturation + 0.25 * contrast) * headroom
     }
 
+    /// The difference in stops between the geometric and harmonic means
+    /// increases when a small, very dark area lies below a dim subject.
+    /// Cap each contribution six stops below the key so a dead pixel cannot
+    /// set exposure for the whole image.
+    static func shadowTail(_ logLight: [Float], key: Double, p90: Double) -> Double {
+        let sum = logLight.reduce(0.0) { $0 + exp2(Swift.min(6, key - Double($1))) }
+        let gap = Swift.max(1, p90 - key)
+        // A log-normal distribution predicts ln(2)/2 × (gap/1.28155)²
+        // stops. Require twice that spread before treating the tail as unusual.
+        let excess = log2(sum / Double(logLight.count)) - 0.422 * gap * gap
+        return ColorPipeline.smoothstep(1.0 / 3.0, 0.5, excess)
+    }
+
+    static func frameRecovery(_ tone: RenderPlan.AdaptiveTone, coarse: ReferenceImage, logLight: [Float],
+                              key: Double, p90: Double, p99: Double) -> Double {
+        var recovery = 0.0
+        if let ev = tone.recoveryEV {
+            // The broad warm lift depends on both captured and edited headroom.
+            // Use their midpoint in stops. Highlight recovery uses edited light.
+            let shift = ev > 0 ? 0.5 * (tone.shadowExposureEV ?? 0) : 0
+            let weight = recoveryWeight(coarse, p90: p90 - shift, key: key - shift)
+            if ev < 0, tone.amounts.highlights < 0 {
+                let isolated = ColorPipeline.smoothstep(0.65, 1.8, p99 - p90) * (1 - ColorPipeline.smoothstep(-1.5, -0.25, p90))
+                recovery = ev * (1 - 0.38 * isolated) * weight
+            } else {
+                recovery = ev * (ev > 0 ? Swift.min(1, weight) : weight)
+            }
+        }
+        guard let exposure = tone.shadowExposureEV else { return recovery }
+        let dark = exposure - p90
+        let tail = shadowTail(logLight, key: key, p90: p90)
+        // A dim, flat subject can have the same dark tail as a backlit scene.
+        // Require contrast before lifting the whole frame in very low light.
+        let dim = ColorPipeline.smoothstep(2.5, 4, dark)
+        let contrast = ColorPipeline.smoothstep(1, 2, p90 - key)
+        let balance = tone.shadowBalance - Swift.max(0, tone.shadowBalance) * dim * (1 - contrast)
+        let shared = balance / 3 * tail * ColorPipeline.smoothstep(1, 2.5, dark)
+        // Count only the part not already supplied by the illuminant model.
+        let overlap = Swift.min(Swift.max(recovery, 0), Swift.max(Swift.min(recovery, 0), shared))
+        recovery += shared - overlap
+        // Near black a long tail can be sensor noise alone.
+        return recovery * (1 - 0.85 * tail * ColorPipeline.smoothstep(4, 5.25, dark))
+    }
+
     /// With the brightest tenth near or above white, Lightroom lifts more
     /// of the midtones. Its lift in stops stays nearly fixed across exposures
     /// in the shadows and falls when highlights are also being recovered.
@@ -1196,15 +1240,7 @@ public enum ReferenceRenderer {
         let bright = ColorPipeline.smoothstep(0, 7.25, spread) * ColorPipeline.smoothstep(-1.75, 0, p99)
         let sparse = ColorPipeline.smoothstep(5.25, 7, -key) * ColorPipeline.smoothstep(3.25, 4.5, spread)
         let tail = Swift.max(bright, sparse)
-        let recovery = tone.recoveryEV.map { ev in
-            let weight = recoveryWeight(coarse, p90: p90, key: key)
-            if ev < 0, tone.amounts.highlights < 0 {
-                let isolated = ColorPipeline.smoothstep(0.65, 1.8, p99 - p90) * (1 - ColorPipeline.smoothstep(-1.5, -0.25, p90))
-                return ev * (1 - 0.38 * isolated) * weight
-            }
-            // Extra headroom allows deeper recovery. Don't double the lift in the same scene.
-            return ev * (ev > 0 ? Swift.min(1, weight) : weight)
-        } ?? 0
+        let recovery = frameRecovery(tone, coarse: coarse, logLight: coarseL, key: key, p90: p90, p99: p99)
         let protection = Swift.min(tone.shadowProtection ?? 0, Swift.max(-recovery, 0)) * ColorPipeline.smoothstep(2, 3, p90 - key)
         let backlit = tone.shadowExposureEV.map { ColorPipeline.smoothstep(-1.5, 0.5, p90 - $0) } ?? 0
         for index in 0..<count {

@@ -494,9 +494,9 @@ extension RenderProgram {
                 let at = offset
                 func amounts(_ a: RenderPlan.AdaptiveTone.Amounts) { floats([a.highlights, a.shadows, a.clarity, a.texture, a.dehaze]) }
                 amounts(tone.amounts)
-                uint(tone.shadowExposureEV == nil ? fields.rawValue : fields.union(.backlitShadows).rawValue)
+                let backlit = tone.shadowExposureEV != nil && tone.amounts.shadows > 0
+                uint(backlit ? fields.union(.backlitShadows).rawValue : fields.rawValue)
                 uint(list.count)
-                float(tone.recoveryEV ?? 0)
                 float(tone.shadowProtection ?? 0)
                 float(tone.shadowExposureEV ?? 0)
                 for local in list {

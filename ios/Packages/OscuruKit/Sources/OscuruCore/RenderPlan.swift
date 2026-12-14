@@ -12,7 +12,7 @@ import Foundation
 /// an export of the same plan look the same.
 public struct RenderPlan: Codable, Equatable, Sendable {
     /// Bumped whenever the meaning of a stage changes, so renderers can refuse a plan they predate.
-    public static let version = 3
+    public static let version = 4
     public var version = RenderPlan.version
 
     /// What the RAW developer does before the stages (pipeline stage 1).
@@ -283,9 +283,15 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// Maximum EV restored in deep shadows when unfiltered chroma can
         /// dominate the frame's saturation.
         public var shadowProtection: Double?
-        /// A RAW exposure edit moves the picture and its bright-end statistic
-        /// together. Measure backlit shadow lift before that edit.
+        /// On a fitted Bayer negative, meter the shadow distribution and
+        /// backlighting before the user's exposure edit.
         public var shadowExposureEV: Double?
+
+        /// Opposing global adjustments cancel the shared part of the response.
+        /// A mask must never change the metering of the rest of the picture.
+        package var shadowBalance: Double {
+            Swift.min(0, amounts.highlights) + Swift.max(0, amounts.shadows)
+        }
 
         /// A smoothstep's steepest slope is 1.5 / width. After the ordinary
         /// Highlights and Shadows terms (widths 7 and 3.375), reserve enough
@@ -780,7 +786,7 @@ extension RenderPlan {
         let global = amounts(d, prefix: "")
         if !global.isZero || !localTone.isEmpty {
             var tone = AdaptiveTone(amounts: global, local: localTone)
-            if fitted, rawFacts?.isMosaic == true, global.shadows > 0 {
+            if fitted, rawFacts?.isMosaic == true, global.shadows > 0 || global.highlights < 0 {
                 tone.shadowExposureEV = d["Exposure2012"]
             }
             // The wider response was measured under the same conditions as

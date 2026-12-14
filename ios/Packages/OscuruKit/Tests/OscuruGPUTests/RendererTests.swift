@@ -298,6 +298,20 @@ struct RendererTests {
         }
     }
 
+    @Test func shadowMeterUsesTheLastHistogramPassWithOrWithoutHighlightRanks() throws {
+        let scene = ReferenceImage(width: 160, height: 120) { x, _ in
+            let light = x < 8 ? 0.0009765625 : 0.125
+            return [light, light, light]
+        }
+        for (h, s) in [(-0.68, 0.0), (0.0, 0.35), (-0.68, 0.35), (-0.35, 0.35)] {
+            var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: h, shadows: s, dehaze: 0.12))
+            tone.shadowExposureEV = 1.25
+            let stages: [RenderPlan.Stage] = [.exposure(.init(gain: exp2(1.25))), .adaptiveTone(tone)]
+            let result = try compare(renderer, plan(stages, proxyEdge: 160), developed: scene, width: 160, height: 120)
+            #expect(result.meetsSpatial, "\(result)")
+        }
+    }
+
     @Test func highlightRanksCanShareOrSplitHistogramBins() throws {
         var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.68, shadows: -0.5, dehaze: 0.2))
         tone.recoveryEV = -0.5

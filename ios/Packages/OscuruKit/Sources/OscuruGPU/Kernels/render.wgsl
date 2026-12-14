@@ -231,7 +231,7 @@ fn profile(p: vec3f, o: u32) -> vec3f {
 
 const MIDDLE = -2.4739311883324122; // log₂ 0.18
 
-// [highlights, shadows, clarity, texture, dehaze, fields, count, recovery EV, shadow protection,
+// [highlights, shadows, clarity, texture, dehaze, fields, count, shadow protection,
 // shadow exposure EV, (mask, five amounts)…]. 1 clarity's blur (coarse1), 2 texture's blur
 // (fine0), 4 guided veil (coarse2) and airlight (fine1[1]), 8 highlights and shadows (fine1).
 // 16 adjusts global Bayer shadow lift using the same fields as 8.
@@ -239,7 +239,7 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var local = array<f32, 5>(0.0, 0.0, 0.0, 0.0, 0.0);
     let count = data[o + 6u];
     for (var l = 0u; l < count; l++) {
-        let at = o + 10u + 6u * l;
+        let at = o + 9u + 6u * l;
         let w = mask_weight(data[at], position);
         for (var k = 0u; k < 5u; k++) { local[k] += w * real(at + 1u + k); }
     }
@@ -260,7 +260,7 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
             let p90 = (mid.x - 0.25 * MIDDLE) / 0.75 + 1.5;
             let key = 2.0 * mid.y - MIDDLE;
             let p99 = mid.w;
-            var ev = real(o + 7u);
+            let recovery = mid.z;
             var response = 1.5 * smooth01(mid.x - 2.0, mid.x + 5.0, base);
             if (real(o) < 0.0) {
                 // A few very bright sources can move the response far past
@@ -274,11 +274,8 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
                 let sparse = smoothstep(5.25, 7.0, -key) * smoothstep(3.25, 4.5, spread);
                 let weight = max(bright, sparse);
                 if (highlights < 0.0) { response = mix(response, 0.0888 + 0.8017 * rise, weight); }
-                let isolated = smoothstep(0.65, 1.8, p99 - p90) * (1.0 - smoothstep(-1.5, -0.25, p90));
-                ev -= 0.38 * min(0.0, ev) * isolated;
             }
-            let recovery = ev * select(mid.z, min(mid.z, 1.0), ev > 0.0);
-            let protect = min(real(o + 8u), max(-recovery, 0.0)) * smoothstep(2.0, 3.0, p90 - key);
+            let protect = min(real(o + 7u), max(-recovery, 0.0)) * smoothstep(2.0, 3.0, p90 - key);
             delta = recovery + protect * (1.0 - smoothstep(mid.x - 1.5, mid.x + 0.75, base));
             delta += highlights * response;
             let ordinary = 1.0 - smooth01(mid.y - 3.0, mid.y + 0.375, base);
@@ -293,7 +290,7 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
                 delta += 1.5 * shadows * ordinary;
             }
             if ((fields & 16u) != 0u) {
-                let exposure = real(o + 9u);
+                let exposure = real(o + 8u);
                 let backlit = smoothstep(-1.5, 0.5, p90 - exposure);
                 let lift = 2.25 * (1.0 + 0.33 * min(real(o), 0.0)) * (1.0 - smoothstep(-6.0, -0.1, base - exposure));
                 let amount = max(0.0, min(real(o + 1u), shadows));
