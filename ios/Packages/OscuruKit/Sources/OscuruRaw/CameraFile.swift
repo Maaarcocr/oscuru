@@ -26,15 +26,44 @@ enum CameraFile {
         return (sensor, Array(UnsafeBufferPointer(start: sites, count: Int(sensor.width) * Int(sensor.height))))
     }
 
+    // Measured on independent native captures against raw-preserving DNGs.
+    // The unpacker's maximum and the black pedestal identify the readout mode.
+    // White is an absolute sensor code. Exposure excludes capture headroom.
+    private static let calibrations: [(model: String, maximum: UInt32, black: Double, white: Double, exposure: Double)] = [
+        ("Canon EOS 5D Mark III", 15488, 2047, 15000, 0.25),
+        ("Canon EOS 700D", 15360, 2047, 12277, -0.09),
+        ("Canon EOS 90D", 16383, 512, 13036, 0.16),
+        ("Nikon D3500", 4095, 150, 3972, 0.2),
+        ("Nikon D5600", 4095, 150, 3972, 0.2),
+        ("Nikon D5600", 16383, 600, 15892, 0.2),
+        ("Nikon D7000", 4095, 0, 3972, 0),
+        ("Nikon D7000", 16383, 0, 15892, 0),
+        ("Nikon D750", 16383, 600, 15520, 0.1),
+        ("Olympus E-M10", 4095, 254, 4000, 0.5),
+        ("Olympus E-M1MarkII", 4095, 256, 4000, 0.81),
+    ]
+
     static func describe(_ sensor: OscuruSensor) throws -> RawNegative {
+        func name<T>(_ field: T) -> String {
+            withUnsafeBytes(of: field) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
+        }
+        let make = name(sensor.make), model = name(sensor.model)
+        let camera = [make, model].joined(separator: " ")
         let (c0, c1, c2, c3) = sensor.cfa
         let (b0, b1, b2, b3) = sensor.black
+        let black = [b0, b1, b2, b3].map(Double.init)
+        // The two greens can differ by one code. Keep every site's measured
+        // black level and leave unknown modes entirely on the unpacker's data.
+        let calibration = calibrations.first { mode in
+            mode.model == camera && mode.maximum == sensor.white &&
+                black.allSatisfy { abs($0 - mode.black) <= 1 }
+        }
         let (r, g, b) = sensor.whiteBalance
         let (xx, xy, xz, yx, yy, yz, zx, zy, zz) = sensor.xyzToCamera
         var negative = try RawNegative(
             bayerWidth: Int(sensor.width), height: Int(sensor.height), orientation: Int(sensor.orientation),
-            pattern: [c0, c1, c2, c3].map(Int.init), black: [b0, b1, b2, b3].map(Double.init),
-            white: Double(sensor.white), gains: [r, g, b], xyzToCamera: [xx, xy, xz, yx, yy, yz, zx, zy, zz])
+            pattern: [c0, c1, c2, c3].map(Int.init), black: black,
+            white: calibration?.white ?? Double(sensor.white), gains: [r, g, b], xyzToCamera: [xx, xy, xz, yx, yy, yz, zx, zy, zz])
         // Leave the border in place for demosaic. The developer crops after interpolation,
         // exactly as it does for a DNG, so an odd origin cannot change the Bayer phase.
         let (x, y, w, h) = recommendedImage(sensor)
@@ -50,16 +79,14 @@ enum CameraFile {
                 top / crop.height, left / crop.width,
                 (top + Double(sensor.frameHeight)) / crop.height, (left + Double(sensor.frameWidth)) / crop.width)
         }
-        func name<T>(_ field: T) -> String {
-            withUnsafeBytes(of: field) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
-        }
         func positive(_ value: Double) -> Double? { value.isFinite && value > 0 ? value : nil }
-        negative.make = name(sensor.make)
-        negative.model = name(sensor.model)
-        negative.uniqueCameraModel = [negative.make, negative.model].joined(separator: " ")
+        negative.make = make
+        negative.model = model
+        negative.uniqueCameraModel = camera
+        negative.baselineExposure = calibration?.exposure ?? 0
         // Standard Canon Highlight Tone Priority reserves one stop at capture.
         // Restore it once, independently of the photographer's exposure edit.
-        if sensor.canonHighlightTonePriority == 1 { negative.baselineExposure = 1 }
+        if sensor.canonHighlightTonePriority == 1 { negative.baselineExposure += 1 }
         negative.capture.iso = positive(sensor.iso)
         negative.capture.exposureTime = positive(sensor.seconds)
         negative.capture.fNumber = positive(sensor.aperture)

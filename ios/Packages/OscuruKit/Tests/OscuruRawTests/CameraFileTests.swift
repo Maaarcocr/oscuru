@@ -60,8 +60,10 @@ extension RawSourceTests {
         }
     }
 
-    @Test func standardCanonHighlightPriorityRestoresOneStopOnly() throws {
+    private func cameraSensor(make: String = "", model: String = "") -> OscuruSensor {
         var sensor = OscuruSensor()
+        withUnsafeMutableBytes(of: &sensor.make) { $0.copyBytes(from: make.utf8) }
+        withUnsafeMutableBytes(of: &sensor.model) { $0.copyBytes(from: model.utf8) }
         sensor.width = 128
         sensor.height = 96
         sensor.white = 4095
@@ -72,6 +74,11 @@ extension RawSourceTests {
         sensor.orientation = 1
         sensor.iso = 400
         sensor.seconds = 1.0 / 125
+        return sensor
+    }
+
+    @Test func standardCanonHighlightPriorityRestoresOneStopOnly() throws {
+        var sensor = cameraSensor()
         for mode: Int32 in [0, 1, 2, -1, .max] {
             sensor.canonHighlightTonePriority = mode
             let negative = try CameraFile.describe(sensor)
@@ -79,6 +86,44 @@ extension RawSourceTests {
             #expect(facts.baselineExposure == (mode == 1 ? 1 : 0))
             #expect(negative.capture.iso == 400)
             #expect(negative.capture.exposureTime == sensor.seconds)
+        }
+    }
+
+    @Test func nativeCalibrationPreservesSiteBlacksAndAddsCaptureHeadroomOnce() throws {
+        var sensor = cameraSensor(make: "Canon", model: "EOS 700D")
+        sensor.white = 15360
+        sensor.black = (2047, 2047, 2048, 2047)
+        for mode: Int32 in [0, 1, 2] {
+            sensor.canonHighlightTonePriority = mode
+            let negative = try CameraFile.describe(sensor)
+            #expect(negative.whiteLevels == [12277])
+            #expect(negative.black.levels == [2047, 2047, 2048, 2047])
+            let facts = try RawDeveloper.layout(negative).facts
+            #expect(abs(facts.baselineExposure - (mode == 1 ? 0.91 : -0.09)) < 1e-12)
+        }
+    }
+
+    @Test func nativeCalibrationRequiresTheCameraAndItsReadoutMode() throws {
+        var sensor = cameraSensor(make: "Nikon", model: "D5600")
+        for (maximum, black, white): (UInt32, UInt32, Double) in [(4095, 150, 3972), (16383, 600, 15892)] {
+            sensor.white = maximum
+            sensor.black = (black, black, black, black)
+            let negative = try CameraFile.describe(sensor)
+            #expect(negative.whiteLevels == [white])
+            #expect(negative.baselineExposure == 0.2)
+        }
+
+        var wrongMake = cameraSensor(make: "Other", model: "D5600")
+        wrongMake.white = sensor.white
+        wrongMake.black = sensor.black
+        var wrongMaximum = sensor
+        wrongMaximum.white = 16000
+        var wrongPedestal = sensor
+        wrongPedestal.black.2 = 150
+        for unknown in [wrongMake, wrongMaximum, wrongPedestal] {
+            let negative = try CameraFile.describe(unknown)
+            #expect(negative.whiteLevels == [Double(unknown.white)])
+            #expect(negative.baselineExposure == 0)
         }
     }
 
