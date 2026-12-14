@@ -15,6 +15,7 @@ typedef struct {
     int32_t frameX, frameY, frameWidth, frameHeight;
     // Older NEFs can omit the inset but record the output size in the preview header.
     uint16_t nikonPreviewWidth, nikonPreviewHeight, leftMargin;
+    int32_t canonHighlightTonePriority;
     uint32_t cfa[4], black[4];
     double whiteBalance[3], xyzToCamera[9];
     double iso, seconds, aperture, focalLength;

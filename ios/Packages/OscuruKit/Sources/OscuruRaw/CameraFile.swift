@@ -57,6 +57,9 @@ enum CameraFile {
         negative.make = name(sensor.make)
         negative.model = name(sensor.model)
         negative.uniqueCameraModel = [negative.make, negative.model].joined(separator: " ")
+        // Standard Canon Highlight Tone Priority reserves one stop at capture.
+        // Restore it once, independently of the photographer's exposure edit.
+        if sensor.canonHighlightTonePriority == 1 { negative.baselineExposure = 1 }
         negative.capture.iso = positive(sensor.iso)
         negative.capture.exposureTime = positive(sensor.seconds)
         negative.capture.fNumber = positive(sensor.aperture)

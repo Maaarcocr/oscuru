@@ -8,6 +8,28 @@ import Testing
 @testable import OscuruRaw
 
 extension RawSourceTests {
+    @Test func standardCanonHighlightPriorityRestoresOneStopOnly() throws {
+        var sensor = OscuruSensor()
+        sensor.width = 128
+        sensor.height = 96
+        sensor.white = 4095
+        sensor.black = (128, 128, 128, 128)
+        sensor.cfa = (0, 1, 1, 2)
+        sensor.whiteBalance = (2, 1, 1.5)
+        sensor.xyzToCamera = (1, 0, 0, 0, 1, 0, 0, 0, 1)
+        sensor.orientation = 1
+        sensor.iso = 400
+        sensor.seconds = 1.0 / 125
+        for mode: Int32 in [0, 1, 2, -1, .max] {
+            sensor.canonHighlightTonePriority = mode
+            let negative = try CameraFile.describe(sensor)
+            let facts = try RawDeveloper.layout(negative).facts
+            #expect(facts.baselineExposure == (mode == 1 ? 1 : 0))
+            #expect(negative.capture.iso == 400)
+            #expect(negative.capture.exposureTime == sensor.seconds)
+        }
+    }
+
     @Test func missingNEFInsetUsesTheFullSizePreviewDimensionsInSensorCoordinates() throws {
         var sensor = OscuruSensor()
         sensor.white = 4095

@@ -49,6 +49,8 @@ uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor) {
             sensor->nikonPreviewWidth = data.thumbnail.twidth;
             sensor->nikonPreviewHeight = data.thumbnail.theight;
             sensor->leftMargin = size.left_margin;
+        } else if (id.maker_index == LIBRAW_CAMERAMAKER_Canon) {
+            sensor->canonHighlightTonePriority = data.makernotes.canon.HighlightTonePriority;
         }
         switch (size.flip) {
             case 0: sensor->orientation = 1; break;
