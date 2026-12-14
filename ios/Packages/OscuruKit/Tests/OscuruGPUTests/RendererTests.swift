@@ -63,6 +63,18 @@ struct RendererTests {
         try perPixel([.exposure(RenderPlan.Exposure(gain: 0.3))])
     }
 
+    @Test func measuredCameraProfile() throws {
+        let response = CameraResponse(name: "iPhone19,2 back telephoto camera", x: 0.3457, y: 0.3585)
+        let camera = try #require(response.camera)
+        var profile = RenderPlan.Profile(shadowTint: 0.12)
+        profile.response = response
+        profile.sceneGain = 2.3
+        var tone = RenderPlan.ToneCurve(curve: camera.curve)
+        tone.response = response
+        try perPixel([.profile(profile), .toneCurve(tone)])
+        try perPixel([.exposure(.init(gain: 3)), .profile(profile), .toneCurve(tone)], space: .sRGB, encoded: true)
+    }
+
     @Test func profile() throws {
         func map(_ hues: Int, _ sats: Int, seed: UInt32) -> RenderPlan.HueSatMap {
             let nodes = hues * sats
@@ -283,6 +295,22 @@ struct RendererTests {
                 let difference = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 96), developed: scene, width: 160, height: 120)
                 #expect(difference.meetsSpatial, "\(difference)")
             }
+        }
+    }
+
+    @Test func highlightRanksCanShareOrSplitHistogramBins() throws {
+        var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.68, shadows: -0.5, dehaze: 0.2))
+        tone.recoveryEV = -0.5
+        tone.shadowProtection = 0.4
+        for light in [0.56, 0.94, 3.2] {
+            let scene = ReferenceImage(width: 160, height: 120) { x, y in
+                if y < 6 { return [light, light, light] }
+                if x < 30 { return [0.56, 0.56, 0.56] }
+                let wall = 0.01 + 0.02 * Double(y) / 120
+                return [wall, wall * 0.6, wall * 0.15]
+            }
+            let difference = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 96), developed: scene, width: 160, height: 120)
+            #expect(difference.meetsSpatial, "\(difference)")
         }
     }
 

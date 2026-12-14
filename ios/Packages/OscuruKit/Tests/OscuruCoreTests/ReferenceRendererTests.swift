@@ -95,6 +95,39 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertEqual(ReferenceRenderer.dehazed(.zero, amount: 1, dark: 0.1, air: black), .zero)
     }
 
+    func testRemovingHazeDoesNotSubtractAnUndimmedVeilFromDimmedHighlights() {
+        let white = ReferenceImage(width: 32, height: 24) { _, _ in [1, 1, 1] }
+        func render(_ amount: Double) -> Double {
+            var result = white
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -1, dehaze: amount))
+            ReferenceRenderer.adaptiveTone(&result, tone, weight: { _ in nil }, coarse: white)
+            return result[16, 12][0]
+        }
+        let dimmed = render(0)
+        XCTAssertGreaterThan(dimmed, 0)
+        XCTAssertLessThan(dimmed, 1)
+        // A flat white field equals its own airlight. No haze amount
+        // should introduce contrast or change the highlight gain.
+        for amount in [0.25, 1, 1.1] {
+            XCTAssertEqual(render(amount), dimmed, accuracy: 1e-6)
+        }
+    }
+
+    func testEvenAnOverestimatedVeilLeavesSomeOfTheStrongestChannel() {
+        let light = ReferenceRenderer.Airlight(color: SIMD3(1.0, 0.9, 0.8), confidence: 1)
+        for level in [1e-7, 0.002, 0.06, 0.25, 0.48, 0.6, 1, 4] {
+            for tint in [1.0, 0.2] {
+                let c = SIMD3<Double>(level, level * tint, level * tint)
+                for amount in [0.25, 1, 1.1, 2] {
+                    let result = ReferenceRenderer.dehazed(c, amount: amount, dark: 10, air: light, slope: 1)
+                    XCTAssertGreaterThanOrEqual(result.max(), 0.00999 * level)
+                    XCTAssertGreaterThanOrEqual(result.min(), 0)
+                    XCTAssertTrue(result.max().isFinite)
+                }
+            }
+        }
+    }
+
     func testDehazePreservesClearPixelsAndBoundsSaturation() {
         let light = ReferenceRenderer.Airlight(color: SIMD3(0.6, 0.7, 0.8), confidence: 1)
         let rgb = SIMD3<Double>(1.2, 0.4, 0.1)
@@ -383,6 +416,17 @@ final class ReferenceRendererTests: XCTestCase {
         let mixed = ReferenceRenderer.adaptiveMiddles([2, -1, -20, -1, 0, -4, -2, -1, -1, -2])
         XCTAssertEqual(mixed.highlights, m + 0.75 * (0 - m - 1.5), accuracy: 1e-6)
         XCTAssertEqual(mixed.shadows, (m - 3) / 2, accuracy: 1e-6)
+    }
+
+    func testHighlightTailUsesLowerRanksAndCanExcludeOneHotPixel() {
+        let single = ReferenceRenderer.adaptiveMiddles([-5])
+        XCTAssertEqual(single.p90, -5)
+        XCTAssertEqual(single.p99, -5)
+        let tail = ReferenceRenderer.adaptiveMiddles([Float](repeating: -4, count: 95) + [1, 1, 1, 1, 8])
+        XCTAssertEqual(tail.p90, -4)
+        XCTAssertEqual(tail.p99, 1)
+        let outlier = ReferenceRenderer.adaptiveMiddles([Float](repeating: -4, count: 99) + [8])
+        XCTAssertEqual(outlier.p99, -4)
     }
 
     func testShadowsLiftTheDarkAndLeaveTheBright() {

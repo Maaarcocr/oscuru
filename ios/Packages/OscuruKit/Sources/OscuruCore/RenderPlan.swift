@@ -12,7 +12,7 @@ import Foundation
 /// an export of the same plan look the same.
 public struct RenderPlan: Codable, Equatable, Sendable {
     /// Bumped whenever the meaning of a stage changes, so renderers can refuse a plan they predate.
-    public static let version = 2
+    public static let version = 3
     public var version = RenderPlan.version
 
     /// What the RAW developer does before the stages (pipeline stage 1).
@@ -98,6 +98,7 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         }
 
         public var whiteBalance: WhiteBalance
+        var response: CameraResponse?
         /// Camera calibration (−100…100): moves the camera's own primaries in hue and saturation.
         public var redHue = 0.0
         public var redSaturation = 0.0
@@ -208,6 +209,8 @@ public struct RenderPlan: Codable, Equatable, Sendable {
     /// fitted base, `FittedModel`), then Camera Raw's shadow tint.
     public struct Profile: Codable, Equatable, Sendable {
         public var maps: [HueSatMap]
+        package var response: CameraResponse?
+        package var sceneGain: Double?
         /// How much of the negative tail to remove before computing hue.
         /// Embedded curves and the tungsten fit use nonnegative primaries.
         /// The standard fit was measured on the signed camera conversion.
@@ -383,6 +386,7 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// In the fitted RAW look, how far green must depart from the hue line
         /// in warm colours for half the difference to follow its own curve.
         public var greenKnee: Double?
+        package var response: CameraResponse?
         /// The photo's Whites, Blacks and Contrast, which follow the picture's own levels; nil when all are 0.
         public var levels: Levels?
         /// Local adjustments' Whites, Blacks and Contrast: fixed curves (measured: the same on
@@ -689,6 +693,10 @@ extension RenderPlan {
         let base = EditingState(defaults: defaults).develop
         let asShot = d["Temperature"] == base["Temperature"] && d["Tint"] == base["Tint"]
         var raw = RawDevelopment(whiteBalance: asShot ? .asShot : .temperature(kelvin: d["Temperature"], tint: d["Tint"]))
+        // Preserve the independently fitted monochrome response. Files
+        // with embedded colour data keep their own development path.
+        let response = d.convertToGrayscale ? nil : rawFacts?.measuredCapture?.resolve(raw.whiteBalance)
+        raw.response = response
         raw.redHue = d["RedHue"]
         raw.redSaturation = d["RedSaturation"]
         raw.greenHue = d["GreenHue"]
@@ -730,7 +738,7 @@ extension RenderPlan {
         // exposure and gain map applied by the developer. Its profile and the fitted camera
         // response are alternatives. Stacking them lifts shadows by more than a stop.
         let embedded = rawFacts?.profile.renderCurve
-        let offset = embedded?.offset ?? (camera.map { FittedModel.defaultExposure(make: $0) } ?? 0)
+        let offset = embedded?.offset ?? (response == nil ? camera.map { FittedModel.defaultExposure(make: $0) } ?? 0 : 0)
         let exposure = d["Exposure2012"] + offset
         if exposure != 0 || !localGains.isEmpty { stages.append(.exposure(Exposure(gain: pow(2, exposure), local: localGains))) }
 
@@ -742,13 +750,17 @@ extension RenderPlan {
         let lowLight = rawFacts?.lowLightWeight
         let warm = FittedModel.tungstenWeight(
             make: camera ?? "", kelvin: Swift.max(defaults.temperature, d["Temperature"]), strength: lowLight ?? 1)
-        let look = embedded == nil && camera != nil ? FittedModel.colorLook(tungstenWeight: warm) : nil
+        let fitted = embedded == nil && camera != nil
+        let look = fitted && response == nil ? FittedModel.colorLook(tungstenWeight: warm) : nil
         let maps = look.map { [HueSatMap(FittedModelParameters.fitted.profile.standard), HueSatMap($0)] } ?? []
-        if embedded != nil || !maps.isEmpty || d["ShadowTint"] != 0 {
+        if embedded != nil || fitted || d["ShadowTint"] != 0 {
             var profile = Profile(maps: maps, shadowTint: d["ShadowTint"] / 100)
             // Even an identity DNG curve moves the middle channel if a negative
             // primary enters the hue ratio. Preserve headroom above white.
-            if embedded != nil { profile.blackFloorWeight = 1 }
+            if let response, let rawFacts {
+                profile.response = response
+                profile.sceneGain = exp2(rawFacts.baselineExposure + exposure)
+            } else if embedded != nil { profile.blackFloorWeight = 1 }
             else if look != nil, warm > 0 { profile.blackFloorWeight = warm }
             stages.append(.profile(profile))
         }
@@ -768,12 +780,12 @@ extension RenderPlan {
         let global = amounts(d, prefix: "")
         if !global.isZero || !localTone.isEmpty {
             var tone = AdaptiveTone(amounts: global, local: localTone)
-            if look != nil, rawFacts?.isMosaic == true, global.shadows > 0 {
+            if fitted, rawFacts?.isMosaic == true, global.shadows > 0 {
                 tone.shadowExposureEV = d["Exposure2012"]
             }
             // The wider response was measured under the same conditions as
             // the tungsten profile. Noise tags alone can be wildly overstated.
-            if look != nil, let lowLight, warm > 0 {
+            if fitted, let lowLight, warm > 0 {
                 // Fit the two responses separately. Lifting shadows also moves midtones
                 // when Highlights is untouched, but only on the noisiest captures.
                 let h = Swift.min(0, global.highlights), s = Swift.max(0, global.shadows)
@@ -802,13 +814,14 @@ extension RenderPlan {
                 channels: whites == 0 && blacks == 0 ? nil : encoded { FittedModel.localTone(FittedModel.localTone($0, .blacks, blacks), .whites, whites) },
                 tone: contrast == 0 ? nil : encoded { FittedModel.localTone($0, .contrast, contrast) }))
         }
-        let baseCurve = embedded?.curve ?? look.map(RenderPlan.baseToneCurve)
+        let baseCurve = embedded?.curve ?? response?.camera?.curve ?? look.map(RenderPlan.baseToneCurve)
         let levels = ["Whites2012", "Blacks2012", "Contrast2012"].contains { d[$0] != 0 }
             ? Levels(whites: d["Whites2012"], blacks: d["Blacks2012"], contrast: d["Contrast2012"]) : nil
         if baseCurve != nil || levels != nil || !localLevels.isEmpty || !localBalance.isEmpty {
             var tone = ToneCurve(
                 curve: baseCurve ?? RenderPlan.table(.sRGB) { $0 }, levels: levels, localTones: localLevels,
                 balance: localBalance.isEmpty ? nil : Balance.fitted(localBalance))
+            tone.response = response
             if look != nil {
                 if warm > 0 { tone.shoulder = 0.8 * warm }
                 tone.greenKnee = 0.035

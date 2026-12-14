@@ -5,6 +5,43 @@ import XCTest
 import RawTestFiles
 
 final class RawDeveloperTests: XCTestCase {
+    func testGreenSamplingLimitIsIndependentOfOrientationAndBayerLayout() {
+        let w = 17
+        let low: Float = 0.02, high: Float = 0.72
+        for pattern in [[0, 1, 1, 2], [1, 0, 2, 1], [1, 2, 0, 1], [2, 1, 1, 0]] {
+            let cfa = ColorFilterArray(rows: 2, columns: 2, colors: pattern)
+            for vertical in [true, false] {
+                let samples = (0..<(w * w)).map { i in
+                    (vertical ? i % w : i / w).isMultiple(of: 2) ? low : high
+                }
+                let rgb = Demosaic.bayer(samples, width: w, height: w, cfa: cfa)
+                for i in 0..<(w * w) {
+                    // Opposite green phases should converge even at a mirrored border.
+                    XCTAssertEqual(rgb[i * 3 + 1], 0.15693, accuracy: 0.0001)
+                    let channel = cfa.color(i % w, i / w)
+                    if channel != 1 { XCTAssertEqual(rgb[i * 3 + channel], samples[i], accuracy: 1e-6) }
+                }
+            }
+        }
+    }
+
+    func testGreenSamplingLimitPreservesPointsAndResolvedStripes() {
+        let w = 19, cfa = NoiseCalibration.rggb
+        let point = 9 * w + 8
+        for period in [0, 2, 4] {
+            var mosaic = [Float](repeating: 0.02, count: w * w)
+            if period == 0 { mosaic[point] = 0.72 }
+            else {
+                for i in mosaic.indices where !(i % w / period).isMultiple(of: 2) { mosaic[i] = 0.72 }
+            }
+            let rgb = Demosaic.bayer(mosaic, width: w, height: w, cfa: cfa)
+            for i in mosaic.indices {
+                let channel = cfa.color(i % w, i / w)
+                XCTAssertEqual(rgb[3 * i + channel], mosaic[i], accuracy: 1e-6)
+            }
+        }
+    }
+
     func develop(_ raw: TestRaw, _ settings: RenderPlan.RawDevelopment = RenderPlan.RawDevelopment(whiteBalance: .asShot)) throws -> ReferenceImage {
         try RawDeveloper(data: raw.data()).develop(settings)
     }

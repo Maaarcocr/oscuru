@@ -82,6 +82,40 @@ struct RenderProgram {
         return at
     }
 
+    /// Camera responses use linear gains, with optional interpolation over value.
+    mutating func cameraMap(_ map: CameraResponse.Map) -> UInt32 {
+        let at = offset
+        uint(map.hues)
+        uint(map.saturations)
+        uint(map.values)
+        flag(map.encoded)
+        words += map.entries.map(\.bitPattern)
+        return at
+    }
+
+    mutating func cameraScene(_ profile: RenderPlan.Profile) -> UInt32 {
+        guard let scene = profile.response?.scene else { return Self.none }
+        let balance = cameraMap(scene.balance)
+        let look = cameraMap(scene.look)
+        let color = cameraMap(scene.color)
+        let at = offset
+        uint(balance)
+        uint(look)
+        uint(color)
+        float(profile.sceneGain ?? 1)
+        return at
+    }
+
+    mutating func cameraFinish(_ tone: RenderPlan.ToneCurve) -> UInt32 {
+        guard let finish = tone.response?.finish else { return Self.none }
+        let look = cameraMap(finish.look)
+        let curve = table(finish.curve)
+        let at = offset
+        uint(look)
+        uint(curve)
+        return at
+    }
+
     // MARK: Geometry
 
     /// The block `render.wgsl`'s `place_and_gain` and `resample` read, for a developed image of
@@ -441,11 +475,13 @@ extension RenderProgram {
                 }
                 ops.append((Op.exposure, at))
             case .profile(let profile):
+                let scene = cameraScene(profile)
                 let maps = profile.maps.map { map($0) }
                 let at = offset
                 uint(maps.count)
                 float(profile.shadowTint)
                 float(profile.blackFloorWeight ?? 0)
+                uint(scene)
                 for map in maps { uint(map) }
                 ops.append((Op.profile, at))
             case .adaptiveTone(let tone):
@@ -471,6 +507,7 @@ extension RenderProgram {
             case .toneCurve(let tone):
                 // Whites, Blacks and Contrast follow the picture's levels, worked out once for the
                 // whole render (`RenderPass.pictureLevels`): no segment of their own.
+                let finish = cameraFinish(tone)
                 let curve = table(tone.curve)
                 let global = tone.levels.map { levels($0) } ?? Self.none
                 let balanced = tone.balance.map { balance(kept($0.local), toScene: $0.toScene, toDisplay: $0.toDisplay) } ?? Self.none
@@ -484,6 +521,7 @@ extension RenderProgram {
                 uint(list.count)
                 float(tone.shoulder ?? 0)
                 float(tone.greenKnee ?? 0)
+                uint(finish)
                 for (mask, channels, toned) in list {
                     uint(mask)
                     uint(channels)

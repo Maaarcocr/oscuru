@@ -8,6 +8,7 @@ struct Params {
     shift: u32,
     rank: u32,
     dark: u32,
+    tail_rank: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -16,15 +17,22 @@ struct Params {
 @group(0) @binding(3) var written: texture_storage_2d<rgba32float, write>;
 
 var<workgroup> bins: array<atomic<u32>, 256>;
-var<workgroup> totals: array<vec3f, 256>;
+var<workgroup> upper: array<atomic<u32>, 256>;
+var<workgroup> totals: array<vec4f, 256>;
 
 @compute @workgroup_size(256)
 fn histogram(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
     atomicStore(&bins[lane], 0u);
+    atomicStore(&upper[lane], 0u);
     workgroupBarrier();
     let width = textureDimensions(source).x;
     let mask = ~(0xffffffffu >> (24u - params.shift));
     let prefix = bitcast<u32>(textureLoad(previous, vec2i(0), 0).x) & mask;
+    // Both percentiles use the same bins until their prefixes diverge.
+    var upper_prefix = prefix;
+    if (params.tail_rank != 0u && params.shift != 24u) {
+        upper_prefix = bitcast<u32>(textureLoad(previous, vec2i(1, 0), 0).x) & mask;
+    }
     var sum = 0.0;
     var chroma = 0.0;
     for (var i = 256u * group.x + lane; i < params.pixels; i += 256u * params.bands) {
@@ -38,15 +46,20 @@ fn histogram(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_inde
         }
         let bits = bitcast<u32>(y);
         if ((bits & mask) == prefix) { atomicAdd(&bins[(bits >> params.shift) & 255u], 1u); }
+        if (upper_prefix != prefix && (bits & mask) == upper_prefix) {
+            atomicAdd(&upper[(bits >> params.shift) & 255u], 1u);
+        }
     }
     workgroupBarrier();
-    textureStore(written, vec2u(lane, group.x), vec4f(f32(atomicLoad(&bins[lane])), sum, chroma, 0.0));
+    let count = f32(atomicLoad(&bins[lane]));
+    let tail = select(f32(atomicLoad(&upper[lane])), count, upper_prefix == prefix);
+    textureStore(written, vec2u(lane, group.x), vec4f(count, sum, chroma, tail));
 }
 
 @compute @workgroup_size(256)
 fn select_byte(@builtin(local_invocation_index) lane: u32) {
-    var total = vec3f(0.0);
-    for (var b = 0u; b < params.bands; b++) { total += textureLoad(source, vec2u(lane, b), 0).xyz; }
+    var total = vec4f(0.0);
+    for (var b = 0u; b < params.bands; b++) { total += textureLoad(source, vec2u(lane, b), 0); }
     totals[lane] = total;
     workgroupBarrier();
     if (lane != 0u) { return; }
@@ -56,6 +69,15 @@ fn select_byte(@builtin(local_invocation_index) lane: u32) {
     var remaining = rank;
     var tied = 0u;
     var prefix = select(bitcast<u32>(old.x), 0u, first);
+    var upper_prefix = 0u;
+    var upper_rank = params.tail_rank;
+    if (params.tail_rank != 0u && !first) {
+        let high = textureLoad(previous, vec2i(1, 0), 0);
+        upper_prefix = bitcast<u32>(high.x);
+        upper_rank = u32(high.y);
+    }
+    var upper_remaining = upper_rank;
+    var upper_below = 0u;
     var sum = 0.0;
     var below = 0u;
     var chroma = 0.0;
@@ -67,6 +89,14 @@ fn select_byte(@builtin(local_invocation_index) lane: u32) {
             tied = count;
         }
         below += count;
+        if (params.tail_rank != 0u) {
+            let n = u32(totals[i].w);
+            if (upper_below <= upper_rank && upper_rank < upper_below + n) {
+                upper_prefix |= i << params.shift;
+                upper_remaining = upper_rank - upper_below;
+            }
+            upper_below += n;
+        }
         sum += totals[i].y;
         chroma += totals[i].z;
     }
@@ -82,7 +112,10 @@ fn select_byte(@builtin(local_invocation_index) lane: u32) {
         let contrast = smoothstep(1.0, 2.0, p90 - key);
         let headroom = 1.0 - smoothstep(-3.0, 0.6, p90) + contrast * smoothstep(1.75, 4.25, -p90);
         let weight = smoothstep(0.45, 0.62, saturation + 0.25 * contrast) * headroom;
-        state = vec4f(m + 0.75 * (p90 - m - 1.5), 0.5 * (m + key), weight, smoothstep(2.0, 3.0, p90 - key));
+        let p99 = log2(bitcast<f32>(select(prefix, upper_prefix, params.tail_rank != 0u)));
+        state = vec4f(m + 0.75 * (p90 - m - 1.5), 0.5 * (m + key), weight, p99);
+    } else if (params.tail_rank != 0u) {
+        textureStore(written, vec2i(1, 0), vec4f(bitcast<f32>(upper_prefix), f32(upper_remaining), 0.0, 0.0));
     }
     textureStore(written, vec2i(0), state);
 }

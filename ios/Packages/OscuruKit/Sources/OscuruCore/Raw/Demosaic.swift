@@ -182,6 +182,42 @@ enum Demosaic {
                 }
             }
         }
+        // At the sampling limit two internally consistent green phases can
+        // disagree. Leaving them separate prints a checkerboard into RGB.
+        // Require strong evidence from both phases before changing a sample.
+        green.withUnsafeMutableBufferPointer { greens in
+            let dest = greens.baseAddress!
+            rows(h) { y in
+                @inline(__always) func read(_ x: Int, _ y: Int) -> Float { mosaic[my(y) * w + mx(x)] }
+                for x in 0..<w {
+                    let i = y * w + x
+                    let diagonal = color(x, y) == 1
+                    let offset = diagonal ? 1 : 0
+                    let a = read(x - 1, y - offset), b = read(x + 1, y + offset)
+                    let c = read(x + offset, y - 1), d = read(x - offset, y + 1)
+                    let u = diagonal ? mosaic[i] : 0.5 * (a + b)
+                    let v = diagonal ? 0.25 * (a + b + c + d) : 0.5 * (c + d)
+                    let span = max(a, b, c, d) - min(a, b, c, d)
+                    let spread = diagonal ? span : max(abs(a - b), abs(c - d))
+                    let peak = max(0.002, u, v)
+                    let variation = max(sh[i], sv[i]) / 25
+                    let scatter = max(spread, 2 * variation * (peak + knee).squareRoot())
+                    let threshold = max(0.1 * peak, 4 * scatter)
+                    let gap = abs(u - v)
+                    guard gap > threshold, min(u, v) >= 0 else { continue }
+                    // A point or edge that stands out from sites of the same
+                    // phase two steps away is detail, even if the other phase is flat.
+                    let horizontal = max(abs(read(x - 2, y) - mosaic[i]), abs(read(x + 2, y) - mosaic[i]))
+                    let vertical = max(abs(read(x, y - 2) - mosaic[i]), abs(read(x, y + 2) - mosaic[i]))
+                    let limit = max(threshold, 4 * max(horizontal, vertical))
+                    let t = min(1, max(0, (gap - limit) / limit))
+                    // A geometric mean with a toe measured on linear Lightroom
+                    // renders of alternating columns and rows, across all Bayer layouts.
+                    let level = ((u + 0.024) * (v + 0.024)).squareRoot() - 0.024
+                    dest[i] += t * t * (3 - 2 * t) * (curve.forward(level) - dest[i])
+                }
+            }
+        }
         // Green minus red, and green minus blue: known at their own sites; at the other colour's
         // sites from its four diagonal neighbours.
         var gr = [Float](repeating: 0, count: n), gb = [Float](repeating: 0, count: n)

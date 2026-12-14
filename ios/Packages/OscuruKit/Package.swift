@@ -21,7 +21,7 @@ var products: [Product] = [
     .library(name: "OscuruRaw", targets: ["OscuruRaw"]),
 ]
 var targets: [Target] = [
-    .target(name: "OscuruCore"),
+    .target(name: "OscuruCore", resources: [.copy("CameraResponses.plist")]),
     .target(name: "CQuickJS", cSettings: [.define("QUICKJS_NG_BUILD"), .define("_GNU_SOURCE")], linkerSettings: [.linkedLibrary("m")]),
     .target(name: "OscuruScripting", dependencies: ["OscuruCore", "CQuickJS"]),
     .testTarget(name: "OscuruScriptingTests", dependencies: ["OscuruScripting"], swiftSettings: [.swiftLanguageMode(.v5)]),

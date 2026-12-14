@@ -844,6 +844,7 @@ public enum ReferenceRenderer {
     /// of luminance.
     static func profile(_ image: inout ReferenceImage, _ profile: RenderPlan.Profile) {
         let maps = profile.maps.map(\.fitted)
+        let scene = profile.response?.scene
         for y in 0..<image.height {
             for x in 0..<image.width {
                 let value = image[x, y]
@@ -851,6 +852,7 @@ public enum ReferenceRenderer {
                 if let weight = profile.blackFloorWeight {
                     for c in 0..<3 { p[c] -= weight * Swift.min(p[c], 0) }
                 }
+                if let scene { p = scene.apply(p, gain: profile.sceneGain ?? 1) }
                 for map in maps { p = FittedModel.hueSatMap(p, map) }
                 if profile.shadowTint != 0 {
                     let w = 1 - ColorPipeline.smoothstep(0, 0.18, luminance(p.x, p.y, p.z))
@@ -928,10 +930,12 @@ public enum ReferenceRenderer {
     }
 
     static func toneCurve(_ image: inout ReferenceImage, _ tone: RenderPlan.ToneCurve, levels: FittedModel.ImageLevels? = nil, weight: (Int) -> [Float]?) {
+        let finish = tone.response?.finish
         for index in 0..<(image.width * image.height) {
             let x = index % image.width
             let y = index / image.width
             var p = rgbTone(image[x, y], tone.curve.evaluate, shoulder: tone.shoulder ?? 0, greenKnee: tone.greenKnee ?? 0)
+            if let finish { p = finish.apply(p) }
             if let balance = tone.balance {
                 for local in balance.local {
                     guard let w = weight(local.mask)?[index], w > 0 else { continue }
@@ -991,11 +995,13 @@ public enum ReferenceRenderer {
 
     /// Highlights follow the bright end of the picture, shadows its key. Measure both before
     /// the guided filter, on the whole coarse tier (including when rendering only a region).
-    static func adaptiveMiddles(_ coarseL: [Float]) -> (highlights: Double, shadows: Double, p90: Double, key: Double) {
+    static func adaptiveMiddles(_ coarseL: [Float]) -> (highlights: Double, shadows: Double, p90: Double, p99: Double, key: Double) {
         let middle = log2(0.18)
         let key = coarseL.reduce(0.0) { $0 + Double($1) } / Double(coarseL.count)
-        let p90 = Double(coarseL.sorted()[9 * (coarseL.count - 1) / 10])
-        return (middle + 0.75 * (p90 - middle - 1.5), middle + 0.5 * (key - middle), p90, key)
+        let sorted = coarseL.sorted()
+        let p90 = Double(sorted[9 * (sorted.count - 1) / 10])
+        let p99 = Double(sorted[99 * (sorted.count - 1) / 100])
+        return (middle + 0.75 * (p90 - middle - 1.5), middle + 0.5 * (key - middle), p90, p99, key)
     }
 
     /// Mean saturation and headroom modulate the frame-wide part of negative
@@ -1091,7 +1097,7 @@ public enum ReferenceRenderer {
     /// Both directions start at the incoming colour. Positive amounts remove
     /// a veil tinted by the airlight and limit the change in saturation. Negative amounts
     /// interpolate toward the measured air colour in log light.
-    static func dehazed(_ pixel: SIMD3<Double>, amount: Double, dark: Double, air: Airlight) -> SIMD3<Double> {
+    static func dehazed(_ pixel: SIMD3<Double>, amount: Double, dark: Double, air: Airlight, slope: Double = 0) -> SIMD3<Double> {
         guard amount != 0, dark > 0 else { return pixel }
         let white = Swift.max(1e-6, air.color.sum() / 3)
         // A whole-frame mask can remove more haze than global +100.
@@ -1103,7 +1109,13 @@ public enum ReferenceRenderer {
             let weight = ColorPipeline.smoothstep(0.207, 0.490, peak)
             let tint = white + (air.color - white) * air.confidence
             let ambient = (tint / white) * (1 - weight) + (tint + 0.208 * (peak - tint)) * weight
-            let fog = Swift.min(0.999, 0.857 * dark / Swift.max(1e-6, ambient.sum() / 3))
+            let coverage = dark / Swift.max(peak, 1e-6)
+            let guided = ColorPipeline.smoothstep(0.62, 0.85, slope) * (1 - ColorPipeline.smoothstep(0.85, 1, coverage))
+            let removal = 0.857 + 0.143 * guided * ColorPipeline.smoothstep(0.05, 0.20, c.min())
+            // Even when a mask takes the amount to 1.1, the brightest
+            // channel keeps at least 1 - 1.1 × 0.9 of its incoming signal.
+            let limit = 0.90 * peak / Swift.max(1e-6, peak, ambient.max())
+            let fog = Swift.min(limit, removal * dark / Swift.max(1e-6, ambient.sum() / 3))
             let clear = c + (c - ambient) * (a * fog / (1 - fog))
             let top = clear.max()
             guard top > 0 else { return .zero }
@@ -1126,7 +1138,9 @@ public enum ReferenceRenderer {
     /// its mask's weight:
     /// - base B = A↑ · L + B↑, A and B the guided filter's coefficients of the coarse tier's L
     ///   with itself (radius `baseRadius` of its long edge, rounded, at least 1; ε = 0.25);
-    /// - highlights: ΔL += 1.5 · amount · smoothstep(midH − 2, midH + 5, B);
+    /// - highlights start at 1.5 · amount · smoothstep(midH − 2, midH + 5, B).
+    ///   Negative global amounts blend toward a soft knee above the mean
+    ///   as the brightest one percent approaches white and separates from the mean.
     /// - positive shadows: ΔL += 1.5 · amount · (1 − smoothstep(midS − 3, midS + 0.375, B));
     ///   midH and midS from `adaptiveMiddles`. Blend positive global Bayer Shadows
     ///   toward `backlitShadows` as the original 90th percentile approaches white.
@@ -1134,8 +1148,8 @@ public enum ReferenceRenderer {
     /// - clarity: ΔL += 0.6 · amount · (L − C↑) · (1 − smoothstep(1.5, 4, |B − m|)), C the coarse
     ///   tier's L blurred by σ = `clarityRadius` of its long edge;
     /// - texture: ΔL += 0.5 · amount · (L − G(L)), G a blur of σ = `textureRadius` of the full long edge;
-    /// - dehaze uses the incoming luminance to guide the dark channel, then
-    ///   removes or adds haze on the result of the other adjustments.
+    /// - remove haze in incoming light, before multiplying by 2^ΔL.
+    ///   Negative Dehaze adds haze after the gain.
     static func adaptiveTone(_ image: inout ReferenceImage, _ tone: RenderPlan.AdaptiveTone, weight: (Int) -> [Float]?, coarse: ReferenceImage) {
         let (width, height) = (image.width, image.height)
         let count = width * height
@@ -1158,11 +1172,31 @@ public enum ReferenceRenderer {
         let (fullA, fullB) = (up(a), up(b))
         let clarityBase = clarity.contains { $0 != 0 } ? up(blur(coarseL, width: coarse.width, height: coarse.height, sigma: tone.clarityRadius * coarseEdge)) : logL
         let textureBase = texture.contains { $0 != 0 } ? blur(logL, width: width, height: height, sigma: tone.textureRadius * Double(image.longEdge)) : logL
+        func atmosphere() -> (air: Airlight, a: [Float], b: [Float])? {
+            guard dehaze.contains(where: { $0 != 0 }) else { return nil }
+            let radii = tone.hazeRadii(edge: coarse.longEdge)
+            let least = channel(coarse) { Swift.max(0, Swift.min($0, $1, $2)) }
+            func dark(_ radius: Int) -> [Float] {
+                darkChannel(least, width: coarse.width, height: coarse.height, radius: radius)
+            }
+            let light = airlight(coarse, dark: dark(radii.air))
+            let coefficients = guidedCoefficients(dark(radii.veil), guide: channel(coarse, luminance),
+                                                  width: coarse.width, height: coarse.height,
+                                                  radius: radii.guide, epsilon: 0.0075)
+            return (light, up(coefficients.0), up(coefficients.1))
+        }
+        let haze = atmosphere()
         let middle = log2(0.18)
-        let (midH, midS, p90, key) = adaptiveMiddles(coarseL)
+        let (midH, midS, p90, p99, key) = adaptiveMiddles(coarseL)
         let shadowAnchor = key - 0.8108 + 0.634 * (p90 - key)
+        let shadowWidth = 0.691 + (1.05 - 0.691) * ColorPipeline.smoothstep(2, 4, p90 - key)
+        let tail = ColorPipeline.smoothstep(0, 7.25, p99 - key) * ColorPipeline.smoothstep(-1.75, 0, p99)
         let recovery = tone.recoveryEV.map { ev in
             let weight = recoveryWeight(coarse, p90: p90, key: key)
+            if ev < 0, tone.amounts.highlights < 0 {
+                let isolated = ColorPipeline.smoothstep(0.65, 1.8, p99 - p90) * (1 - ColorPipeline.smoothstep(-1.5, -0.25, p90))
+                return ev * (1 - 0.38 * isolated) * weight
+            }
             // Extra headroom allows deeper recovery. Don't double the lift in the same scene.
             return ev * (ev > 0 ? Swift.min(1, weight) : weight)
         } ?? 0
@@ -1172,12 +1206,18 @@ public enum ReferenceRenderer {
             let l = Double(logL[index])
             let base = Double(fullA[index]) * l + Double(fullB[index])
             let protected = protection * (1 - ColorPipeline.smoothstep(midH - 1.5, midH + 0.75, base))
-            var delta = recovery + protected + 1.5 * highlights[index] * ColorPipeline.smoothstep(midH - 2, midH + 5, base)
+            var response = 1.5 * ColorPipeline.smoothstep(midH - 2, midH + 5, base)
+            if tone.amounts.highlights < 0, highlights[index] < 0 {
+                let x = base - key - 1.3217
+                let rise = Swift.max(x, 0) + 0.458 * log1p(exp(-abs(x) / 0.458))
+                response += tail * (0.0888 + 0.8017 * rise - response)
+            }
+            var delta = recovery + protected + highlights[index] * response
             let ordinary = 1 - ColorPipeline.smoothstep(midS - 3, midS + 0.375, base)
             if shadows[index] < 0 {
                 // Softplus in stops. Keep the exponent nonpositive even at a black edge.
                 let x = shadowAnchor - base
-                let depth = Swift.max(x, 0) + 0.691 * log1p(exp(-abs(x) / 0.691))
+                let depth = Swift.max(x, 0) + shadowWidth * log1p(exp(-abs(x) / shadowWidth))
                 delta += shadows[index] * (0.0277 + 0.4772 * depth)
             } else {
                 delta += 1.5 * shadows[index] * ordinary
@@ -1189,26 +1229,19 @@ public enum ReferenceRenderer {
             }
             delta += 0.6 * clarity[index] * (l - Double(clarityBase[index])) * (1 - ColorPipeline.smoothstep(1.5, 4, abs(base - middle)))
             delta += 0.5 * texture[index] * (l - Double(textureBase[index]))
-            let gain = Float(pow(2, delta))
-            for c in 0..<3 { image.pixels[index * 3 + c] *= gain }
-        }
-        guard dehaze.contains(where: { $0 != 0 }) else { return }
-        let radii = tone.hazeRadii(edge: coarse.longEdge)
-        let least = channel(coarse) { Swift.max(0, Swift.min($0, $1, $2)) }
-        func dark(_ radius: Int) -> [Float] {
-            darkChannel(least, width: coarse.width, height: coarse.height, radius: radius)
-        }
-        let light = airlight(coarse, dark: dark(radii.air))
-        let coefficients = guidedCoefficients(dark(radii.veil), guide: channel(coarse, luminance),
-                                              width: coarse.width, height: coarse.height,
-                                              radius: radii.guide, epsilon: 0.0075)
-        let veilA = up(coefficients.0), veilB = up(coefficients.1)
-        for i in 0..<count where dehaze[i] != 0 {
-            let at = i * 3
-            let rgb = SIMD3<Double>(Double(image.pixels[at]), Double(image.pixels[at + 1]), Double(image.pixels[at + 2]))
-            let d = Double(veilA[i]) * exp2(Double(logL[i])) + Double(veilB[i])
-            let result = dehazed(rgb, amount: dehaze[i], dark: d, air: light)
-            for c in 0..<3 { image.pixels[at + c] = Float(result[c]) }
+            let gain = exp2(delta)
+            let at = index * 3
+            if let haze, dehaze[index] != 0 {
+                let rgb = SIMD3<Double>(Double(image.pixels[at]), Double(image.pixels[at + 1]), Double(image.pixels[at + 2]))
+                let slope = Double(haze.a[index])
+                let d = slope * exp2(l) + Double(haze.b[index])
+                let remove = dehaze[index] > 0
+                var result = dehazed(remove ? rgb : rgb * gain, amount: dehaze[index], dark: d, air: haze.air, slope: slope)
+                if remove { result *= gain }
+                for c in 0..<3 { image.pixels[at + c] = Float(result[c]) }
+            } else {
+                for c in 0..<3 { image.pixels[at + c] *= Float(gain) }
+            }
         }
     }
 

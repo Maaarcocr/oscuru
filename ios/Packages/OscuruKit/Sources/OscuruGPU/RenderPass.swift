@@ -593,7 +593,8 @@ final class RenderPass {
             proxy, valuesField: .logLuminance, guide: proxy, guideField: .logLuminance, radius: Swift.max(1, Int((tone.baseRadius * edge).rounded())),
             epsilon: 0.25, commands: &commands) : nil
         let blurred = needs.contains(.clarity) ? try blur(proxy, sigma: tone.clarityRadius * edge, format: .r32Float, field: .logLuminance, commands: &commands) : nil
-        let middles = needs.contains(.middles) ? try adaptiveMiddles(proxy, commands: &commands) : nil
+        let middles = needs.contains(.middles) ? try adaptiveMiddles(
+            proxy, brightTail: tone.amounts.highlights < 0, commands: &commands) : nil
         if needs.contains(.dehaze) {
             let (veil, state) = try atmosphere(proxy, tone: tone, middles: middles, commands: &commands)
             return .adaptiveTone(base: base, clarity: blurred, veil: veil, middles: state)
@@ -642,20 +643,22 @@ final class RenderPass {
     }
 
     /// Select a percentile one byte at a time. For tone, return the frame's
-    /// statistics around p90. For airlight, return the cutoff and its tie weight.
-    func adaptiveMiddles(_ proxy: Texture, darkChannel: Bool = false, commands: inout Commands) throws -> Texture {
+    /// statistics around p90 and optionally p99 in the same four passes.
+    /// For airlight, return the cutoff and its tie weight.
+    func adaptiveMiddles(_ proxy: Texture, darkChannel: Bool = false, brightTail: Bool = false, commands: inout Commands) throws -> Texture {
         let pixels = proxy.width * proxy.height
         let bands = (pixels + 8191) / 8192
         let counts = try transients.texture(width: 256, height: bands, format: .rgba32Float, label: "tone histogram")
         var state = renderer.nothing
         for shift in [24, 16, 8, 0] {
-            let next = try transients.texture(width: 1, height: 1, format: .rgba32Float, label: "tone middles")
+            let next = try transients.texture(width: brightTail && shift != 0 ? 2 : 1, height: 1, format: .rgba32Float, label: "tone middles")
             var params = Params()
             params.uint(pixels)
             params.uint(bands)
             params.uint(shift)
             params.uint(darkChannel ? pixels - RenderPlan.AdaptiveTone.airlightCount(pixels: pixels) : 9 * (pixels - 1) / 10)
             params.uint(darkChannel ? 1 : 0)
+            params.uint(brightTail ? 99 * (pixels - 1) / 100 : 0)
             commands.dispatch(try renderer.kernel("middles", "histogram"), width: 256 * bands,
                               [.params(params), .texture(proxy), .texture(state), .storage(counts)])
             commands.dispatch(try renderer.kernel("middles", "select_byte"), width: 256,

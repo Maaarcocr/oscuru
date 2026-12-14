@@ -28,6 +28,7 @@ public struct RawFacts: Equatable, Sendable {
     public var make: String
     public var model: String
     public var isMosaic: Bool
+    var measuredCapture: CameraResponse.Capture?
 
     /// Where a RAW edit starts. These are ordinary develop values, so setting a control to
     /// zero really disables it. The capture, stored samples and frame merge are untouched.
@@ -196,7 +197,7 @@ public final class RawDeveloper: Sendable {
             asShotWhite: color.asShotWhite, asShotTemperature: color.asShotTemperature, baselineExposure: n.baselineExposure,
             lens: identity ? nil : lens?.shared.upright(crop: crop, orientation: n.orientation),
             noise: n.noiseProfile, profile: n.profile, shadowScale: n.shadowScale, capture: n.capture, make: n.make, model: n.model,
-            isMosaic: n.isMosaic)
+            isMosaic: n.isMosaic, measuredCapture: CameraResponse.Capture(n))
         return Layout(color: color, crop: crop, lens: lens, facts: facts)
     }
 
