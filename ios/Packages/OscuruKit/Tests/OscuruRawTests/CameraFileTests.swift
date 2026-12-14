@@ -23,6 +23,30 @@ extension RawSourceTests {
         }
     }
 
+    @Test func lossyNEFCanEndWithAFullScaleSentinel() {
+        for count in [4096, 16384] {
+            let step = count / 256, end = 255 * step, top = count / 4
+            let level = count - 4
+            // Same useful knots. One table repeats the plateau, the other
+            // interpolates from it to full scale in the padding interval.
+            var flat = (0..<count).map { UInt16(min($0, top) * level / top) }
+            var ramp = flat
+            for j in 1..<step { ramp[end + j] += UInt16(3 * j / step) }
+            let original = ramp
+            oscuru_nikon_curve(&flat, count)
+            oscuru_nikon_curve(&ramp, count)
+            #expect(ramp[top] < level)
+            #expect(ramp[...end] == flat[...end])
+            #expect(ramp[(end + 1)...] == original[(end + 1)...])
+
+            var damaged = original
+            damaged[end + 2] += 1
+            let before = damaged
+            oscuru_nikon_curve(&damaged, count)
+            #expect(damaged == before)
+        }
+    }
+
     @Test func unfamiliarNEFCurvesAreLeftAlone() {
         let identity = (0..<4096).map { UInt16($0) }
         let clipped = identity.map { min($0, 1024) }

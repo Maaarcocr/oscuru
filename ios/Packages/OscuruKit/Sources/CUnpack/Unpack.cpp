@@ -5,19 +5,25 @@
 #include <cstdlib>
 #include <memory>
 
-// These type 2 NEFs store 257 knots, with a repeated end value.
-// LibRaw expands them at a power-of-two spacing and truncates. Instead,
-// interpolate the 256 useful knots across the inclusive code range and
-// round once. Work on the small table before unpack, never on the pixels.
+// These type 2 NEFs store 257 knots. LibRaw expands them at a power-of-two
+// spacing and truncates. Interpolate the 256 useful knots across the inclusive
+// code range and round once. Work on the small table before unpack.
 void oscuru_nikon_curve(uint16_t *curve, size_t count) {
     if (!curve || (count != 4096 && count != 16384) || curve[0] != 0) return;
     const unsigned last = unsigned(count - 1);
     const unsigned step = unsigned(count / 256);
-    // The decoder uses the start of the final plateau to bound predictors.
-    // Keep that boundary intact. Leave unfamiliar curves alone.
-    unsigned top = last;
+    // The padding interval can repeat the plateau or rise to a full-scale
+    // sentinel. Check it separately so the ramp cannot hide the plateau.
+    const unsigned end = 255 * step;
+    const bool sentinel = curve[last] != curve[end];
+    if (curve[end] > last) return;
+    for (unsigned j = 1; j < step; ++j) {
+        const unsigned expected = sentinel ? (last - curve[end]) * j / step : 0;
+        if (curve[end + j] != curve[end] + expected) return;
+    }
+    unsigned top = end;
     while (top > 0 && curve[top - 1] == curve[top]) --top;
-    if (top == 0 || top >= last - step || top % step || curve[top] > last) return;
+    if (top == 0 || top == end || top % step) return;
     for (unsigned i = 1; i <= top; ++i)
         if (curve[i] <= curve[i - 1]) return;
 
@@ -29,7 +35,8 @@ void oscuru_nikon_curve(uint16_t *curve, size_t count) {
     };
     if (sample(top) == sample(top - 1)) return;
     for (unsigned i = 1; i <= top; ++i) curve[i] = uint16_t(sample(i));
-    for (unsigned i = top + 1; i <= last; ++i) curve[i] = curve[top];
+    // Preserve the final run of equal codes that bounds LibRaw's predictors.
+    for (unsigned i = top + 1; i <= (sentinel ? end : last); ++i) curve[i] = curve[top];
 }
 
 static void prepareNikonCurve(LibRaw &reader, const void *bytes, size_t count) {
