@@ -77,6 +77,38 @@ extension RawSourceTests {
         return sensor
     }
 
+    @Test func lx7RepairsOnlyIsolatedZeroCodesBeforeSubtractingBlack() {
+        var sensor = cameraSensor(make: "Panasonic", model: "DMC-LX7")
+        sensor.width = 16
+        sensor.height = 16
+        sensor.cfa = (1, 0, 2, 1)
+        sensor.black = (142, 142, 142, 142)
+        var samples = [UInt16](repeating: 151, count: 256)
+        var expected = samples
+        for (x, y) in [(4, 4), (11, 5), (11, 10), (4, 11)] {
+            let i = y * 16 + x
+            let offsets = x % 2 == y % 2 ? [-17, -15, 15, 17] : [-32, -2, 2, 32]
+            for (offset, value) in zip(offsets, [103, 207, 220, 316]) {
+                samples[i + offset] = UInt16(value)
+                expected[i + offset] = UInt16(value)
+            }
+            samples[i] = 0
+            expected[i] = 212 // 211.5 rounds up.
+        }
+        // A border site and adjacent missing sites in the same colour plane stay untouched.
+        for i in [3, 7 * 16 + 6, 7 * 16 + 8] { samples[i] = 0; expected[i] = 0 }
+        let count = samples.count
+        var check = samples
+        var other = cameraSensor(make: "Nikon", model: "D3200")
+        other.width = 16
+        other.height = 16
+        oscuru_repair_lx7(&other, &check, count)
+        oscuru_repair_lx7(&sensor, &check, count - 1)
+        #expect(check == samples)
+        oscuru_repair_lx7(&sensor, &samples, count)
+        #expect(samples == expected)
+    }
+
     @Test func cameraKeepsEquivalentFocalLengthSeparateFromLensMillimetres() throws {
         var sensor = cameraSensor()
         sensor.focalLength = 70

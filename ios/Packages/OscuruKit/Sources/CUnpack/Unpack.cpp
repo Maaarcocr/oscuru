@@ -67,6 +67,30 @@ static void prepareSonyCurve(LibRaw &reader) {
         if (curve[i] > 16383) curve[i] = 16383;
 }
 
+// On the LX7 a zero below the pedestal marks a missing reading. Use only
+// the four nearest sites of the same colour. A pair of missing neighbours
+// rejects each other, so an interpolated value never feeds another repair.
+void oscuru_repair_lx7(const OscuruSensor *sensor, uint16_t *samples, size_t count) {
+    if (!sensor || !samples || sensor->white != 4095 ||
+        std::strncmp(sensor->make, "Panasonic", sizeof(sensor->make)) ||
+        std::strncmp(sensor->model, "DMC-LX7", sizeof(sensor->model))) return;
+    for (auto black : sensor->black) if (!black) return;
+    const size_t w = sensor->width, h = sensor->height;
+    if (w < 5 || h < 5 || count / w < h) return;
+    for (size_t y = 2; y < h - 2; ++y) {
+        for (size_t x = 2; x < w - 2; ++x) {
+            const size_t i = y * w + x;
+            if (samples[i]) continue;
+            const bool green = sensor->cfa[(y % 2) * 2 + x % 2] == 1;
+            const size_t u = green ? w - 1 : 2;
+            const size_t v = green ? w + 1 : 2 * w;
+            const unsigned a = samples[i - u], b = samples[i + u];
+            const unsigned c = samples[i - v], d = samples[i + v];
+            if (a && b && c && d) samples[i] = uint16_t((a + b + c + d + 2) / 4);
+        }
+    }
+}
+
 // The native codec ends at unpack(). All development, including black subtraction,
 // white balance, colour and demosaic, belongs to Oscuru.
 uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor) {
@@ -158,6 +182,8 @@ uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor) {
             const size_t row = (y + size.top_margin) * (size.raw_pitch / 2);
             std::memcpy(samples + width * y, data.rawdata.raw_image + row + size.left_margin, width * sizeof(uint16_t));
         }
+        if (id.maker_index == LIBRAW_CAMERAMAKER_Panasonic)
+            oscuru_repair_lx7(sensor, samples, width * size.height);
         return samples;
     } catch (...) {
         return nullptr;
