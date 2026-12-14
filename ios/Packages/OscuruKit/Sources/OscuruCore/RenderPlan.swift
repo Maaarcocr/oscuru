@@ -125,7 +125,7 @@ public struct RenderPlan: Codable, Equatable, Sendable {
     /// The one resampling: from each output pixel to a place in the developed image. Output
     /// position (u, v), 0…1 over the output frame, goes through `homography` (3×3, row by row) to
     /// normalized source coordinates (0…1 over the developed image), then through the radial
-    /// distortion around `centre`; the source is sampled there with scale-dependent cubic weights,
+    /// distortion around `centre`; the source is sampled there with Catmull-Rom (bicubic) weights,
     /// edges clamped.
     public struct Geometry: Codable, Equatable, Sendable {
         /// The output frame's width over its height, for choosing an output size.
