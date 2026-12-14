@@ -1105,14 +1105,31 @@ public enum ReferenceRenderer {
         let confidence: Double
     }
 
-    /// Mean RGB of the top 0.1% by dark channel. Share the remaining
-    /// weight among equal values so the result is independent of scan order.
+    /// The least of each channel at the four corners, clamped to the frame.
+    private static func corners(_ proxy: ReferenceImage, at i: Int, radius: Int) -> SIMD3<Double> {
+        let x = i % proxy.width, y = i / proxy.width
+        var low = SIMD3<Double>(repeating: .infinity)
+        for row in [Swift.max(0, y - radius), Swift.min(proxy.height - 1, y + radius)] {
+            for col in [Swift.max(0, x - radius), Swift.min(proxy.width - 1, x + radius)] {
+                let offset = 3 * (row * proxy.width + col)
+                for c in 0..<3 { low[c] = Swift.min(low[c], Swift.max(0, Double(proxy.pixels[offset + c]))) }
+            }
+        }
+        return low
+    }
+
+    /// Start with the top 0.1% by dark channel, sharing ties independently
+    /// of scan order. Also sample the colour just outside bright white cores.
     static func airlight(_ proxy: ReferenceImage, dark: [Float]) -> Airlight {
         let n = RenderPlan.AdaptiveTone.airlightCount(pixels: dark.count)
         let threshold = dark.sorted()[dark.count - n]
+        let radius = RenderPlan.AdaptiveTone.airlightRadius(edge: proxy.longEdge)
+        let r = Int(radius)
+        let fraction = Double(radius) - Double(r)
+        var surround = SIMD4<Double>.zero
         var sum = SIMD4<Double>.zero, ties = SIMD4<Double>.zero
         var above = 0, equal = 0
-        for i in dark.indices where dark[i] >= threshold {
+        for i in dark.indices where dark[i] >= 0.55 * threshold {
             let rgb = SIMD3<Double>(Swift.max(0, Double(proxy.pixels[3 * i])),
                                     Swift.max(0, Double(proxy.pixels[3 * i + 1])),
                                     Swift.max(0, Double(proxy.pixels[3 * i + 2])))
@@ -1120,9 +1137,19 @@ public enum ReferenceRenderer {
             if dark[i] > threshold {
                 sum += sample
                 above += 1
-            } else {
+            } else if dark[i] == threshold {
                 ties += sample
                 equal += 1
+            }
+            let d = Double(dark[i])
+            let saturation = 1 - rgb.min() / Swift.max(1e-8, rgb.max())
+            let weight = ColorPipeline.smoothstep(0.55, 1.30, d / Swift.max(Double(threshold), 1e-6))
+                * ColorPipeline.smoothstep(3, 7, rgb.min() / Swift.max(d, 1e-6))
+                * (1 - ColorPipeline.smoothstep(0.05, 0.22, saturation))
+            if weight > 0 {
+                let inner = corners(proxy, at: i, radius: r)
+                let outer = corners(proxy, at: i, radius: r + 1)
+                surround += SIMD4(inner + (outer - inner) * fraction, 1) * weight
             }
         }
         let average = (sum + ties * (Double(n - above) / Double(equal))) / Double(n)
@@ -1135,7 +1162,17 @@ public enum ReferenceRenderer {
         let scatter = Swift.max(0, average.w - (color * color).sum())
         let confidence = signal / Swift.max(1e-12, signal + scatter)
         let limit = Swift.min(1, color.min() / Swift.max(1e-9, color.max() - color.min()))
-        return Airlight(color: color, confidence: confidence * limit / Swift.max(1, white))
+        let trust = confidence * limit / Swift.max(1, white)
+        guard surround.w > 1 else { return Airlight(color: color, confidence: trust) }
+
+        let rim = SIMD3(surround.x, surround.y, surround.z) / surround.w
+        let count = surround.w - 1
+        let support = count / (count + 0.1 * Double(n))
+        let contrast = (rim.max() - rim.min()) * support / Swift.max(white, 1e-6)
+        let weight = ColorPipeline.smoothstep(0.28, 0.45, contrast)
+        let tint = rim - 0.5 * rim.min()
+        let light = tint * ((rim.sum() / 3) / Swift.max(tint.sum() / 3, 1e-12))
+        return Airlight(color: color + (light - color) * weight, confidence: trust + (1 - trust) * weight)
     }
 
     /// Both directions start at the incoming colour. Positive amounts remove

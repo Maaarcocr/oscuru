@@ -68,6 +68,38 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertEqual(light.confidence, 1)
     }
 
+    func testAirlightUsesTheColourAroundAWhiteCore() {
+        // The large grey background wins the dark-channel ranking. Only the
+        // narrow surround still records the colour of the brighter light.
+        func estimate(width: Int, side: Int, rim: [Double]) -> ReferenceRenderer.Airlight {
+            let proxy = ReferenceImage(width: width, height: 160) { x, y in
+                if (80..<(80 + side)).contains(x), (80..<(80 + side)).contains(y) { return [2, 2, 2] }
+                if (72..<92).contains(x), (72..<92).contains(y) { return rim }
+                return [0.1875, 0.1875, 0.1875]
+            }
+            let least = ReferenceRenderer.channel(proxy) { min($0, $1, $2) }
+            let radius = Int(RenderPlan.AdaptiveTone.airlightRadius(edge: width).rounded())
+            let dark = ReferenceRenderer.darkChannel(least, width: width, height: 160, radius: radius)
+            return ReferenceRenderer.airlight(proxy, dark: dark)
+        }
+        let warm = [0.625, 0.375, 0.15625]
+        // Both sides of the transition from a two- to a three-pixel radius.
+        let a = estimate(width: 312, side: 4, rim: warm)
+        let b = estimate(width: 313, side: 4, rim: warm)
+        let blue = estimate(width: 313, side: 4, rim: Array(warm.reversed()))
+        XCTAssertEqual(a.color.sum(), warm.reduce(0, +), accuracy: 1e-10)
+        XCTAssertGreaterThan(a.color.x, a.color.y)
+        XCTAssertGreaterThan(a.color.y, a.color.z)
+        XCTAssertEqual(a.confidence, 1)
+        for i in 0..<3 {
+            XCTAssertEqual(a.color[i], b.color[i], accuracy: 1e-10)
+            XCTAssertEqual(a.color[i], blue.color[2 - i], accuracy: 1e-10)
+        }
+        let isolated = estimate(width: 313, side: 1, rim: warm)
+        XCTAssertEqual(isolated.color, SIMD3(repeating: 0.1875))
+        XCTAssertEqual(isolated.confidence, 0)
+    }
+
     func testAirlightSeparatesAColorCastFromCompetingLights() {
         func estimate(_ a: [Double], _ b: [Double]) -> ReferenceRenderer.Airlight {
             let image = ReferenceImage(width: 2, height: 1) { x, _ in x == 0 ? a : b }

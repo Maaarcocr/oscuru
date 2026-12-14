@@ -12,7 +12,7 @@ import Foundation
 /// an export of the same plan look the same.
 public struct RenderPlan: Codable, Equatable, Sendable {
     /// Bumped whenever the meaning of a stage changes, so renderers can refuse a plan they predate.
-    public static let version = 4
+    public static let version = 5
     public var version = RenderPlan.version
 
     /// What the RAW developer does before the stages (pipeline stage 1).
@@ -309,12 +309,14 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// Effective sample count after sharing the last rank across ties.
         package static func airlightCount(pixels: Int) -> Int { Swift.max(1, pixels / 1000) }
 
-        /// Radii on the same proxy in every tile. Estimate the colour of the
-        /// air over a wider neighbourhood than the local veil, so isolated
-        /// bright points cannot tint the entire picture.
+        /// Preserve the fractional radius when sampling the colour around a light.
+        package static func airlightRadius(edge: Int) -> Float { Swift.max(1, 0.008 * Float(edge)) }
+
+        /// Radii on the same proxy in every tile. The air estimate uses
+        /// a wider neighbourhood than the local veil.
         public func hazeRadii(edge: Int) -> (veil: Int, air: Int, guide: Int) {
             func pixels(_ fraction: Double) -> Int { Swift.max(1, Int((fraction * Double(edge)).rounded())) }
-            return (pixels(0.00545), pixels(0.008), pixels(veilRadius))
+            return (pixels(0.00545), Int(Self.airlightRadius(edge: edge).rounded()), pixels(veilRadius))
         }
 
         public init(amounts: Amounts, local: [Local<Amounts>] = []) {

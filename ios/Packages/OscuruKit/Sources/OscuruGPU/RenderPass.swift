@@ -601,8 +601,8 @@ final class RenderPass {
         return .adaptiveTone(base: base, clarity: blurred, veil: nil, middles: middles)
     }
 
-    /// One airlight colour for every tile. Take the average over the top
-    /// 0.1% of the dark channel, sharing boundary ties across the frame.
+    /// One airlight colour for every tile. Reduce the top 0.1% of the dark
+    /// channel and the colour around bright white cores in the same pass.
     func atmosphere(_ proxy: Texture, tone: RenderPlan.AdaptiveTone, middles: Texture?, commands: inout Commands) throws -> (Texture, Texture) {
         let w = proxy.width, h = proxy.height
         let radii = tone.hazeRadii(edge: Swift.max(w, h))
@@ -623,18 +623,20 @@ final class RenderPass {
                               radius: radii.guide, epsilon: 0.0075, commands: &commands)
         let cutoff = try adaptiveMiddles(dark, tone: nil, commands: &commands)
         let bands = (w * h + 4095) / 4096
-        let sums = try transients.texture(width: bands, height: 1, format: .rgba32Float, label: "airlight sums")
+        let sums = try transients.texture(width: bands, height: 2, format: .rgba32Float, label: "airlight sums")
         let state = try transients.texture(width: 2, height: 1, format: .rgba32Float, label: "tone and airlight")
         var params = Params()
         params.uint(w * h)
         params.uint(bands)
         params.uint(0)
+        params.float(RenderPlan.AdaptiveTone.airlightRadius(edge: Swift.max(w, h)))
         let kernel = try renderer.kernel("airlight", "airlight")
         commands.dispatch(kernel, width: 256 * bands, [.params(params), .texture(proxy), .texture(dark), .texture(cutoff), .storage(sums)])
         var finish = Params()
         finish.uint(w * h)
         finish.uint(bands)
         finish.uint(RenderPlan.AdaptiveTone.airlightCount(pixels: w * h))
+        finish.float(Float.zero)
         commands.dispatch(kernel, width: 256, [.params(finish), .texture(sums), .texture(dark), .texture(middles ?? renderer.nothing), .storage(state)])
         transients.release([dark, cutoff, sums])
         if let middles { transients.release(middles) }
