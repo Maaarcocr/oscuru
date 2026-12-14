@@ -1189,8 +1189,13 @@ public enum ReferenceRenderer {
         let middle = log2(0.18)
         let (midH, midS, p90, p99, key) = adaptiveMiddles(coarseL)
         let shadowAnchor = key - 0.8108 + 0.634 * (p90 - key)
-        let shadowWidth = 0.691 + (1.05 - 0.691) * ColorPipeline.smoothstep(2, 4, p90 - key)
-        let tail = ColorPipeline.smoothstep(0, 7.25, p99 - key) * ColorPipeline.smoothstep(-1.75, 0, p99)
+        // A broad bright area above white can inflate the measured range.
+        let extent = ColorPipeline.smoothstep(2, 4, p90 - key) * (1 - ColorPipeline.smoothstep(-0.15, 0.6, p90))
+        let shadowWidth = 0.691 + (0.875 - 0.691) * extent
+        let spread = p99 - key
+        let bright = ColorPipeline.smoothstep(0, 7.25, spread) * ColorPipeline.smoothstep(-1.75, 0, p99)
+        let sparse = ColorPipeline.smoothstep(5.25, 7, -key) * ColorPipeline.smoothstep(3.25, 4.5, spread)
+        let tail = Swift.max(bright, sparse)
         let recovery = tone.recoveryEV.map { ev in
             let weight = recoveryWeight(coarse, p90: p90, key: key)
             if ev < 0, tone.amounts.highlights < 0 {

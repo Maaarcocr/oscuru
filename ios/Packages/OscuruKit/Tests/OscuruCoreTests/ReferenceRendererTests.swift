@@ -429,6 +429,19 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertEqual(outlier.p99, -4)
     }
 
+    func testSparseLightsCanReachTheShoulderEvenWhenTheFrameIsDark() {
+        let night = ReferenceImage(width: 128, height: 96) { x, y in
+            let level = y < 8 ? (x < 64 ? 0.125 : 0.25) : 1.0 / 1024
+            return [level, level, level]
+        }
+        var image = night
+        let tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -1))
+        ReferenceRenderer.adaptiveTone(&image, tone, weight: { _ in nil }, coarse: night)
+        XCTAssertGreaterThan(image[32, 3][0], image[32, 48][0])
+        XCTAssertGreaterThan(image[96, 3][0], image[32, 3][0])
+        XCTAssertLessThan(image[96, 3][0], 0.25 / 8)
+    }
+
     func testShadowsLiftTheDarkAndLeaveTheBright() {
         let halves = ReferenceImage(width: 40, height: 10) { x, _ in x < 20 ? [0.01, 0.01, 0.01] : [0.9, 0.9, 0.9] }
         var image = halves

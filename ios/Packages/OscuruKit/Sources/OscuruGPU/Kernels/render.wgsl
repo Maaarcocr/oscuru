@@ -267,7 +267,12 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
                 // the ordinary shoulder. Use the same guided base for both.
                 let x = base - key - 1.3217;
                 let rise = max(x, 0.0) + 0.458 * log(1.0 + exp(-abs(x) / 0.458));
-                let weight = smoothstep(0.0, 7.25, p99 - key) * smoothstep(-1.75, 0.0, p99);
+                let spread = p99 - key;
+                let bright = smoothstep(0.0, 7.25, spread) * smoothstep(-1.75, 0.0, p99);
+                // On a very dark frame even p99 can be well below white.
+                // Keep the sloping shoulder for sparse, widely separated lights.
+                let sparse = smoothstep(5.25, 7.0, -key) * smoothstep(3.25, 4.5, spread);
+                let weight = max(bright, sparse);
                 if (highlights < 0.0) { response = mix(response, 0.0888 + 0.8017 * rise, weight); }
                 let isolated = smoothstep(0.65, 1.8, p99 - p90) * (1.0 - smoothstep(-1.5, -0.25, p90));
                 ev -= 0.38 * min(0.0, ev) * isolated;
@@ -280,7 +285,8 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
             if (shadows < 0.0) {
                 let anchor = key - 0.8108 + 0.634 * (p90 - key);
                 let x = anchor - base;
-                let width = mix(0.691, 1.05, smoothstep(2.0, 4.0, p90 - key));
+                let extent = smoothstep(2.0, 4.0, p90 - key) * (1.0 - smoothstep(-0.15, 0.6, p90));
+                let width = mix(0.691, 0.875, extent);
                 let depth = max(x, 0.0) + width * log(1.0 + exp(-abs(x) / width));
                 delta += shadows * (0.0277 + 0.4772 * depth);
             } else {

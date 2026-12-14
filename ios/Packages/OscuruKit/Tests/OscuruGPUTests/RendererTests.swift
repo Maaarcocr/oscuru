@@ -302,9 +302,10 @@ struct RendererTests {
         var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.68, shadows: -0.5, dehaze: 0.2))
         tone.recoveryEV = -0.5
         tone.shadowProtection = 0.4
-        for light in [0.56, 0.94, 3.2] {
+        for light in [0.125, 0.56, 0.94, 3.2] {
             let scene = ReferenceImage(width: 160, height: 120) { x, y in
                 if y < 6 { return [light, light, light] }
+                if light < 0.5 { return [0.001, 0.001, 0.001] }
                 if x < 30 { return [0.56, 0.56, 0.56] }
                 let wall = 0.01 + 0.02 * Double(y) / 120
                 return [wall, wall * 0.6, wall * 0.15]
