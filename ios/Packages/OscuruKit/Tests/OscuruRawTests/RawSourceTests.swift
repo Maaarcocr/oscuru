@@ -192,7 +192,8 @@ import Testing
         let buffers = try upload.textures(gpu: gpu, RawTextures.Need(bayer: false))
         #expect(buffers.need.cells.width < w && buffers.need.cells.height < h)
         #expect(buffers.need.noise.width < w && buffers.need.noise.height < h)
-        #expect(buffers.chromaLevel?.width == w)
+        // At a working scale each block's change goes to the finish, not a picture of every pixel.
+        #expect(buffers.chromaLevel?.width == buffers.need.noise.width)
         #expect(buffers.chromaA?.width == buffers.need.noise.width)
 
         // Moving to a tile with a wider highlight must grow only the field.
@@ -309,6 +310,53 @@ import Testing
         try compare(odd, k: 4, settings: settings, tolerance: 4e-3, "partial blocks and clamped tile edges")
     }
 
+    /// A preview at another white balance makes the coarse levels at the as-shot balance and
+    /// carries their correction there (RawDeveloper.smallSettings), as the reference does: whole
+    /// and in work areas, at a working scale and on every pixel (k odd).
+    @Test func previewsCarryTheCoarseCorrectionFromTheAsShotBalance() throws {
+        let raw = Self.bayer(width: 160, height: 120, noise: 0.03)
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .temperature(kelvin: 3600, tint: -15))
+        settings.luminanceSmoothing = 60
+        settings.colorNoiseReduction = 50
+        let developer = try RawDeveloper(data: raw.data())
+        #expect(developer.smallSettings(settings, k: 2) != nil)
+        #expect(developer.smallSettings(settings, k: 1) == nil)
+        for k in [2, 3, 8] { try compare(raw, k: k, settings: settings, tolerance: 4e-3, "carried at 1/\(k)") }
+        try compare(raw, k: 4, settings: settings, mostWorkPixels: 1, tolerance: 4e-3, "carried, in work areas at 1/4")
+        // Carried, the preview differs from one made at its own balance (it is not the same thing).
+        let own = try RawDeveloper(data: raw.data())
+        var asShot = settings
+        asShot.whiteBalance = .asShot
+        #expect(try own.develop(settings, k: 2).pixels != own.develop(asShot, k: 2).pixels)
+    }
+
+    /// A tile (1/8) at another white balance carries the as-shot development's whole noise
+    /// reduction (RawDeveloper.carriesReduction), as the reference does: whole, a part, in work
+    /// areas, and after the as-shot tile kept it (as a new source does).
+    @Test func tilesCarryTheAsShotNoiseReduction() throws {
+        var raw = Self.bayer(width: 320, height: 240, noise: 0.03)
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .temperature(kelvin: 3600, tint: -15))
+        settings.luminanceSmoothing = 60
+        settings.colorNoiseReduction = 50
+        #expect(try RawDeveloper(data: raw.data()).carriesReduction(8))
+        try compare(raw, k: 8, settings: settings, tolerance: 4e-3, "carried at 1/8")
+        try compare(raw, region: PixelRect(x: 3, y: 2, width: 17, height: 11), k: 8, settings: settings, tolerance: 4e-3, "a part, carried at 1/8")
+        try compare(raw, k: 8, settings: settings, mostWorkPixels: 1, tolerance: 4e-3, "carried, in work areas at 1/8")
+        raw.orientation = 6
+        raw.defaultCrop = (3, 5, 311, 229)
+        try compare(raw, k: 8, settings: settings, mostWorkPixels: 1, tolerance: 4e-3, "turned, cropped, carried in work areas at 1/8")
+        let data = raw.data()
+        let source = try RawSource(data: data)
+        source.mostWorkPixels = 1
+        let size = try source.developedSize(at: 1 / 8).size
+        var asShot = settings
+        asShot.whiteBalance = .asShot
+        _ = try developOnGPU(source, size, k: 8, asShot)
+        let fresh = try RawSource(data: data)
+        fresh.mostWorkPixels = 1
+        #expect(try developOnGPU(source, size, k: 8, settings) == developOnGPU(fresh, size, k: 8, settings), "after the as-shot tile kept it")
+    }
+
     @Test func noiseReductionAtAWorkingScaleInWorkAreasJoinsWithoutSeams() throws {
         var raw = Self.bayer(width: 900, height: 640, noise: 0.03)
         raw.orientation = 8
@@ -385,6 +433,15 @@ import Testing
         settings.luminanceSmoothing = 0
         settings.colorNoiseReduction = 0
         #expect(try developOnGPU(source, region, k: 1, settings) == developOnGPU(RawSource(data: data), region, k: 1, settings), "none")
+        // Colour noise reduction turned on changes the demosaic's green on a noisy picture
+        // (RawDeveloper.Values.greenBlend), and so the small picture made from it.
+        let noisy = Self.bayer(width: 300, height: 200, noise: 0.06).data()
+        let kept = try RawSource(data: noisy)
+        var blend = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        blend.luminanceSmoothing = 30
+        _ = try developOnGPU(kept, region, k: 1, blend)
+        blend.colorNoiseReduction = 40
+        #expect(try developOnGPU(kept, region, k: 1, blend) == developOnGPU(RawSource(data: noisy), region, k: 1, blend), "colour noise reduction on")
         // Each working scale keeps its own: previews at 1/2 and 1/4 and the photo's own size taking
         // turns develop as new sources do.
         settings.colorNoiseReduction = 40

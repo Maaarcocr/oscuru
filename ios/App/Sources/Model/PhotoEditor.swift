@@ -57,6 +57,9 @@ final class PhotoEditor {
     private var following: Task<Void, Never>?
     /// Pictures of versions shown in the thread, kept for a while.
     private var pictures: [(state: EditingState, image: CGImage)] = []
+    /// Styles' tiles, by the version each shows: what a card shows while the version a tapped style
+    /// makes is drawn at full size.
+    @ObservationIgnored private var stylePictures: [(state: EditingState, image: CGImage)] = []
     /// The settings the library's thumbnail shows.
     private var thumbnailState: EditingState
 
@@ -199,6 +202,11 @@ final class PhotoEditor {
         pictures.first { $0.state == version }?.image
     }
 
+    /// A small picture of a version to show until its own is drawn: the tile of the style that made it.
+    func standIn(for version: EditingState) -> CGImage? {
+        stylePictures.last { $0.state == version }?.image
+    }
+
     /// A version of the photo for the screen: sized for the thread, or `filling` the screen to zoom into.
     func picture(of version: EditingState, filling: Bool = false) async -> CGImage? {
         if !filling, let kept = keptPicture(of: version) { return kept }
@@ -216,7 +224,16 @@ final class PhotoEditor {
     func preview(of style: Style) async -> CGImage? {
         let current = state
         let renderer = renderer
-        return await Rendering.value(for: renderer.id) { try renderer.picture(of: renderer.apply(style, to: current), edge: PhotoRenderer.styleEdge) }
+        let made = await Rendering.value(for: renderer.id, priority: .preview) { () -> (EditingState, CGImage)? in
+            let styled = renderer.apply(style, to: current)
+            return (styled, try renderer.picture(of: styled, edge: PhotoRenderer.styleEdge))
+        }
+        guard let made else { return nil }
+        let (styled, image) = made
+        stylePictures.removeAll { $0.state == styled }
+        stylePictures.append((styled, image))
+        if stylePictures.count > 32 { stylePictures.removeFirst() }
+        return image
     }
 
     /// Redraws the library thumbnail when the photo has changed since it was drawn.
@@ -224,7 +241,9 @@ final class PhotoEditor {
         let current = state
         guard current != thumbnailState else { return }
         let renderer = renderer
-        guard let jpeg = await Rendering.value(for: renderer.id, { renderer.jpeg(of: current, edge: PhotoRenderer.thumbnailEdge) }) else { return }
+        guard let jpeg = await Rendering.value(for: renderer.id, priority: .preview, { renderer.jpeg(of: current, edge: PhotoRenderer.thumbnailEdge) }) else {
+            return
+        }
         library.saveThumbnail(id: document.id, jpeg: jpeg)
         thumbnailState = current
     }

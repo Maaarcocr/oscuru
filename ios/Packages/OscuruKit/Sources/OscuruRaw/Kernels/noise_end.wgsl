@@ -1,6 +1,6 @@
 // Noise reduction, last: the coarse levels' correction added, and back to red, green and blue from
-// the denoised luminance and colour differences (`main`), or at a working scale what that takes
-// from each block taken from each of its pixels (`spread`).
+// the denoised luminance and colour differences (`main`), or at a working scale each block's mean
+// as the reduction leaves it (`spread`), which each of the block's pixels takes.
 
 //! raw "raw"
 //! raw "noise_params"
@@ -13,9 +13,8 @@
 // (NoiseReduction.Correction: Y, R − G, B − G), when there is one (flags bit 1).
 @group(0) @binding(3) var correction: texture_2d<f32>;
 @group(0) @binding(4) var output: texture_storage_2d<rgba32float, write>;
-// Original luminance and differences at this scale. Only spread needs the full picture.
+// Original luminance and differences at this scale.
 @group(0) @binding(5) var start: texture_2d<f32>;
-@group(0) @binding(6) var picture: texture_2d<f32>;
 
 // NoiseReductionPicture.catmullRom: where block i of the whole picture at working scale w (its
 // pixel i at w = 1) falls among the correction's blocks, in their units. In the active area's
@@ -131,23 +130,14 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     textureStore(output, p, vec4f(r.y + g, g, r.z + g, 0.0));
 }
 
-// One correction per working block. Its four or sixteen pixels all receive the same change,
-// so evaluate the coarse correction's 4 × 4 interpolation just once. The first and last blocks
-// can be cut short by the edges of the active area, as in noise_start.
+// At a working scale, what the reduction changes in each block, which every pixel of the block
+// receives (finish.wgsl adds it to the pixels as it reads them): one texel a block, so the coarse
+// correction's 4 × 4 interpolation is evaluated once and no picture of every pixel is written.
 @compute @workgroup_size(16, 16)
 fn spread(@builtin(global_invocation_id) id: vec3u) {
     let b = vec2i(id.xy);
     if (any(b >= params.size)) { return; }
-    let d = reduced(b) - textureLoad(start, b, 0).xyz;
+    let d = reduced(b);
     let g = d.x - (d.y + d.z) / 4.0;
-    let change = vec3f(d.y + g, g, d.z + g);
-    let w = params.blocks.x;
-    let low = max(params.blocks.yz + b * w, vec2i(0));
-    let high = min(params.blocks.yz + (b + 1) * w, params.pixels);
-    for (var y = low.y; y < high.y; y++) {
-        for (var x = low.x; x < high.x; x++) {
-            let p = vec2i(x, y);
-            textureStore(output, p, vec4f(textureLoad(picture, p, 0).rgb + change, 0.0));
-        }
-    }
+    textureStore(output, b, vec4f(d.y + g, g, d.z + g, 0.0));
 }
