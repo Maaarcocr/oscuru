@@ -304,7 +304,7 @@ final class RenderPass {
             if distorts {
                 let dx = (x - c0) * width
                 let dy = (y - c1) * height
-                let r2 = (dx * dx + dy * dy) / corner2
+                let r2 = min(1, (dx * dx + dy * dy) / corner2)
                 let factor = d0 + d1 * r2 + d2 * r2 * r2 + d3 * r2 * r2 * r2
                 x = c0 + (x - c0) * factor
                 y = c1 + (y - c1) * factor

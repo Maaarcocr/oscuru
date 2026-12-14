@@ -138,6 +138,26 @@ struct TileTests {
         }
     }
 
+    @Test func manualDistortionCannotReflectThePhotoIntoTheCanvas() throws {
+        var state = EditingState()
+        try state.set(["PerspectiveScale": 50, "LensManualDistortionAmount": 100])
+        let g = RenderPlan.geometry(state.crop, aspect: 4.0 / 3, develop: state.develop)
+        let plan = OscuruGPUTests.plan([.geometry(g)], proxyEdge: 16)
+        let source = ReferenceImage(width: 128, height: 96) { _, _ in [0.25, 0.25, 0.25] }
+        let frame = try FrameRender(renderer: renderer, plan: plan, source: ImageSource(source), width: 128, height: 96, output: .linear)
+        for y in [0, 84] {
+            for x in [0, 112] {
+                let (u, v) = ReferenceRenderer.place(g, Double(x) / 128, Double(y) / 96, sourceWidth: 128, sourceHeight: 96)
+                #expect(!(0...1).contains(u) && !(0...1).contains(v))
+                let tile = PixelRect(x: x, y: y, width: 16, height: 12)
+                let pixels = try rgb(of: try frame.render(tile), gpu: gpu)
+                #expect(pixels.allSatisfy { $0 == 1 })
+            }
+        }
+        let middle = try rgb(of: try frame.render(PixelRect(x: 63, y: 47, width: 2, height: 2)), gpu: gpu)
+        #expect(middle.allSatisfy { abs($0 - 0.25) < 1e-5 })
+    }
+
     @Test func canvasEdgeBlendsOverOneOutputPixel() throws {
         var state = EditingState()
         try state.set(["PerspectiveX": 40])

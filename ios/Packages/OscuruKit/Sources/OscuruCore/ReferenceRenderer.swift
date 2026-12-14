@@ -367,8 +367,12 @@ public enum ReferenceRenderer {
         let r2 = (dx * dx + dy * dy) / (corner * corner)
         let gain = g.vignette?.gain(r2.squareRoot()) ?? 1
         if g.distortion != [1, 0, 0, 0] {
+            // The manual curve is measured out to the corner, where its
+            // scale is one. Beyond it extrapolation can reflect the image
+            // back into the uncovered canvas when the photo is scaled down.
             let k = g.distortion
-            let factor = k[0] + k[1] * r2 + k[2] * r2 * r2 + k[3] * r2 * r2 * r2
+            let t = min(1, r2)
+            let factor = k[0] + k[1] * t + k[2] * t * t + k[3] * t * t * t
             x = g.centre[0] + (x - g.centre[0]) * factor
             y = g.centre[1] + (y - g.centre[1]) * factor
         }

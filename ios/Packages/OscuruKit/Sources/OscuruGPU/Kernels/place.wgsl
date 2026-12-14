@@ -33,7 +33,9 @@ fn place_with(g: u32, u: f32, v: f32, gained: bool, lens: bool) -> vec3f {
         gain = pow(max(sum, 1e-6), real(g + 33u));
     }
     if (data[g + 9u] != 0u) {
-        let factor = real(g + 10u) + real(g + 11u) * r2 + real(g + 12u) * r2 * r2 + real(g + 13u) * r2 * r2 * r2;
+        // Hold the manual distortion at the corner outside the photograph.
+        let t = min(1.0, r2);
+        let factor = real(g + 10u) + real(g + 11u) * t + real(g + 12u) * t * t + real(g + 13u) * t * t * t;
         x = cx + (x - cx) * factor;
         y = cy + (y - cy) * factor;
     }
