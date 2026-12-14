@@ -8,6 +8,34 @@ import Testing
 @testable import OscuruRaw
 
 extension RawSourceTests {
+    @Test func lossyNEFUsesInclusiveKnotSpacingAndPreservesTheClippingBoundary() {
+        for count in [4096, 16384] {
+            let top = count / 4
+            var curve = (0..<count).map { UInt16(3 * min($0, top)) }
+            oscuru_nikon_curve(&curve, count)
+            let expected = (0..<count).map { i in
+                let x = Double(min(i, top)) * 255 / Double(count - 1)
+                return UInt16((x * Double(3 * (count / 256))).rounded())
+            }
+            #expect(curve == expected)
+            #expect(curve[top] > curve[top - 1])
+            #expect(curve[top] == curve.last)
+        }
+    }
+
+    @Test func unfamiliarNEFCurvesAreLeftAlone() {
+        let identity = (0..<4096).map { UInt16($0) }
+        let clipped = identity.map { min($0, 1024) }
+        var damaged = clipped
+        damaged[508] = 0
+        for input in [identity, Array(clipped.prefix(2048)), damaged, identity.map({ min($0, 1023) })] {
+            var curve = input
+            let count = curve.count
+            oscuru_nikon_curve(&curve, count)
+            #expect(curve == input)
+        }
+    }
+
     @Test func standardCanonHighlightPriorityRestoresOneStopOnly() throws {
         var sensor = OscuruSensor()
         sensor.width = 128

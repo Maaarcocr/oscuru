@@ -27,6 +27,10 @@ typedef struct {
 uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor);
 void oscuru_release(uint16_t *samples);
 
+// Resample the unpacker's expanded Nikon type 2 curve in place. The number
+// of entries is the complete code space, either 4096 or 16384.
+void oscuru_nikon_curve(uint16_t *curve, size_t count);
+
 #ifdef __cplusplus
 }
 #endif

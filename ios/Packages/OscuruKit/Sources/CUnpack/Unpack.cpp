@@ -5,6 +5,48 @@
 #include <cstdlib>
 #include <memory>
 
+// These type 2 NEFs store 257 knots, with a repeated end value.
+// LibRaw expands them at a power-of-two spacing and truncates. Instead,
+// interpolate the 256 useful knots across the inclusive code range and
+// round once. Work on the small table before unpack, never on the pixels.
+void oscuru_nikon_curve(uint16_t *curve, size_t count) {
+    if (!curve || (count != 4096 && count != 16384) || curve[0] != 0) return;
+    const unsigned last = unsigned(count - 1);
+    const unsigned step = unsigned(count / 256);
+    // The decoder uses the start of the final plateau to bound predictors.
+    // Keep that boundary intact. Leave unfamiliar curves alone.
+    unsigned top = last;
+    while (top > 0 && curve[top - 1] == curve[top]) --top;
+    if (top == 0 || top >= last - step || top % step || curve[top] > last) return;
+    for (unsigned i = 1; i <= top; ++i)
+        if (curve[i] <= curve[i - 1]) return;
+
+    uint16_t knots[256];
+    for (unsigned i = 0; i < 256; ++i) knots[i] = curve[i * step];
+    auto sample = [&](unsigned i) {
+        const unsigned q = i * 255 / last, r = i * 255 % last;
+        return ((last - r) * knots[q] + r * knots[q + 1] + last / 2) / last;
+    };
+    if (sample(top) == sample(top - 1)) return;
+    for (unsigned i = 1; i <= top; ++i) curve[i] = uint16_t(sample(i));
+    for (unsigned i = top + 1; i <= last; ++i) curve[i] = curve[top];
+}
+
+static void prepareNikonCurve(LibRaw &reader, const void *bytes, size_t count) {
+    const auto &u = reader.get_internal_data_pointer()->unpacker_data;
+    const char *decoder = reader.unpack_function_name();
+    constexpr size_t length = 12 + 257 * 2;
+    if (reader.imgdata.makernotes.nikon.NEFCompression != 4 ||
+        (u.tiff_bps != 12 && u.tiff_bps != 14) ||
+        u.meta_offset <= 0 || count < length || uint64_t(u.meta_offset) > count - length ||
+        !decoder || std::strcmp(decoder, "nikon_load_raw()") != 0) return;
+    // Check the version and knot count at the codec's own metadata offset.
+    // The count 0x0101 reads the same in either byte order.
+    const auto *p = static_cast<const uint8_t *>(bytes) + u.meta_offset;
+    if (p[0] == 0x44 && p[1] == 0x20 && p[10] == 1 && p[11] == 1)
+        oscuru_nikon_curve(reader.imgdata.color.curve, 1u << u.tiff_bps);
+}
+
 // The native codec ends at unpack(). All development, including black subtraction,
 // white balance, colour and demosaic, belongs to Oscuru.
 uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor) {
@@ -20,6 +62,7 @@ uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor) {
         if (id.dng_version || id.raw_count != 1 || id.colors != 3 || id.filters < 1000 ||
             size.pixel_aspect != 1.0 || size.width < 16 || size.height < 16 ||
             std::strncmp(id.cdesc, "RGB", 3) != 0) return nullptr;
+        if (id.maker_index == LIBRAW_CAMERAMAKER_Nikon) prepareNikonCurve(*reader, bytes, count);
         if (reader->unpack() != LIBRAW_SUCCESS || reader->error_count() || !data.rawdata.raw_image) return nullptr;
 
         const auto &color = data.color;
