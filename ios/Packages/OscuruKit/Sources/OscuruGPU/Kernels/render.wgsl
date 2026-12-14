@@ -59,7 +59,6 @@ const OP_VIGNETTE = 8u;
 const OP_HALATION = 9u;
 const OP_GRAIN = 10u;
 const OP_OUTPUT = 11u;
-const OP_MEASURE = 12u;
 
 // MARK: Resampling
 
@@ -160,11 +159,68 @@ fn exposure(p: vec3f, o: u32, position: vec2i) -> vec3f {
     return p * gains;
 }
 
-// [map count, shadow tint, map offsets…]
+fn camera_entry(i: u32) -> vec3f {
+    return vec3f(real(i), real(i + 1u), real(i + 2u));
+}
+fn camera_row(t: u32, i: u32, f: f32) -> vec3f {
+    let first = t + 4u + 3u * i;
+    return mix(camera_entry(first), camera_entry(first + 3u), f);
+}
+fn camera_map(x: vec3f, t: u32) -> vec3f {
+    let nh = data[t];
+    let ns = data[t + 1u];
+    let nv = data[t + 2u];
+    let encoded = data[t + 3u] != 0u;
+    let hsv = fitted_hsv(x);
+    var value = hsv.z;
+    if (encoded) { value = srgb_encode(value); }
+    let h = hsv.x * f32(nh) / 360.0;
+    let s = clamp(hsv.y, 0.0, 1.0) * f32(ns - 1u);
+    let v = clamp(value, 0.0, 1.0) * f32(nv - 1u);
+    let i = min(u32(h), nh - 1u);
+    let j = min(u32(s), ns - 2u);
+    var k = 0u;
+    if (nv > 1u) { k = min(u32(v), nv - 2u); }
+    let a = (k * nh + i) * ns + j;
+    let b = (k * nh + (i + 1u) % nh) * ns + j;
+    let u = h - f32(i);
+    let f = s - f32(j);
+    var coeff = mix(camera_row(t, a, f), camera_row(t, b, f), u);
+    if (nv > 1u) {
+        let n = nh * ns;
+        let upper = mix(camera_row(t, a + n, f), camera_row(t, b + n, f), u);
+        coeff = mix(coeff, upper, v - f32(k));
+    }
+    var out = clamp(value * coeff.z, 0.0, 1.0);
+    if (encoded) { out = srgb_decode(out); }
+    return fitted_rgb(hsv.x + coeff.x, clamp(hsv.y * coeff.y, 0.0, 1.0), out);
+}
+fn camera_peak(x: vec3f) -> f32 { return max(1.0, max(x.r, max(x.g, x.b))); }
+
+// RenderPlan.Profile's optional camera response. Its first map acts on
+// unexposed camera light. The next two share the exposed pixel's headroom.
+fn camera_scene(p: vec3f, o: u32) -> vec3f {
+    let light = max(vec3f(0.0), p);
+    let scale = max(1e-12, max(real(o + 3u), max(light.r, max(light.g, light.b))));
+    let x = camera_map(light / scale, data[o]) * scale;
+    let m = camera_peak(x);
+    let y = camera_map(x / m, data[o + 1u]);
+    return m * camera_map(y, data[o + 2u]);
+}
+
+fn camera_finish(p: vec3f, o: u32) -> vec3f {
+    let x = camera_map(clamp(p, vec3f(0.0), vec3f(1.0)), data[o]);
+    let e = vec3f(srgb_encode(x.r), srgb_encode(x.g), srgb_encode(x.b));
+    let c = rgb_tone(e, data[o + 1u]);
+    return vec3f(srgb_decode(c.r), srgb_decode(c.g), srgb_decode(c.b));
+}
+
+// [map count, shadow tint, black floor weight, camera response, map offsets…]
 fn profile(p: vec3f, o: u32) -> vec3f {
-    var c = p;
+    var c = p - real(o + 2u) * min(p, vec3f(0.0));
     let count = data[o];
-    for (var m = 0u; m < count; m++) { c = hue_sat_map(c, data[o + 2u + m]); }
+    if (data[o + 3u] != NONE) { c = camera_scene(c, data[o + 3u]); }
+    for (var m = 0u; m < count; m++) { c = hue_sat_map(c, data[o + 4u + m]); }
     let tint = real(o + 1u);
     if (tint != 0.0) {
         let w = 1.0 - smooth01(0.0, 0.18, luminance(c));
@@ -175,14 +231,15 @@ fn profile(p: vec3f, o: u32) -> vec3f {
 
 const MIDDLE = -2.4739311883324122; // log₂ 0.18
 
-// [highlights, shadows, clarity, texture, dehaze, fields, count, (mask, five amounts)…]; fields: 1
-// clarity's blur (coarse1), 2 texture's blur (fine0), 4 dehaze's veil and white (coarse2). 8 for
-// highlights and shadows (fine1). Only fields 1 and 8 use the base (coarse0).
+// [highlights, shadows, clarity, texture, dehaze, fields, count, shadow protection,
+// shadow exposure EV, (mask, five amounts)…]. 1 clarity's blur (coarse1), 2 texture's blur
+// (fine0), 4 guided veil (coarse2) and airlight (fine1[2]), 8 highlights and shadows (fine1[0]).
+// 16 adjusts global Bayer shadow lift using the frame's spread of light (fine1[1]).
 fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var local = array<f32, 5>(0.0, 0.0, 0.0, 0.0, 0.0);
     let count = data[o + 6u];
     for (var l = 0u; l < count; l++) {
-        let at = o + 7u + 6u * l;
+        let at = o + 9u + 6u * l;
         let w = mask_weight(data[at], position);
         for (var k = 0u; k < 5u; k++) { local[k] += w * real(at + 1u + k); }
     }
@@ -198,9 +255,64 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
         let ab = field_at(coarse0, position, params.frame);
         let base = ab.x * l + ab.y;
         if ((fields & 8u) != 0u) {
-            let mid = textureLoad(fine1, vec2i(0), 0).xy;
-            delta = 1.5 * highlights * smooth01(mid.x - 2.0, mid.x + 5.0, base);
-            delta += 1.5 * shadows * (1.0 - smooth01(mid.y - 3.0, mid.y + 0.375, base));
+            let mid = textureLoad(fine1, vec2i(0), 0);
+            // Invert the two midpoints from middles.select_byte.
+            let p90 = (mid.x - 0.25 * MIDDLE) / 0.75 + 1.5;
+            let key = 2.0 * mid.y - MIDDLE;
+            let p99 = mid.w;
+            let recovery = mid.z;
+            var response = 1.5 * smooth01(mid.x - 2.0, mid.x + 5.0, base);
+            if (real(o) < 0.0) {
+                // A few very bright sources can move the response far past
+                // the ordinary shoulder. Use the same guided base for both.
+                let x = base - key - 1.3217;
+                let rise = max(x, 0.0) + 0.458 * log(1.0 + exp(-abs(x) / 0.458));
+                let spread = p99 - key;
+                let bright = smoothstep(0.0, 7.25, spread) * smoothstep(-1.75, 0.0, p99);
+                // On a very dark frame even p99 can be well below white.
+                // Keep the sloping shoulder for sparse, widely separated lights.
+                let sparse = smoothstep(5.25, 7.0, -key) * smoothstep(3.25, 4.5, spread);
+                let weight = max(bright, sparse);
+                if (highlights < 0.0) { response = mix(response, 0.0888 + 0.8017 * rise, weight); }
+            }
+            let protect = min(real(o + 7u), max(-recovery, 0.0)) * smoothstep(2.0, 3.0, p90 - key);
+            delta = recovery + protect * (1.0 - smoothstep(mid.x - 1.5, mid.x + 0.75, base));
+            delta += highlights * response;
+            let ordinary = 1.0 - smooth01(mid.y - 3.0, mid.y + 0.375, base);
+            if (shadows < 0.0) {
+                let anchor = key - 0.8108 + 0.634 * (p90 - key);
+                let x = anchor - base;
+                let extent = smoothstep(2.0, 4.0, p90 - key) * (1.0 - smoothstep(-0.15, 0.6, p90));
+                let width = mix(0.691, 0.875, extent);
+                let depth = max(x, 0.0) + width * log(1.0 + exp(-abs(x) / width));
+                delta += shadows * (0.0277 + 0.4772 * depth);
+            } else {
+                delta += 1.5 * shadows * ordinary;
+            }
+            if ((fields & 16u) != 0u) {
+                let exposure = real(o + 8u);
+                let backlit = smoothstep(-1.5, 0.5, p90 - exposure);
+                let lift = 2.25 * (1.0 + 0.33 * min(real(o), 0.0)) * (1.0 - smoothstep(-6.0, -0.1, base - exposure));
+                let amount = max(0.0, min(real(o + 1u), shadows));
+                delta += amount * backlit * (lift - 1.5 * ordinary);
+                // A local adjustment can cancel the extra lift, but cannot
+                // apply the whole frame's metering to a purely local edit.
+                let balance = max(0.0, min(real(o), 0.0) + amount);
+                if (balance > 0.0) {
+                    let spread = textureLoad(fine1, vec2i(1, 0), 0).x;
+                    let dim = smoothstep(4.25, 5.75, exposure - key);
+                    let sparse = 1.0 - smoothstep(-1.75, -0.75, p90 - exposure);
+                    if (dim > 0.0 && spread > 1.5 && sparse > 0.0) {
+                        let x = -0.60 + 0.76 * spread + 0.58 * (key - base);
+                        let toe = 0.025 + 0.085 * spread + max(x, 0.0) + 0.175 * log(1.0 + exp(-abs(x) / 0.175));
+                        let peak = max(max(p.r, p.g), max(p.b, 9.5367431640625e-7));
+                        let log_peak = log2(peak);
+                        let lift = min(toe, 0.625 * max(0.0, -2.5 - log_peak));
+                        let weight = balance * dim * sparse * smoothstep(1.5, 2.25, spread);
+                        delta += weight * smoothstep(-14.0, -10.0, log_peak) * clamp(lift - 1.5 * ordinary, 0.0, 3.0);
+                    }
+                }
+            }
         }
         if ((fields & 1u) != 0u) {
             let blurred = field_at(coarse1, position, params.frame).x;
@@ -210,16 +322,44 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     if ((fields & 2u) != 0u) {
         delta += 0.5 * texture * (l - fine_at(fine0, position).x);
     }
-    var c = p * exp2(delta);
+    let gain = exp2(delta);
+    var c = p * gain;
     if ((fields & 4u) != 0u && dehaze != 0.0) {
-        let veil = field_at(coarse2, position, params.frame);
-        let v = veil.x;
-        let w = max(veil.y, v + 0.001);
+        let ab = field_at(coarse2, position, params.frame);
+        let d = ab.x * max(luminance(p), 9.5367431640625e-7) + ab.y;
+        if (d <= 0.0) { return c; }
+        let light = textureLoad(fine1, vec2i(2, 0), 0);
+        let air = light.rgb;
+        let white = max(1e-6, dot(air, vec3f(1.0 / 3.0)));
+        let a = min(select(1.0, 1.10, dehaze > 0.0), abs(dehaze));
+        // The veil and air were measured before the tone gain. Removing that
+        // veil from a darkened highlight instead can turn a lamp black.
+        let input_rgb = max(select(c, p, dehaze > 0.0), vec3f(0.0));
         if (dehaze > 0.0) {
-            let k = 0.8 * min(1.0, dehaze);
-            c = max(vec3f(0.0), (c - k * v) / (1.0 - k * v / w));
+            let peak = max(input_rgb.r, max(input_rgb.g, input_rgb.b));
+            let least = min(input_rgb.r, min(input_rgb.g, input_rgb.b));
+            let tint = vec3f(white) + (air - vec3f(white)) * light.w;
+            let ambient = mix(tint / white, mix(tint, vec3f(peak), 0.208), smoothstep(0.207, 0.490, peak));
+            let mean_air = max(1e-6, dot(ambient, vec3f(1.0 / 3.0)));
+            // A strongly guided veil can be thicker in light, neutral areas.
+            // Do not increase it where it would remove the entire signal.
+            let coverage = d / max(peak, 1e-6);
+            let agreement = smoothstep(0.62, 0.85, ab.x) * (1.0 - smoothstep(0.85, 1.0, coverage));
+            // Even at the 1.10 local maximum, 1.10 * 0.90 < 1. Leave
+            // positive transmission and a positive strongest channel.
+            let strongest = max(ambient.r, max(ambient.g, ambient.b));
+            let limit = 0.90 * peak / max(max(peak, 1e-6), strongest);
+            let fog = min(limit, (0.857 + 0.143 * agreement * smoothstep(0.05, 0.20, least)) * d / mean_air);
+            let clear = input_rgb + (input_rgb - ambient) * (a * fog / (1.0 - fog));
+            let top = max(clear.r, max(clear.g, clear.b));
+            let bottom = min(clear.r, min(clear.g, clear.b));
+            let floor_value = 0.392 * (least / max(peak, 1e-9)) * top;
+            let scale = clamp((top - floor_value) / max(top - bottom, 1e-9), 0.0, 1.0);
+            c = max(vec3f(0.0), vec3f(top) - (vec3f(top) - clear) * scale) * gain;
         } else {
-            c = c + (w - c) * 0.5 * min(1.0, -dehaze);
+            let hazy = mix(air, input_rgb, exp(-4.75 * d / white));
+            let eps = vec3f(1e-6);
+            c = exp2(mix(log2(max(input_rgb, eps)), log2(max(hazy, eps)), a));
         }
     }
     return c;
@@ -249,27 +389,52 @@ fn tone_level_row(e: f32, slider: u32, r: u32, model: u32) -> f32 {
     return clamp(y, -0.1, 1.1);
 }
 
-// ReferenceRenderer.toneLevels: Blacks, then Whites, then Contrast on the sRGB-encoded luminance,
-// each between the two fitted rows its value lies between (`RenderProgram.levels`: [model, then per
-// slider blend, row a, row b]), colour carried by the luminance's ratio (a black pixel becomes a
-// grey).
+// Each slider stores a blend weight and two fitted rows after the model offset.
+// Two missing rows mean that the slider is at zero.
+fn level_active(setting: u32, slider: u32) -> bool {
+    let at = setting + 1u + 3u * slider;
+    return data[at + 1u] != NONE || data[at + 2u] != NONE;
+}
+
+fn level_adjust(e: f32, s: u32, setting: u32) -> f32 {
+    let at = setting + 1u + 3u * s;
+    let row_a = data[at + 1u];
+    let row_b = data[at + 2u];
+    if (row_a == NONE && row_b == NONE) { return e; }
+    let w = real(at);
+    let a = tone_level_row(e, s, row_a, data[setting]);
+    let b = tone_level_row(e, s, row_b, data[setting]);
+    return clamp((1.0 - w) * a + w * b, 0.0, 1.0);
+}
+
+fn lower_black(v: f32, setting: u32) -> f32 {
+    return srgb_decode(level_adjust(srgb_encode(max(0.0, v)), 0u, setting));
+}
+
+// ReferenceRenderer.toneLevels. RenderProgram.levels packs the lower row
+// of Blacks at setting + 2. Only negative amounts have row 0 or 1 there.
 fn tone_levels(c: vec3f, setting: u32) -> vec3f {
-    let model = data[setting];
-    let y = max(0.0, luminance(c));
-    var e = srgb_encode(y);
-    for (var s = 0u; s < 3u; s++) {
-        let at = setting + 1u + 3u * s;
-        let row_a = data[at + 1u];
-        let row_b = data[at + 2u];
-        if (row_a == NONE && row_b == NONE) { continue; }
-        let w = real(at);
-        let a = tone_level_row(e, s, row_a, model);
-        let b = tone_level_row(e, s, row_b, model);
-        e = clamp((1.0 - w) * a + w * b, 0.0, 1.0);
+    var p = c;
+    let lower = data[setting + 2u] < 2u;
+    if (lower) {
+        p = vec3f(lower_black(p.r, setting), lower_black(p.g, setting), lower_black(p.b, setting));
     }
-    let toned = srgb_decode(e);
-    if (!(y > 1e-9)) { return vec3f(toned); }
-    return c * toned / y;
+    let lift = !lower && level_active(setting, 0u);
+    if (lift || level_active(setting, 1u)) {
+        let y = max(0.0, luminance(p));
+        var e = srgb_encode(y);
+        if (lift) { e = level_adjust(e, 0u, setting); }
+        let toned = srgb_decode(level_adjust(e, 1u, setting));
+        if (y > 1e-9) { p = p * toned / y; }
+        else { p = vec3f(toned); }
+    }
+    if (!level_active(setting, 2u)) { return p; }
+    let low = min(p.r, min(p.g, p.b));
+    let high = max(p.r, max(p.g, p.b));
+    let a = srgb_decode(level_adjust(srgb_encode(max(0.0, low)), 2u, setting));
+    let b = srgb_decode(level_adjust(srgb_encode(max(0.0, high)), 2u, setting));
+    if (high == low) { return vec3f(a); }
+    return vec3f(a) + (p - vec3f(low)) / (high - low) * (b - a);
 }
 
 // Local adjustments' Temperature and Tint at `b` ([to scene table, to display table, count, (mask,
@@ -293,18 +458,19 @@ fn tone_balance(p: vec3f, b: u32, position: vec2i) -> vec3f {
 }
 
 // ReferenceRenderer.toneCurve: [curve table, the photo's Whites, Blacks and Contrast (or NONE),
-// local Temperature and Tint (or NONE), count, (mask, Whites and Blacks table or NONE, Contrast
+// local Temperature and Tint (or NONE), count, shoulder, green knee, camera finish, (mask, Whites and Blacks table or NONE, Contrast
 // table or NONE)…]. After the curve, each local adjustment's Temperature and Tint
 // (`tone_balance`); then each one's Whites and Blacks (one table on each channel alike) and then
 // its Contrast (hue-preserving), blended in by its mask in turn; then the photo's own Whites,
 // Blacks and Contrast, which follow the picture's levels.
 fn tone_curve(p: vec3f, o: u32, position: vec2i) -> vec3f {
-    var c = rgb_tone(p, data[o]);
+    var c = base_tone(p, data[o], real(o + 4u), real(o + 5u));
+    if (data[o + 6u] != NONE) { c = camera_finish(c, data[o + 6u]); }
     let balance = data[o + 2u];
     if (balance != NONE) { c = tone_balance(c, balance, position); }
     let count = data[o + 3u];
     for (var l = 0u; l < count; l++) {
-        let at = o + 4u + 3u * l;
+        let at = o + 7u + 3u * l;
         let w = mask_weight(data[at], position);
         if (w > 0.0) {
             var adjusted = c;
@@ -337,16 +503,24 @@ fn local_cubes(p: vec3f, o: u32, position: vec2i) -> vec3f {
     return c;
 }
 
-// [gain, rolloff, threshold, smoothing, sharpen count, (mask, amount)…, smooth count, (mask, amount)…].
-// fine0 is encoded Y blurred, fine1 the guided filter's A and B of linear Y.
+// Integral of smoothstep(0, 0.35, x). A low residual takes only the change
+// inside the tone range and cannot turn a dim, nonzero input into black.
+fn sharpen_toe(x: f32) -> f32 {
+    let t = clamp(x / 0.35, 0.0, 1.0);
+    return 0.35 * t * t * t * (1.0 - 0.5 * t) + max(x - 0.35, 0.0);
+}
+
+// [gain, rolloff, threshold, native weight, smoothing, sharpen count, (mask, amount)…, smooth count, (mask, amount)…].
+// fine0 is the local mean of encoded Y and, for an edge mask, of its square.
+// fine1 holds the guided filter's A and B of linear Y.
 fn detail(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var sharpen = 0.0;
-    let sharpens = data[o + 4u];
+    let sharpens = data[o + 5u];
     for (var l = 0u; l < sharpens; l++) {
-        let at = o + 5u + 2u * l;
+        let at = o + 6u + 2u * l;
         sharpen += mask_weight(data[at], position) * real(at + 1u);
     }
-    let smooths_at = o + 5u + 2u * sharpens;
+    let smooths_at = o + 6u + 2u * sharpens;
     var smoothing = 0.0;
     let smooths = data[smooths_at];
     for (var l = 0u; l < smooths; l++) {
@@ -355,19 +529,34 @@ fn detail(p: vec3f, o: u32, position: vec2i) -> vec3f {
     }
     let y = luminance(p);
     let e = srgb_encode(max(0.0, y));
-    let high = e - fine_at(fine0, position).x;
+    let moments = fine_at(fine0, position).xy;
+    let high = e - moments.x;
     let threshold = real(o + 2u);
     var mask = 1.0;
-    if (threshold > 0.0) { mask = min(1.0, abs(high) / threshold); }
-    let gain = real(o) * mask / (1.0 + real(o + 1u) * abs(high));
-    let change = (gain + select(sharpen, 1.5 * sharpen, sharpen > 0.0)) * high;
-    var value = y + (srgb_decode(max(0.0, e + change)) - srgb_decode(e));
-    if (data[o + 3u] != 0u) {
+    if (threshold > 0.0) {
+        let variance = max(0.0, moments.y - moments.x * moments.x);
+        mask = variance / (variance + max(1e-12, threshold * threshold));
+    }
+    let raw = real(o) * mask * high / (1.0 + real(o + 1u) * abs(high));
+    let end = e + 1.5 * raw;
+    var native = raw;
+    if (min(e, end) < 0.35) {
+        native = (sharpen_toe(end) - sharpen_toe(e)) / 1.5;
+    }
+    let full = native * clamp((1.0 - e) / 0.15, 0.0, 1.0);
+    let global_delta = mix(raw, full, real(o + 3u));
+    let amount = select(sharpen, 1.5 * sharpen, sharpen > 0.0);
+    let delta = global_delta + amount * high;
+    let change = srgb_decode(max(0.0, e + delta)) - srgb_decode(e);
+    // Keep channel ratios through sharpening. Softening may lift a black pixel.
+    var result = p + vec3f(change);
+    if (delta * high > 0.0) { result = p * (1.0 + change / max(y, 1e-6)); }
+    if (data[o + 4u] != 0u) {
         let ab = fine_at(fine1, position);
         let smoothed = ab.x * y + ab.y;
-        value += (smoothed - value) * min(1.0, smoothing);
+        result = mix(result, p + vec3f(smoothed - y), min(1.0, smoothing));
     }
-    return p + vec3f(value - y);
+    return result;
 }
 
 // [lighten, by radius, to scene, to display]: the value at the pixel's radius over the frame
@@ -454,22 +643,8 @@ fn matrix_at(o: u32) -> mat3x3f {
         vec3f(real(o + 2u), real(o + 5u), real(o + 8u)));
 }
 
-// [matrix (9, row-major), luma weights (3)]: ReferenceRenderer.output.
+// [matrix (9, row-major)]: ReferenceRenderer.output, including Display P3 mask measurements.
 fn output_space(p: vec3f, o: u32) -> vec3f {
-    let c = matrix_at(o) * p;
-    let luma = clamp(dot(vec3f(real(o + 9u), real(o + 10u), real(o + 11u)), c), 0.0, 1.0);
-    var t = 1.0;
-    for (var k = 0u; k < 3u; k++) {
-        let value = c[k];
-        if (value > 1.0 && value != luma) { t = min(t, (1.0 - luma) / (value - luma)); }
-        if (value < 0.0 && value != luma) { t = min(t, luma / (luma - value)); }
-    }
-    let fitted = clamp(luma + (c - luma) * t, vec3f(0.0), vec3f(1.0));
-    return vec3f(srgb_encode(fitted.r), srgb_encode(fitted.g), srgb_encode(fitted.b));
-}
-
-// [matrix (9, row-major)]: ReferenceRenderer.toDisplayP3.
-fn measure(p: vec3f, o: u32) -> vec3f {
     let c = clamp(matrix_at(o) * p, vec3f(0.0), vec3f(1.0));
     return vec3f(srgb_encode(c.r), srgb_encode(c.g), srgb_encode(c.b));
 }
@@ -509,7 +684,6 @@ fn run(@builtin(global_invocation_id) id: vec3u) {
             case OP_HALATION: { p = halation(p, o, position); }
             case OP_GRAIN: { p = grain(p, o, position); }
             case OP_OUTPUT: { p = output_space(p, o); }
-            case OP_MEASURE: { p = measure(p, o); }
             default: {}
         }
     }

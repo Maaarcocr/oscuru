@@ -56,6 +56,10 @@ fn table_eval(t: u32, x: f32) -> f32 {
 // ReferenceRenderer.rgbTone: the largest and smallest channels through the table, the middle one
 // kept in proportion between them.
 fn rgb_tone(p: vec3f, t: u32) -> vec3f {
+    return base_tone(p, t, 0.0, 0.0);
+}
+
+fn base_tone(p: vec3f, t: u32, shoulder: f32, green_knee: f32) -> vec3f {
     let order = channel_order(p);
     let hi = order.x;
     let mid = order.y;
@@ -67,6 +71,19 @@ fn rgb_tone(p: vec3f, t: u32) -> vec3f {
         out[mid] = out[hi];
     } else {
         out[mid] = out[lo] + (out[hi] - out[lo]) * (p[mid] - p[lo]) / (p[hi] - p[lo]);
+        let warm = green_knee > 0.0 && p.r > p.g && p.g > p.b && p.b > 0.0;
+        if (warm || (shoulder > 0.0 && p[hi] > 0.1)) {
+            let independent = table_eval(t, p[mid]);
+            if (shoulder > 0.0) {
+                let weight = shoulder * smoothstep(0.1, 0.5, p[hi]);
+                out[mid] = mix(out[mid], independent, weight);
+            }
+            if (warm) {
+                let rise = max(0.0, independent - out[mid]);
+                let weight = smoothstep(0.05, 0.20, p.b / p.r);
+                out[mid] += weight * rise * rise / (rise + green_knee);
+            }
+        }
     }
     return out;
 }

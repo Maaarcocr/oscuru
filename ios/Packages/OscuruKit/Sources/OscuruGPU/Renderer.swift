@@ -108,7 +108,13 @@ public final class Renderer: @unchecked Sendable {
 
     /// A kernel of OscuruGPU's library, compiled once.
     func kernel(_ file: String, _ entry: String, format: PixelFormat? = nil) throws -> Kernel {
-        try gpu.kernel(file: file, entry: entry, constants: format.map { ["FORMAT": $0.wgsl] } ?? [:])
+        var constants = format.map { ["FORMAT": $0.wgsl] } ?? [:]
+        if file == "blur" {
+            // Keep the fused short blur's working set proportional to the number of channels.
+            constants["SAMPLE"] = format == .rg32Float ? "vec2f" : "f32"
+            constants["CHANNELS"] = format == .rg32Float ? "xy" : "x"
+        }
+        return try gpu.kernel(file: file, entry: entry, constants: constants)
     }
 }
 

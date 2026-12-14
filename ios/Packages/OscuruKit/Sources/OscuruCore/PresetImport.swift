@@ -120,6 +120,9 @@ public enum PresetImport {
                     unsupported.append(key)
                     continue
                 }
+                // Lightroom keeps the DNG's built-in geometry when its optional
+                // lens profile is off. Leave the photo's geometry choice alone.
+                if key == "LensProfileEnable", number <= 0 { continue }
                 settings[key] = .number(min(spec.max, max(spec.min, number)))
             } else if DevelopSpecs.curves.contains(key) {
                 guard let points = curve(value) else {

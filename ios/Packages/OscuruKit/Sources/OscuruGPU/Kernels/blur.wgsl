@@ -55,11 +55,12 @@ fn blur_columns(@builtin(global_invocation_id) id: vec3u) {
     textureStore(output, texel, blurred(texel, vec2i(0, 1)));
 }
 
-// For short one-channel kernels, keep the intermediate rows on the workgroup.
+// For short one- and two-channel kernels, keep the intermediate rows on the workgroup.
 // The 16 × 16 outputs need at most four additional taps on each side.
+alias ShortSample = {{SAMPLE}};
 const short_span = 16 + 2 * 4;
-var<workgroup> samples: array<f32, short_span * short_span>;
-var<workgroup> short_rows: array<f32, 16 * short_span>;
+var<workgroup> samples: array<ShortSample, short_span * short_span>;
+var<workgroup> short_rows: array<ShortSample, 16 * short_span>;
 
 @compute @workgroup_size(16, 16)
 fn blur_short(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) index: u32) {
@@ -69,21 +70,21 @@ fn blur_short(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_ind
     let last = vec2i(textureDimensions(source)) - 1;
     for (var i = i32(index); i < side * side; i += 256) {
         let p = origin + vec2i(i % side, i / side) - r;
-        samples[i] = picked(clamp(p, vec2i(0), last)).x;
+        samples[i] = picked(clamp(p, vec2i(0), last)).{{CHANNELS}};
     }
     workgroupBarrier();
     for (var i = i32(index); i < 16 * side; i += 256) {
         let base = i / 16 * side + i % 16;
-        var sum = 0.0;
+        var sum = ShortSample(0.0);
         for (var k = 0; k <= 2 * r; k++) { sum += weights[k] * samples[base + k]; }
         short_rows[i] = sum;
     }
     workgroupBarrier();
     let p = origin + vec2i(i32(index) % 16, i32(index) / 16);
     if (any(p > last)) { return; }
-    var sum = 0.0;
+    var sum = ShortSample(0.0);
     for (var k = 0; k <= 2 * r; k++) { sum += weights[k] * short_rows[i32(index) + 16 * k]; }
-    textureStore(output, p, vec4f(sum));
+    textureStore(output, p, vec4f(vec2f(sum), 0.0, 0.0));
 }
 
 // A workgroup's invocations, the pixels each works out, and the pixels the workgroup writes

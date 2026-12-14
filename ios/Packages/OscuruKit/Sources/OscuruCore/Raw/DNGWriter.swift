@@ -34,6 +34,8 @@ package struct DNGWriter {
     package var tile: (width: Int, height: Int)?
     package var make = "Oscuru"
     package var model = "Test camera"
+    /// Camera profile identifier when the DNG distinguishes lenses on one device.
+    package var uniqueCameraModel: String?
 
     package init(width: Int, height: Int, colorMatrix: [Double] = DNGWriter.camera, asShotNeutral: [Double] = DNGWriter.neutral) {
         self.width = width
@@ -156,7 +158,7 @@ package struct DNGWriter {
         }
         bytes(TIFFTag.dngVersion, 1, [1, 4, 0, 0])
         bytes(TIFFTag.dngBackwardVersion, 1, [1, 1, 0, 0])
-        bytes(TIFFTag.uniqueCameraModel, 2, Array("\(make) \(model)".utf8) + [0])
+        bytes(TIFFTag.uniqueCameraModel, 2, Array((uniqueCameraModel ?? "\(make) \(model)").utf8) + [0])
         long(TIFFTag.blackLevel, [Int](repeating: black, count: planes))
         long(TIFFTag.whiteLevel, [Int](repeating: white, count: planes))
         rational(TIFFTag.colorMatrix1, colorMatrix, signed: true)

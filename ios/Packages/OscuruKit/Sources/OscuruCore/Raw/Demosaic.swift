@@ -16,7 +16,17 @@ import Foundation
 ///
 /// Input: white-balanced linear light (a neutral is equal in every channel), 1 at the sensor's clip
 /// for green. Output: three planes.
-enum Demosaic {
+package enum Demosaic {
+    /// The widest chain of interpolation taps reaches nine photosites.
+    /// An even margin keeps the pattern in phase.
+    package static let reach = 10
+
+    /// Continue the last pair on each side, even on an odd-sized sensor.
+    @inline(__always) static func site(_ i: Int, count: Int) -> Int {
+        let last = count - 1
+        return min(max(i, i & 1), last - ((i ^ last) & 1))
+    }
+
     /// The knee of a clean picture, in white-balanced linear light.
     static let knee: Float = 1.0 / 256
 
@@ -60,21 +70,30 @@ enum Demosaic {
     /// Demosaics `mosaic` (one sample per photosite, row after row) whose photosite (x, y) is behind
     /// `cfa.color(x, y)`: 0 red, 1 green, 2 blue, on the curve of `knee`. Returns red, green and blue
     /// interleaved.
-    static func bayer(_ mosaic: [Float], width: Int, height: Int, cfa: ColorFilterArray, knee: Float = Demosaic.knee) -> [Float] {
+    static func bayer(
+        _ mosaic: [Float], width: Int, height: Int, cfa: ColorFilterArray, knee: Float = Demosaic.knee,
+        greenBlend: SIMD2<Float> = .zero, noise: NoiseReduction.Model? = nil
+    ) -> [Float] {
         precondition(cfa.isBayer && width >= 4 && height >= 4)
         let curve = Curve(knee: knee)
-        let w = width, h = height, n = w * h
+        // Extend just the input. Interpolated values outside the picture
+        // still depend on its interior, so copying those would change the edge.
+        let w = width + 2 * reach, h = height + 2 * reach, n = w * h
+        @inline(__always) func read(_ x: Int, _ y: Int) -> Float {
+            mosaic[site(y - reach, count: height) * width + site(x - reach, count: width)]
+        }
         // Colour of each place of the 2 × 2 pattern.
         let pattern = [cfa.color(0, 0), cfa.color(1, 0), cfa.color(0, 1), cfa.color(1, 1)]
         @inline(__always) func color(_ x: Int, _ y: Int) -> Int { pattern[(y & 1) << 1 | (x & 1)] }
-        // Mirrored coordinates (about the edge pixel, which keeps the pattern's phase).
+        // These bounds only affect the discarded fringe of the scratch arrays.
         @inline(__always) func mx(_ x: Int) -> Int { x < 0 ? -x : (x >= w ? 2 * w - 2 - x : x) }
         @inline(__always) func my(_ y: Int) -> Int { y < 0 ? -y : (y >= h ? 2 * h - 2 - y : y) }
 
         var f = [Float](repeating: 0, count: n)
-        mosaic.withUnsafeBufferPointer { m in
-            f.withUnsafeMutableBufferPointer { f in
-                for i in 0..<n { f[i] = curve.forward(m[i]) }
+        f.withUnsafeMutableBufferPointer { f in
+            let fp = f.baseAddress!
+            rows(h) { y in
+                for x in 0..<w { fp[y * w + x] = curve.forward(read(x, y)) }
             }
         }
         // Colour differences (green minus the other colour of the row or column) estimated along rows
@@ -150,13 +169,68 @@ enum Demosaic {
                                             let west: Float = (dh[y0 + mx(x - 2)] + dh[y0 + mx(x - 1)] + dh[y0 + x]) / 3
                                             let east: Float = (dh[y0 + x] + dh[y0 + mx(x + 1)] + dh[y0 + mx(x + 2)]) / 3
                                             let difference: Float = (wn * north + ws * south + ww * west + we * east) / (wn + ws + ww + we)
-                                            gp[y0 + x] = f[y0 + x] + difference
+                                            let estimate = f[y0 + x] + difference
+                                            let channel = color(x, y)
+                                            let blend = channel == 0 ? greenBlend.x : greenBlend.y
+                                            guard blend > 0, let noise else {
+                                                gp[y0 + x] = estimate
+                                                continue
+                                            }
+                                            // With colour noise reduction off, an amplified sample can pass
+                                            // too much noise to green. Use the same directional weights on
+                                            // the measured greens. Protect real structure when the estimates
+                                            // disagree by over four sensor deviations on the sqrt curve.
+                                            let vertical = wn * f[ym1 + x] + ws * f[yp1 + x]
+                                            let horizontal = ww * f[y0 + mx(x - 1)] + we * f[y0 + mx(x + 1)]
+                                            let base = (vertical + horizontal) / (wn + ws + ww + we)
+                                            let m = max(base, 0)
+                                            let level = m * (m + 2 * curve.root)
+                                            let v = max(4 * (noise.scale[channel] * level + noise.offset[channel]), 1e-14)
+                                            let residual = estimate - base
+                                            let weight = blend * (v / (v + residual * residual * (curve.knee + level)))
+                                            gp[y0 + x] = estimate - weight * residual
                                         }
                                     }
                                 }
                             }
                         }
                     }
+                }
+            }
+        }
+        // At the sampling limit two internally consistent green phases can
+        // disagree. Leaving them separate prints a checkerboard into RGB.
+        // Require strong evidence from both phases before changing a sample.
+        green.withUnsafeMutableBufferPointer { greens in
+            let dest = greens.baseAddress!
+            rows(h) { y in
+                for x in 0..<w {
+                    let i = y * w + x
+                    let diagonal = color(x, y) == 1
+                    let offset = diagonal ? 1 : 0
+                    let a = read(x - 1, y - offset), b = read(x + 1, y + offset)
+                    let c = read(x + offset, y - 1), d = read(x - offset, y + 1)
+                    let measured = read(x, y)
+                    let u = diagonal ? measured : 0.5 * (a + b)
+                    let v = diagonal ? 0.25 * (a + b + c + d) : 0.5 * (c + d)
+                    let span = max(a, b, c, d) - min(a, b, c, d)
+                    let spread = diagonal ? span : max(abs(a - b), abs(c - d))
+                    let peak = max(0.002, u, v)
+                    let variation = max(sh[i], sv[i]) / 25
+                    let scatter = max(spread, 2 * variation * (peak + knee).squareRoot())
+                    let threshold = max(0.1 * peak, 4 * scatter)
+                    let gap = abs(u - v)
+                    guard gap > threshold, min(u, v) >= 0 else { continue }
+                    // A point or edge that stands out from sites of the same
+                    // phase two steps away is detail, even if the other phase is flat.
+                    let horizontal = max(abs(read(x - 2, y) - measured), abs(read(x + 2, y) - measured))
+                    let vertical = max(abs(read(x, y - 2) - measured), abs(read(x, y + 2) - measured))
+                    let limit = max(threshold, 4 * max(horizontal, vertical))
+                    let t = min(1, max(0, (gap - limit) / limit))
+                    // A geometric mean with a toe measured on linear Lightroom
+                    // renders of alternating columns and rows, across all Bayer layouts.
+                    let level = ((u + 0.024) * (v + 0.024)).squareRoot() - 0.024
+                    dest[i] += t * t * (3 - 2 * t) * (curve.forward(level) - dest[i])
                 }
             }
         }
@@ -197,7 +271,7 @@ enum Demosaic {
             if target == 0 { gr = filled } else { gb = filled }
         }
         // At green sites: the four neighbours, weighted as green was.
-        var out = [Float](repeating: 0, count: n * 3)
+        var out = [Float](repeating: 0, count: width * height * 3)
         f.withUnsafeBufferPointer { f in
             green.withUnsafeBufferPointer { g in
                 gr.withUnsafeBufferPointer { gr in
@@ -205,9 +279,10 @@ enum Demosaic {
                         weights.withUnsafeBufferPointer { wt in
                             out.withUnsafeMutableBufferPointer { o in
                                 let op = o.baseAddress!
-                                rows(h) { y in
-                                    let y0 = y * w, ym = my(y - 1) * w, yp = my(y + 1) * w
-                                    for x in 0..<w {
+                                rows(height) { row in
+                                    let y = row + reach
+                                    let y0 = y * w, ym = y0 - w, yp = y0 + w
+                                    for x in reach..<(reach + width) {
                                         let i = y0 + x
                                         let gv = g[i]
                                         var r: Float, b: Float
@@ -221,15 +296,16 @@ enum Demosaic {
                                         default:
                                             let wn = wt[i * 4], ws = wt[i * 4 + 1], ww = wt[i * 4 + 2], we = wt[i * 4 + 3]
                                             let total = wn + ws + ww + we
-                                            let west = y0 + mx(x - 1), east = y0 + mx(x + 1), north = ym + x, south = yp + x
+                                            let west = i - 1, east = i + 1, north = ym + x, south = yp + x
                                             let dr = (wn * gr[north] + ws * gr[south] + ww * gr[west] + we * gr[east]) / total
                                             let db = (wn * gb[north] + ws * gb[south] + ww * gb[west] + we * gb[east]) / total
                                             r = gv - dr
                                             b = gv - db
                                         }
-                                        op[i * 3] = curve.inverse(r)
-                                        op[i * 3 + 1] = curve.inverse(gv)
-                                        op[i * 3 + 2] = curve.inverse(b)
+                                        let j = (row * width + x - reach) * 3
+                                        op[j] = curve.inverse(r)
+                                        op[j + 1] = curve.inverse(gv)
+                                        op[j + 2] = curve.inverse(b)
                                     }
                                 }
                             }

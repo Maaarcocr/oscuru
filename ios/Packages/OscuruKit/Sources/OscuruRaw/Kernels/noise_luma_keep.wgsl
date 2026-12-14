@@ -21,5 +21,10 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: 
     let current = textureLoad(state, p, 0);
     // flags: the first level, whose state holds no sum yet.
     let sum = select(current.y, 0.0, params.flags != 0);
-    textureStore(output, p, vec4f(here.x, sum + (current.x - here.x) * keep(e, here.y), 0.0, 0.0));
+    // Only the finest Bayer step sets a. Keep the unattenuated energy for the gain.
+    var k = keep(e, here.y);
+    if (params.a.x > 0.0 || params.a.w > 0.0) {
+        k *= 1.0 - params.a[site(p)] * (64.0 / (64.0 + here.y));
+    }
+    textureStore(output, p, vec4f(here.x, sum + (current.x - here.x) * k, 0.0, 0.0));
 }

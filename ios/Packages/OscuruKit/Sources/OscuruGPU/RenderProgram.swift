@@ -82,6 +82,40 @@ struct RenderProgram {
         return at
     }
 
+    /// Camera responses use linear gains, with optional interpolation over value.
+    mutating func cameraMap(_ map: CameraResponse.Map) -> UInt32 {
+        let at = offset
+        uint(map.hues)
+        uint(map.saturations)
+        uint(map.values)
+        flag(map.encoded)
+        words += map.entries.map(\.bitPattern)
+        return at
+    }
+
+    mutating func cameraScene(_ profile: RenderPlan.Profile) -> UInt32 {
+        guard let scene = profile.response?.scene else { return Self.none }
+        let balance = cameraMap(scene.balance)
+        let look = cameraMap(scene.look)
+        let color = cameraMap(scene.color)
+        let at = offset
+        uint(balance)
+        uint(look)
+        uint(color)
+        float(profile.sceneGain ?? 1)
+        return at
+    }
+
+    mutating func cameraFinish(_ tone: RenderPlan.ToneCurve) -> UInt32 {
+        guard let finish = tone.response?.finish else { return Self.none }
+        let look = cameraMap(finish.look)
+        let curve = table(finish.curve)
+        let at = offset
+        uint(look)
+        uint(curve)
+        return at
+    }
+
     // MARK: Geometry
 
     /// The block `render.wgsl`'s `place_and_gain` and `resample` read, for a developed image of
@@ -363,6 +397,7 @@ struct RenderRun {
         static let texture = Self(rawValue: 2)
         static let dehaze = Self(rawValue: 4)
         static let middles = Self(rawValue: 8)
+        static let backlitShadows = Self(rawValue: 16)
 
         var needsBase: Bool { !isDisjoint(with: [.clarity, .middles]) }
         var needsProxy: Bool { needsBase || contains(.dehaze) }
@@ -395,10 +430,8 @@ struct RenderRun {
     enum Ending {
         /// Display-light linear ProPhoto, as the stages leave it.
         case linear
-        /// Encoded in the output space, fitted into range (ReferenceRenderer.output).
+        /// Encoded in the output space, clamped per channel (ReferenceRenderer.output).
         case output(RenderPlan.Output.Space)
-        /// Encoded Display P3, clamped: what masks measure (ReferenceRenderer.toDisplayP3).
-        case measure
     }
 }
 
@@ -442,10 +475,13 @@ extension RenderProgram {
                 }
                 ops.append((Op.exposure, at))
             case .profile(let profile):
+                let scene = cameraScene(profile)
                 let maps = profile.maps.map { map($0) }
                 let at = offset
                 uint(maps.count)
                 float(profile.shadowTint)
+                float(profile.blackFloorWeight ?? 0)
+                uint(scene)
                 for map in maps { uint(map) }
                 ops.append((Op.profile, at))
             case .adaptiveTone(let tone):
@@ -458,8 +494,11 @@ extension RenderProgram {
                 let at = offset
                 func amounts(_ a: RenderPlan.AdaptiveTone.Amounts) { floats([a.highlights, a.shadows, a.clarity, a.texture, a.dehaze]) }
                 amounts(tone.amounts)
-                uint(fields.rawValue)
+                let backlit = tone.shadowExposureEV != nil && tone.amounts.shadows > 0
+                uint(backlit ? fields.union(.backlitShadows).rawValue : fields.rawValue)
                 uint(list.count)
+                float(tone.shadowProtection ?? 0)
+                float(tone.shadowExposureEV ?? 0)
                 for local in list {
                     uint(local.mask)
                     amounts(local.value)
@@ -468,6 +507,7 @@ extension RenderProgram {
             case .toneCurve(let tone):
                 // Whites, Blacks and Contrast follow the picture's levels, worked out once for the
                 // whole render (`RenderPass.pictureLevels`): no segment of their own.
+                let finish = cameraFinish(tone)
                 let curve = table(tone.curve)
                 let global = tone.levels.map { levels($0) } ?? Self.none
                 let balanced = tone.balance.map { balance(kept($0.local), toScene: $0.toScene, toDisplay: $0.toDisplay) } ?? Self.none
@@ -479,6 +519,9 @@ extension RenderProgram {
                 uint(global)
                 uint(balanced)
                 uint(list.count)
+                float(tone.shoulder ?? 0)
+                float(tone.greenKnee ?? 0)
+                uint(finish)
                 for (mask, channels, toned) in list {
                     uint(mask)
                     uint(channels)
@@ -513,7 +556,7 @@ extension RenderProgram {
                 start(.detail(detail, smoothing: !smooth.isEmpty))
                 let at = offset
                 let response = FittedModel.sharpening(detail, longEdge: longEdge)
-                floats([response.gain, response.rolloff, response.threshold])
+                floats([response.gain, response.rolloff, response.threshold, response.nativeWeight])
                 flag(!smooth.isEmpty)
                 uint(sharpen.count)
                 for local in sharpen {
@@ -560,12 +603,7 @@ extension RenderProgram {
         case .output(let space):
             let at = offset
             floats(RenderPlan.Output.matrix(space), count: 9)
-            floats(RenderPlan.Output.lumaWeights(space), count: 3)
             ops.append((Op.output, at))
-        case .measure:
-            let at = offset
-            floats(RenderPlan.Output.matrix(.displayP3), count: 9)
-            ops.append((Op.measure, at))
         }
         close()
         return RenderRun(segments: segments)
@@ -584,6 +622,5 @@ extension RenderProgram {
         static let halation: UInt32 = 9
         static let grain: UInt32 = 10
         static let output: UInt32 = 11
-        static let measure: UInt32 = 12
     }
 }

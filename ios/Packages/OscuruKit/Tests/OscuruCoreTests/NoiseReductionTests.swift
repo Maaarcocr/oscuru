@@ -4,6 +4,43 @@ import XCTest
 @testable import OscuruCore
 
 final class NoiseReductionTests: XCTestCase {
+    func testBorderColourUsesOnlyRealNeighboursAndRespectsNoise() {
+        let w = 9, h = 7
+        let n = w * h
+        let model = NoiseReduction.Model(scale: .zero, offset: SIMD3(repeating: 0.0001))
+        func isolatedColour(_ value: Float, amount: Float) -> [Float] {
+            let luma = [Float](repeating: 0.25, count: n)
+            let zero = [Float](repeating: 0, count: n)
+            var picture = NoiseReductionPicture(width: w, height: h, y: luma, c1: zero, c2: zero)
+            picture.c2[0] = value
+            picture.c2[n - 1] = value
+            picture.c2[3 * w + 4] = value
+            picture.smoothBayerEdges(amount: amount, model: model)
+            XCTAssertEqual(picture.y, luma)
+            XCTAssertEqual(picture.c1, zero)
+            XCTAssertEqual(picture.c2[3 * w + 4], value)
+            XCTAssertEqual(picture.c2[0], picture.c2[n - 1], accuracy: 1e-7)
+            return picture.c2
+        }
+        let noisy = isolatedColour(0.001, amount: 1)
+        // The corner has (6 + 4 + 1)² available weight, 6² at its own site.
+        XCTAssertEqual(noisy[0], 0.001 * 36 / 121, accuracy: 1e-6)
+        let half = isolatedColour(0.001, amount: 0.5)
+        XCTAssertEqual(half[0], (0.001 + noisy[0]) * 0.5, accuracy: 1e-7)
+        XCTAssertEqual(isolatedColour(0.001, amount: 0)[0], 0.001)
+        XCTAssertGreaterThan(isolatedColour(0.5, amount: 1)[0], 0.49)
+    }
+
+    func testDenoisingExtendsTheNearestSampleAtEveryScale() {
+        typealias Plane = NoiseReductionPicture
+        XCTAssertEqual(Plane.tapIndices(1, spacing: 8), [0, 0, 0, 0, 0])
+        XCTAssertEqual(Plane.neighbourIndices(2, spacing: 4), [0, 0, 1, 0, 1, 1])
+        let taps = Plane.tapIndices(5, spacing: 2)
+        XCTAssertEqual(Array(taps.prefix(5)), [0, 0, 0, 2, 4])
+        XCTAssertEqual(Array(taps.suffix(5)), [0, 2, 4, 4, 4])
+        XCTAssertEqual(Array(taps[10..<15]), [0, 0, 2, 4, 4])
+    }
+
     /// The tables are what the demosaic and the transforms do to noise: regenerated with
     /// UPDATE_NOISE_TABLES=1, otherwise measured again on smaller pictures (at every working scale)
     /// and must agree.
@@ -80,12 +117,214 @@ final class NoiseReductionTests: XCTestCase {
         }
     }
 
+    func testAmplifiedBlueGrainOnlyAffectsFinestBlueSites() {
+        let n = 64
+        let sites = NoiseReductionPicture.sites(NoiseCalibration.rggb, width: 8, height: 8)
+        func run(_ blue: Float, amplitude: Float = 0.003, amount: Float = 0.5) -> [Float] {
+            // Fixed site variances isolate the gain from the guide and the energy estimate.
+            let model = NoiseReduction.Model(scale: SIMD3(1, 1, blue), offset: .zero)
+            let start: [Float] = (0..<n).map { $0.isMultiple(of: 2) ? 0.5 + amplitude : 0.5 - amplitude }
+            return NoiseReductionPicture.reduceLuma(
+                start, levels: 1, means: [], detail: [], difference: [], range: 1000, bars: [1],
+                amount: amount, power: 1, model: model, width: 8, height: 8,
+                finest: (Array(repeating: 1e-6, count: n), sites, [1, 1, 1, 1])).detail
+        }
+        let equal = run(1), warm = run(2)
+        XCTAssertEqual(run(0.5), equal)
+        XCTAssertEqual(run(2, amount: 0), run(1, amount: 0))
+        for i in sites.indices {
+            if sites[i] == 3 {
+                XCTAssertLessThan(abs(warm[i]), 0.7 * abs(equal[i]))
+            } else {
+                XCTAssertEqual(warm[i], equal[i])
+            }
+        }
+        let edge = run(1, amplitude: 0.1), protected = run(2, amplitude: 0.1)
+        XCTAssertGreaterThan(abs(protected[9]), 0.99 * abs(edge[9]))
+    }
+
+    func testFinestGrainSuppressionUsesTheSiteAndMeasuredNoise() {
+        let cool = NoiseReduction.Model(scale: SIMD3(3, 1, 1.8) * 0.001, offset: .zero)
+        let both = NoiseReduction.Model(scale: SIMD3(2, 1, 2) * 0.001, offset: .zero)
+        let quiet = NoiseReduction.Model(scale: cool.scale / 10, offset: .zero)
+        XCTAssertEqual(quiet.siteSuppression(amount: 1), .zero)
+        XCTAssertEqual(cool.siteSuppression(amount: 0), .zero)
+        for model in [cool, both] {
+            let s = model.siteSuppression(amount: 1)
+            XCTAssertGreaterThan(s.x, 0)
+            XCTAssertGreaterThan(s.w, 0)
+            XCTAssertEqual(s.y, 0)
+            XCTAssertEqual(s.z, 0)
+            XCTAssertLessThanOrEqual(s.max(), 0.55)
+        }
+        let s = cool.siteSuppression(amount: 0.5)
+        XCTAssertGreaterThan(s.x, s.w)
+        XCTAssertEqual(s.x, 0.425, accuracy: 1e-6)
+    }
+
+    func testRejectedBlueAffectsBrightnessOnlyWithAmplifiedBlueAndColourReduction() {
+        func weight(_ blue: Float?, color: Double = 25, luma: Double = 0) -> Float {
+            let noise = blue.map { NoiseReduction.Model(scale: SIMD3(1, 1, $0) * 0.001, offset: .zero) }
+            return NoiseReduction.Parameters(Self.settings(luminance: luma, color: color), bayerNoise: noise).blueDetailWeight
+        }
+        XCTAssertEqual(weight(nil), 0)
+        XCTAssertEqual(weight(1), 0)
+        XCTAssertEqual(weight(0.5), 0)
+        XCTAssertEqual(weight(3, color: 0), 0)
+        XCTAssertEqual(weight(1.2), 0.0625, accuracy: 1e-6)
+        XCTAssertEqual(weight(3), 0.125)
+        XCTAssertLessThan(weight(3, luma: 25), weight(3))
+        XCTAssertGreaterThanOrEqual(weight(3, luma: 100), 0)
+    }
+
+    func testBlueCorrectionLeavesRetainedEdgesAndColourDifferencesAlone() {
+        var picture = NoiseReductionPicture([0.25, 0.5, 0.75, 0.25, 0.5, 0.25, 0.25, 0.5, 1], width: 3, height: 1)
+        let before = picture
+        picture.c2 = [0, 0, before.c2[2]]
+        picture.removeBlueDetail(from: before.c2, weight: 0.125)
+        XCTAssertEqual(picture.y, [before.y[0] - 0.03125, before.y[1] + 0.03125, before.y[2]])
+        XCTAssertEqual(picture.c1, before.c1)
+        XCTAssertEqual(picture.c2, [0, 0, before.c2[2]])
+    }
+
+    func testReadNoiseResponseNeedsAmplifiedBlueAndMeasuredReadNoise() {
+        let warm = Self.iso3200
+        let daylight = NoiseReduction.Model(scale: SIMD3(0.002, 0.001, 0.001), offset: warm.offset)
+        func weight(_ noise: NoiseReduction.Model?, _ gain: Float, color: Double = 25) -> Float {
+            NoiseReduction.Parameters(Self.settings(luminance: 0, color: color), bayerNoise: noise, baselineGain: gain).shadowWeights.x
+        }
+        XCTAssertEqual(weight(nil, 32), 0)
+        XCTAssertEqual(weight(daylight, 32), 0)
+        XCTAssertEqual(weight(warm, 1), 0)
+        XCTAssertEqual(weight(warm, .infinity), 0)
+        XCTAssertEqual(weight(warm, 32, color: 0), 0)
+        XCTAssertGreaterThan(weight(warm, 32, color: 1), 0)
+        XCTAssertLessThan(weight(warm, 32, color: 1), weight(warm, 32))
+        XCTAssertGreaterThan(weight(warm, 10), 0)
+        XCTAssertLessThan(weight(warm, 10), 1)
+        XCTAssertEqual(weight(warm, 32), 1)
+    }
+
+    func testShotAndReadResponsesShareABoundedWeight() {
+        let daylight = NoiseReduction.Model(scale: SIMD3(3, 1, 1) * 0.001, offset: .zero)
+        let warm = NoiseReduction.Model(scale: SIMD3(1, 1, 3) * 0.001, offset: Self.iso3200.offset)
+        func weights(_ model: NoiseReduction.Model?, gain: Float = 1, color: Double = 25) -> SIMD2<Float> {
+            NoiseReduction.Parameters(Self.settings(luminance: 0, color: color), bayerNoise: model, baselineGain: gain).shadowWeights
+        }
+        XCTAssertEqual(weights(nil), .zero)
+        XCTAssertEqual(weights(daylight, color: 0), .zero)
+        XCTAssertEqual(weights(daylight), SIMD2(0, 1))
+        XCTAssertEqual(weights(warm, gain: 32), SIMD2(1, 0))
+        for g in 1...32 {
+            let w = weights(warm, gain: Float(g))
+            XCTAssertGreaterThanOrEqual(w.min(), 0)
+            XCTAssertEqual(w.x + w.y, 1, accuracy: 1e-6)
+        }
+        let input: [Float] = [0.001, 0.001, 0.001]
+        var picture = NoiseReductionPicture(input, width: 1, height: 1)
+        picture.applyShadowResponse(daylight, weights: weights(daylight))
+        var result = input
+        picture.write(&result)
+        XCTAssertEqual(result[1], result[2], accuracy: 1e-7)
+        XCTAssertLessThan(result[0], result[1])
+        XCTAssertGreaterThan(result[0], 0.7 * input[0])
+    }
+
+    func testShadowResponsePreservesBlackAndPositiveDetail() {
+        let levels: [Float] = [0, 1e-6, 0.0001, 0.001, 0.01, 0.1, 1]
+        for blue: Float in [0, 0.1, 1, 10] {
+            let input = levels.flatMap { [$0 * 0.5, $0, $0 * blue] }
+            var picture = NoiseReductionPicture(input, width: levels.count, height: 1)
+            picture.applyShadowResponse(Self.iso3200, weights: SIMD2(1, 0))
+            var result = input
+            picture.write(&result)
+            for i in levels.indices {
+                let red = result[3 * i], green = result[3 * i + 1], b = result[3 * i + 2]
+                XCTAssertEqual(red, 0.5 * green, accuracy: 1e-6)
+                XCTAssertGreaterThanOrEqual(green, 0.7999 * levels[i])
+                XCTAssertGreaterThanOrEqual(b, 0.70 * blue * levels[i] - 1e-7)
+                XCTAssertLessThanOrEqual(b, blue * green + 1e-6)
+                if i == 0 {
+                    XCTAssertEqual([red, green, b], [0, 0, 0])
+                } else {
+                    XCTAssertGreaterThan(green, result[3 * i - 2])
+                    if blue > 0 { XCTAssertGreaterThan(b, result[3 * i - 1]) }
+                }
+            }
+        }
+    }
+
+    func testDemosaicProtectsGreenFromAmplifiedBlueWithoutChangingMeasuredSamples() {
+        let w = 17, n = w * w
+        let blue = 7 * w + 7
+        let noise = NoiseReduction.Model(scale: .zero, offset: SIMD3(1e-6, 1e-6, 9e-6))
+        for value: Float in [0.02, 0.023, 0.8] {
+            var mosaic = [Float](repeating: 0.02, count: n)
+            mosaic[blue] = value
+            let reference = Demosaic.bayer(mosaic, width: w, height: w, cfa: NoiseCalibration.rggb)
+            let result = Demosaic.bayer(
+                mosaic, width: w, height: w, cfa: NoiseCalibration.rggb, greenBlend: SIMD2(0, 2.0 / 3), noise: noise)
+            for i in 0..<n {
+                let c = NoiseCalibration.rggb.color(i % w, i / w)
+                XCTAssertEqual(result[3 * i + c], mosaic[i], accuracy: 1e-6)
+            }
+            let g = result[3 * blue + 1], before = reference[3 * blue + 1]
+            if value == 0.02 { XCTAssertEqual(g, value, accuracy: 1e-6) }
+            else if value < 0.03 { XCTAssertLessThan(abs(g - 0.02), 0.5 * abs(before - 0.02)) }
+            else { XCTAssertLessThan(abs(g - before), 0.01 * abs(before - 0.02)) }
+        }
+    }
+
     func testOffChangesNothing() {
         let side = 64
         let (rgb, model) = Self.flat(level: 0.01, side: side)
         var out = rgb
         NoiseReduction.apply(&out, width: side, height: side, cfa: NoiseCalibration.rggb, model: model, settings: Self.settings(luminance: 0, color: 0))
         XCTAssertEqual(out, rgb)
+    }
+
+    func testFineDetailKeepsSaturatedShadowsColouredWithoutTintingNeutralEdges() {
+        let model = NoiseReduction.Model(scale: .zero, offset: SIMD3(repeating: 1e-7))
+        let detail: [Float] = [0, -0.001, 0.001, 0.1, 0.0001]
+        var p = NoiseReductionPicture(
+            width: 5, height: 1, y: [0, 0.002, 0.004, 0.103, 0.0031],
+            c1: [0, 0.002, 0.002, 0, 0], c2: [0, -0.001, -0.001, 0, 0])
+        let original = p
+        p.coupleDetail(detail, model: model, amount: 1)
+        XCTAssertEqual(p.y[0], 0)
+        XCTAssertEqual(p.y[3], original.y[3], accuracy: 1e-6, "preserve a strong edge")
+        XCTAssertLessThan(p.y[4], original.y[4], "attenuate noise near a flat level")
+        // The two shadow samples share a base R − G to Y ratio of 0.002 / 0.003.
+        for i in [1, 2] {
+            let before = original.c1[i] / original.y[i]
+            let after = p.c1[i] / p.y[i]
+            XCTAssertLessThan(abs(after - 2.0 / 3), abs(before - 2.0 / 3))
+            XCTAssertEqual(p.c1[i], -2 * p.c2[i], accuracy: 1e-7, "keep the hue")
+            XCTAssertLessThanOrEqual(abs(p.c1[i] / original.c1[i] - 1), 0.2)
+        }
+        for i in [0, 3, 4] {
+            XCTAssertEqual(p.c1[i], 0)
+            XCTAssertEqual(p.c2[i], 0)
+        }
+    }
+
+    /// The same colour noise against two levels of light, with equal noise variance.
+    /// The dark field has a blue channel near the noise floor. Its speckles should not
+    /// be preserved as if they were detail in the bright field.
+    func testColourNoiseInDeepShadows() {
+        let side = 192
+        let (rgb, camera) = Self.flat(level: 0.003, side: side)
+        let model = NoiseReduction.Model(scale: .zero, offset: camera.variance(SIMD3(repeating: 0.003)))
+        func reduced(_ offset: Float) -> (y: Float, chroma: Float) {
+            var field = rgb.map { $0 + offset }
+            NoiseReduction.apply(
+                &field, width: side, height: side, cfa: NoiseCalibration.rggb, model: model,
+                settings: Self.settings(luminance: 0, color: 25))
+            return Self.deviation(field, side: side)
+        }
+        let shadow = reduced(0), light = reduced(0.2)
+        XCTAssertLessThan(shadow.chroma, light.chroma * 0.8)
+        XCTAssertEqual(shadow.y, light.y, accuracy: 1e-6, "colour reduction must not smooth luminance")
     }
 
     func testNoiseGoesDownWithStrength() {
@@ -192,6 +431,21 @@ final class NoiseReductionTests: XCTestCase {
         let after = Self.deviation(out, side: side)
         XCTAssertLessThan(after.y, 0.3 * before.y)
         XCTAssertLessThan(after.chroma, 0.2 * before.chroma)
+    }
+
+    func testAnImplausibleNoiseTagCannotEraseFineDetail() {
+        let points = [0.01, 0.02, 0.05, 0.1, 0.25, 0.5].map { (level: $0, variance: 0.00002 * $0 + 0.0000005) }
+        let channels = Array(repeating: points, count: 3)
+        let measured = NoiseReduction.model(channels, profile: [])
+        for bad in [NoiseModel(scale: 0.006, offset: 0.001), NoiseModel(scale: .nan, offset: 0),
+                    NoiseModel(scale: 0, offset: .infinity), NoiseModel(scale: 0, offset: 0)] {
+            let result = NoiseReduction.model(channels, profile: [bad])
+            XCTAssertEqual(result.scale, measured.scale)
+            XCTAssertEqual(result.offset, measured.offset)
+        }
+        // A near-black exposure with too few levels cannot disprove the profile.
+        let sparse = NoiseReduction.model(Array(repeating: [points[0]], count: 3), profile: [NoiseModel(scale: 0.001, offset: 0.00001)])
+        XCTAssertEqual(sparse.scale.x, 0.001)
     }
 
     /// The noise is measured on the photosites: with no profile, a mosaic of known noise per colour

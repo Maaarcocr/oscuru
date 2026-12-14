@@ -358,7 +358,7 @@ interface DevelopSettings {
   ColorNoiseReductionDetail: number;
   /** How evenly colour noise reduction smooths large blotches of colour noise. Range 0 to 100. Default 50. */
   ColorNoiseReductionSmoothness: number;
-  /** 1 applies the lens corrections the file carries (distortion, vignetting, colour fringes at the edges); 0 shows the lens as it drew. Range 0 to 1. Default 1. */
+  /** 1 corrects distortion and colour fringes using the geometry in the file. 0 disables those corrections. The file's vignetting correction always applies. Range 0 to 1. Default 1. */
   LensProfileEnable: number;
   /** Distortion: positive straightens barrel distortion (lines bowing out), negative pincushion. Range -100 to 100. Default 0. */
   LensManualDistortionAmount: number;
@@ -769,8 +769,8 @@ interface ImageMetadata {
   focalLength35mm?: number;
   dateTaken?: string;
   /**
-   * Only when the photo was taken zoomed between two lenses: the crop that framing gave, which its
-   * settings start with. The whole frame is still in the file: widen the crop to zoom out.
+   * The starting crop when the photographer zoomed between lenses or the RAW file records
+   * in-camera framing. Widen the crop to reveal the rest of the frame.
    */
   framedInCamera?: { x: number; y: number; width: number; height: number };
   /**

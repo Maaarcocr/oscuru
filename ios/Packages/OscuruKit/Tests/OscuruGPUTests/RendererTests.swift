@@ -25,7 +25,7 @@ struct RendererTests {
             ("blur", "blur_rows_single", .r32Float), ("blur", "blur_columns_single", .r32Float), ("box", "box_rows_tiled", .rgba32Float), ("box", "box_columns_tiled", .rgba32Float),
             ("blur", "blur_rows_pair", .rg32Float), ("blur", "blur_columns_pair", .rg32Float), ("blur", "blur_rows", .rg32Float),
             ("blur", "blur_columns", .rg32Float), ("extract", "extract", .rg32Float),
-            ("blur", "blur_short", .r32Float), ("box", "box_rows_shared", .rgba32Float),
+            ("blur", "blur_short", .r32Float), ("blur", "blur_short", .rg32Float), ("box", "box_rows_shared", .rgba32Float),
             ("box_terms", "box_rows_shared", .rgba32Float), ("box_coefficients", "box_rows_shared", .rg32Float),
             ("box", "box_rows", .rgba32Float), ("box", "box_columns", .rgba32Float),
             ("box_terms", "box_rows", .rgba32Float), ("box_terms", "box_rows_tiled", .rgba32Float), ("box_coefficients", "box_rows", .rg32Float),
@@ -61,6 +61,18 @@ struct RendererTests {
     @Test func exposure() throws {
         try perPixel([.exposure(RenderPlan.Exposure(gain: 1.7))])
         try perPixel([.exposure(RenderPlan.Exposure(gain: 0.3))])
+    }
+
+    @Test func measuredCameraProfile() throws {
+        let response = CameraResponse(name: "iPhone19,2 back telephoto camera", x: 0.3457, y: 0.3585)
+        let camera = try #require(response.camera)
+        var profile = RenderPlan.Profile(shadowTint: 0.12)
+        profile.response = response
+        profile.sceneGain = 2.3
+        var tone = RenderPlan.ToneCurve(curve: camera.curve)
+        tone.response = response
+        try perPixel([.profile(profile), .toneCurve(tone)])
+        try perPixel([.exposure(.init(gain: 3)), .profile(profile), .toneCurve(tone)], space: .sRGB, encoded: true)
     }
 
     @Test func profile() throws {
@@ -105,6 +117,22 @@ struct RendererTests {
         }
     }
 
+    /// Linear DNG with its own identity curve at −1 EV. Compare the GPU
+    /// directly with the Lightroom patch centres in RawOpeningTests.
+    @Test func embeddedCurveWithNegativePrimary() throws {
+        var floor = RenderPlan.Profile()
+        floor.blackFloorWeight = 1
+        let curve = RenderPlan.Table(encoding: .linear(min: 0, max: 1), values: [0, 1])
+        let stages: [RenderPlan.Stage] = [.exposure(.init(gain: 0.5)), .profile(floor), .toneCurve(.init(curve: curve))]
+        let chart = ReferenceImage(width: 5, height: 1) { x, _ in [0.25, 0.065, Double(x - 4) * 0.01] }
+        let pixels = try renderOnGPU(renderer, plan(stages), chart, width: 5, height: 1, encoded: false)
+        for x in 0..<5 {
+            #expect(abs(pixels[x * 3] - 0.12525) < 0.0004)
+            #expect(abs(pixels[x * 3 + 1] - 0.03257) < 0.0001)
+            #expect(abs(pixels[x * 3 + 2]) < 0.00003)
+        }
+    }
+
     @Test func toneCurves() throws {
         let encodings: [RenderPlan.TableEncoding] = [.log2(minEV: -12, maxEV: 4), .linear(min: 0, max: 2), .gamma18, .sRGB]
         for encoding in encodings {
@@ -115,6 +143,19 @@ struct RendererTests {
                 return Float(y)
             }
             try perPixel([.toneCurve(RenderPlan.ToneCurve(curve: table))])
+        }
+    }
+
+    @Test func fittedWarmRamp() throws {
+        let ramp = ReferenceImage(width: 96, height: 12) { x, y in
+            [Double(y + 1) / 8, Double(x) / 64, Double(y - 2) / 32]
+        }
+        for weight in [0.0, 0.5, 1.0] {
+            var tone = RenderPlan.ToneCurve(curve: RenderPlan.baseToneCurve(FittedModel.colorLook(tungstenWeight: weight)))
+            tone.shoulder = 0.8 * weight
+            tone.greenKnee = 0.035
+            let difference = try compare(renderer, plan([.toneCurve(tone)]), developed: ramp, width: ramp.width, height: ramp.height)
+            #expect(difference.meetsPerPixel, "\(difference)")
         }
     }
 
@@ -237,11 +278,173 @@ struct RendererTests {
         try spatial([.adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(texture: 0.7)))])
     }
 
+    @Test func lowLightHighlightRecoveryUsesTheWholeFrame() throws {
+        let wall = ReferenceImage(width: 160, height: 120) { x, y in
+            let level = 0.02 + 0.18 * Double(x + y) / 280
+            return x < 36 ? [level, level, level] : [level, level * 0.26, level * 0.17]
+        }
+        var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.68, shadows: 0.35))
+        let subject = ReferenceImage(width: 160, height: 120) { x, _ in
+            let level = x < 96 ? 0.01 : 0.13
+            return [level, level * 0.8, level * 0.56]
+        }
+        for ev in [-0.5, 0.45] {
+            tone.recoveryEV = ev
+            tone.shadowProtection = ev < 0 ? 0.4 : nil
+            for scene in [wall, subject] {
+                let difference = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 96), developed: scene, width: 160, height: 120)
+                #expect(difference.meetsSpatial, "\(difference)")
+            }
+        }
+    }
+
+    @Test func shadowMeterUsesTheLastHistogramPassWithOrWithoutHighlightRanks() throws {
+        let scene = ReferenceImage(width: 160, height: 120) { x, _ in
+            let light = x < 8 ? 0.0009765625 : 0.125
+            return [light, light, light]
+        }
+        for (h, s) in [(-0.68, 0.0), (0.0, 0.35), (-0.68, 0.35), (-0.35, 0.35)] {
+            var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: h, shadows: s, dehaze: 0.12))
+            tone.shadowExposureEV = 1.25
+            let stages: [RenderPlan.Stage] = [.exposure(.init(gain: exp2(1.25))), .adaptiveTone(tone)]
+            let result = try compare(renderer, plan(stages, proxyEdge: 160), developed: scene, width: 160, height: 120)
+            #expect(result.meetsSpatial, "\(result)")
+        }
+    }
+
+    @Test func highlightRanksCanShareOrSplitHistogramBins() throws {
+        var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.68, shadows: -0.5, dehaze: 0.2))
+        tone.recoveryEV = -0.5
+        tone.shadowProtection = 0.4
+        for light in [0.125, 0.56, 0.94, 3.2] {
+            let scene = ReferenceImage(width: 160, height: 120) { x, y in
+                if y < 6 { return [light, light, light] }
+                if light < 0.5 { return [0.001, 0.001, 0.001] }
+                if x < 30 { return [0.56, 0.56, 0.56] }
+                let wall = 0.01 + 0.02 * Double(y) / 120
+                return [wall, wall * 0.6, wall * 0.15]
+            }
+            let difference = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 96), developed: scene, width: 160, height: 120)
+            #expect(difference.meetsSpatial, "\(difference)")
+        }
+    }
+
+    @Test func deepShadowsInADimFrameWithBrightLights() throws {
+        let scene = ReferenceImage(width: 160, height: 120) { x, y in
+            let stop = x < 128 ? -12 + 8 * Double(x) / 128 : -1.5
+            let light = exp2(stop)
+            return y < 60 ? [light, light, light] : [1.5 * light, light, 0.6 * light]
+        }
+        for exposure in [-1.0, 0, 1.25] {
+            for (highlights, shadows) in [(0.0, 1.0), (-0.35, 0.68), (-0.68, 0.35), (-0.1, 0.9)] {
+                var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: highlights, shadows: shadows))
+                tone.shadowExposureEV = exposure
+                if highlights == -0.1 { tone.amounts.dehaze = 0.4 }
+                let stages: [RenderPlan.Stage] = [.exposure(.init(gain: exp2(exposure))), .adaptiveTone(tone)]
+                let difference = try compare(renderer, plan(stages, proxyEdge: 96), developed: scene, width: 160, height: 120)
+                #expect(difference.meetsSpatial, "\(difference)")
+            }
+        }
+    }
+
+    @Test func positiveShadowsInABacklitFrame() throws {
+        let scene = ReferenceImage(width: 160, height: 120) { x, _ in
+            let level = x < 128 ? exp2(-7 + 7 * Double(x) / 128) : 1.8
+            return [level, level, level]
+        }
+        for exposure in [-0.75, 0, 1.25] {
+            for recovery in [0.0, -0.68] {
+                var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: recovery, shadows: 0.35))
+                tone.shadowExposureEV = exposure
+                let stages: [RenderPlan.Stage] = [.exposure(.init(gain: exp2(exposure))), .adaptiveTone(tone)]
+                let difference = try compare(renderer, plan(stages, proxyEdge: 96), developed: scene, width: 160, height: 120)
+                #expect(difference.meetsSpatial, "\(difference)")
+            }
+        }
+    }
+
+    @Test func positiveDehazeWithColoredAirlight() throws {
+        let scene = ReferenceImage(width: 160, height: 120) { x, y in
+            if x < 36 && y < 36 { return [0.5, 0.625, 0.75] }
+            let level = 0.1 + 0.6 * Double(y) / 120
+            return [level, level * 0.75, level * 0.25]
+        }
+        for amount in [0.5, 1.35] {
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(dehaze: amount))
+            let difference = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 96), developed: scene, width: 160, height: 120)
+            #expect(difference.meetsSpatial, "\(difference)")
+        }
+    }
+
+    @Test func dehazeWithBrightWhiteCoreAndColouredSurround() throws {
+        let scene = ReferenceImage(width: 313, height: 160) { x, y in
+            if (80..<84).contains(x), (80..<84).contains(y) { return [2, 2, 2] }
+            if (72..<92).contains(x), (72..<92).contains(y) { return [0.625, 0.375, 0.15625] }
+            return [0.1875, 0.1875, 0.1875]
+        }
+        for amount in [-0.7, 0.7] {
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(dehaze: amount))
+            let difference = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 313),
+                                         developed: scene, width: scene.width, height: scene.height)
+            #expect(difference.meetsSpatial, "\(difference)")
+        }
+    }
+
+    @Test func warmHighlightShoulder() throws {
+        let defaults = PhotoDefaults(temperature: 2366, tint: -9)
+        let warm = RenderPlan(state: EditingState(defaults: defaults), defaults: defaults, aspect: 1.5, camera: "Apple")
+        try perPixel(warm.stages)
+    }
+
     @Test func adaptiveTone() throws {
         try spatial([.adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.7, shadows: 0.6)))])
         try spatial([.adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(clarity: 0.6, texture: 0.7)))])
         try spatial([.adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(highlights: 0.4, shadows: -0.3, clarity: -0.5, texture: -0.6, dehaze: 0.5)))])
         try spatial([.adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(dehaze: -0.7)))])
+    }
+
+    /// Lightroom Classic 16.0.1, a 4096-wide linear DNG with single-column
+    /// lines 32% brighter than the surround. Feed the unsharpened export
+    /// directly into Detail to isolate it from the choice of camera profile.
+    @Test(arguments: [false, true])
+    func nativeLineContrastMatchesLightroom(masked: Bool) throws {
+        let surround = [0.07094, 0.21450, 0.40529, 0.58556, 0.75939, 0.86811, 0.93730, 0.97485]
+        let line = [0.10409, 0.27289, 0.48826, 0.67455, 0.83022, 0.91862, 0.96595, 0.98643]
+        let target = masked
+            ? [0.10409, 0.27646, 0.50158, 0.69247, 0.84206, 0.92155, 0.96602, 0.98643]
+            : [0.11038, 0.30809, 0.53568, 0.72448, 0.87141, 0.93594, 0.96765, 0.98643]
+        let lines = ReferenceImage(width: 4096, height: 16) { x, _ in
+            let level = x % 512 == 256 ? line[x / 512] : surround[x / 512]
+            return Array(repeating: ColorPipeline.decode(level), count: 3)
+        }
+        var detail = RenderPlan.Detail(sharpen: 50.0 / 150)
+        detail.sharpenRadius = 1.4
+        detail.edgeMasking = masked ? 50 : 0
+        let result = try renderOnGPU(renderer, plan([.detail(detail)]), lines, width: 4096, height: 16, encoded: false)
+        for i in target.indices {
+            let at = (8 * 4096 + i * 512 + 256) * 3
+            let value = ColorPipeline.encode(Double(result[at + 1]))
+            #expect(abs(value - target[i]) < 0.008, "line \(i), encoded \(value), Lightroom \(target[i])")
+        }
+    }
+
+    /// Sharpening in the paired Lightroom exports leaves the black point
+    /// alone even at a strong edge. Check a 12 MP capture's native width.
+    @Test func nativeDetailRetainsShadowsAtBrightEdges() throws {
+        let scene = ReferenceImage(width: 4032, height: 16) { x, _ in
+            let level = [0.0, 0.9, 0.001, 0.9, 0.01, 0.9, 0.02, 0.9][x % 8]
+            return Array(repeating: ColorPipeline.decode(level), count: 3)
+        }
+        var detail = RenderPlan.Detail(sharpen: 95.0 / 150)
+        detail.sharpenDetail = 55
+        let pixels = try renderOnGPU(renderer, plan([.detail(detail)]), scene, width: 4032, height: 16, encoded: false)
+        for x in [8, 10, 12, 14] {
+            let actual = Double(pixels[(8 * 4032 + x) * 3])
+            let input = Double(scene[x, 8][0])
+            #expect(actual >= 0.99 * input)
+            #expect(actual <= input + 1e-7)
+        }
+        #expect(Double(pixels[(8 * 4032 + 11) * 3]) > Double(scene[11, 8][0]))
     }
 
     @Test func detail() throws {
@@ -250,6 +453,8 @@ struct RendererTests {
         masked.sharpenRadius = 1.8
         masked.sharpenDetail = 65
         masked.edgeMasking = 80
+        try spatial([.detail(masked)], proxyEdges: [1024])
+        masked.radius = 0.01  // Exercise the two-pass blur of both moments as well.
         try spatial([.detail(masked)], proxyEdges: [1024])
         try spatial([.detail(RenderPlan.Detail(sharpen: -0.6, radius: 0.012))], proxyEdges: [1024])
         // Smoothing comes only through a mask.
@@ -284,6 +489,7 @@ struct RendererTests {
             .init(whites: 100, blacks: 0, contrast: 0), .init(whites: -100, blacks: 0, contrast: 0), .init(whites: 0, blacks: 100, contrast: 0),
             .init(whites: 0, blacks: -100, contrast: 0), .init(whites: 0, blacks: 0, contrast: 100), .init(whites: 0, blacks: 0, contrast: -100),
             .init(whites: 50, blacks: -50, contrast: 50), .init(whites: 30, blacks: -65, contrast: 20), .init(whites: -75, blacks: 80, contrast: -35),
+            .init(whites: 15, blacks: -10, contrast: 0), .init(whites: -8, blacks: -10, contrast: 0),
             .init(whites: 12, blacks: 8, contrast: -80), .init(whites: 0, blacks: 0, contrast: 0),
         ]
         var ring = Mask(area: MaskArea(type: "radial"))

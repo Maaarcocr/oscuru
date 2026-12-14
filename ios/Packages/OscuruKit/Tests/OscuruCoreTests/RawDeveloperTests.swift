@@ -5,6 +5,90 @@ import XCTest
 import RawTestFiles
 
 final class RawDeveloperTests: XCTestCase {
+    func testCameraFramingTurnsWithTheImageAndCanBeExpanded() throws {
+        let image = TestRaw(width: 64, height: 48, samples: Array(repeating: 100, count: 64 * 48))
+        var negative = try RawFile(data: image.data()).negative
+        negative.defaultCrop = (3, 5, 56, 32)
+        // A non-centred rectangle so that mirrors and rotations are distinct.
+        negative.defaultUserCrop = (0.25, 0.125, 0.625, 0.75)
+        let origins = [(1, 2), (2, 2), (2, 3), (1, 3), (2, 1), (3, 1), (3, 2), (2, 2)]
+        for (index, point) in origins.enumerated() {
+            negative.orientation = index + 1
+            let facts = try RawDeveloper.layout(negative).facts
+            XCTAssertEqual(facts.width, index < 4 ? 56 : 32)
+            XCTAssertEqual(facts.height, index < 4 ? 32 : 56)
+            let defaults = facts.photoDefaults
+            var state = EditingState(defaults: defaults)
+            XCTAssertEqual(state.crop.x, Double(point.0) / 8)
+            XCTAssertEqual(state.crop.y, Double(point.1) / 8)
+            XCTAssertEqual(state.crop.width, index < 4 ? 0.625 : 0.375)
+            XCTAssertEqual(state.crop.height, index < 4 ? 0.375 : 0.625)
+            try state.setCrop(["x": 0, "y": 0, "width": 1, "height": 1])
+            XCTAssertEqual(state.crop, Crop())
+            try state.reset(section: "crop", defaults: defaults)
+            XCTAssertEqual(state.crop, defaults.framing)
+        }
+    }
+
+    func testInvalidCameraFramingLeavesTheWholeImageAvailable() throws {
+        let image = TestRaw(width: 64, height: 48, samples: Array(repeating: 100, count: 64 * 48))
+        var negative = try RawFile(data: image.data()).negative
+        for crop: (Double, Double, Double, Double) in [
+            (0, 0, 1, 1), (-0.1, 0, 0.8, 1), (0, 0, 1, 1.1), (0, 0.6, 1, 0.2),
+            (0, 0, 0.01, 1), (0, 0, .nan, 1), (0, 0, 1, .infinity)
+        ] {
+            negative.defaultUserCrop = crop
+            XCTAssertNil(try RawDeveloper.layout(negative).facts.photoDefaults.framing)
+        }
+    }
+
+    func testDemosaicExtendsEachPhaseFromItsNearestAvailableSite() {
+        for size in [4, 5, 16, 17] {
+            for i in -5..<(size + 5) {
+                let expected = (0..<size).filter { ($0 - i).isMultiple(of: 2) }
+                    .min { abs($0 - i) < abs($1 - i) }
+                XCTAssertEqual(Demosaic.site(i, count: size), expected)
+            }
+        }
+    }
+
+    func testGreenSamplingLimitIsIndependentOfOrientationAndBayerLayout() {
+        let w = 17
+        let low: Float = 0.02, high: Float = 0.72
+        for pattern in [[0, 1, 1, 2], [1, 0, 2, 1], [1, 2, 0, 1], [2, 1, 1, 0]] {
+            let cfa = ColorFilterArray(rows: 2, columns: 2, colors: pattern)
+            for vertical in [true, false] {
+                let samples = (0..<(w * w)).map { i in
+                    (vertical ? i % w : i / w).isMultiple(of: 2) ? low : high
+                }
+                let rgb = Demosaic.bayer(samples, width: w, height: w, cfa: cfa)
+                for i in 0..<(w * w) {
+                    // Opposite green phases should converge even at the border.
+                    XCTAssertEqual(rgb[i * 3 + 1], 0.15693, accuracy: 0.0001)
+                    let channel = cfa.color(i % w, i / w)
+                    if channel != 1 { XCTAssertEqual(rgb[i * 3 + channel], samples[i], accuracy: 1e-6) }
+                }
+            }
+        }
+    }
+
+    func testGreenSamplingLimitPreservesPointsAndResolvedStripes() {
+        let w = 19, cfa = NoiseCalibration.rggb
+        let point = 9 * w + 8
+        for period in [0, 2, 4] {
+            var mosaic = [Float](repeating: 0.02, count: w * w)
+            if period == 0 { mosaic[point] = 0.72 }
+            else {
+                for i in mosaic.indices where !(i % w / period).isMultiple(of: 2) { mosaic[i] = 0.72 }
+            }
+            let rgb = Demosaic.bayer(mosaic, width: w, height: w, cfa: cfa)
+            for i in mosaic.indices {
+                let channel = cfa.color(i % w, i / w)
+                XCTAssertEqual(rgb[3 * i + channel], mosaic[i], accuracy: 1e-6)
+            }
+        }
+    }
+
     func develop(_ raw: TestRaw, _ settings: RenderPlan.RawDevelopment = RenderPlan.RawDevelopment(whiteBalance: .asShot)) throws -> ReferenceImage {
         try RawDeveloper(data: raw.data()).develop(settings)
     }
@@ -270,6 +354,42 @@ final class RawDeveloperTests: XCTestCase {
         XCTAssertEqual(levels[2], 0.97, accuracy: 0.003)
         XCTAssertEqual(levels[3], 0.998)
         XCTAssertEqual(Highlights.clipLevels(image, cfa: nil, isFloat: true), [.infinity])
+    }
+
+    func testNoisePlanesIncludeEveryBayerSite() {
+        let cfa = ColorFilterArray(rows: 2, columns: 2, colors: [0, 1, 1, 2])
+        for (width, height) in [(16, 16), (17, 16), (16, 17), (31, 31), (4032, 3024)] {
+            let blocks = NoiseReduction.NoiseBlocks(width: width, height: height, planes: 1, cfa: cfa)
+            var sites = 0
+            for p in 0..<4 {
+                let size = blocks.plane(p)
+                XCTAssertEqual(size.width, Array(stride(from: p & 1, to: width, by: 2)).count)
+                XCTAssertEqual(size.height, Array(stride(from: p >> 1, to: height, by: 2)).count)
+                sites += size.width * size.height
+            }
+            XCTAssertEqual(sites, width * height)
+        }
+    }
+
+    func testLastGreenBlockContributesToNoiseSurvey() {
+        let cfa = ColorFilterArray(rows: 2, columns: 2, colors: [0, 1, 1, 2])
+        // Leave only the last complete block of one green below the clipping threshold.
+        // At 31 sites the two greens have different numbers of complete rows and columns.
+        for (side, phase, left, top) in [(16, 1, 1, 0), (16, 2, 0, 1), (31, 1, 1, 16), (31, 2, 16, 1)] {
+            var samples = [Float](repeating: 1, count: side * side)
+            for y in stride(from: top, to: top + 16, by: 2) {
+                for x in stride(from: left, to: left + 16, by: 2) { samples[y * side + x] = 0.25 }
+            }
+            var blocks = NoiseReduction.NoiseBlocks(width: side, height: side, planes: 1, cfa: cfa)
+            samples.withUnsafeBufferPointer {
+                for row in 0..<blocks.blockRows {
+                    let start = max(0, row * blocks.rowsPerBlockRow - blocks.margin)
+                    let end = min(side, (row + 1) * blocks.rowsPerBlockRow + blocks.margin)
+                    blocks.add(row..<(row + 1), samples: $0.baseAddress! + start * side, rows: start..<end)
+                }
+            }
+            XCTAssertEqual(blocks.medianGreen, 0.25, "side \(side), green \(phase)")
+        }
     }
 
     /// Opening a file finds its clip levels and noise a band of rows at a time: the same as on the

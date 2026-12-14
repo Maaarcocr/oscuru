@@ -31,25 +31,34 @@ public enum FittedModel {
 
     /// Sharpening fitted on the same scenes exported at 1024 pixels and at native size. Between
     /// them interpolate in stops of resolution. The gain falls off with edge contrast, and the
-    /// mask fades it out below a threshold in encoded luminance. Local softening and smoothing
-    /// retain their own radius when there is no global sharpening.
+    /// mask halves it at the threshold in local standard deviation of encoded luminance.
+    /// Local softening and smoothing retain their own radius without global sharpening.
     package static func sharpening(_ d: RenderPlan.Detail, longEdge: Double, _ P: Parameters = .fitted)
-        -> (sigma: Double, gain: Double, rolloff: Double, threshold: Double)
+        -> (sigma: Double, gain: Double, rolloff: Double, threshold: Double, nativeWeight: Double)
     {
-        guard d.sharpen > 0 else { return (d.radius * longEdge, d.sharpen, 0, 0) }
+        guard d.sharpen > 0 else { return (d.radius * longEdge, d.sharpen, 0, 0, 0) }
         let p = P.sharpening
         let a = d.sharpen * 150, r = d.sharpenRadius, t = d.sharpenDetail, m = d.edgeMasking
         let scale = clip(log2(longEdge / 1024) / 2, 0, 1)
         func mix(_ preview: Double, _ full: Double) -> Double { preview + scale * (full - preview) }
         let gain = interp(a, p.amount, p.gain) * interp(r, p.radius, p.radiusGain)
             * interp(t, p.detail, p.detailGain) * interp(m, p.masking, p.maskGain)
-        let fullGain = interp(a, p.fullAmount, p.fullGain) * interp(r, p.fullRadius, p.fullRadiusGain)
-            * interp(t, p.fullDetail, p.fullDetailGain) * interp(m, p.fullMasking, p.fullMaskGain)
         let rolloff = interp(a, p.amount, p.rolloff) * interp(r, p.radius, p.radiusRolloff) * interp(t, p.detail, p.detailRolloff)
-        let fullRolloff = interp(a, p.fullAmount, p.fullRolloff) * interp(r, p.fullRadius, p.fullRadiusRolloff)
+        // Paired native Lightroom exports show that increasing Detail moves
+        // the response toward finer features. Keep the radius independent of
+        // Amount and scale the rolloff with it so a stronger setting never
+        // sharpens a strong edge less at full size.
+        let amount = interp(a, p.fullAmount, p.fullGain)
+        let fullGain = amount * interp(r, p.fullRadius, p.fullRadiusGain) * interp(t, p.fullDetail, p.fullDetailGain)
+        let fullRolloff = 5 * amount * interp(r, p.fullRadius, p.fullRadiusRolloff)
             * interp(t, p.fullDetail, p.fullDetailRolloff)
-        let sigma = mix(max(0.35, d.radius * min(longEdge, 1024)), interp(r, p.fullRadius, [0.55, 1, 1.6]))
-        return (sigma, mix(gain, fullGain), mix(rolloff, fullRolloff), mix(interp(m, p.masking, p.threshold), interp(m, p.fullMasking, p.fullThreshold)))
+        let fullSigma = interp(r, p.fullRadius, p.fullSigma) * interp(t, p.fullDetail, p.fullDetailSigma)
+        let sigma = mix(max(0.35, d.radius * min(longEdge, 1024)), clip(fullSigma, 0.45, 2.6))
+        let threshold = mix(interp(m, p.masking, p.threshold), interp(m, p.fullMasking, p.fullThreshold))
+        // A standard 12 MP camera frame is 4032 px wide. Finish fading out
+        // the untapered preview response by 4,000 px to protect its shadows.
+        let lightWeight = clip(log2(longEdge / 1024) / log2(4000.0 / 1024), 0, 1)
+        return (sigma, mix(gain, fullGain), mix(rolloff, fullRolloff), threshold, lightWeight)
     }
 
     /// Grain measured by its spread in L* bands and correlation between adjacent pixels.
@@ -235,12 +244,11 @@ public enum FittedModel {
 
     enum HSLKind { case hue, saturation, luminance }
 
-    static func hslOne(_ lin: RGB, _ P: Parameters.HSL, _ ci: Int, _ kind: HSLKind, _ a: Double) -> RGB {
+    static func hslOne(_ lin: RGB, _ P: Parameters.HSL, _ ci: Int, _ kind: HSLKind, _ a: Double, weight: Double) -> RGB {
         let win = P.windows
         let colour = P.colours[ci]
         let (h, s, v) = hsv(lin)
-        let w = windowWeights(h, win)[ci]
-        let e = w * a / 100
+        let e = weight * a / 100
         let F = feat(s, v)
         let A = F.map { $0 * e } + F.map { $0 * (e * e) }
         switch kind {
@@ -272,11 +280,15 @@ public enum FittedModel {
     }
 
     static func hsl(_ x: RGB, _ P: Parameters.HSL, _ st: Settings) -> RGB {
+        // A neutral has no hue. The zero returned by hsv must not select reds.
+        let input = hsv(x)
+        guard input.s > 0 else { return x }
+        let weights = windowWeights(input.h, P.windows)
         var lin = x
         for (kind, key) in [(HSLKind.hue, "HueAdjustment"), (.saturation, "SaturationAdjustment"), (.luminance, "LuminanceAdjustment")] {
             for (ci, name) in colourNames.enumerated() {
                 let a = st[key + name]
-                if a != 0 { lin = hslOne(lin, P, ci, kind, a) }
+                if a != 0 && weights[ci] != 0 { lin = hslOne(lin, P, ci, kind, a, weight: weights[ci]) }
             }
         }
         return lin
@@ -660,11 +672,11 @@ public enum FittedModel {
 
     public enum ToneSlider: Sendable { case whites, blacks, contrast }
 
-    /// Whites2012, Blacks2012 or Contrast2012 at `value` (-100...100) on encoded luminance `E`, for
+    /// Whites2012, Blacks2012 or Contrast2012 at `value` (-100...100) on encoded input `E`, for
     /// an image with `levels`. Whites and Blacks move a curve placed between the image's black and
     /// white levels; Contrast turns about a pivot set by the image's median and mean. Fitted at
     /// -100, -50, 50 and 100 on single-slider renders; between those (and 0, no change) the
-    /// outputs blend linearly. Returns encoded luminance in 0...1. Each was fitted alone: applied
+    /// outputs blend linearly. Returns an encoded value in 0...1. Each was fitted alone: applied
     /// together, they are applied one after another.
     public static func toneLevel(_ E: Double, _ slider: ToneSlider, _ value: Double, levels L: ImageLevels, _ P: Parameters = .fitted) -> Double {
         if value == 0 { return E }

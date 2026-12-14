@@ -134,7 +134,7 @@ final class Library {
                 let originalFile = try fill(folder)
                 return try engine.with(folder.appending(path: originalFile)) { session, opened in
                     var info = opened
-                    info.defaults.framing = framing
+                    if let framing { info.defaults.framing = framing }
                     info.frames = frames
                     let start = EditingState(defaults: info.defaults)
                     let jpeg = try engine.jpeg(

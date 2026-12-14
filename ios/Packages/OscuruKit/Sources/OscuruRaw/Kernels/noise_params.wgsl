@@ -1,5 +1,5 @@
 // What every step of the noise reduction (NoiseReduction) is given, over a work area's luminance
-// and colour differences, edges mirrored about the work area's edge pixels. The vectors a…f carry
+// and colour differences, extending the nearest pixel past the edge. The vectors a…f carry
 // each step's own factors (see RawWork.recordNoise). At a working scale w (NoiseReduction.apply's
 // blocks) the steps run on the work area's pixels averaged over w × w blocks, and `size` and
 // `origin` count blocks.
@@ -50,7 +50,7 @@ fn variance(m: vec3f) -> vec3f { return noise_variance(m, params.scale.xyz, para
 // Lattice tiles. The 5 × 5 steps run in workgroups of 16 × 16 pixels `spacing` apart (one phase of
 // the spacing's lattice: RawWork's `lattice` dispatch), so the taps of a workgroup's pixels are the
 // 20 × 20 places around them on the same lattice, each loaded once into workgroup memory rather
-// than 25 times from the texture. A place holds its mirrored pixel, as the taps are mirrored.
+// than 25 times from the texture. Taps beyond the edge use its nearest pixel.
 const tile_side = 16;
 const tile_span = 20;
 const tile_places = 400;
@@ -68,7 +68,8 @@ fn tile_first(group: vec3u) -> vec2i {
 // The pixel tile place i stands for.
 fn tile_place(first: vec2i, i: i32) -> vec2i {
     let s = params.spacing;
-    return vec2i(mirror(first.x + (i % tile_span - 2) * s, params.size.x), mirror(first.y + (i / tile_span - 2) * s, params.size.y));
+    let p = first + vec2i(i % tile_span - 2, i / tile_span - 2) * s;
+    return clamp(p, vec2i(0), params.size - 1);
 }
 
 // Tap (kx, ky) of the workgroup's pixel l among the tile's places.

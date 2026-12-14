@@ -20,10 +20,177 @@ final class ReferenceRendererTests: XCTestCase {
         for channel in 0..<3 { XCTAssertEqual(out[3, 3][channel], ColorPipeline.encode(0.18), accuracy: 2e-4) }
     }
 
-    func testOutputFitsColoursIntoRangeKeepingTheirLuminance() {
-        let saturated = ReferenceImage(width: 1, height: 1) { _, _ in [0.0, 0.0, 0.6] }
-        let out = ReferenceRenderer.output(saturated, space: .sRGB)
-        for value in out[0, 0] { XCTAssert((0...1).contains(value)) }
+    func testNegativeShadowsFollowTheSceneAndRemainFiniteAtBlack() {
+        let values = [0.0, 0.001, 0.03, 0.18, 0.72]
+        let scene = ReferenceImage(width: 50, height: 12) { x, _ in
+            Array(repeating: values[x / 10], count: 3)
+        }
+        func develop(amount: Double) -> ReferenceImage {
+            var result = scene
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(shadows: amount))
+            ReferenceRenderer.adaptiveTone(&result, tone, weight: { _ in nil }, coarse: scene)
+            return result
+        }
+        let full = develop(amount: -1)
+        let half = develop(amount: -0.5)
+        XCTAssertEqual(full[4, 6][0], 0)
+        XCTAssertGreaterThan(full[14, 6][0], 0)
+        XCTAssertLessThan(full[14, 6][0] / 0.001, full[34, 6][0] / 0.18)
+        XCTAssertEqual(pow(half[24, 6][0], 2), 0.03 * full[24, 6][0], accuracy: 1e-8)
+    }
+
+    func testAirlightSharesTiesAtTheCutoff() {
+        // Two pixels' worth of light. One is above the cutoff and three
+        // differently coloured samples share the second place.
+        let colours: [[Double]] = [[1, 1, 1], [1, 0.25, 0.25], [0.25, 1, 0.25], [0.25, 0.25, 1]]
+        for order in [colours, Array(colours.reversed())] {
+            let proxy = ReferenceImage(width: 50, height: 40) { x, y in
+                y == 0 && x < 4 ? order[x] : [0, 0, 0]
+            }
+            let dark = ReferenceRenderer.channel(proxy) { min($0, $1, $2) }
+            let light = ReferenceRenderer.airlight(proxy, dark: dark)
+            XCTAssertEqual(light.color, SIMD3(repeating: 0.75))
+            XCTAssertEqual(light.confidence, 0)
+        }
+    }
+
+    func testASmallColouredLightCannotSetTheAirlightForTheWholeFrame() {
+        let proxy = ReferenceImage(width: 101, height: 43) { x, y in
+            if x == 0 && y == 0 { return [5, 2, 4] }
+            if x > 40 && x < 60 && y > 10 && y < 30 { return [0.5, 0.625, 0.75] }
+            return [0.1, 0.1, 0.1]
+        }
+        let least = ReferenceRenderer.channel(proxy) { min($0, $1, $2) }
+        let dark = ReferenceRenderer.darkChannel(least, width: 101, height: 43, radius: 1)
+        XCTAssertEqual(dark.first, Float(0.1))
+        let light = ReferenceRenderer.airlight(proxy, dark: dark)
+        XCTAssertEqual(light.color, SIMD3(0.5, 0.625, 0.75))
+        XCTAssertEqual(light.confidence, 1)
+    }
+
+    func testAirlightUsesTheColourAroundAWhiteCore() {
+        // The large grey background wins the dark-channel ranking. Only the
+        // narrow surround still records the colour of the brighter light.
+        func estimate(width: Int, side: Int, rim: [Double]) -> ReferenceRenderer.Airlight {
+            let proxy = ReferenceImage(width: width, height: 160) { x, y in
+                if (80..<(80 + side)).contains(x), (80..<(80 + side)).contains(y) { return [2, 2, 2] }
+                if (72..<92).contains(x), (72..<92).contains(y) { return rim }
+                return [0.1875, 0.1875, 0.1875]
+            }
+            let least = ReferenceRenderer.channel(proxy) { min($0, $1, $2) }
+            let radius = Int(RenderPlan.AdaptiveTone.airlightRadius(edge: width).rounded())
+            let dark = ReferenceRenderer.darkChannel(least, width: width, height: 160, radius: radius)
+            return ReferenceRenderer.airlight(proxy, dark: dark)
+        }
+        let warm = [0.625, 0.375, 0.15625]
+        // Both sides of the transition from a two- to a three-pixel radius.
+        let a = estimate(width: 312, side: 4, rim: warm)
+        let b = estimate(width: 313, side: 4, rim: warm)
+        let blue = estimate(width: 313, side: 4, rim: Array(warm.reversed()))
+        XCTAssertEqual(a.color.sum(), warm.reduce(0, +), accuracy: 1e-10)
+        XCTAssertGreaterThan(a.color.x, a.color.y)
+        XCTAssertGreaterThan(a.color.y, a.color.z)
+        XCTAssertEqual(a.confidence, 1)
+        for i in 0..<3 {
+            XCTAssertEqual(a.color[i], b.color[i], accuracy: 1e-10)
+            XCTAssertEqual(a.color[i], blue.color[2 - i], accuracy: 1e-10)
+        }
+        let isolated = estimate(width: 313, side: 1, rim: warm)
+        XCTAssertEqual(isolated.color, SIMD3(repeating: 0.1875))
+        XCTAssertEqual(isolated.confidence, 0)
+    }
+
+    func testAirlightSeparatesAColorCastFromCompetingLights() {
+        func estimate(_ a: [Double], _ b: [Double]) -> ReferenceRenderer.Airlight {
+            let image = ReferenceImage(width: 2, height: 1) { x, _ in x == 0 ? a : b }
+            return ReferenceRenderer.airlight(image, dark: [0.25, 0.25])
+        }
+        let mixed = estimate([0.25, 0.5, 1], [0.25, 1, 0.5])
+        let even = estimate([0.25, 0.75, 0.75], [0.25, 0.75, 0.75])
+        XCTAssertEqual(mixed.color, even.color)
+        XCTAssertEqual(even.confidence, 0.5, accuracy: 1e-10)
+        XCTAssertEqual(mixed.confidence, 2.0 / 7, accuracy: 1e-10)
+        XCTAssertEqual(estimate([0, 0, 1], [0, 0, 1]).confidence, 0)
+        XCTAssertEqual(estimate([1, 2, 3], [1, 2, 3]).confidence, 0.25, accuracy: 1e-10)
+    }
+
+    func testLocalDehazeHasMorePositiveRangeAndStopsAtTheMeasuredAir() {
+        let light = ReferenceRenderer.Airlight(color: SIMD3(0.5, 0.625, 0.75), confidence: 1)
+        func adjusted(_ amount: Double) -> SIMD3<Double> {
+            ReferenceRenderer.dehazed(SIMD3(repeating: 0.25), amount: amount, dark: 0.1, air: light)
+        }
+        XCTAssertLessThan(adjusted(1.1).y, adjusted(1).y)
+        XCTAssertGreaterThan(adjusted(1).x, adjusted(1).z)
+        XCTAssertEqual(adjusted(1.35), adjusted(1.1))
+        XCTAssertEqual(adjusted(-1.35), adjusted(-1))
+        let black = ReferenceRenderer.Airlight(color: .zero, confidence: 0)
+        XCTAssertEqual(ReferenceRenderer.dehazed(.zero, amount: 1, dark: 0.1, air: black), .zero)
+    }
+
+    func testRemovingHazeDoesNotSubtractAnUndimmedVeilFromDimmedHighlights() {
+        let white = ReferenceImage(width: 32, height: 24) { _, _ in [1, 1, 1] }
+        func render(_ amount: Double) -> Double {
+            var result = white
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -1, dehaze: amount))
+            ReferenceRenderer.adaptiveTone(&result, tone, weight: { _ in nil }, coarse: white)
+            return result[16, 12][0]
+        }
+        let dimmed = render(0)
+        XCTAssertGreaterThan(dimmed, 0)
+        XCTAssertLessThan(dimmed, 1)
+        // A flat white field equals its own airlight. No haze amount
+        // should introduce contrast or change the highlight gain.
+        for amount in [0.25, 1, 1.1] {
+            XCTAssertEqual(render(amount), dimmed, accuracy: 1e-6)
+        }
+    }
+
+    func testEvenAnOverestimatedVeilLeavesSomeOfTheStrongestChannel() {
+        let light = ReferenceRenderer.Airlight(color: SIMD3(1.0, 0.9, 0.8), confidence: 1)
+        for level in [1e-7, 0.002, 0.06, 0.25, 0.48, 0.6, 1, 4] {
+            for tint in [1.0, 0.2] {
+                let c = SIMD3<Double>(level, level * tint, level * tint)
+                for amount in [0.25, 1, 1.1, 2] {
+                    let result = ReferenceRenderer.dehazed(c, amount: amount, dark: 10, air: light, slope: 1)
+                    XCTAssertGreaterThanOrEqual(result.max(), 0.00999 * level)
+                    XCTAssertGreaterThanOrEqual(result.min(), 0)
+                    XCTAssertTrue(result.max().isFinite)
+                }
+            }
+        }
+    }
+
+    func testDehazePreservesClearPixelsAndBoundsSaturation() {
+        let light = ReferenceRenderer.Airlight(color: SIMD3(0.6, 0.7, 0.8), confidence: 1)
+        let rgb = SIMD3<Double>(1.2, 0.4, 0.1)
+        for amount in [-1.0, 0, 1] {
+            XCTAssertEqual(ReferenceRenderer.dehazed(rgb, amount: amount, dark: 0, air: light), rgb)
+        }
+        let clear = ReferenceRenderer.dehazed(rgb, amount: 1, dark: 0.6, air: light)
+        XCTAssertGreaterThan(clear.x, 1)
+        XCTAssertGreaterThan(clear.x, clear.y)
+        XCTAssertGreaterThan(clear.y, clear.z)
+        XCTAssertEqual(clear.z / clear.x, 0.392 * rgb.z / rgb.x, accuracy: 1e-10)
+        let hazy = ReferenceRenderer.dehazed(rgb, amount: -1, dark: 0.6, air: light)
+        let half = ReferenceRenderer.dehazed(rgb, amount: -0.5, dark: 0.6, air: light)
+        for c in 0..<3 {
+            XCTAssertEqual(half[c] * half[c], rgb[c] * hazy[c], accuracy: 1e-10)
+        }
+    }
+
+    func testClippingOneChannelLeavesTheOthersAlone() {
+        for space in [RenderPlan.Output.Space.displayP3, .sRGB] {
+            let inverse = ProfileTables.toProPhoto(space == .displayP3 ? 3 : 0)
+            for red in [-0.1, 1.4] {
+                let light = ReferenceImage(width: 1, height: 1) { _, _ in
+                    ProfileTables.times(inverse, [red, 0.25, 0.1])
+                }
+                let pixel = ReferenceRenderer.output(light, space: space)[0, 0]
+                XCTAssertEqual(pixel[0], red < 0 ? 0 : 1, accuracy: 1e-6)
+                XCTAssertEqual(pixel[1], ColorPipeline.encode(0.25), accuracy: 1e-6)
+                XCTAssertEqual(pixel[2], ColorPipeline.encode(0.1), accuracy: 1e-6)
+            }
+        }
     }
 
     func testGeometryFollowsFlipsAndCrops() {
@@ -153,12 +320,107 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertEqual(ReferenceRenderer.mask(Mask(area: background), width: 10, height: 10, measured: nil, inputs: inputs)[5 * 10 + 9], 1)
     }
 
+    /// Centre samples from the dark synthetic Bayer chart at the 0.25 step,
+    /// Lightroom Classic 16.0.1, Adobe Color, with all detail and other tone
+    /// adjustments off. Test the change from Lightroom's own base colour.
+    func testGlobalContrastOnColouredPatches() {
+        let levels = FittedModel.ImageLevels(p1: 0, p50: 0.146, p999: 0.98494, mean: 0.35324)
+        let patches: [(base: [Double], less: [Double], more: [Double])] = [
+            ([0.49672, 0.41460, 0.25702], [0.39743, 0.35343, 0.26310], [0.63995, 0.49910, 0.24857]),
+            ([0.28419, 0.33032, 0.56373], [0.27543, 0.30509, 0.44597], [0.29915, 0.36544, 0.72253]),
+            ([0.41102, 0.62412, 0.09637], [0.36090, 0.48016, 0.15261], [0.46969, 0.82224, 0.04407]),
+            ([0.42338, 0.17446, 0.04570], [0.35365, 0.19951, 0.09754], [0.52854, 0.14747, 0.01016]),
+            ([0.43329, 0.15207, 0.46329], [0.36143, 0.19868, 0.37691], [0.53626, 0.09928, 0.58969]),
+            ([0.25542, 0.50284, 0.55170], [0.26262, 0.40815, 0.43498], [0.24500, 0.63120, 0.71319])
+        ]
+        for contrast in [-100.0, 100.0] {
+            let settings = RenderPlan.Levels(whites: 0, blacks: 0, contrast: contrast)
+            var error = 0.0
+            for patch in patches {
+                let rgb = ReferenceRenderer.toneLevels(patch.base, settings, levels)
+                let expected = contrast < 0 ? patch.less : patch.more
+                for c in 0..<3 { error += abs(rgb[c] - expected[c]) }
+                let order = (0..<3).sorted { patch.base[$0] < patch.base[$1] }
+                func fraction(_ p: [Double]) -> Double {
+                    (p[order[1]] - p[order[0]]) / (p[order[2]] - p[order[0]])
+                }
+                XCTAssertEqual(fraction(rgb), fraction(patch.base), accuracy: 1e-10)
+            }
+            XCTAssertLessThan(error / Double(patches.count * 3), contrast < 0 ? 0.030 : 0.037)
+        }
+    }
+
+    /// Same six Lightroom patches as the Contrast test. The weakest channel
+    /// can go to zero while the other two still carry colour.
+    func testLowerBlacksOnColouredPatches() {
+        let levels = FittedModel.ImageLevels(p1: 0, p50: 0.146, p999: 0.98494, mean: 0.35324)
+        let settings = RenderPlan.Levels(whites: 0, blacks: -100, contrast: 0)
+        let patches: [(base: [Double], lowered: [Double])] = [
+            ([0.49672, 0.41460, 0.25702], [0.40567, 0.31303, 0.15398]),
+            ([0.28419, 0.33032, 0.56373], [0.18149, 0.22645, 0.48497]),
+            ([0.41102, 0.62412, 0.09637], [0.30325, 0.55178, 0.01924]),
+            ([0.42338, 0.17446, 0.04570], [0.30745, 0.06644, 0.00000]),
+            ([0.43329, 0.15207, 0.46329], [0.33409, 0.06351, 0.36656]),
+            ([0.25542, 0.50284, 0.55170], [0.15520, 0.41478, 0.47002])
+        ]
+        var error = 0.0
+        for patch in patches {
+            let rgb = ReferenceRenderer.toneLevels(patch.base, settings, levels)
+            for c in 0..<3 { error += abs(rgb[c] - patch.lowered[c]) }
+        }
+        XCTAssertLessThan(error / Double(patches.count * 3), 0.011)
+    }
+
     func testToneCurvesKeepHues() {
         let curve = RenderPlan.table(.sRGB) { pow($0, 0.5) }
         let p = ReferenceRenderer.rgbTone([0.4, 0.1, 0.2], curve.evaluate)
         XCTAssertEqual(p[0], 0.4.squareRoot(), accuracy: 1e-3)
         XCTAssertEqual(p[1], 0.1.squareRoot(), accuracy: 1e-3)
         XCTAssertEqual((p[2] - p[1]) / (p[0] - p[1]), (0.2 - 0.1) / (0.4 - 0.1), accuracy: 1e-9)
+    }
+
+    /// Orange patches of a synthetic Bayer exposure ladder, Adobe Color at +1.25 EV,
+    /// detail and other adjustments zero. Input after our profile, target green
+    /// from the centres of Lightroom's 16-bit ProPhoto patches, decoded to linear.
+    func testFittedRawCurveFollowsTheWarmRamp() throws {
+        let plan = RenderPlan(state: EditingState(), defaults: PhotoDefaults(), aspect: 1, camera: "")
+        guard case .toneCurve(let tone) = plan.stages.last else { return XCTFail("Missing fitted RAW tone") }
+        let knee = try XCTUnwrap(tone.greenKnee)
+        let patches: [([Double], Double)] = [
+            ([0.409462, 0.174828, 0.081472], 0.43436),
+            ([0.589396, 0.251703, 0.117319], 0.56791),
+            ([0.818924, 0.349656, 0.162943], 0.69084),
+            ([1.113361, 0.475438, 0.221557], 0.79389),
+            ([1.408844, 0.601510, 0.280267], 0.85955),
+            ([1.637848, 0.699312, 0.325886], 0.89557),
+        ]
+        for (input, green) in patches {
+            let result = ReferenceRenderer.rgbTone(input, tone.curve.evaluate, greenKnee: knee)
+            XCTAssertEqual(result[1], green, accuracy: 0.04)
+        }
+    }
+
+    func testWarmResponseStaysMonotoneAndMeetsTheHueLineAtTies() {
+        let curve = RenderPlan.baseToneCurve(FittedModel.colorLook(tungstenWeight: 0))
+        for shoulder in [0.0, 0.8] {
+            for blue in [-0.05, 0, 0.25] {
+                var previous = -1.0
+                for i in 0...1024 {
+                    let p = [1.25, blue + (1.25 - blue) * Double(i) / 1024, blue]
+                    let normal = ReferenceRenderer.rgbTone(p, curve.evaluate, shoulder: shoulder)
+                    let warm = ReferenceRenderer.rgbTone(p, curve.evaluate, shoulder: shoulder, greenKnee: 0.035)
+                    XCTAssertEqual(warm[0], normal[0])
+                    XCTAssertEqual(warm[2], normal[2])
+                    XCTAssertGreaterThanOrEqual(warm[1], previous - 1e-12)
+                    XCTAssertLessThanOrEqual(warm[1], max(normal[1], curve.evaluate(p[1])) + 1e-12)
+                    if i == 0 || i == 1024 { XCTAssertEqual(warm, normal) }
+                    previous = warm[1]
+                }
+            }
+        }
+        for p in [[0.4, 0.4, 0.4], [0.2, 0.4, 0.8], [0.8, 0.2, 0.4], [0.4, 0.8, 0.2], [0.8, 0.4, 0], [1, 0.5, 0.05], [1, 0.5, -0.02]] {
+            XCTAssertEqual(ReferenceRenderer.rgbTone(p, curve.evaluate, greenKnee: 0.035), ReferenceRenderer.rgbTone(p, curve.evaluate))
+        }
     }
 
     func testAnIdentityCubeChangesNothing() {
@@ -188,6 +450,30 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertEqual(mixed.shadows, (m - 3) / 2, accuracy: 1e-6)
     }
 
+    func testHighlightTailUsesLowerRanksAndCanExcludeOneHotPixel() {
+        let single = ReferenceRenderer.adaptiveMiddles([-5])
+        XCTAssertEqual(single.p90, -5)
+        XCTAssertEqual(single.p99, -5)
+        let tail = ReferenceRenderer.adaptiveMiddles([Float](repeating: -4, count: 95) + [1, 1, 1, 1, 8])
+        XCTAssertEqual(tail.p90, -4)
+        XCTAssertEqual(tail.p99, 1)
+        let outlier = ReferenceRenderer.adaptiveMiddles([Float](repeating: -4, count: 99) + [8])
+        XCTAssertEqual(outlier.p99, -4)
+    }
+
+    func testSparseLightsCanReachTheShoulderEvenWhenTheFrameIsDark() {
+        let night = ReferenceImage(width: 128, height: 96) { x, y in
+            let level = y < 8 ? (x < 64 ? 0.125 : 0.25) : 1.0 / 1024
+            return [level, level, level]
+        }
+        var image = night
+        let tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -1))
+        ReferenceRenderer.adaptiveTone(&image, tone, weight: { _ in nil }, coarse: night)
+        XCTAssertGreaterThan(image[32, 3][0], image[32, 48][0])
+        XCTAssertGreaterThan(image[96, 3][0], image[32, 3][0])
+        XCTAssertLessThan(image[96, 3][0], 0.25 / 8)
+    }
+
     func testShadowsLiftTheDarkAndLeaveTheBright() {
         let halves = ReferenceImage(width: 40, height: 10) { x, _ in x < 20 ? [0.01, 0.01, 0.01] : [0.9, 0.9, 0.9] }
         var image = halves
@@ -213,11 +499,90 @@ final class ReferenceRendererTests: XCTestCase {
         detail.sharpenDetail = 100
         detail.edgeMasking = 100
         let full = FittedModel.sharpening(detail, longEdge: 4096)
-        XCTAssertEqual(full.sigma, 1.6, accuracy: 1e-6)
+        XCTAssertEqual(full.sigma, 1.8, accuracy: 1e-6)
         XCTAssertGreaterThan(full.threshold, 0)
+        XCTAssertEqual(preview.nativeWeight, 0)
+        XCTAssertEqual(full.nativeWeight, 1)
+        detail.sharpenDetail = 0
+        XCTAssertGreaterThan(FittedModel.sharpening(detail, longEdge: 4096).sigma, full.sigma)
         var flat = grey(0.3, width: 40, height: 20)
         ReferenceRenderer.detail(&flat, detail, weight: { _ in nil })
         XCTAssertEqual(flat[15, 5][0], 0.3, accuracy: 1e-6)
+    }
+
+    func testSharpeningPreservesTheColourOfSaturatedEdgesAndShadows() {
+        let scene = ReferenceImage(width: 31, height: 7) { x, _ in
+            let red = [0.0, 0.0000008, 0.03, 0.7][x % 4]
+            return [red, red / 8, 0]
+        }
+        for masking in [0.0, 50.0] {
+            var detail = RenderPlan.Detail(sharpen: 0.7, radius: 1.0 / 31)
+            detail.edgeMasking = masking
+            var image = scene
+            ReferenceRenderer.detail(&image, detail, weight: { _ in nil })
+            XCTAssertGreaterThan(image[3, 3][0], scene[3, 3][0])
+            for x in 0..<image.width {
+                let rgb = image[x, 3]
+                XCTAssertTrue(rgb.allSatisfy { $0.isFinite && $0 >= -1e-6 })
+                XCTAssertEqual(rgb[1], rgb[0] / 8, accuracy: 1e-7)
+                XCTAssertEqual(rgb[2], 0)
+            }
+        }
+        var softened = scene
+        ReferenceRenderer.detail(&softened, RenderPlan.Detail(sharpen: -0.5, radius: 1.0 / 31), weight: { _ in nil })
+        XCTAssertGreaterThan(softened[4, 3][0], 0, "softening can still lift pure black")
+    }
+
+    func testNativeSharpeningPreservesPositiveShadowSamplesBesideBrightEdges() {
+        var detail = RenderPlan.Detail(sharpen: 95.0 / 150)
+        detail.sharpenRadius = 1
+        detail.sharpenDetail = 55
+        detail.edgeMasking = 0
+        let scene = ReferenceImage(width: 4032, height: 3) { x, _ in
+            let encoded = [0.0, 0.9, 0.001, 0.9, 0.01, 0.9, 0.02, 0.9][x % 8]
+            return Array(repeating: ColorPipeline.decode(encoded), count: 3)
+        }
+        var result = scene
+        ReferenceRenderer.detail(&result, detail, weight: { _ in nil })
+        XCTAssertEqual(result[8, 1][0], 0)
+        for x in [10, 12, 14] {
+            XCTAssertGreaterThan(result[x, 1][0], 0.99 * scene[x, 1][0])
+            XCTAssertLessThanOrEqual(result[x, 1][0], scene[x, 1][0])
+        }
+        XCTAssertGreaterThan(result[11, 1][0], scene[11, 1][0])
+    }
+
+    func testNativeSharpeningGetsStrongerWithoutReversingAtHighContrast() {
+        for contrast in [0.002, 0.05, 0.5] {
+            var last = 0.0
+            for amount in 0...150 {
+                let detail = RenderPlan.Detail(sharpen: Double(amount) / 150)
+                let response = FittedModel.sharpening(detail, longEdge: 4096)
+                let change = contrast * response.gain / (1 + response.rolloff * contrast)
+                XCTAssertGreaterThanOrEqual(change, last)
+                last = change
+            }
+        }
+    }
+
+    func testSharpeningMaskRespondsToSurroundingEdges() {
+        // Two centres with the same high-pass residual in encoded light. Only the second
+        // is on a real edge. Using the residual itself as the mask sharpens both equally.
+        let scene = ReferenceImage(width: 32, height: 7) { x, _ in
+            let level = x == 8 || x == 24 ? 0.508 : x < 20 ? 0.5 : x < 24 ? 0.25 : 0.75
+            return Array(repeating: ColorPipeline.decode(level), count: 3)
+        }
+        var detail = RenderPlan.Detail(sharpen: 0.7, radius: 1.0 / 32)
+        var open = scene
+        ReferenceRenderer.detail(&open, detail, weight: { _ in nil })
+        let gain = open[8, 3][0] - scene[8, 3][0]
+        XCTAssertGreaterThan(gain, 0)
+        XCTAssertEqual(open[24, 3][0] - scene[24, 3][0], gain, accuracy: 1e-6)
+        var masked = scene
+        detail.edgeMasking = 50
+        ReferenceRenderer.detail(&masked, detail, weight: { _ in nil })
+        XCTAssertLessThan(abs(masked[8, 3][0] - scene[8, 3][0]), gain * 0.2)
+        XCTAssertGreaterThan(masked[24, 3][0] - scene[24, 3][0], gain * 0.8)
     }
 
     func testHeavyGrainSpreadAndAdjacentPixelCorrelation() {
@@ -388,7 +753,13 @@ final class ReferenceRendererTests: XCTestCase {
             let gain = pow(2, FittedModel.defaultExposure(make: ""))
             var p = FittedModel.RGB(colour[0] * gain, colour[1] * gain, colour[2] * gain)
             p = FittedModel.hueSatMap(FittedModel.hueSatMap(p, fitted.standard), fitted.colorLook)
-            let expected = FittedModel.rgbTone(FittedModel.RGB(max(p.x, 0), max(p.y, 0), max(p.z, 0))) { FittedModel.interp($0, fitted.curveKnots, fitted.colorLook.curve) }
+            func curve(_ value: Double) -> Double { FittedModel.interp(value, fitted.curveKnots, fitted.colorLook.curve) }
+            var expected = FittedModel.rgbTone(FittedModel.RGB(max(p.x, 0), max(p.y, 0), max(p.z, 0)), curve)
+            if p.x > p.y, p.y > p.z, p.z > 0 {
+                let gap = max(0, curve(p.y) - expected.y)
+                let fraction = ColorPipeline.smoothstep(0.05, 0.20, p.z / p.x) * gap / (gap + 0.035)
+                expected.y += fraction * gap
+            }
             for c in 0..<3 { XCTAssertEqual(out[c], expected[c], accuracy: 2e-4) }
         }
     }

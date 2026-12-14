@@ -27,6 +27,29 @@ public struct RawFacts: Equatable, Sendable {
     public var capture: CaptureDetails
     public var make: String
     public var model: String
+    public var isMosaic: Bool
+    var measuredCapture: CameraResponse.Capture?
+    var framing: Crop?
+
+    /// Where a RAW edit starts. These are ordinary develop values, so setting a control to
+    /// zero really disables it. The capture, stored samples and frame merge are untouched.
+    public var photoDefaults: PhotoDefaults {
+        var defaults = PhotoDefaults(temperature: asShotTemperature.kelvin, tint: asShotTemperature.tint, framing: framing)
+        // Measured on fresh Lightroom imports. Small phone sensors need colour smoothing
+        // even at base ISO. Luminance smoothing and edge protection rise with sensitivity.
+        let phone = make.lowercased() == "apple" || make.lowercased() == "google"
+        defaults.sharpening = phone ? 50 : 40
+        defaults.colorNoiseReduction = 25
+        if phone {
+            defaults.sharpenRadius = 1.4
+            if isMosaic {
+                let iso = capture.iso ?? 0
+                defaults.sharpenEdgeMasking = iso >= 200 ? 50 : iso >= 100 ? 40 : 0
+                defaults.noiseReduction = iso >= 800 ? 25 : iso >= 400 ? 20 : 10
+            }
+        }
+        return defaults
+    }
 }
 
 /// Stage 1 of docs/pipeline.md, as the CPU reference: a raw file developed to scene-linear ProPhoto
@@ -174,8 +197,31 @@ public final class RawDeveloper: Sendable {
             width: quarter ? crop.height : crop.width, height: quarter ? crop.width : crop.height, orientation: n.orientation,
             asShotWhite: color.asShotWhite, asShotTemperature: color.asShotTemperature, baselineExposure: n.baselineExposure,
             lens: identity ? nil : lens?.shared.upright(crop: crop, orientation: n.orientation),
-            noise: n.noiseProfile, profile: n.profile, shadowScale: n.shadowScale, capture: n.capture, make: n.make, model: n.model)
+            noise: n.noiseProfile, profile: n.profile, shadowScale: n.shadowScale, capture: n.capture, make: n.make, model: n.model,
+            isMosaic: n.isMosaic, measuredCapture: CameraResponse.Capture(n), framing: framing(n))
         return Layout(color: color, crop: crop, lens: lens, facts: facts)
+    }
+
+    /// Camera framing is relative to the recommended image, before orientation.
+    /// Transform opposite corners into the upright unit square. Keep the
+    /// whole image available for a later change of crop.
+    static func framing(_ negative: RawNegative) -> Crop? {
+        let c = negative.defaultUserCrop
+        guard c.top >= 0, c.left >= 0, c.bottom <= 1, c.right <= 1,
+              c.right - c.left >= Specs.minCropSize, c.bottom - c.top >= Specs.minCropSize,
+              c != (0, 0, 1, 1) else { return nil }
+        let o = LensCorrection.orientation(negative.orientation, width: 1, height: 1)
+        func upright(_ x: Double, _ y: Double) -> (x: Double, y: Double) {
+            let dx = x - o.offset.x, dy = y - o.offset.y
+            return (o.m[0] * dx + o.m[2] * dy, o.m[1] * dx + o.m[3] * dy)
+        }
+        let a = upright(c.left, c.top), b = upright(c.right, c.bottom)
+        var frame = Crop()
+        frame.x = min(a.x, b.x)
+        frame.y = min(a.y, b.y)
+        frame.width = abs(b.x - a.x)
+        frame.height = abs(b.y - a.y)
+        return frame
     }
 
     /// What one development's settings come to: the numbers the CPU reference and the GPU developer
@@ -189,6 +235,8 @@ public final class RawDeveloper: Sendable {
         package var noise: NoiseReduction.Model
         /// The demosaic's knee for that noise (`Demosaic.knee(for:)`).
         package var knee: Float
+        /// How far to trust the neighbouring greens at red and blue sites.
+        package var greenBlend: SIMD2<Float>
         /// Each colour's clip level before the balance: the lowest over its Bayer positions, or each
         /// plane's.
         package var levels: [Float]
@@ -215,10 +263,20 @@ public final class RawDeveloper: Sendable {
         var m = [Float](repeating: 0, count: 9)
         for r in 0..<3 { for c in 0..<3 { m[r * 3 + c] = Float(transform.cameraToProPhoto[r * 3 + c] * transform.cameraWhite[c] * exposure) } }
         let warpIndex = lens != nil && settings.lensProfileEnable ? n.opcodes3.firstIndex(where: { $0.warp != nil }) : nil
+        // A colour multiplied more than green by white balance brings proportionally
+        // more read noise into the green estimate. With colour noise reduction on,
+        // its calibrated colour differences need the original interpolation.
+        let unfiltered = 1 - ColorPipeline.smoothstep(0, 1, settings.colorNoiseReduction)
+        // Standard deviation at 18% grey after baseline gain. Use the measured
+        // green model here, since the file's noise tags can be unreliable.
+        let deviation = sqrt(exposure * (0.18 * Double(balanced.scale.y) + exposure * Double(balanced.offset.y)))
+        let noisy = deviation.isFinite ? ColorPipeline.smoothstep(0.004, 0.016, deviation) : 0
+        let strength = Float(unfiltered * noisy)
+        let greenBlend = strength * SIMD2(max(0, 1 - balance[1] / balance[0]), max(0, 1 - balance[1] / balance[2]))
         return Values(
-            transform: transform, balance: balance, noise: balanced, knee: Demosaic.knee(for: balanced), levels: levels, output: m,
+            transform: transform, balance: balance, noise: balanced, knee: Demosaic.knee(for: balanced), greenBlend: greenBlend, levels: levels, output: m,
             warpIndex: warpIndex,
-            reduction: NoiseReduction.Parameters(settings))
+            reduction: NoiseReduction.Parameters(settings, bayerNoise: n.isMosaic ? balanced : nil, baselineGain: Float(exposure)))
     }
 
     /// The sensor's samples ready for the white balance: linearized, with every sample that reached
@@ -430,7 +488,8 @@ public final class RawDeveloper: Sendable {
             }
         }
         Highlights.reconstruct(&mosaic, clipped: clipped, cfa: cfa, balance: balance, levels: v.levels)
-        let planes = Demosaic.bayer(mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa, knee: v.knee)
+        let planes = Demosaic.bayer(
+            mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa, knee: v.knee, greenBlend: v.greenBlend, noise: v.noise)
         return RawImage(width: sensor.width, height: sensor.height, planes: 3, samples: planes)
     }
 

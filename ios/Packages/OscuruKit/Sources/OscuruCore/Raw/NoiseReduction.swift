@@ -98,6 +98,26 @@ package enum NoiseReduction {
             scale * pointwiseMax(level, .zero) + offset
         }
 
+        /// White balance can amplify blue-site grain far beyond red. Compare the balanced
+        /// shot-noise slopes at equal signal, fading in up to a 1.5:1 ratio.
+        package var excessBlueNoise: Float { min(1, max(0, 3 * (scale.z - scale.x) / max(scale.z, 1e-14))) }
+
+        /// A strong shot-noise slope at green makes the relative amplification
+        /// of both other channels visible, including red in cooler light.
+        var shotWeight: Float {
+            let t = min(1, max(0, (scale.y - 0.00015) / 0.00060))
+            return t * t * (3 - 2 * t)
+        }
+
+        /// Fractions of the finest detail to take away at each Bayer site,
+        /// fitted to the residual contrast on red, green and blue sites in
+        /// Lightroom. Both green sites keep the neighbourhood gain.
+        package func siteSuppression(amount: Float) -> SIMD4<Float> {
+            let red = min(0.85, max(0, 2 * (scale.x - 1.5 * scale.y) / max(scale.x, 1e-14)))
+            let blue = min(0.90, max(0, 2 * (scale.z - 1.45 * scale.y) / max(scale.z, 1e-14)))
+            return SIMD4(shotWeight * red, 0, 0, max(shotWeight * blue, excessBlueNoise)) * min(0.55, amount)
+        }
+
         /// The model after each colour is multiplied by `balance`.
         package func balanced(_ balance: SIMD3<Float>) -> Model { Model(scale: scale * balance, offset: offset * balance * balance) }
     }
@@ -127,10 +147,15 @@ package enum NoiseReduction {
         package var chromaCoarseRangeColour: Float = 3
         package var chromaPower: Float = 1
         package var chromaCoarsePower: Float = 1
+        /// Contributions of read noise under blue amplification and of shot
+        /// noise in both colour planes. Their sum cannot exceed one.
+        package var shadowWeights: SIMD2<Float> = .zero
+        /// Share of the rejected B − G detail to remove from Y.
+        package var blueDetailWeight: Float = 0
 
         package init() {}
 
-        package init(_ s: RenderPlan.RawDevelopment) {
+        package init(_ s: RenderPlan.RawDevelopment, bayerNoise: Model? = nil, baselineGain: Float = 1) {
             let l = Float(min(max(s.luminanceSmoothing, 0), 100) / 100)
             let ld = Float(min(max(s.luminanceNoiseReductionDetail, 0), 100) / 100)
             let lc = Float(min(max(s.luminanceNoiseReductionContrast, 0), 100) / 100)
@@ -139,6 +164,20 @@ package enum NoiseReduction {
             let cs = Float(min(max(s.colorNoiseReductionSmoothness, 0), 100) / 100)
             if l > 0 { self.luma(l, detail: ld, contrast: lc) }
             if c > 0 { self.chroma(c, detail: cd, smoothness: cs) }
+            // In Lightroom Bayer ramps the shadow colour shifts with read noise
+            // after baseline exposure. An exposure edit must not change this fit.
+            if let noise = bayerNoise, chromaAmount > 0 {
+                // In paired Lightroom patches with strong blue amplification,
+                // about 1/8 of blue noise reaches brightness. Our starting Y
+                // includes 1/4. Account only for the part left by luma NR.
+                blueDetailWeight = 0.125 * noise.excessBlueNoise * (1 - lumaAmount)
+                let deviation = baselineGain * noise.offset.y.squareRoot()
+                if deviation.isFinite {
+                    let t = min(1, max(0, (deviation - 0.004) / 0.012))
+                    let read = noise.excessBlueNoise * (t * t * (3 - 2 * t))
+                    shadowWeights = SIMD2(read, max(0, noise.shotWeight - read)) * min(1, 2 * chromaAmount)
+                }
+            }
         }
 
         /// Luminance (0…1, with its Detail and Contrast) onto the method: `Fitted.luma`, the
@@ -261,6 +300,9 @@ package enum NoiseReduction {
             static let chromaPowers: (fine: Float, coarse: Float) = (1.1891, 1.8594)
         }
 
+        /// The fine detail correction fades out continuously with either reduction.
+        package var jointAmount: Float { lumaAmount * chromaAmount }
+
         var reducesLuma: Bool { lumaAmount > 0 }
         var reducesChroma: Bool { chromaAmount > 0 }
     }
@@ -291,8 +333,11 @@ package enum NoiseReduction {
         var picture = Picture(rgb, width: width, height: height)
         let tables = Tables.for(bayer: cfa != nil)
         let correction = Correction(of: picture, model: model, tables: tables, parameters: parameters)
+        let blue = picture.c2
         picture.reduceFine(parameters, model: model, tables: tables, sites: cfa.map { Picture.sites($0, width: width, height: height) })
         picture.add(correction, origin: (0, 0))
+        picture.removeBlueDetail(from: blue, weight: parameters.blueDetailWeight)
+        picture.applyShadowResponse(model, weights: parameters.shadowWeights)
         picture.write(&rgb)
     }
 
@@ -312,6 +357,8 @@ package enum NoiseReduction {
         var picture = start
         picture.reduceFine(parameters, model: model, tables: tables, sites: nil, first: firstLevel(w))
         picture.add(correction, origin: (0, 0), scale: w)
+        picture.removeBlueDetail(from: start.c2, weight: parameters.blueDetailWeight)
+        picture.applyShadowResponse(model, weights: parameters.shadowWeights)
         // What went from each block, in camera colours, onto its pixels.
         let bw = picture.width
         var taken = [Float](repeating: 0, count: bw * picture.height * 3)
@@ -478,11 +525,12 @@ extension NoiseReductionPicture {
 
     // MARK: Index tables
 
-    /// For a spacing, each coordinate's five taps (mirrored about the edge pixel, clamped).
+    /// After interpolation each site has all three channels. Extend the nearest
+    /// pixel at every scale so coarse taps never reflect a distant detail.
     static func tapIndices(_ count: Int, spacing: Int) -> [Int32] {
         var out = [Int32](repeating: 0, count: count * 5)
         for i in 0..<count {
-            for k in 0..<5 { out[i * 5 + k] = Int32(mirror(i + (k - 2) * spacing, count)) }
+            for k in 0..<5 { out[i * 5 + k] = Int32(min(max(i + (k - 2) * spacing, 0), count - 1)) }
         }
         return out
     }
@@ -494,7 +542,7 @@ extension NoiseReductionPicture {
     static func neighbourIndices(_ count: Int, spacing: Int) -> [Int32] {
         var out = [Int32](repeating: 0, count: count * 3)
         for i in 0..<count {
-            for k in 0..<3 { out[i * 3 + k] = Int32(mirror(i + (k - 1) * spacing, count)) }
+            for k in 0..<3 { out[i * 3 + k] = Int32(min(max(i + (k - 1) * spacing, 0), count - 1)) }
         }
         return out
     }
@@ -612,7 +660,7 @@ extension NoiseReductionPicture {
             let bars = (0..<levels).map { p.lumaBars[fine + $0] }
             reduced.y = Self.reduceLuma(
                 y, levels: levels, means: means(levels), detail: tables.coarseDetail, difference: tables.coarseDifference, range: p.lumaCoarseRange,
-                bars: bars, amount: p.lumaAmount, power: p.lumaCoarsePower, model: model, width: width, height: height)
+                bars: bars, amount: p.lumaAmount, power: p.lumaCoarsePower, model: model, width: width, height: height).reduced
         }
         if p.reducesChroma {
             // The colour's local levels and guide come from the denoised luminance.
@@ -637,6 +685,7 @@ extension NoiseReductionPicture {
     mutating func reduceFine(_ p: Parameters, model: Model, tables: Tables, sites: [UInt8]?, first: Int = 0) {
         let levels = NoiseReduction.fineLevels - first
         let sites = first == 0 ? sites : nil
+        var detail: [Float] = []
         if p.reducesLuma {
             let means = self.means(levels)
             var finest: [Float]?
@@ -648,7 +697,7 @@ extension NoiseReductionPicture {
                     finest![i] = max((tables.site[Int(sites[i])] * s).sum(), 1e-20)
                 }
             }
-            y = Self.reduceLuma(
+            (y, detail) = Self.reduceLuma(
                 y, levels: levels, means: means, detail: tables.detail, difference: tables.difference, range: p.lumaRange,
                 bars: Array(p.lumaBars[first..<NoiseReduction.fineLevels]), amount: p.lumaAmount, power: p.lumaPower, model: model, width: width,
                 height: height, finest: finest.map { ($0, sites!, tables.finest) })
@@ -659,6 +708,100 @@ extension NoiseReductionPicture {
                 c1, c2, guide: y, levels: levels, means: means(levels), detail: tables.detail, difference: tables.difference, rangeLuma: p.chromaRangeLuma,
                 rangeColour: p.chromaRangeColour, bars: Array(p.chromaBars[first..<NoiseReduction.fineLevels]), amount: p.chromaAmount,
                 power: p.chromaPower, model: model, width: width, height: height)
+            if sites != nil { smoothBayerEdges(amount: p.chromaAmount, model: model) }
+        }
+        if p.jointAmount > 0 { coupleDetail(detail, model: model, amount: p.jointAmount, excessBlue: sites == nil ? 0 : model.excessBlueNoise) }
+    }
+
+    /// A noisy Bayer site repeated beyond the frame can look like a patch of
+    /// colour. In the two rows or columns missing taps, estimate chroma from
+    /// the available samples. Keep changes larger than the sensor noise.
+    mutating func smoothBayerEdges(amount: Float, model: Model) {
+        let taps = NoiseReduction.taps
+        // Defer writes so every tap sees the same image, including at corners.
+        var updates: [(Int, SIMD2<Float>)] = []
+        func estimate(_ x: Int, _ row: Int, _ edge: Int) {
+            let i = row * width + x
+            var total = SIMD3<Float>.zero
+            for v in max(row - 2, 0)...min(row + 2, height - 1) {
+                for u in max(x - 2, 0)...min(x + 2, width - 1) {
+                    let j = v * width + u
+                    total += SIMD3(c1[j], c2[j], 1) * (taps[u - x + 2] * taps[v - row + 2])
+                }
+            }
+            let local = SIMD2(c1[i], c2[i])
+            let delta = SIMD2(total.x, total.y) / total.z - local
+            let s = Self.variance(model, y[i], local.x, local.y)
+            let variance = SIMD2(max(s.x + s.y, 1e-14), max(s.z + s.y, 1e-14))
+            let energy = (delta * delta / variance).sum() * 0.5
+            let weight: Float = edge == 0 ? amount : 0.5 * amount
+            updates.append((i, local + delta * (weight * (4 / (4 + energy)))))
+        }
+        for row in 0..<height {
+            let edge = min(row, height - 1 - row)
+            if edge < 2 || width <= 4 {
+                for x in 0..<width { estimate(x, row, min(edge, x, width - 1 - x)) }
+            } else {
+                estimate(0, row, 0)
+                estimate(1, row, 1)
+                estimate(width - 2, row, 1)
+                estimate(width - 1, row, 0)
+            }
+        }
+        for (i, value) in updates {
+            c1[i] = value.x
+            c2[i] = value.y
+        }
+    }
+
+    /// Holding R − G and B − G constant while Y varies makes saturated shadows flicker
+    /// between pale and vivid. In paired Lightroom exports the colour partly tracks the fine
+    /// luminance detail. Restore that share with a ratio bounded even at black. Because
+    /// 2 |d| base ≤ d² + base², the gain stays in 0.6…1.4 and preserves the hue.
+    /// The scale factors are fitted on noisy DNGs. The variance uses Y's squared RGB weights.
+    mutating func coupleDetail(_ detail: [Float], model: Model, amount: Float, excessBlue: Float = 0) {
+        // Make colour follow the cleaned luminance more closely under strong blue amplification.
+        let coupling = 0.4 * (1 + excessBlue) * amount
+        for i in y.indices {
+            let d = detail[i], base = max(y[i] - d, 0)
+            let s = Self.variance(model, base, c1[i], c2[i])
+            let v = max((s.x + 4 * s.y + s.z) / 16, 1e-14)
+            let gain = 1 + coupling * (d * base / (base * base + v + d * d))
+            c1[i] *= gain
+            c2[i] *= gain
+            // Take a little more noise out of flat areas. Back off below four sensor
+            // deviations of signal and as the detail rises above the expected noise.
+            let signal = base * base / (base * base + 16 * v)
+            y[i] -= d * min(0.25, amount) * signal * (v / (v + d * d))
+        }
+    }
+
+    /// Only the change in B − G matters. A retained edge contributes nothing.
+    mutating func removeBlueDetail(from original: [Float], weight: Float) {
+        guard weight > 0 else { return }
+        for i in y.indices { y[i] -= weight * (original[i] - c2[i]) }
+    }
+
+    /// Matched against noisy Bayer ramps with the colour reduction on and off.
+    /// With two green samples per Bayer cell the fitted threshold for each
+    /// colour plane is twice the green variance. Under strong blue read noise
+    /// use red as the reference instead. Remove at most 0.4 / 3.5 of either
+    /// positive channel before the common gain, which keeps at least 80%.
+    mutating func applyShadowResponse(_ model: Model, weights: SIMD2<Float>) {
+        let weight = weights.x + weights.y
+        guard weight > 0 else { return }
+        for i in y.indices {
+            let signal = max(y[i], 0)
+            let v = model.scale * signal + model.offset
+            let green = y[i] - 0.25 * (c1[i] + c2[i])
+            let red = weights.y * max(0, v.x - 2 * v.y)
+            let blue = weights.y * max(0, v.z - 2 * v.y) + weights.x * max(0, v.z - v.x)
+            let r = 0.4 * min(signal, max(green + c1[i], 0)) * red / max(signal * signal + 3.5 * v.x, 1e-14)
+            let b = 0.4 * min(signal, max(green + c2[i], 0)) * blue / max(signal * signal + 3.5 * v.z, 1e-14)
+            let gain = 1 - weight * 0.28 * v.y / max(signal * signal + 1.4 * v.y, 1e-14)
+            y[i] = (y[i] - 0.25 * (r + b)) * gain
+            c1[i] = (c1[i] - r) * gain
+            c2[i] = (c2[i] - b) * gain
         }
     }
 
@@ -718,7 +861,7 @@ extension NoiseReductionPicture {
     static func reduceLuma(
         _ start: [Float], levels: Int, means: [[[Float]]], detail eta: [[SIMD3<Float>]], difference dif: [[SIMD3<Float>]], range: Float, bars: [Float],
         amount: Float, power: Float, model: Model, width: Int, height: Int, finest: (variance: [Float], sites: [UInt8], factors: [Float])? = nil
-    ) -> [Float] {
+    ) -> (reduced: [Float], detail: [Float]) {
         let n = width * height
         var c = start
         var detailSum = [Float](repeating: 0, count: n)
@@ -726,9 +869,13 @@ extension NoiseReductionPicture {
         for j in 0..<levels {
             if j == 0, let finest {
                 Self.finestLuma(c, variance: finest.variance, range: range, width: width, height: height, into: &next)
+                let suppression = model.siteSuppression(amount: amount)
                 for i in 0..<n {
+                    let site = Int(finest.sites[i])
                     detail[i] = c[i] - next[i]
-                    z[i] = detail[i] * detail[i] / (finest.factors[Int(finest.sites[i])] * finest.variance[i])
+                    z[i] = detail[i] * detail[i] / (finest.factors[site] * finest.variance[i])
+                    // Keep the original energies for the neighbours. Protect detail above eight σ.
+                    detail[i] *= 1 - suppression[site] * (64 / (64 + min(z[i], 60000)))
                 }
             } else {
                 let local = means[j]
@@ -748,7 +895,7 @@ extension NoiseReductionPicture {
             swap(&c, &next)
         }
         for i in 0..<n { c[i] += detailSum[i] }
-        return c
+        return (c, detailSum)
     }
 
     /// The finest luminance level for Bayer pictures: a 3 × 3 guide weighted by each pixel's noise,
@@ -912,8 +1059,13 @@ extension NoiseReductionPicture {
                 rvY[i] = max((dy * s).sum(), 1e-20)
                 rvA[i] = max((da * s).sum(), 1e-20)
                 rvB[i] = max((db * s).sum(), 1e-20)
-                vA[i] = max((ea * s).sum(), 1e-20)
-                vB[i] = max((eb * s).sum(), 1e-20)
+                // Near black a noisy channel (often blue after white balance) can lift both
+                // differences' shared gain. Raise the variance for the detail decision only,
+                // by up to 2× as the local luminance falls below that channel's noise.
+                let noise = max(s.x, s.y, s.z), signal = max(local[0][i], 0)
+                let factor = 1 + noise / max(signal * signal + noise, 1e-20)
+                vA[i] = max((ea * s).sum(), 1e-20) * factor
+                vB[i] = max((eb * s).sum(), 1e-20) * factor
             }
             Self.edgeAvoidingColour(
                 a, b, guide: guide, lumaVariance: rvY, aVariance: rvA, bVariance: rvB, lumaRange: rangeLuma, colourRange: rangeColour, spacing: spacing,

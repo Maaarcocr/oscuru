@@ -72,8 +72,12 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: 
     }
     let next = sum.xy / sum.z;
     let detail = c0.yz - next;
-    let va = max(dot(params.d.xyz, s), 1e-20);
-    let vb = max(dot(params.e.xyz, s), 1e-20);
+    // NoiseReductionPicture.reduceChroma: a noisy channel can pass for colour detail at low signal.
+    let noise = max(s.x, max(s.y, s.z));
+    let signal = max(m.x, 0.0);
+    let factor = 1.0 + noise / max(signal * signal + noise, 1e-20);
+    let va = max(dot(params.d.xyz, s), 1e-20) * factor;
+    let vb = max(dot(params.e.xyz, s), 1e-20) * factor;
     let z = (detail.x * detail.x / va + detail.y * detail.y / vb) / 2.0;
     textureStore(output, p, vec4f(next.x, min(z, 60000.0), next.y, 0.0));
 }

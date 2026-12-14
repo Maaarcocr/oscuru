@@ -178,7 +178,14 @@ extension FittedModel {
         public func apply(_ input: RGB) -> RGB {
             var lin = input
             if saturation != 0 { lin = FittedModel.saturation(lin, P.presence, saturation) }
-            if !grey { for step in hslSteps { lin = hsl(lin, step) } }
+            if !grey && !hslSteps.isEmpty {
+                // All ranges select the original colour. A hue change cannot move a
+                // pixel into a different range, and greys belong to none of them.
+                let original = hsv(lin)
+                if original.s > 0 {
+                    for step in hslSteps { lin = hsl(lin, step, inputHue: original.h) }
+                }
+            }
             if grey { lin = raw ? monochrome(lin) : blackAndWhite(lin) }
             if let vibranceHi {
                 let presence = P.presence
@@ -192,19 +199,19 @@ extension FittedModel {
         }
 
         /// `hslOne` for one prepared slider, without building arrays per colour.
-        func hsl(_ lin: RGB, _ step: HSLStep) -> RGB {
+        func hsl(_ lin: RGB, _ step: HSLStep, inputHue: Double) -> RGB {
             let win = P.hsl.windows
-            let (h, s, v) = hsv(lin)
-            let hm = mod(h, 360)
             func part(_ start: Double, _ span: Double, own: Bool) -> Double {
-                let t = mod(hm - start, 360) / span
+                let t = mod(inputHue - start, 360) / span
                 guard t < 1 else { return 0 }
                 let tt = clip(t, 0, 1)
                 let a = pow(tt, win.power), b = pow(1 - tt, win.power)
                 let sb = a / (a + b)
                 return own ? 1 - sb : sb
             }
-            let w = 0 + part(step.previousStart, step.previousSpan, own: false) + part(step.start, step.span, own: true)
+            let w = part(step.previousStart, step.previousSpan, own: false) + part(step.start, step.span, own: true)
+            guard w != 0 else { return lin }
+            let (h, s, v) = hsv(lin)
             let a = step.amount
             let e = w * a / 100
             let q = s.squareRoot(), u = v.squareRoot()

@@ -108,6 +108,35 @@ import Testing
 
     // MARK: Tests
 
+    @Test func demosaicMatchesAnExplicitContinuationOfTheSensor() throws {
+        // The same samples at a true edge and in the middle of a larger
+        // sensor. Repeating intermediate colours would change the result.
+        let w = 35, h = 19, margin = 12
+        func continued(_ i: Int, _ count: Int) -> Int {
+            if i < 0 { return i & 1 }
+            if i >= count { return count - 2 + (i - count) % 2 }
+            return i
+        }
+        func picture(_ pad: Int) -> Data {
+            let width = w + pad * 2, height = h + pad * 2
+            let samples = TestRaw.mosaic(width: width, height: height) { x, y in
+                let i = continued(x - pad, w), j = continued(y - pad, h)
+                return SIMD3(0.1 + 0.6 * Self.hash(i, j), 0.4, 0.1 + 0.6 * Self.hash(i, j, 2))
+            }
+            return TestRaw(width: width, height: height, samples: samples).data()
+        }
+        let original = picture(0), extended = picture(margin)
+        let full = PixelRect(x: 0, y: 0, width: w, height: h)
+        let centre = PixelRect(x: margin, y: margin, width: w, height: h)
+        let settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        let cpu = try developOnCPU(original, full, k: 1, settings)
+        let reference = try developOnCPU(extended, centre, k: 1, settings)
+        #expect(cpu == reference)
+        let actual = try developOnGPU(RawSource(data: original), full, k: 1, settings)
+        let expected = try developOnGPU(RawSource(data: extended), centre, k: 1, settings)
+        #expect(actual == expected)
+    }
+
     @Test func highlightBoundsRespectPackedRowsAndAllPlanes() {
         for planes in [1, 3] {
             for width in [7, 31, 32, 33, 75] {
@@ -163,8 +192,9 @@ import Testing
     @Test func aBayerFileDevelopsAsTheReferenceDoes() throws {
         try compare(Self.bayer(width: 96, height: 64), tolerance: 2e-3, "whole, scale 1")
         // The last workgroup has only two valid rows and columns. Its outer taps
-        // must mirror around the sensor edge before taking the differences.
+        // must keep each site's Bayer phase when extending the border.
         try compare(Self.bayer(width: 34, height: 18), tolerance: 2e-3, "narrow partial demosaic tiles")
+        try compare(Self.bayer(width: 35, height: 19), tolerance: 2e-3, "odd partial demosaic tiles")
     }
 
     @Test func aSourceThatLetGoDevelopsTheSameAgain() throws {
@@ -251,11 +281,11 @@ import Testing
         try compare(planes, k: 2, settings: settings, tolerance: 4e-3, "three planes at 1/2")
 
         // A 17 × 17 working grid leaves one centre in each edge tile and a single
-        // partial block at the bottom right. The remaining places mirror into the grid.
+        // partial block at the bottom right. The remaining taps extend the edge.
         let side = 65
         let samples = TestRaw.planes(width: side, height: side, light: Self.scene(width: side, height: side, noise: 0.03))
         let odd = TestRaw(width: side, height: side, samples: samples, planes: 3, white: 65535)
-        try compare(odd, k: 4, settings: settings, tolerance: 4e-3, "partial blocks and mirrored tile edges")
+        try compare(odd, k: 4, settings: settings, tolerance: 4e-3, "partial blocks and clamped tile edges")
     }
 
     @Test func noiseReductionAtAWorkingScaleInWorkAreasJoinsWithoutSeams() throws {

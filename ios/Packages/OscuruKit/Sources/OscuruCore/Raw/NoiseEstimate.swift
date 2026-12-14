@@ -14,7 +14,7 @@ extension NoiseReduction {
     /// With a NoiseProfile, each colour keeps the profile's shape and takes a factor from those levels
     /// (their 30th percentile of measured over profile, within 0.5…1.5): iPhones' profiles are right for
     /// red, and 13 % high for green and 25 % for blue, whose samples come out lightly smoothed. Without
-    /// one, each colour's scale and offset are fitted to the levels, from below.
+    /// a credible one, each colour's scale and offset are fitted to the levels, from below.
     static func estimate(_ sensor: RawImage, cfa: ColorFilterArray?, profile: [NoiseModel]) -> Model {
         var blocks = NoiseBlocks(width: sensor.width, height: sensor.height, planes: sensor.planes, cfa: cfa)
         sensor.samples.withUnsafeBufferPointer { s in
@@ -26,18 +26,23 @@ extension NoiseReduction {
     /// The model for each colour's (level, noise variance) points.
     static func model(_ points: [[(level: Double, variance: Double)]], profile: [NoiseModel]) -> Model {
         var scale = SIMD3<Float>.zero, offset = SIMD3<Float>.zero
-        if !profile.isEmpty {
-            for c in 0..<3 {
-                let model = profile[min(c, profile.count - 1)]
-                let ratios = points[c].map { $0.variance / max(model.scale * $0.level + model.offset, 1e-20) }
-                let factor = ratios.count >= 2 ? min(max(percentile(ratios.sorted(), 30), 0.5), 1.5) : 1
-                scale[c] = Float(model.scale * factor)
-                offset[c] = Float(model.offset * factor)
-            }
-            return Model(scale: scale, offset: offset)
-        }
         let pooled = fit(points.flatMap { $0 })
         for c in 0..<3 {
+            if !profile.isEmpty {
+                let model = profile[min(c, profile.count - 1)]
+                let ratios = points[c].map { $0.variance / max(model.scale * $0.level + model.offset, 1e-20) }
+                let measured = ratios.count >= 2 ? percentile(ratios.sorted(), 30) : 1
+                // Some early phone DNGs report variances orders of magnitude larger
+                // than their actual noise. Texture can inflate the measured variance,
+                // so only reject on the low side, with several independent signal bins.
+                if (0...1).contains(model.scale), (0...1).contains(model.offset),
+                   model.scale + model.offset > 0, ratios.count < 3 || measured >= 1.0 / 16 {
+                    let factor = min(max(measured, 0.5), 1.5)
+                    scale[c] = Float(model.scale * factor)
+                    offset[c] = Float(model.offset * factor)
+                    continue
+                }
+            }
             let f = points[c].count >= 3 ? fit(points[c]) : pooled
             scale[c] = Float(f.scale)
             offset[c] = Float(f.offset)
@@ -73,7 +78,8 @@ extension NoiseReduction {
 
         /// A position's plane: its size, and where its sample (x, y) is among the sensor's.
         func plane(_ p: Int) -> (width: Int, height: Int) {
-            cfa == nil ? (width, height) : ((width - (p & 1)) / 2, (height - (p >> 1)) / 2)
+            // Count every other site, including the final one when the remaining length is odd.
+            cfa == nil ? (width, height) : ((width + 1 - (p & 1)) / 2, (height + 1 - (p >> 1)) / 2)
         }
 
         /// Rows of blocks: the most any position has.

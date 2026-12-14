@@ -844,10 +844,15 @@ public enum ReferenceRenderer {
     /// of luminance.
     static func profile(_ image: inout ReferenceImage, _ profile: RenderPlan.Profile) {
         let maps = profile.maps.map(\.fitted)
+        let scene = profile.response?.scene
         for y in 0..<image.height {
             for x in 0..<image.width {
                 let value = image[x, y]
                 var p = FittedModel.RGB(value[0], value[1], value[2])
+                if let weight = profile.blackFloorWeight {
+                    for c in 0..<3 { p[c] -= weight * Swift.min(p[c], 0) }
+                }
+                if let scene { p = scene.apply(p, gain: profile.sceneGain ?? 1) }
                 for map in maps { p = FittedModel.hueSatMap(p, map) }
                 if profile.shadowTint != 0 {
                     let w = 1 - ColorPipeline.smoothstep(0, 0.18, luminance(p.x, p.y, p.z))
@@ -858,15 +863,32 @@ public enum ReferenceRenderer {
         }
     }
 
-    /// Camera Raw's way of applying a curve to RGB: the largest and smallest channels go through
-    /// it, the middle one keeps its place between them, so hues hold.
-    public static func rgbTone(_ p: [Double], _ curve: (Double) -> Double) -> [Double] {
+    /// Normally the middle channel keeps its place between the two extremes.
+    /// The fitted RAW look lets it follow its own response in bright colours.
+    public static func rgbTone(_ p: [Double], _ curve: (Double) -> Double, shoulder: Double = 0, greenKnee: Double = 0) -> [Double] {
         let order = [0, 1, 2].sorted { p[$0] > p[$1] || (p[$0] == p[$1] && $0 < $1) }
         let (hi, mid, lo) = (order[0], order[1], order[2])
         var out = p
         out[hi] = curve(p[hi])
         out[lo] = curve(p[lo])
         out[mid] = p[hi] == p[lo] ? out[hi] : out[lo] + (out[hi] - out[lo]) * (p[mid] - p[lo]) / (p[hi] - p[lo])
+        let warm = greenKnee > 0 && p[0] > p[1] && p[1] > p[2] && p[2] > 0
+        if warm || (shoulder > 0 && p[hi] > 0.1) {
+            let independent = curve(p[mid])
+            if shoulder > 0 {
+                let weight = shoulder * ColorPipeline.smoothstep(0.1, 0.5, p[hi])
+                out[mid] += weight * (independent - out[mid])
+            }
+            // On warm RAW ramps the hue line leaves bright orange too red.
+            // Ease into the remaining rise with zero slope at the join.
+            if warm {
+                let rise = Swift.max(0, independent - out[mid])
+                // Fade out near the gamut edge, where lifting green can
+                // exaggerate false colour in fine Bayer patterns.
+                let weight = ColorPipeline.smoothstep(0.05, 0.20, p[2] / p[0])
+                out[mid] += weight * rise * rise / (rise + greenKnee)
+            }
+        }
         return out
     }
 
@@ -884,24 +906,36 @@ public enum ReferenceRenderer {
 
     static func prophotoLuminance(_ p: [Double]) -> Double { 0.2880402 * p[0] + 0.7118741 * p[1] + 0.0000857 * p[2] }
 
-    /// Blacks, then Whites, then Contrast on the sRGB-encoded luminance (`FittedModel.toneLevel`),
-    /// colour carried by the luminance's ratio (a black pixel becomes a grey of the new luminance).
+    /// Lowering Blacks bends each primary independently. Raising Blacks and
+    /// adjusting Whites scale by luminance. Contrast preserves hue.
     static func toneLevels(_ p: [Double], _ levels: RenderPlan.Levels, _ image: FittedModel.ImageLevels) -> [Double] {
-        let luminance = Swift.max(0, prophotoLuminance(p))
-        var e = FittedModel.srgbEncode(luminance)
-        e = FittedModel.toneLevel(e, .blacks, levels.blacks, levels: image)
-        e = FittedModel.toneLevel(e, .whites, levels.whites, levels: image)
-        e = FittedModel.toneLevel(e, .contrast, levels.contrast, levels: image)
-        let target = FittedModel.srgbDecode(e)
-        guard luminance > 1e-9 else { return [target, target, target] }
-        return p.map { $0 * target / luminance }
+        func adjust(_ value: Double, _ slider: FittedModel.ToneSlider, _ amount: Double) -> Double {
+            let e = FittedModel.srgbEncode(Swift.max(0, value))
+            return FittedModel.srgbDecode(FittedModel.toneLevel(e, slider, amount, levels: image))
+        }
+        var rgb = p
+        if levels.blacks < 0 {
+            rgb = rgb.map { adjust($0, .blacks, levels.blacks) }
+        }
+        if levels.blacks > 0 || levels.whites != 0 {
+            let luminance = Swift.max(0, prophotoLuminance(rgb))
+            var e = FittedModel.srgbEncode(luminance)
+            if levels.blacks > 0 { e = FittedModel.toneLevel(e, .blacks, levels.blacks, levels: image) }
+            e = FittedModel.toneLevel(e, .whites, levels.whites, levels: image)
+            let target = FittedModel.srgbDecode(e)
+            rgb = luminance > 1e-9 ? rgb.map { $0 * target / luminance } : [target, target, target]
+        }
+        guard levels.contrast != 0 else { return rgb }
+        return rgbTone(rgb) { adjust($0, .contrast, levels.contrast) }
     }
 
     static func toneCurve(_ image: inout ReferenceImage, _ tone: RenderPlan.ToneCurve, levels: FittedModel.ImageLevels? = nil, weight: (Int) -> [Float]?) {
+        let finish = tone.response?.finish
         for index in 0..<(image.width * image.height) {
             let x = index % image.width
             let y = index / image.width
-            var p = rgbTone(image[x, y], tone.curve.evaluate)
+            var p = rgbTone(image[x, y], tone.curve.evaluate, shoulder: tone.shoulder ?? 0, greenKnee: tone.greenKnee ?? 0)
+            if let finish { p = finish.apply(p) }
             if let balance = tone.balance {
                 for local in balance.local {
                     guard let w = weight(local.mask)?[index], w > 0 else { continue }
@@ -961,11 +995,242 @@ public enum ReferenceRenderer {
 
     /// Highlights follow the bright end of the picture, shadows its key. Measure both before
     /// the guided filter, on the whole coarse tier (including when rendering only a region).
-    static func adaptiveMiddles(_ coarseL: [Float]) -> (highlights: Double, shadows: Double) {
+    static func adaptiveMiddles(_ coarseL: [Float]) -> (highlights: Double, shadows: Double, p90: Double, p99: Double, key: Double) {
         let middle = log2(0.18)
         let key = coarseL.reduce(0.0) { $0 + Double($1) } / Double(coarseL.count)
-        let p90 = Double(coarseL.sorted()[9 * (coarseL.count - 1) / 10])
-        return (middle + 0.75 * (p90 - middle - 1.5), middle + 0.5 * (key - middle))
+        let sorted = coarseL.sorted()
+        let p90 = Double(sorted[9 * (sorted.count - 1) / 10])
+        let p99 = Double(sorted[99 * (sorted.count - 1) / 100])
+        return (middle + 0.75 * (p90 - middle - 1.5), middle + 0.5 * (key - middle), p90, p99, key)
+    }
+
+    /// Mean saturation and headroom modulate the frame-wide part of negative
+    /// Highlights. Suppress colour ratios near black and back off in bright scenes.
+    static func recoveryWeight(_ coarse: ReferenceImage, p90: Double, key: Double) -> Double {
+        var sum = 0.0
+        for i in stride(from: 0, to: coarse.pixels.count, by: 3) {
+            let r = coarse.pixels[i], g = coarse.pixels[i + 1], b = coarse.pixels[i + 2]
+            let peak = Swift.max(r, g, b)
+            sum += Double(Swift.min(1, (peak - Swift.min(r, g, b)) / Swift.max(peak, 0.005)))
+        }
+        let saturation = sum / Double(coarse.width * coarse.height)
+        // Dark surroundings dilute a small bright subject's contribution to mean
+        // saturation. Allow for up to two stops of separation from the scene key.
+        // A neutral scene still receives no extra correction at any contrast.
+        let contrast = ColorPipeline.smoothstep(1, 2, p90 - key)
+        let headroom = 1 - ColorPipeline.smoothstep(-3, 0.6, p90) + contrast * ColorPipeline.smoothstep(1.75, 4.25, -p90)
+        return ColorPipeline.smoothstep(0.45, 0.62, saturation + 0.25 * contrast) * headroom
+    }
+
+    /// The difference in stops between the geometric and harmonic means
+    /// increases when a small, very dark area lies below a dim subject.
+    /// Cap each contribution six stops below the key so a dead pixel cannot
+    /// set exposure for the whole image.
+    static func shadowTail(_ logLight: [Float], key: Double, p90: Double) -> Double {
+        let sum = logLight.reduce(0.0) { $0 + exp2(Swift.min(6, key - Double($1))) }
+        let gap = Swift.max(1, p90 - key)
+        // A log-normal distribution predicts ln(2)/2 × (gap/1.28155)²
+        // stops. Require twice that spread before treating the tail as unusual.
+        let excess = log2(sum / Double(logLight.count)) - 0.422 * gap * gap
+        return ColorPipeline.smoothstep(1.0 / 3.0, 0.5, excess)
+    }
+
+    static func frameRecovery(_ tone: RenderPlan.AdaptiveTone, coarse: ReferenceImage, logLight: [Float],
+                              key: Double, p90: Double, p99: Double) -> Double {
+        var recovery = 0.0
+        if let ev = tone.recoveryEV {
+            // The broad warm lift depends on both captured and edited headroom.
+            // Use their midpoint in stops. Highlight recovery uses edited light.
+            let shift = ev > 0 ? 0.5 * (tone.shadowExposureEV ?? 0) : 0
+            let weight = recoveryWeight(coarse, p90: p90 - shift, key: key - shift)
+            if ev < 0, tone.amounts.highlights < 0 {
+                let isolated = ColorPipeline.smoothstep(0.65, 1.8, p99 - p90) * (1 - ColorPipeline.smoothstep(-1.5, -0.25, p90))
+                recovery = ev * (1 - 0.38 * isolated) * weight
+            } else {
+                recovery = ev * (ev > 0 ? Swift.min(1, weight) : weight)
+            }
+        }
+        guard let exposure = tone.shadowExposureEV else { return recovery }
+        let dark = exposure - p90
+        let tail = shadowTail(logLight, key: key, p90: p90)
+        // A dim, flat subject can have the same dark tail as a backlit scene.
+        // Require contrast before lifting the whole frame in very low light.
+        let dim = ColorPipeline.smoothstep(2.5, 4, dark)
+        let contrast = ColorPipeline.smoothstep(1, 2, p90 - key)
+        let balance = tone.shadowBalance - Swift.max(0, tone.shadowBalance) * dim * (1 - contrast)
+        let shared = balance / 3 * tail * ColorPipeline.smoothstep(1, 2.5, dark)
+        // Count only the part not already supplied by the illuminant model.
+        let overlap = Swift.min(Swift.max(recovery, 0), Swift.max(Swift.min(recovery, 0), shared))
+        recovery += shared - overlap
+        // Near black a long tail can be sensor noise alone.
+        return recovery * (1 - 0.85 * tail * ColorPipeline.smoothstep(4, 5.25, dark))
+    }
+
+    /// Bright regions can be too small to move the 90th percentile. The
+    /// arithmetic mean responds to them long before the geometric mean.
+    /// Cap each contribution one stop above white before the Exposure edit.
+    static func brightSpread(_ logLight: [Float], key: Double, exposure: Double) -> Double {
+        let ceiling = exposure + 1
+        let sum = logLight.reduce(0.0) { $0 + exp2(Swift.min(ceiling, Double($1))) }
+        return Swift.min(5, Swift.max(0, log2(sum / Double(logLight.count)) - key))
+    }
+
+    /// The ordinary lift levels off at 1.5 stops. In a dim scene with small,
+    /// bright sources, extend it smoothly into the shadows. The extra stops
+    /// taper off near black and as the strongest channel approaches middle gray.
+    static func extraShadowLift(depth: Double, spread: Double, logPeak: Double, ordinary: Double) -> Double {
+        let x = -0.60 + 0.76 * spread + 0.58 * depth
+        let toe = 0.025 + 0.085 * spread + Swift.max(0, x) + 0.175 * log1p(exp(-abs(x) / 0.175))
+        let lift = Swift.min(toe, 0.625 * Swift.max(0, -2.5 - logPeak))
+        return ColorPipeline.smoothstep(-14, -10, logPeak) * Swift.min(3, Swift.max(0, lift - ordinary))
+    }
+
+    /// With the brightest tenth near or above white, Lightroom lifts more
+    /// of the midtones. Its lift in stops stays nearly fixed across exposures
+    /// in the shadows and falls when highlights are also being recovered.
+    static func backlitShadows(_ base: Double, highlights: Double) -> Double {
+        2.25 * (1 + 0.33 * Swift.min(highlights, 0)) * (1 - ColorPipeline.smoothstep(-6, -0.1, base))
+    }
+
+    /// Least primary in a square, in two separable minimum passes. A small
+    /// light surrounded by dark pixels cannot set the colour of the air.
+    static func darkChannel(_ values: [Float], width: Int, height: Int, radius: Int) -> [Float] {
+        var rows = values
+        for y in 0..<height {
+            let at = y * width
+            for x in 0..<width {
+                var low = values[at + x]
+                for i in Swift.max(0, x - radius)...Swift.min(width - 1, x + radius) {
+                    low = Swift.min(low, values[at + i])
+                }
+                rows[at + x] = low
+            }
+        }
+        var result = rows
+        for y in 0..<height {
+            for x in 0..<width {
+                var low = rows[y * width + x]
+                for i in Swift.max(0, y - radius)...Swift.min(height - 1, y + radius) {
+                    low = Swift.min(low, rows[i * width + x])
+                }
+                result[y * width + x] = low
+            }
+        }
+        return result
+    }
+
+    struct Airlight {
+        let color: SIMD3<Double>
+        let confidence: Double
+    }
+
+    /// The least of each channel at the four corners, clamped to the frame.
+    private static func corners(_ proxy: ReferenceImage, at i: Int, radius: Int) -> SIMD3<Double> {
+        let x = i % proxy.width, y = i / proxy.width
+        var low = SIMD3<Double>(repeating: .infinity)
+        for row in [Swift.max(0, y - radius), Swift.min(proxy.height - 1, y + radius)] {
+            for col in [Swift.max(0, x - radius), Swift.min(proxy.width - 1, x + radius)] {
+                let offset = 3 * (row * proxy.width + col)
+                for c in 0..<3 { low[c] = Swift.min(low[c], Swift.max(0, Double(proxy.pixels[offset + c]))) }
+            }
+        }
+        return low
+    }
+
+    /// Start with the top 0.1% by dark channel, sharing ties independently
+    /// of scan order. Also sample the colour just outside bright white cores.
+    static func airlight(_ proxy: ReferenceImage, dark: [Float]) -> Airlight {
+        let n = RenderPlan.AdaptiveTone.airlightCount(pixels: dark.count)
+        let threshold = dark.sorted()[dark.count - n]
+        let radius = RenderPlan.AdaptiveTone.airlightRadius(edge: proxy.longEdge)
+        let r = Int(radius)
+        let fraction = Double(radius) - Double(r)
+        var surround = SIMD4<Double>.zero
+        var sum = SIMD4<Double>.zero, ties = SIMD4<Double>.zero
+        var above = 0, equal = 0
+        for i in dark.indices where dark[i] >= 0.55 * threshold {
+            let rgb = SIMD3<Double>(Swift.max(0, Double(proxy.pixels[3 * i])),
+                                    Swift.max(0, Double(proxy.pixels[3 * i + 1])),
+                                    Swift.max(0, Double(proxy.pixels[3 * i + 2])))
+            let sample = SIMD4(rgb, (rgb * rgb).sum())
+            if dark[i] > threshold {
+                sum += sample
+                above += 1
+            } else if dark[i] == threshold {
+                ties += sample
+                equal += 1
+            }
+            let d = Double(dark[i])
+            let saturation = 1 - rgb.min() / Swift.max(1e-8, rgb.max())
+            let weight = ColorPipeline.smoothstep(0.55, 1.30, d / Swift.max(Double(threshold), 1e-6))
+                * ColorPipeline.smoothstep(3, 7, rgb.min() / Swift.max(d, 1e-6))
+                * (1 - ColorPipeline.smoothstep(0.05, 0.22, saturation))
+            if weight > 0 {
+                let inner = corners(proxy, at: i, radius: r)
+                let outer = corners(proxy, at: i, radius: r + 1)
+                surround += SIMD4(inner + (outer - inner) * fraction, 1) * weight
+            }
+        }
+        let average = (sum + ties * (Double(n - above) / Double(equal))) / Double(n)
+        let color = SIMD3(average.x, average.y, average.z)
+        let white = color.sum() / 3
+        // A consistent tint can be subtracted from the picture. Several
+        // different bright objects are weaker evidence for a cast in the air.
+        let difference = color - white
+        let signal = (difference * difference).sum()
+        let scatter = Swift.max(0, average.w - (color * color).sum())
+        let confidence = signal / Swift.max(1e-12, signal + scatter)
+        let limit = Swift.min(1, color.min() / Swift.max(1e-9, color.max() - color.min()))
+        let trust = confidence * limit / Swift.max(1, white)
+        guard surround.w > 1 else { return Airlight(color: color, confidence: trust) }
+
+        let rim = SIMD3(surround.x, surround.y, surround.z) / surround.w
+        let count = surround.w - 1
+        let support = count / (count + 0.1 * Double(n))
+        let contrast = (rim.max() - rim.min()) * support / Swift.max(white, 1e-6)
+        let weight = ColorPipeline.smoothstep(0.28, 0.45, contrast)
+        let tint = rim - 0.5 * rim.min()
+        let light = tint * ((rim.sum() / 3) / Swift.max(tint.sum() / 3, 1e-12))
+        return Airlight(color: color + (light - color) * weight, confidence: trust + (1 - trust) * weight)
+    }
+
+    /// Both directions start at the incoming colour. Positive amounts remove
+    /// a veil tinted by the airlight and limit the change in saturation. Negative amounts
+    /// interpolate toward the measured air colour in log light.
+    static func dehazed(_ pixel: SIMD3<Double>, amount: Double, dark: Double, air: Airlight, slope: Double = 0) -> SIMD3<Double> {
+        guard amount != 0, dark > 0 else { return pixel }
+        let white = Swift.max(1e-6, air.color.sum() / 3)
+        // A whole-frame mask can remove more haze than global +100.
+        // Negative amounts still end at the measured hazy colour.
+        let a = Swift.min(amount > 0 ? 1.1 : 1, abs(amount))
+        let c = SIMD3<Double>(Swift.max(0, pixel.x), Swift.max(0, pixel.y), Swift.max(0, pixel.z))
+        if amount > 0 {
+            let peak = c.max()
+            let weight = ColorPipeline.smoothstep(0.207, 0.490, peak)
+            let tint = white + (air.color - white) * air.confidence
+            let ambient = (tint / white) * (1 - weight) + (tint + 0.208 * (peak - tint)) * weight
+            let coverage = dark / Swift.max(peak, 1e-6)
+            let guided = ColorPipeline.smoothstep(0.62, 0.85, slope) * (1 - ColorPipeline.smoothstep(0.85, 1, coverage))
+            let removal = 0.857 + 0.143 * guided * ColorPipeline.smoothstep(0.05, 0.20, c.min())
+            // Even when a mask takes the amount to 1.1, the brightest
+            // channel keeps at least 1 - 1.1 × 0.9 of its incoming signal.
+            let limit = 0.90 * peak / Swift.max(1e-6, peak, ambient.max())
+            let fog = Swift.min(limit, removal * dark / Swift.max(1e-6, ambient.sum() / 3))
+            let clear = c + (c - ambient) * (a * fog / (1 - fog))
+            let top = clear.max()
+            guard top > 0 else { return .zero }
+            let floor = 0.392 * (c.min() / Swift.max(peak, 1e-9)) * top
+            let scale = Swift.min(1, (top - floor) / Swift.max(top - clear.min(), 1e-9))
+            return top - (top - clear) * scale
+        }
+        let hazy = air.color + (c - air.color) * exp(-4.75 * dark / white)
+        var out = SIMD3<Double>.zero
+        for k in 0..<3 {
+            let start = log2(Swift.max(c[k], 1e-6))
+            let end = log2(Swift.max(hazy[k], 1e-6))
+            out[k] = exp2(start + a * (end - start))
+        }
+        return out
     }
 
     /// Changes to log₂ luminance L (of linear ProPhoto, at least 2⁻²⁰), applied by scaling every
@@ -973,16 +1238,18 @@ public enum ReferenceRenderer {
     /// its mask's weight:
     /// - base B = A↑ · L + B↑, A and B the guided filter's coefficients of the coarse tier's L
     ///   with itself (radius `baseRadius` of its long edge, rounded, at least 1; ε = 0.25);
-    /// - highlights: ΔL += 1.5 · amount · smoothstep(midH − 2, midH + 5, B);
-    /// - shadows: ΔL += 1.5 · amount · (1 − smoothstep(midS − 3, midS + 0.375, B));
-    ///   midH and midS from `adaptiveMiddles`;
+    /// - highlights start at 1.5 · amount · smoothstep(midH − 2, midH + 5, B).
+    ///   Negative global amounts blend toward a soft knee above the mean
+    ///   as the brightest one percent approaches white and separates from the mean.
+    /// - positive shadows: ΔL += 1.5 · amount · (1 − smoothstep(midS − 3, midS + 0.375, B));
+    ///   midH and midS from `adaptiveMiddles`. Blend positive global Bayer Shadows
+    ///   toward `backlitShadows` as the original 90th percentile approaches white.
+    ///   Negative amounts darken progressively below a scene-dependent anchor.
     /// - clarity: ΔL += 0.6 · amount · (L − C↑) · (1 − smoothstep(1.5, 4, |B − m|)), C the coarse
     ///   tier's L blurred by σ = `clarityRadius` of its long edge;
     /// - texture: ΔL += 0.5 · amount · (L − G(L)), G a blur of σ = `textureRadius` of the full long edge;
-    /// - dehaze, after the rest: V↑ and W↑, the coarse tier's least and greatest channel blurred by
-    ///   σ = `veilRadius` of its long edge; above 0 each channel becomes (c − k V) / (1 − k V /
-    ///   max(W, V + 0.001)), clamped at 0, k = 0.8 · min(1, amount); below 0 it moves toward W by
-    ///   0.5 · min(1, −amount).
+    /// - remove haze in incoming light, before multiplying by 2^ΔL.
+    ///   Negative Dehaze adds haze after the gain.
     static func adaptiveTone(_ image: inout ReferenceImage, _ tone: RenderPlan.AdaptiveTone, weight: (Int) -> [Float]?, coarse: ReferenceImage) {
         let (width, height) = (image.width, image.height)
         let count = width * height
@@ -1005,42 +1272,107 @@ public enum ReferenceRenderer {
         let (fullA, fullB) = (up(a), up(b))
         let clarityBase = clarity.contains { $0 != 0 } ? up(blur(coarseL, width: coarse.width, height: coarse.height, sigma: tone.clarityRadius * coarseEdge)) : logL
         let textureBase = texture.contains { $0 != 0 } ? blur(logL, width: width, height: height, sigma: tone.textureRadius * Double(image.longEdge)) : logL
+        func atmosphere() -> (air: Airlight, a: [Float], b: [Float])? {
+            guard dehaze.contains(where: { $0 != 0 }) else { return nil }
+            let radii = tone.hazeRadii(edge: coarse.longEdge)
+            let least = channel(coarse) { Swift.max(0, Swift.min($0, $1, $2)) }
+            func dark(_ radius: Int) -> [Float] {
+                darkChannel(least, width: coarse.width, height: coarse.height, radius: radius)
+            }
+            let light = airlight(coarse, dark: dark(radii.air))
+            let coefficients = guidedCoefficients(dark(radii.veil), guide: channel(coarse, luminance),
+                                                  width: coarse.width, height: coarse.height,
+                                                  radius: radii.guide, epsilon: 0.0075)
+            return (light, up(coefficients.0), up(coefficients.1))
+        }
+        let haze = atmosphere()
         let middle = log2(0.18)
-        let (midH, midS) = adaptiveMiddles(coarseL)
+        let (midH, midS, p90, p99, key) = adaptiveMiddles(coarseL)
+        let shadowAnchor = key - 0.8108 + 0.634 * (p90 - key)
+        // A broad bright area above white can inflate the measured range.
+        let extent = ColorPipeline.smoothstep(2, 4, p90 - key) * (1 - ColorPipeline.smoothstep(-0.15, 0.6, p90))
+        let shadowWidth = 0.691 + (0.875 - 0.691) * extent
+        let spread = p99 - key
+        let bright = ColorPipeline.smoothstep(0, 7.25, spread) * ColorPipeline.smoothstep(-1.75, 0, p99)
+        let sparse = ColorPipeline.smoothstep(5.25, 7, -key) * ColorPipeline.smoothstep(3.25, 4.5, spread)
+        let tail = Swift.max(bright, sparse)
+        let recovery = frameRecovery(tone, coarse: coarse, logLight: coarseL, key: key, p90: p90, p99: p99)
+        let protection = Swift.min(tone.shadowProtection ?? 0, Swift.max(-recovery, 0)) * ColorPipeline.smoothstep(2, 3, p90 - key)
+        let backlit = tone.shadowExposureEV.map { ColorPipeline.smoothstep(-1.5, 0.5, p90 - $0) } ?? 0
+        var range = 0.0, dim = 0.0
+        if let exposure = tone.shadowExposureEV, tone.shadowBalance > 0 {
+            range = brightSpread(coarseL, key: key, exposure: exposure)
+            let sparse = 1 - ColorPipeline.smoothstep(-1.75, -0.75, p90 - exposure)
+            dim = ColorPipeline.smoothstep(4.25, 5.75, exposure - key) * sparse * ColorPipeline.smoothstep(1.5, 2.25, range)
+        }
         for index in 0..<count {
             let l = Double(logL[index])
             let base = Double(fullA[index]) * l + Double(fullB[index])
-            var delta = 1.5 * highlights[index] * ColorPipeline.smoothstep(midH - 2, midH + 5, base)
-            delta += 1.5 * shadows[index] * (1 - ColorPipeline.smoothstep(midS - 3, midS + 0.375, base))
-            delta += 0.6 * clarity[index] * (l - Double(clarityBase[index])) * (1 - ColorPipeline.smoothstep(1.5, 4, abs(base - middle)))
-            delta += 0.5 * texture[index] * (l - Double(textureBase[index]))
-            let gain = Float(pow(2, delta))
-            for c in 0..<3 { image.pixels[index * 3 + c] *= gain }
-        }
-        guard dehaze.contains(where: { $0 != 0 }) else { return }
-        let sigma = tone.veilRadius * coarseEdge
-        let veil = up(blur(channel(coarse) { Swift.min($0, $1, $2) }, width: coarse.width, height: coarse.height, sigma: sigma))
-        let white = up(blur(channel(coarse) { Swift.max($0, $1, $2) }, width: coarse.width, height: coarse.height, sigma: sigma))
-        for index in 0..<count where dehaze[index] != 0 {
-            let v = Double(veil[index])
-            let w = Swift.max(Double(white[index]), v + 0.001)
-            for c in 0..<3 {
-                let value = Double(image.pixels[index * 3 + c])
-                if dehaze[index] > 0 {
-                    let k = 0.8 * Swift.min(1, dehaze[index])
-                    image.pixels[index * 3 + c] = Float(Swift.max(0, (value - k * v) / (1 - k * v / w)))
-                } else {
-                    image.pixels[index * 3 + c] = Float(value + (w - value) * 0.5 * Swift.min(1, -dehaze[index]))
+            let protected = protection * (1 - ColorPipeline.smoothstep(midH - 1.5, midH + 0.75, base))
+            var response = 1.5 * ColorPipeline.smoothstep(midH - 2, midH + 5, base)
+            if tone.amounts.highlights < 0, highlights[index] < 0 {
+                let x = base - key - 1.3217
+                let rise = Swift.max(x, 0) + 0.458 * log1p(exp(-abs(x) / 0.458))
+                response += tail * (0.0888 + 0.8017 * rise - response)
+            }
+            var delta = recovery + protected + highlights[index] * response
+            let ordinary = 1 - ColorPipeline.smoothstep(midS - 3, midS + 0.375, base)
+            if shadows[index] < 0 {
+                // Softplus in stops. Keep the exponent nonpositive even at a black edge.
+                let x = shadowAnchor - base
+                let depth = Swift.max(x, 0) + shadowWidth * log1p(exp(-abs(x) / shadowWidth))
+                delta += shadows[index] * (0.0277 + 0.4772 * depth)
+            } else {
+                delta += 1.5 * shadows[index] * ordinary
+            }
+            if (backlit > 0 || dim > 0), let ev = tone.shadowExposureEV {
+                let amount = Swift.max(0, Swift.min(tone.amounts.shadows, shadows[index]))
+                let balance = Swift.max(0, Swift.min(tone.amounts.highlights, 0) + amount)
+                if backlit > 0 {
+                    let lift = backlitShadows(base - ev, highlights: tone.amounts.highlights)
+                    delta += amount * backlit * (lift - 1.5 * ordinary)
+                }
+                if balance * dim > 0 {
+                    let i = index * 3
+                    let peak = Swift.max(image.pixels[i], image.pixels[i + 1], image.pixels[i + 2])
+                    let logPeak = log2(Swift.max(Double(peak), 0x1p-20))
+                    let extra = extraShadowLift(depth: key - base, spread: range, logPeak: logPeak, ordinary: 1.5 * ordinary)
+                    delta += balance * dim * extra
                 }
             }
+            delta += 0.6 * clarity[index] * (l - Double(clarityBase[index])) * (1 - ColorPipeline.smoothstep(1.5, 4, abs(base - middle)))
+            delta += 0.5 * texture[index] * (l - Double(textureBase[index]))
+            let gain = exp2(delta)
+            let at = index * 3
+            if let haze, dehaze[index] != 0 {
+                let rgb = SIMD3<Double>(Double(image.pixels[at]), Double(image.pixels[at + 1]), Double(image.pixels[at + 2]))
+                let slope = Double(haze.a[index])
+                let d = slope * exp2(l) + Double(haze.b[index])
+                let remove = dehaze[index] > 0
+                var result = dehazed(remove ? rgb : rgb * gain, amount: dehaze[index], dark: d, air: haze.air, slope: slope)
+                if remove { result *= gain }
+                for c in 0..<3 { image.pixels[at + c] = Float(result[c]) }
+            } else {
+                for c in 0..<3 { image.pixels[at + c] *= Float(gain) }
+            }
         }
+    }
+
+    /// Integral of smoothstep(0, 0.35, x). Paired Lightroom exports show a
+    /// dim line loses much less light than a bright one gains. Average the
+    /// response along the attempted change, so darkening runs out at black.
+    static func sharpeningToe(_ x: Double) -> Double {
+        let t = Swift.min(1, Swift.max(0, x / 0.35))
+        return 0.35 * t * t * t * (1 - 0.5 * t) + Swift.max(x - 0.35, 0)
     }
 
     /// Sharpen the difference from a Gaussian blur in encoded luminance. The fitted gain falls
     /// off on strong edges and masking suppresses weaker ones. Local sharpness adds separately
     /// (−1 softens to the blur). Smoothing moves Y toward the guided filter of Y with itself
     /// (radius 3 × `radius` of the long edge, rounded, at least 1; ε = 0.0025), by the smoothing
-    /// amount. The change in Y is added to every channel.
+    /// amount. Sharpening scales linear RGB by the luminance ratio, as measured in paired
+    /// Camera Raw exports. Adding the same change to each channel instead creates colour
+    /// speckles in saturated shadows. Softening and smoothing can still lift pure black.
     static func detail(_ image: inout ReferenceImage, _ detail: RenderPlan.Detail, weight: (Int) -> [Float]?) {
         let count = image.width * image.height
         let edge = Double(image.longEdge)
@@ -1050,22 +1382,35 @@ public enum ReferenceRenderer {
         let response = FittedModel.sharpening(detail, longEdge: edge)
         let encoded = y.map { Float(ColorPipeline.encode(Swift.max(0, Double($0)))) }
         let blurred = blur(encoded, width: image.width, height: image.height, sigma: response.sigma)
+        // The same Gaussian neighbourhood gives the local contrast for the edge mask.
+        let second = response.threshold > 0
+            ? blur(encoded.map { $0 * $0 }, width: image.width, height: image.height, sigma: response.sigma) : []
         var smoothed = y
         if smooth.contains(where: { $0 != 0 }) {
             let (a, b) = guidedCoefficients(y, guide: y, width: image.width, height: image.height, radius: Swift.max(1, Int((3 * detail.radius * edge).rounded())), epsilon: 0.0025)
             smoothed = (0..<count).map { a[$0] * y[$0] + b[$0] }
         }
         for index in 0..<count {
-            let original = Double(y[index])
             let amount = sharpen[index]
-            let e = Double(encoded[index]), high = e - Double(blurred[index])
-            let mask = response.threshold > 0 ? Swift.min(1, abs(high) / response.threshold) : 1
-            let gain = response.gain * mask / (1 + response.rolloff * abs(high))
-            let changeE = (gain + (amount > 0 ? 1.5 * amount : amount)) * high
-            var value = original + (ColorPipeline.decode(Swift.max(0, e + changeE)) - ColorPipeline.decode(e))
-            value += (Double(smoothed[index]) - value) * Swift.min(1, smooth[index])
-            let change = Float(value - original)
-            for c in 0..<3 { image.pixels[index * 3 + c] += change }
+            let e = Double(encoded[index]), mean = Double(blurred[index])
+            let high = e - mean
+            var mask = 1.0
+            if response.threshold > 0 {
+                let variance = Swift.max(0, Double(second[index]) - mean * mean)
+                mask = variance / (variance + Swift.max(1e-12, response.threshold * response.threshold))
+            }
+            let raw = response.gain * mask * high / (1 + response.rolloff * abs(high))
+            let end = e + 1.5 * raw
+            let native = Swift.min(e, end) < 0.35 ? (sharpeningToe(end) - sharpeningToe(e)) / 1.5 : raw
+            let full = native * Swift.min(1, Swift.max(0, (1 - e) / 0.15))
+            let delta = raw + response.nativeWeight * (full - raw) + (amount > 0 ? 1.5 * amount : amount) * high
+            let change = Float(ColorPipeline.decode(Swift.max(0, e + delta)) - ColorPipeline.decode(e))
+            let smoothing = Float(Swift.min(1, smooth[index]))
+            for c in 0..<3 {
+                let p = image.pixels[index * 3 + c]
+                let sharpened = delta * high > 0 ? p * (1 + change / Swift.max(y[index], 1e-6)) : p + change
+                image.pixels[index * 3 + c] = sharpened + smoothing * (p + (smoothed[index] - y[index]) - sharpened)
+            }
         }
     }
 
@@ -1171,22 +1516,15 @@ public enum ReferenceRenderer {
 
     // MARK: Output
 
-    /// Linear ProPhoto to the output primaries (Bradford D50 → D65), fitted into 0…1 by moving each
-    /// pixel toward its own luminance (clamped to 0…1) just enough, then sRGB-encoded.
+    /// Paired Lightroom exports in ProPhoto, Display P3 and sRGB show that an out-of-range
+    /// channel clips independently. Keep the other two intact, particularly around bright lights.
     public static func output(_ image: ReferenceImage, space: RenderPlan.Output.Space) -> ReferenceImage {
         let matrix = RenderPlan.Output.matrix(space)
-        let weights = RenderPlan.Output.lumaWeights(space)
         var out = image
         for y in 0..<image.height {
             for x in 0..<image.width {
                 let c = ProfileTables.times(matrix, image[x, y])
-                let luma = Swift.min(1, Swift.max(0, weights[0] * c[0] + weights[1] * c[1] + weights[2] * c[2]))
-                var t = 1.0
-                for value in c {
-                    if value > 1, value != luma { t = Swift.min(t, (1 - luma) / (value - luma)) }
-                    if value < 0, value != luma { t = Swift.min(t, luma / (luma - value)) }
-                }
-                out[x, y] = c.map { ColorPipeline.encode(Swift.min(1, Swift.max(0, luma + ($0 - luma) * t))) }
+                out[x, y] = c.map { ColorPipeline.encode(Swift.min(1, Swift.max(0, $0))) }
             }
         }
         return out
@@ -1194,13 +1532,6 @@ public enum ReferenceRenderer {
 
     /// Display-light ProPhoto to encoded Display P3, clamped: how ranges are measured.
     static func toDisplayP3(_ image: ReferenceImage) -> ReferenceImage {
-        let matrix = RenderPlan.Output.matrix(.displayP3)
-        var out = image
-        for y in 0..<image.height {
-            for x in 0..<image.width {
-                out[x, y] = ProfileTables.times(matrix, image[x, y]).map { ColorPipeline.encode(Swift.min(1, Swift.max(0, $0))) }
-            }
-        }
-        return out
+        output(image, space: .displayP3)
     }
 }

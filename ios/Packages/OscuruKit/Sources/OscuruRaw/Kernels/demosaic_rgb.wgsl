@@ -12,8 +12,9 @@
 
 @compute @workgroup_size(16, 16)
 fn main(@builtin(global_invocation_id) id: vec3u) {
-    let p = vec2i(id.xy);
-    if (p.x >= params.size.x || p.y >= params.size.y) { return; }
+    let local = vec2i(id.xy);
+    if (any(local >= params.crop.zw)) { return; }
+    let p = params.crop.xy + local;
     let g = textureLoad(green, p, 0).r;
     var r: f32;
     var b: f32;
@@ -46,5 +47,5 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             b = g - d.y;
         }
     }
-    textureStore(output, p, vec4f(inverse(r, params.curve), inverse(g, params.curve), inverse(b, params.curve), 0.0));
+    textureStore(output, local, vec4f(inverse(r, params.curve), inverse(g, params.curve), inverse(b, params.curve), 0.0));
 }

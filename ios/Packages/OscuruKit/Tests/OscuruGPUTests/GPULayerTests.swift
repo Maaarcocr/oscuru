@@ -218,23 +218,29 @@ struct GPULayerTests {
         #expect(gpu.readables.count == 0 && gpu.readables.bytes == 0)
     }
 
-    /// Kept buffers go past their number or bytes, the longest unused first, and when unused too long.
+    /// Exercise count and bytes independently of expiry. Allocating a GPU buffer
+    /// can take longer than the short lifetime used by the expiry test.
     @Test func keptBuffersStayWithinBounds() throws {
-        let readables = ReadableBuffers(most: 2, budget: 4096, keptFor: 0.2)
+        let readables = ReadableBuffers(most: 2, budget: 4096, keptFor: .infinity)
         func buffer(_ bytes: Int) throws -> Buffer { try gpu.buffer(bytes: bytes) }
         let first = try buffer(1024)
+        let second = try buffer(1024)
         readables.give(first)
-        readables.give(try buffer(1024))
+        readables.give(second)
         readables.give(try buffer(512))
         #expect(readables.count == 2)
-        #expect(readables.take(bytes: 1024) !== first, "the longest unused went first")
+        #expect(readables.take(bytes: 1024) === second, "the longest unused went first")
         #expect(readables.take(bytes: 1024) == nil)
         readables.give(try buffer(4000))
         #expect(readables.count == 1 && readables.bytes == 4000, "the budget let the smaller one go")
         // Only one at most twice the size asked for fits.
         #expect(readables.take(bytes: 1000) == nil)
         #expect(readables.take(bytes: 2500)?.size == 4000)
-        readables.give(try buffer(512))
+    }
+
+    @Test func unusedReadbackBuffersExpire() throws {
+        let readables = ReadableBuffers(keptFor: 0.2)
+        readables.give(try gpu.buffer(bytes: 512))
         Thread.sleep(forTimeInterval: 0.3)
         #expect(readables.take(bytes: 512) == nil, "unused too long")
         #expect(readables.count == 0)

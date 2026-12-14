@@ -473,7 +473,10 @@ final class EngineTests: XCTestCase {
   /// An uncompressed DNG of a flat mid-grey scene: a Bayer mosaic, or already demosaiced
   /// ("linear", as Apple ProRAW is). `extended` adds the optional tags real cameras write.
   /// Apple's decoder ignores very small files (64 × 48 comes back empty), hence the size.
-  private func makeDNG(_ name: String, width: Int = 320, height: Int = 240, linear: Bool = false, extended: Bool = false, level: UInt16 = 11796) throws -> URL {
+  private func makeDNG(
+    _ name: String, width: Int = 320, height: Int = 240, linear: Bool = false, extended: Bool = false, level: UInt16 = 11796,
+    toneCurve: [Float] = []
+  ) throws -> URL {
     var extra = Data()
     var entries: [(tag: UInt16, type: UInt16, count: UInt32, value: Data)] = []
     func bytes<T: FixedWidthInteger>(_ value: T) -> Data {
@@ -532,6 +535,9 @@ final class EngineTests: XCTestCase {
     rational(50721, signed: true, [3.2406, -1.5372, -0.4986, -0.9689, 1.8758, 0.0415, 0.0557, -0.2040, 1.0570])
     rational(50728, signed: false, [1, 1, 1])
     short(50778, [21])
+    if !toneCurve.isEmpty {
+      add(50940, 11, toneCurve.count, toneCurve.reduce(Data()) { $0 + bytes($1.bitPattern) })
+    }
     if extended {
       if !linear {
         byte(50710, [0, 1, 2])
@@ -892,6 +898,28 @@ final class EngineTests: XCTestCase {
 
   func testLinearRAWLikeProRAWGoesThroughTheRAWDecoder() throws {
     try checkRAW(try makeDNG("linear.dng", linear: true, extended: true))
+  }
+
+  func testScreenAndExportUseTheFilesToneCurveAndEditableDetail() throws {
+    let url = try makeDNG("curve.dng", linear: true, toneCurve: [0, 0, 0.25, 0.5, 1, 1])
+    let session = try PhotoSession(url: url)
+    XCTAssertTrue(session.ownRawDeveloper)
+    let defaults = session.info.defaults
+    let state = EditingState(defaults: defaults)
+    for space in [RenderPlan.Output.Space.displayP3, .sRGB] {
+      let plan = session.plan(state, defaults: defaults, space: space)
+      XCTAssertEqual(plan.raw.colorNoiseReduction, 25)
+      guard plan.stages.count == 3, case .profile(let base) = plan.stages[0],
+        case .toneCurve(let tone) = plan.stages[1], case .detail(let detail) = plan.stages[2]
+      else {
+        return XCTFail("Expected the embedded black floor, one file tone curve and editable detail")
+      }
+      XCTAssertTrue(base.maps.isEmpty, "A camera look would apply a second colour treatment")
+      XCTAssertEqual(base.blackFloorWeight, 1)
+      XCTAssertEqual(base.shadowTint, 0)
+      XCTAssertEqual(tone.curve.evaluate(0.125), 0.25, accuracy: 0.0001)
+      XCTAssertEqual(detail.sharpen, 40.0 / 150)
+    }
   }
 
   /// The camera's frames end in a DNG written back with another raw picture in it

@@ -13,9 +13,9 @@
 // (NoiseReduction.Correction: Y, R − G, B − G), when there is one (flags bit 1).
 @group(0) @binding(3) var correction: texture_2d<f32>;
 @group(0) @binding(4) var output: texture_storage_2d<rgba32float, write>;
-// At a working scale: the work area's own pixels, and the blocks' start (`spread`).
-@group(0) @binding(5) var picture: texture_2d<f32>;
-@group(0) @binding(6) var start: texture_2d<f32>;
+// Original luminance and differences at this scale. Only spread needs the full picture.
+@group(0) @binding(5) var start: texture_2d<f32>;
+@group(0) @binding(6) var picture: texture_2d<f32>;
 
 // NoiseReductionPicture.catmullRom: where block i of the whole picture at working scale w (its
 // pixel i at w = 1) falls among the correction's blocks, in their units. In the active area's
@@ -52,6 +52,24 @@ fn corrected(q: vec2i) -> vec3f {
     return sum;
 }
 
+// NoiseReductionPicture.smoothBayerEdges. Count only real taps and back
+// off when the difference exceeds two deviations of sensor noise.
+fn edge_chroma(p: vec2i, y: f32, differences: vec2f, amount: f32) -> vec2f {
+    var total = vec3f(0.0);
+    for (var v = max(0, p.y - 2); v <= min(params.size.y - 1, p.y + 2); v++) {
+        for (var u = max(0, p.x - 2); u <= min(params.size.x - 1, p.x + 2); u++) {
+            let t = textureLoad(colours, vec2i(u, v), 0);
+            let w = b3(u - p.x + 2) * b3(v - p.y + 2);
+            total += vec3f(t.xy + t.zw, 1.0) * w;
+        }
+    }
+    let delta = total.xy / total.z - differences;
+    let s = variance(vec3f(y, differences));
+    let noise = max(vec2f(1e-14), s.rb + vec2f(s.g));
+    let energy = dot(delta * delta / noise, vec2f(0.5));
+    return differences + delta * (amount * (4.0 / (4.0 + energy)));
+}
+
 // The denoised luminance and colour differences of the work area's pixel (or block) p, the coarse
 // levels' correction added.
 fn reduced(p: vec2i) -> vec3f {
@@ -60,10 +78,46 @@ fn reduced(p: vec2i) -> vec3f {
     // The colour differences' last levels and their kept details, or the start's differences.
     let c = textureLoad(colours, p, 0);
     var differences = select(c.yz, c.xy + c.zw, (params.flags & 4) != 0);
+    let rim = min(p, params.size - 1 - p);
+    let edge = min(rim.x, rim.y);
+    if (params.b.x > 0.0 && edge < 2) {
+        differences = edge_chroma(p, y, differences, params.b.x * select(0.5, 1.0, edge == 0));
+    }
+    // NoiseReductionPicture.coupleDetail, before adding the coarse correction.
+    if (params.amount > 0.0) {
+        let base = max(l.x, 0.0);
+        let d = l.y;
+        let s = variance(vec3f(base, differences));
+        let v = max((s.x + 4.0 * s.y + s.z) / 16.0, 1e-14);
+        differences *= 1.0 + 0.4 * (1.0 + params.a.x) * params.amount * (d * base / (base * base + v + d * d));
+        let signal = base * base / (base * base + 16.0 * v);
+        y -= d * min(0.25, params.amount) * signal * (v / (v + d * d));
+    }
     if ((params.flags & 2) != 0) {
         let d = corrected(params.origin + p);
         y += d.x;
         differences += d.yz;
+    }
+    // NoiseReductionPicture.removeBlueDetail. With colour reduction alone,
+    // the luma texture is the start, already loaded above.
+    if (params.a.w > 0.0) {
+        var blue = l.z;
+        if ((params.flags & 1) != 0) { blue = textureLoad(start, p, 0).z; }
+        y -= params.a.w * (blue - differences.y);
+    }
+    // NoiseReductionPicture.applyShadowResponse. Green stays unchanged
+    // before the common gain because Y carries a quarter of each loss.
+    let weight = params.a.y + params.a.z;
+    if (weight > 0.0) {
+        let signal = max(y, 0.0);
+        let v = params.scale.xyz * signal + params.offset.xyz;
+        let green = y - 0.25 * (differences.x + differences.y);
+        let channels = clamp(vec2f(green) + differences, vec2f(0.0), vec2f(signal));
+        let extra = params.a.z * max(vec2f(0.0), v.rb - vec2f(2.0 * v.g)) + vec2f(0.0, params.a.y * max(0.0, v.b - v.r));
+        let loss = 0.4 * channels * extra / max(vec2f(signal * signal) + 3.5 * v.rb, vec2f(1e-14));
+        let gain = 1.0 - weight * 0.28 * v.g / max(signal * signal + 1.4 * v.g, 1e-14);
+        differences = (differences - loss) * gain;
+        y = (y - 0.25 * (loss.x + loss.y)) * gain;
     }
     return vec3f(y, differences);
 }

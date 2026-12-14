@@ -127,7 +127,10 @@ fn balanced(p: vec2i) -> f32 {
 fn mosaic(@builtin(global_invocation_id) id: vec3u) {
     let local = vec2i(id.xy);
     if (local.x >= params.area.z || local.y >= params.area.w) { return; }
-    let p = params.area.xy + local;
+    // Nearest active site of the same phase, including odd sensor extents.
+    let i = params.area.xy + local;
+    let last = params.size - 1;
+    let p = clamp(i, i & vec2i(1), last - ((i ^ last) & vec2i(1)));
     let colour = colour_of(params.pattern, p);
     var value = balanced(p);
     if (params.clips != 0 && is_clipped(p, 0)) {

@@ -186,9 +186,9 @@ final class RenderPass {
         main = program.run(plan.stages, frame: frame, locals: true, masks: plan.masks.count, ending: ending)
         func measures(_ mask: Mask) -> Bool { mask.luminance != nil || mask.color != nil || mask.refine > 0 }
         current = plan.masks.contains { measures($0.mask) && $0.mask.measure != "original" }
-            ? program.run(ReferenceRenderer.measurementStages(plan, original: false), frame: frame, locals: false, masks: 0, ending: .measure) : nil
+            ? program.run(ReferenceRenderer.measurementStages(plan, original: false), frame: frame, locals: false, masks: 0, ending: .output(.displayP3)) : nil
         original = plan.masks.contains { measures($0.mask) && $0.mask.measure == "original" }
-            ? program.run(ReferenceRenderer.measurementStages(plan, original: true), frame: frame, locals: false, masks: 0, ending: .measure) : nil
+            ? program.run(ReferenceRenderer.measurementStages(plan, original: true), frame: frame, locals: false, masks: 0, ending: .output(.displayP3)) : nil
 
         // ReferenceRenderer.pictureLevels measures through the "original" measurement's stages.
         var gain = 1.0
@@ -521,8 +521,9 @@ final class RenderPass {
                     }
                 case .detail(let detail, let smoothing):
                     guard drawn else { break }
-                    let sigma = FittedModel.sharpening(detail, longEdge: longEdge).sigma
-                    fine0 = try blur(input.texture, sigma: sigma, format: .r32Float, field: .encodedLuminance, commands: &commands)
+                    let response = FittedModel.sharpening(detail, longEdge: longEdge)
+                    let format: PixelFormat = response.threshold > 0 ? .rg32Float : .r32Float
+                    fine0 = try blur(input.texture, sigma: response.sigma, format: format, field: .encodedLuminance, commands: &commands)
                     spent.append(fine0)
                     if smoothing {
                         fine1 = try guided(
@@ -585,34 +586,89 @@ final class RenderPass {
     }
 
     /// The adaptive tone's coarse-tier fields: the guided filter's A and B of log luminance with
-    /// itself, its blur for clarity, and the blurred least and greatest channels for dehaze.
+    /// itself, a blur for clarity and the guided dark channel for dehaze.
     func adaptiveToneFields(_ proxy: Texture, _ tone: RenderPlan.AdaptiveTone, needs: RenderRun.ToneFields, commands: inout Commands) throws -> StageFields {
         let edge = Double(Swift.max(proxy.width, proxy.height))
-        // Log luminance, and the least and greatest channels (two), each taken from the proxy as
-        // it is read.
         let base = needs.needsBase ? try guided(
             proxy, valuesField: .logLuminance, guide: proxy, guideField: .logLuminance, radius: Swift.max(1, Int((tone.baseRadius * edge).rounded())),
             epsilon: 0.25, commands: &commands) : nil
         let blurred = needs.contains(.clarity) ? try blur(proxy, sigma: tone.clarityRadius * edge, format: .r32Float, field: .logLuminance, commands: &commands) : nil
-        let veil = needs.contains(.dehaze) ? try blur(proxy, sigma: tone.veilRadius * edge, format: .rg32Float, field: .extremes, commands: &commands) : nil
-        let middles = needs.contains(.middles) ? try adaptiveMiddles(proxy, commands: &commands) : nil
-        return .adaptiveTone(base: base, clarity: blurred, veil: veil, middles: middles)
+        let middles = needs.contains(.middles) ? try adaptiveMiddles(proxy, tone: tone, commands: &commands) : nil
+        if needs.contains(.dehaze) {
+            let (veil, state) = try atmosphere(proxy, tone: tone, middles: middles, commands: &commands)
+            return .adaptiveTone(base: base, clarity: blurred, veil: veil, middles: state)
+        }
+        return .adaptiveTone(base: base, clarity: blurred, veil: nil, middles: middles)
     }
 
-    /// Select the 90th percentile one byte at a time, keeping the rank within the selected
-    /// prefix and the mean of log luminance on the GPU. Every tile reads the same final texel.
-    func adaptiveMiddles(_ proxy: Texture, commands: inout Commands) throws -> Texture {
+    /// One airlight colour for every tile. Reduce the top 0.1% of the dark
+    /// channel and the colour around bright white cores in the same pass.
+    func atmosphere(_ proxy: Texture, tone: RenderPlan.AdaptiveTone, middles: Texture?, commands: inout Commands) throws -> (Texture, Texture) {
+        let w = proxy.width, h = proxy.height
+        let radii = tone.hazeRadii(edge: Swift.max(w, h))
+        func minimum(_ source: Texture, vertical: Bool) throws -> Texture {
+            let out = try transients.texture(width: w, height: h, format: .rg32Float, label: "dark channel")
+            var params = Params()
+            params.int(radii.veil)
+            params.int(radii.air)
+            params.uint(vertical ? 1 : 0)
+            commands.dispatch(try renderer.kernel("dark", "minimum"), over: out.bounds,
+                              [.params(params), .texture(source), .storage(out)])
+            return out
+        }
+        let rows = try minimum(proxy, vertical: false)
+        let dark = try minimum(rows, vertical: true)
+        transients.release(rows)
+        let veil = try guided(dark, guide: proxy, guideField: .luminance,
+                              radius: radii.guide, epsilon: 0.0075, commands: &commands)
+        let cutoff = try adaptiveMiddles(dark, tone: nil, commands: &commands)
+        let bands = (w * h + 4095) / 4096
+        let sums = try transients.texture(width: bands, height: 2, format: .rgba32Float, label: "airlight sums")
+        let state = try transients.texture(width: 3, height: 1, format: .rgba32Float, label: "tone and airlight")
+        var params = Params()
+        params.uint(w * h)
+        params.uint(bands)
+        params.uint(0)
+        params.float(RenderPlan.AdaptiveTone.airlightRadius(edge: Swift.max(w, h)))
+        let kernel = try renderer.kernel("airlight", "airlight")
+        commands.dispatch(kernel, width: 256 * bands, [.params(params), .texture(proxy), .texture(dark), .texture(cutoff), .storage(sums)])
+        var finish = Params()
+        finish.uint(w * h)
+        finish.uint(bands)
+        finish.uint(RenderPlan.AdaptiveTone.airlightCount(pixels: w * h))
+        finish.float(Float.zero)
+        commands.dispatch(kernel, width: 256, [.params(finish), .texture(sums), .texture(dark), .texture(middles ?? renderer.nothing), .storage(state)])
+        transients.release([dark, cutoff, sums])
+        if let middles { transients.release(middles) }
+        return (veil, state)
+    }
+
+    /// Select a percentile one byte at a time. For tone, return the frame's
+    /// statistics around p90 and optionally p99 in the same four passes.
+    /// With no tone, return the airlight cutoff and its tie weight.
+    func adaptiveMiddles(_ proxy: Texture, tone: RenderPlan.AdaptiveTone?, commands: inout Commands) throws -> Texture {
+        let darkChannel = tone == nil
+        let brightTail = (tone?.amounts.highlights ?? 0) < 0
         let pixels = proxy.width * proxy.height
         let bands = (pixels + 8191) / 8192
         let counts = try transients.texture(width: 256, height: bands, format: .rgba32Float, label: "tone histogram")
         var state = renderer.nothing
         for shift in [24, 16, 8, 0] {
-            let next = try transients.texture(width: 1, height: 1, format: .rgba32Float, label: "tone middles")
+            // The intermediate second texel holds the p99 search. On
+            // the final pass it carries the spread of light for Shadows.
+            let second = shift == 0 ? tone?.shadowExposureEV != nil : brightTail
+            let next = try transients.texture(width: second ? 2 : 1, height: 1, format: .rgba32Float, label: "tone middles")
             var params = Params()
             params.uint(pixels)
             params.uint(bands)
             params.uint(shift)
-            params.uint(9 * (pixels - 1) / 10)
+            params.uint(darkChannel ? pixels - RenderPlan.AdaptiveTone.airlightCount(pixels: pixels) : 9 * (pixels - 1) / 10)
+            params.uint(darkChannel ? 1 : 0)
+            params.uint(brightTail ? 99 * (pixels - 1) / 100 : 0)
+            params.float(tone?.recoveryEV ?? 0)
+            params.float(tone?.shadowExposureEV ?? 0)
+            params.float(tone?.shadowBalance ?? 0)
+            params.uint(tone?.shadowExposureEV == nil ? 0 : 1)
             commands.dispatch(try renderer.kernel("middles", "histogram"), width: 256 * bands,
                               [.params(params), .texture(proxy), .texture(state), .storage(counts)])
             commands.dispatch(try renderer.kernel("middles", "select_byte"), width: 256,
@@ -913,7 +969,7 @@ final class RenderPass {
         params.uint(Field.asIs.rawValue)
         params.float(0.0)
         let out = try transients.texture(width: source.width, height: source.height, format: format, label: "blur")
-        if reach <= 4 && format == .r32Float {
+        if reach <= 4 && (format == .r32Float || format == .rg32Float) {
             commands.dispatch(
                 try renderer.kernel("blur", "blur_short", format: format), over: out.bounds,
                 [.params(across), .texture(source), .buffer(buffer), .storage(out)])
@@ -1031,7 +1087,6 @@ final class RenderPass {
     /// The fields `fields.wgsl` works out from a picture.
     enum Field: Int {
         case logLuminance = 0
-        case extremes = 1
         case bright = 2
         case luminance = 3
         case luma = 4

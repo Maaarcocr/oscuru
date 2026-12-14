@@ -4,7 +4,8 @@ import Foundation
 /// setting, the camera's response to it, and the matrix from camera colours to linear ProPhoto
 /// (ROMM, D50) that takes that response to white. The maths is the DNG SDK's (chapter 6 of the DNG
 /// specification), so a file's colour matrices, camera calibration and analog balance mean here
-/// what they mean in Camera Raw; its forward matrices are left aside (see `CameraColorProfile`).
+/// what they mean in Camera Raw. For measured cameras, the fitted matrices replace the file's
+/// generic transform in colour plans. The same calibration controls follow either transform.
 /// This is the one way Oscuru turns a raw file's colours into the working space.
 ///
 /// A neutral at the sensor's clip point (the camera white, largest channel 1) lands on ProPhoto
@@ -19,6 +20,7 @@ public struct RawColor: Sendable {
     }
 
     let spec: CameraColorSpec
+    private let cameraName: String
     public let planes: Int
     /// The shot's white as the file gives it: its as-shot neutral, else its as-shot white, else
     /// D55 (as the DNG SDK takes a file with neither).
@@ -27,6 +29,7 @@ public struct RawColor: Sendable {
     public init(_ negative: RawNegative) throws {
         guard let profile = negative.color else { throw RawNegative.Failure.unsupported("it has no colour matrices") }
         spec = try CameraColorSpec(profile)
+        cameraName = negative.uniqueCameraModel
         planes = profile.planes
         if let neutral = negative.asShotNeutral, neutral.count == profile.planes, neutral.allSatisfy({ $0 > 0 }) {
             asShotWhite = spec.neutralToXY(neutral)
@@ -58,7 +61,8 @@ public struct RawColor: Sendable {
     /// Camera colours to linear ProPhoto for a stage's settings: its white, and its calibration of
     /// the camera's primaries.
     public func transform(_ settings: RenderPlan.RawDevelopment) throws -> Transform {
-        var t = try transform(white: white(settings.whiteBalance))
+        let measured = settings.response.flatMap { $0.name == cameraName && planes == 3 ? $0.transform() : nil }
+        var t = try measured ?? transform(white: white(settings.whiteBalance))
         if planes == 3, let calibration = RawColor.calibration(t, settings) { t.cameraToProPhoto = calibration }
         return t
     }

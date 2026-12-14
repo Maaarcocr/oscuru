@@ -228,15 +228,15 @@ public struct FittedModelParameters: Sendable {
         public var threshold: [Double]
         public var fullAmount: [Double]
         public var fullGain: [Double]
-        public var fullRolloff: [Double]
         public var fullRadius: [Double]
+        public var fullSigma: [Double]
         public var fullRadiusGain: [Double]
         public var fullRadiusRolloff: [Double]
         public var fullDetail: [Double]
+        public var fullDetailSigma: [Double]
         public var fullDetailGain: [Double]
         public var fullDetailRolloff: [Double]
         public var fullMasking: [Double]
-        public var fullMaskGain: [Double]
         public var fullThreshold: [Double]
     }
 }
@@ -299,19 +299,19 @@ extension FittedModelParameters {
             detailRolloff: [0.47, 0.69, 1, 1.45, 1.95, 2.63],
             masking: [0, 10, 25, 50, 75, 100],
             maskGain: [1, 0.98, 0.96, 0.95, 0.9, 0.66],
-            threshold: [0, 0.00152, 0.00537, 0.01566, 0.02773, 0.05011],
-            fullAmount: [0, 40, 80, 150],
-            fullGain: [0, 1.078, 2.616, 6],
-            fullRolloff: [0, 3, 12.8, 36.1],
-            fullRadius: [0.5, 1, 3],
-            fullRadiusGain: [1.265, 1, 0.61],
-            fullRadiusRolloff: [0.75, 1, 0.7],
-            fullDetail: [0, 25, 100],
-            fullDetailGain: [0.41, 1, 2.14],
-            fullDetailRolloff: [0.45, 1, 2.4],
-            fullMasking: [0, 50, 100],
-            fullMaskGain: [1, 0.968, 0.45],
-            fullThreshold: [0, 0.01613, 0.0377]))
+            threshold: [0, 0.00155, 0.00389, 0.0123, 0.02922, 0.06291],
+            fullAmount: [0, 15, 30, 50, 75, 105, 150],
+            fullGain: [0, 0.36, 0.83, 1.63, 2.98, 5.25, 8.5],
+            fullRadius: [0.5, 0.8, 1, 1.4, 2, 3],
+            fullSigma: [0.48, 0.68, 0.81, 1.12, 1.6, 2.4],
+            fullRadiusGain: [1.8, 1.16, 1, 0.8, 0.55, 0.35],
+            fullRadiusRolloff: [1.8, 1.2, 1, 0.85, 0.76, 0.72],
+            fullDetail: [0, 10, 25, 50, 80, 100],
+            fullDetailSigma: [1.45, 1.2, 1, 0.85, 0.79, 0.75],
+            fullDetailGain: [0.37, 0.6, 1, 1.65, 2.27, 2.72],
+            fullDetailRolloff: [2, 1, 1, 1.3, 1.6, 1.9],
+            fullMasking: [0, 10, 25, 50, 75, 100],
+            fullThreshold: [0, 0.012, 0.025, 0.05, 0.08, 0.16]))
 
     private static let a1: [Double] = [0.2667968557571054, -1.545234527092002, 2.4950230308271206, 0.12260687957096622, -0.5023988909941125, 0.2183096203531855, -0.01661607714906904, -0.3414668714593509, 0.6440373918473978, -1.4746339566936404, 0.3258851345374609, -2.231882527221286, 3.419355921673962, 0.2985354044429748, -0.6374332793752233, 0.2656995218061585, -0.11632609151232402, -0.4268494736183023, 0.9011160303744863, -2.037749365773269]
     private static let a2: [Double] = [0.4886002823974525, 5.074056553558596, -5.090288097787888, -2.957428311362693, -0.15612442977170368, -0.0454677576618978, -0.7942381568642621, 0.26805125841373806, 0.6769274596859913, 2.7963717819940728, 0.463181212111893, 5.144196159438252, -5.007018329567407, -2.954316927516373, -0.08124082678537985, -0.10703219725732067, -0.9378116981644146, 0.36674086653412347, 0.7016530194853189, 2.745286629230963]

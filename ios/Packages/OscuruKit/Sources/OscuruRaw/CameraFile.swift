@@ -35,6 +35,22 @@ enum CameraFile {
             bayerWidth: Int(sensor.width), height: Int(sensor.height), orientation: Int(sensor.orientation),
             pattern: [c0, c1, c2, c3].map(Int.init), black: [b0, b1, b2, b3].map(Double.init),
             white: Double(sensor.white), gains: [r, g, b], xyzToCamera: [xx, xy, xz, yx, yy, yz, zx, zy, zz])
+        // Leave the border in place for demosaic. The developer crops after interpolation,
+        // exactly as it does for a DNG, so an odd origin cannot change the Bayer phase.
+        let x = Int(sensor.cropX), y = Int(sensor.cropY)
+        let w = Int(sensor.cropWidth), h = Int(sensor.cropHeight)
+        if x >= 0, y >= 0, w >= 16, h >= 16, x + w <= negative.width, y + h <= negative.height {
+            negative.defaultCrop = (Double(x), Double(y), Double(w), Double(h))
+        }
+        // The second inset is the photographer's framing inside the first.
+        // Keep it editable just like a DNG's DefaultUserCrop.
+        if sensor.frameWidth > 0, sensor.frameHeight > 0 {
+            let crop = negative.defaultCrop
+            let left = Double(sensor.frameX) - crop.x, top = Double(sensor.frameY) - crop.y
+            negative.defaultUserCrop = (
+                top / crop.height, left / crop.width,
+                (top + Double(sensor.frameHeight)) / crop.height, (left + Double(sensor.frameWidth)) / crop.width)
+        }
         func name<T>(_ field: T) -> String {
             withUnsafeBytes(of: field) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
         }

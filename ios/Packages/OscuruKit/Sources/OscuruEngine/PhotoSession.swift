@@ -25,9 +25,6 @@ public final class PhotoSession {
   /// imported from presets sit on the sensor, before it (`RenderPlan.orientation`).
   public let orientation: Int
 
-  /// The file's own white balance (its as-shot neutral), where development starts.
-  private let rawDefaults: (temperature: Float, tint: Float, sharpness: Float, luminanceNoise: Float, colorNoise: Float)
-
   /// What the photo is developed from.
   private enum Origin {
     /// A raw file Oscuru's own developer reads (DNG): its picture, on the graphics processor once
@@ -44,10 +41,8 @@ public final class PhotoSession {
     if case .raw = origin { return true }
     return false
   }
-  /// The file's own lens distortion, which Oscuru's developer leaves to the renderer's geometry
-  /// (Apple's decoder corrects it itself).
-  private var lens: RenderPlan.WarpRectilinear? {
-    if case .raw(let file) = origin { return file.lens }
+  private var rawFacts: RawFacts? {
+    if case .raw(let file) = origin { return file.facts }
     return nil
   }
   /// The frames of the shot, when the camera kept them beside the file (see `FrameSet`).
@@ -112,26 +107,25 @@ public final class PhotoSession {
     let kept = looksRaw ? (try? Data(contentsOf: manifest)).flatMap { try? JSONDecoder().decode(FrameSet.self, from: $0) } : nil
     let set = kept.flatMap { $0.frames.isEmpty ? nil : $0 }
 
+    let defaults: PhotoDefaults
     if looksRaw, let data = try? Data(contentsOf: url, options: .mappedIfSafe),
       let file = try? OscuruRaw.RawSource(data: data, exposure: set.map { $0.brightening(of: $0.merge) } ?? 0, codecs: .system)
     {
       isRaw = true
-      // White balance starts as shot. Noise reduction and sharpening start at zero: Oscuru adds
-      // nothing the person or the assistant did not ask for.
-      rawDefaults = (Float(file.facts.asShotTemperature.kelvin), Float(file.facts.asShotTemperature.tint), 0, 0, 0)
+      defaults = file.facts.photoDefaults
       orientation = PhotoSession.exifOrientation(file.facts.orientation)
       size = CGSize(width: file.width, height: file.height)
       origin = .raw(file)
       frameSet = set
     } else if looksRaw, let file = CoreImageSource(url: url) {
       isRaw = true
-      rawDefaults = (file.temperature, file.tint, 0, 0, 0)
+      defaults = PhotoDefaults(temperature: Double(file.temperature), tint: Double(file.tint))
       orientation = PhotoSession.exifOrientation(file.orientation)
       size = CGSize(width: file.width, height: file.height)
       origin = .appleRaw(file)
     } else {
       isRaw = false
-      rawDefaults = (6500, 0, 0, 0, 0)
+      defaults = PhotoDefaults()
       orientation = PhotoSession.exifOrientation((fileProperties[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue ?? 1)
       guard let source else { throw EngineError.cannotOpen("the file is not an image") }
       let file = try ImageFile(source)
@@ -142,7 +136,7 @@ public final class PhotoSession {
       throw EngineError.cannotOpen("the image is empty")
     }
     info = PhotoSession.describe(
-      url: url, typeIdentifier: typeIdentifier, properties: fileProperties, isRaw: isRaw, size: size, defaults: rawDefaults)
+      url: url, typeIdentifier: typeIdentifier, properties: fileProperties, isRaw: isRaw, size: size, defaults: defaults)
     if let frameSet {
       info.frameSet = frameSet
       info.defaults.frames = FrameMerge(way: frameSet.merge)
@@ -233,7 +227,8 @@ public final class PhotoSession {
       plan = kept.plan
     } else {
       plan = RenderPlan(
-        state: state, defaults: defaults, aspect: key.aspect, camera: isRaw ? (info.make ?? "") : nil, lens: lens, orientation: orientation)
+        state: state, defaults: defaults, aspect: key.aspect, camera: isRaw ? (info.make ?? "") : nil,
+        orientation: orientation, rawFacts: rawFacts)
       plans.append((key, plan))
       if plans.count > PhotoSession.plansKept { plans.removeFirst() }
     }
@@ -463,15 +458,13 @@ public final class PhotoSession {
 
   private static func describe(
     url: URL, typeIdentifier: String, properties: [String: Any], isRaw: Bool, size: CGSize,
-    defaults: (temperature: Float, tint: Float, sharpness: Float, luminanceNoise: Float, colorNoise: Float)
+    defaults: PhotoDefaults
   ) -> PhotoInfo {
     let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
     let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
     var info = PhotoInfo(
       fileName: url.lastPathComponent, typeIdentifier: typeIdentifier, isRaw: isRaw, width: Int(size.width.rounded()), height: Int(size.height.rounded()),
-      defaults: PhotoDefaults(
-        temperature: Double(defaults.temperature), tint: Double(defaults.tint), sharpening: Double(defaults.sharpness) * 100,
-        noiseReduction: Double(defaults.luminanceNoise) * 100, colorNoiseReduction: Double(defaults.colorNoise) * 100))
+      defaults: defaults)
     func number(_ value: Any?) -> Double? { (value as? NSNumber)?.doubleValue }
     info.make = tiff[kCGImagePropertyTIFFMake as String] as? String
     info.model = tiff[kCGImagePropertyTIFFModel as String] as? String

@@ -43,15 +43,18 @@ public struct StateError: Error, Equatable, CustomStringConvertible {
 }
 
 /// Where a photo's settings start, when that is not the generic default: the as-shot white balance
-/// and the RAW decoder's own sharpening and noise reduction.
+/// and the initial sharpening and noise reduction for this capture.
 public struct PhotoDefaults: Codable, Equatable, Sendable {
     public var temperature: Double
     public var tint: Double
     public var sharpening: Double
+    // Older saved defaults have only the amount and use the standard radius and mask.
+    public var sharpenRadius: Double?
+    public var sharpenEdgeMasking: Double?
     public var noiseReduction: Double
     public var colorNoiseReduction: Double
-    /// How the camera framed the photo when it was zoomed between lenses: its settings start with
-    /// this crop, and the rest of the frame is still there to zoom out to. Nil for the whole frame.
+    /// The camera's framing, from a zoom between lenses or a crop recorded in the RAW file.
+    /// The rest of the frame is still there to zoom out to. Nil for the whole frame.
     public var framing: Crop?
     /// How the camera merged a shot's frames into the photo's file, when it kept them: where
     /// their merging starts. Nil for any other photo.
@@ -118,14 +121,17 @@ public struct EditingState: Codable, Equatable, Sendable {
     /// balance and the RAW decoder's own sharpening and noise reduction.
     public init(defaults: PhotoDefaults = PhotoDefaults()) {
         var develop = Develop.photo
-        func start(_ name: String, _ value: Double) -> JSONValue {
+        func start(_ name: String, _ value: Double, whole: Bool = true) -> JSONValue {
             let spec = DevelopSpecs.spec(named: name)!
-            return .number(value.isFinite ? Swift.min(spec.max, Swift.max(spec.min, value.rounded())) : spec.defaultValue)
+            let amount = whole ? value.rounded() : value
+            return .number(amount.isFinite ? Swift.min(spec.max, Swift.max(spec.min, amount)) : spec.defaultValue)
         }
         try! develop.set(
             [
                 "Temperature": start("Temperature", defaults.temperature), "Tint": start("Tint", defaults.tint),
                 "Sharpness": start("Sharpness", defaults.sharpening), "LuminanceSmoothing": start("LuminanceSmoothing", defaults.noiseReduction),
+                "SharpenRadius": start("SharpenRadius", defaults.sharpenRadius ?? develop["SharpenRadius"], whole: false),
+                "SharpenEdgeMasking": start("SharpenEdgeMasking", defaults.sharpenEdgeMasking ?? develop["SharpenEdgeMasking"]),
                 "ColorNoiseReduction": start("ColorNoiseReduction", defaults.colorNoiseReduction),
             ], path: "defaults")
         self.develop = develop

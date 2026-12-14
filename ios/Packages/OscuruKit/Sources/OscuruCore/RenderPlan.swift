@@ -12,7 +12,7 @@ import Foundation
 /// an export of the same plan look the same.
 public struct RenderPlan: Codable, Equatable, Sendable {
     /// Bumped whenever the meaning of a stage changes, so renderers can refuse a plan they predate.
-    public static let version = 2
+    public static let version = 7
     public var version = RenderPlan.version
 
     /// What the RAW developer does before the stages (pipeline stage 1).
@@ -98,6 +98,7 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         }
 
         public var whiteBalance: WhiteBalance
+        var response: CameraResponse?
         /// Camera calibration (−100…100): moves the camera's own primaries in hue and saturation.
         public var redHue = 0.0
         public var redSaturation = 0.0
@@ -208,6 +209,12 @@ public struct RenderPlan: Codable, Equatable, Sendable {
     /// fitted base, `FittedModel`), then Camera Raw's shadow tint.
     public struct Profile: Codable, Equatable, Sendable {
         public var maps: [HueSatMap]
+        package var response: CameraResponse?
+        package var sceneGain: Double?
+        /// How much of the negative tail to remove before computing hue.
+        /// Embedded curves and the tungsten fit use nonnegative primaries.
+        /// The standard fit was measured on the signed camera conversion.
+        public var blackFloorWeight: Double?
         /// −1 (green) … 1 (magenta), in the shadows.
         public var shadowTint: Double
 
@@ -270,11 +277,47 @@ public struct RenderPlan: Codable, Equatable, Sendable {
 
         public var amounts: Amounts
         public var local: [Local<Amounts>] = []
+        /// Global highlight recovery and shadow lift extend into the midtones on noisy negatives.
+        /// Its final weight depends on the frame's colours and highlight headroom.
+        public var recoveryEV: Double?
+        /// Maximum EV restored in deep shadows when unfiltered chroma can
+        /// dominate the frame's saturation.
+        public var shadowProtection: Double?
+        /// On a fitted Bayer negative, meter the shadow distribution and
+        /// backlighting before the user's exposure edit.
+        public var shadowExposureEV: Double?
+
+        /// Opposing global adjustments cancel the shared part of the response.
+        /// A mask must never change the metering of the rest of the picture.
+        package var shadowBalance: Double {
+            Swift.min(0, amounts.highlights) + Swift.max(0, amounts.shadows)
+        }
+
+        /// A smoothstep's steepest slope is 1.5 / width. After the ordinary
+        /// Highlights and Shadows terms (widths 7 and 3.375), reserve enough
+        /// slope for the 2.25-stop transition back into full recovery. Round
+        /// down from 1.5 − 0.482 |h| − s so the global curve stays increasing.
+        static func protectionLimit(highlights h: Double, shadows s: Double) -> Double {
+            Swift.max(0, 1.4 + 0.5 * Swift.min(h, 0) - Swift.max(s, 0))
+        }
         /// The base layer's radius (guided filter), clarity's and texture's blur radii, dehaze's veil radius.
         public var baseRadius = 0.03
         public var clarityRadius = 0.012
         public var textureRadius = 0.0025
-        public var veilRadius = 0.02
+        public var veilRadius = 0.087
+
+        /// Effective sample count after sharing the last rank across ties.
+        package static func airlightCount(pixels: Int) -> Int { Swift.max(1, pixels / 1000) }
+
+        /// Preserve the fractional radius when sampling the colour around a light.
+        package static func airlightRadius(edge: Int) -> Float { Swift.max(1, 0.008 * Float(edge)) }
+
+        /// Radii on the same proxy in every tile. The air estimate uses
+        /// a wider neighbourhood than the local veil.
+        public func hazeRadii(edge: Int) -> (veil: Int, air: Int, guide: Int) {
+            func pixels(_ fraction: Double) -> Int { Swift.max(1, Int((fraction * Double(edge)).rounded())) }
+            return (pixels(0.00545), Int(Self.airlightRadius(edge: edge).rounded()), pixels(veilRadius))
+        }
 
         public init(amounts: Amounts, local: [Local<Amounts>] = []) {
             self.amounts = amounts
@@ -345,6 +388,13 @@ public struct RenderPlan: Codable, Equatable, Sendable {
     /// (display light to display light) follow, each blended in by its mask.
     public struct ToneCurve: Codable, Equatable, Sendable {
         public var curve: Table
+        /// How far the middle channel follows its own curve in bright colours.
+        /// Older plans and ordinary curves preserve its place between the other two.
+        public var shoulder: Double?
+        /// In the fitted RAW look, how far green must depart from the hue line
+        /// in warm colours for half the difference to follow its own curve.
+        public var greenKnee: Double?
+        package var response: CameraResponse?
         /// The photo's Whites, Blacks and Contrast, which follow the picture's own levels; nil when all are 0.
         public var levels: Levels?
         /// Local adjustments' Whites, Blacks and Contrast: fixed curves (measured: the same on
@@ -574,30 +624,52 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         public init(mask: Mask) { self.mask = mask }
     }
 
-    /// The destination: linear ProPhoto to these primaries and encoding, fitted into range.
+    /// The destination. Convert linear ProPhoto to the requested primaries before clipping.
     public struct Output: Codable, Equatable, Sendable {
         public enum Space: String, Codable, Equatable, Sendable { case displayP3, sRGB }
-        /// How colours outside the destination come into it.
-        public enum Gamut: String, Codable, Equatable, Sendable {
-            /// Each pixel moves toward its own luminance (clamped to 0…1) just far enough.
-            case towardLuminance
-        }
-
         public var space: Space
-        public var gamut = Gamut.towardLuminance
 
         public init(space: Space = .displayP3) { self.space = space }
 
         /// Linear ProPhoto (D50) to the space's linear RGB (D65, Bradford), row-major. Display P3's
         /// is also how mask ranges are measured.
         public static func matrix(_ space: Space) -> [Double] { ProfileTables.fromProPhoto(space == .displayP3 ? 3 : 0) }
-
-        /// The space's luminance from its linear RGB.
-        public static func lumaWeights(_ space: Space) -> [Double] { space == .displayP3 ? [0.2289746, 0.6917385, 0.0792869] : [0.2126, 0.7152, 0.0722] }
     }
 }
 
 // MARK: - From settings
+
+private extension RawFacts {
+    /// Standard deviation at 18% grey after baseline exposure. Use the capture's
+    /// green channel so edits to exposure or white balance cannot change this weight.
+    var lowLightWeight: Double {
+        guard isMosaic, let model = noise.dropFirst().first ?? noise.first,
+              (0...1).contains(model.scale), (0...1).contains(model.offset) else { return 0 }
+        let gain = pow(2, baselineExposure)
+        guard gain.isFinite, gain > 0 else { return 0 }
+        let deviation = gain * model.deviation(at: 0.18 / gain)
+        return deviation.isFinite ? ColorPipeline.smoothstep(0.004, 0.016, deviation) : 0
+    }
+}
+
+private extension EmbeddedProfile {
+    /// ProfileToneCurve is a list of linear input/output pairs. Validate it as a whole
+    /// before replacing the fitted curve, including its accompanying exposure offset.
+    var renderCurve: (curve: RenderPlan.Table, offset: Double)? {
+        guard toneCurve.count >= 4, toneCurve.count.isMultiple(of: 2),
+              toneCurve.first == 0, toneCurve[toneCurve.count - 2] == 1,
+              (-16...16).contains(baselineExposureOffset) else { return nil }
+        var inputs: [Double] = [], outputs: [Double] = []
+        for i in stride(from: 0, to: toneCurve.count, by: 2) {
+            let x = Double(toneCurve[i]), y = Double(toneCurve[i + 1])
+            guard x > (inputs.last ?? -1), (0...1).contains(y), y >= (outputs.last ?? 0) else { return nil }
+            inputs.append(x)
+            outputs.append(y)
+        }
+        let curve = RenderPlan.table(.log2(minEV: -16, maxEV: 8)) { FittedModel.interp($0, inputs, outputs) }
+        return (curve, baselineExposureOffset)
+    }
+}
 
 extension RenderPlan {
     /// The plan for a photo's state. `aspect` is the developed image's width over height (before
@@ -609,11 +681,19 @@ extension RenderPlan {
     /// (`FittedModel.defaultExposure`), and its black and white is the fitted monochrome treatment.
     public init(
         state: EditingState, defaults: PhotoDefaults, aspect: Double, camera: String? = nil, lens: WarpRectilinear? = nil,
-        orientation: Int = 1, output: Output = Output()
+        orientation: Int = 1, output: Output = Output(), rawFacts: RawFacts? = nil
     ) {
+        let camera = rawFacts?.make ?? camera
+        let orientation = rawFacts?.orientation ?? orientation
+        let lens = rawFacts?.lens ?? lens
         self.orientation = orientation
         // A creative profile's own settings add to the photo's, at its amount (Camera Raw keeps them in the look).
         var state = state
+        // The default RAW grey mixer was fitted with Adobe Monochrome's own
+        // settings cancelled. Apply them once, just as for a named preset.
+        if camera != nil, state.develop.convertToGrayscale, state.profile == nil {
+            state.profile = CreativeProfile(name: "Adobe Monochrome", tables: nil)
+        }
         if let profile = state.profile, case let own = profile.effectiveSettings, !own.isEmpty {
             state.develop = state.develop.adding(own, times: profile.amount)
         }
@@ -621,6 +701,10 @@ extension RenderPlan {
         let base = EditingState(defaults: defaults).develop
         let asShot = d["Temperature"] == base["Temperature"] && d["Tint"] == base["Tint"]
         var raw = RawDevelopment(whiteBalance: asShot ? .asShot : .temperature(kelvin: d["Temperature"], tint: d["Tint"]))
+        // Preserve the independently fitted monochrome response. Files
+        // with embedded colour data keep their own development path.
+        let response = d.convertToGrayscale ? nil : rawFacts?.measuredCapture?.resolve(raw.whiteBalance)
+        raw.response = response
         raw.redHue = d["RedHue"]
         raw.redSaturation = d["RedSaturation"]
         raw.greenHue = d["GreenHue"]
@@ -658,14 +742,36 @@ extension RenderPlan {
             let gains = FittedModel.localWhiteBalanceGains(temperature: a["LocalTemperature"] / 100, tint: a["LocalTint"] / 100).map { pow(2, $0) }
             return Local(mask: index, value: gains)
         }
-        let exposure = d["Exposure2012"] + (camera.map { FittedModel.defaultExposure(make: $0) } ?? 0)
+        // A DNG with its own tone response (notably ProRAW) has already had its baseline
+        // exposure and gain map applied by the developer. Its profile and the fitted camera
+        // response are alternatives. Stacking them lifts shadows by more than a stop.
+        let embedded = rawFacts?.profile.renderCurve
+        let offset = embedded?.offset ?? (response == nil ? camera.map { FittedModel.defaultExposure(make: $0) } ?? 0 : 0)
+        let exposure = d["Exposure2012"] + offset
         if exposure != 0 || !localGains.isEmpty { stages.append(.exposure(Exposure(gain: pow(2, exposure), local: localGains))) }
 
         // A RAW gets the fitted base: profile maps and base curve. Any other file is already a
         // picture, so like Camera Raw's embedded profile it keeps its own colours and tones.
-        let fitted = FittedModelParameters.fitted.profile
-        let maps = camera == nil ? [] : [HueSatMap(fitted.standard), HueSatMap(fitted.colorLook)]
-        if !maps.isEmpty || d["ShadowTint"] != 0 { stages.append(.profile(Profile(maps: maps, shadowTint: d["ShadowTint"] / 100))) }
+        // The extra warm fit describes a noisy capture under tungsten light.
+        // Setting a cool white balance on daylight must not introduce it. As the
+        // edit moves away from tungsten, fade back to the ordinary response.
+        let lowLight = rawFacts?.lowLightWeight
+        let warm = FittedModel.tungstenWeight(
+            make: camera ?? "", kelvin: Swift.max(defaults.temperature, d["Temperature"]), strength: lowLight ?? 1)
+        let fitted = embedded == nil && camera != nil
+        let look = fitted && response == nil ? FittedModel.colorLook(tungstenWeight: warm) : nil
+        let maps = look.map { [HueSatMap(FittedModelParameters.fitted.profile.standard), HueSatMap($0)] } ?? []
+        if embedded != nil || fitted || d["ShadowTint"] != 0 {
+            var profile = Profile(maps: maps, shadowTint: d["ShadowTint"] / 100)
+            // Even an identity DNG curve moves the middle channel if a negative
+            // primary enters the hue ratio. Preserve headroom above white.
+            if let response, let rawFacts {
+                profile.response = response
+                profile.sceneGain = exp2(rawFacts.baselineExposure + exposure)
+            } else if embedded != nil { profile.blackFloorWeight = 1 }
+            else if look != nil, warm > 0 { profile.blackFloorWeight = warm }
+            stages.append(.profile(profile))
+        }
 
         func amounts(_ develop: Develop, prefix: String) -> AdaptiveTone.Amounts {
             AdaptiveTone.Amounts(
@@ -680,7 +786,30 @@ extension RenderPlan {
             return values.isZero ? nil : Local(mask: index, value: values)
         }
         let global = amounts(d, prefix: "")
-        if !global.isZero || !localTone.isEmpty { stages.append(.adaptiveTone(AdaptiveTone(amounts: global, local: localTone))) }
+        if !global.isZero || !localTone.isEmpty {
+            var tone = AdaptiveTone(amounts: global, local: localTone)
+            if fitted, rawFacts?.isMosaic == true, global.shadows > 0 || global.highlights < 0 {
+                tone.shadowExposureEV = d["Exposure2012"]
+            }
+            // The wider response was measured under the same conditions as
+            // the tungsten profile. Noise tags alone can be wildly overstated.
+            if fitted, let lowLight, warm > 0 {
+                // Fit the two responses separately. Lifting shadows also moves midtones
+                // when Highlights is untouched, but only on the noisiest captures.
+                let h = Swift.min(0, global.highlights), s = Swift.max(0, global.shadows)
+                let recover = h * (1 + 0.55 * ColorPipeline.smoothstep(0, 0.55, -h))
+                let lift = s * (1 + 0.55 * s * s)
+                let ev = warm * (recover + lowLight * lift)
+                if ev != 0 { tone.recoveryEV = ev }
+                if ev < 0, raw.colorNoiseReduction < 1 {
+                    // The largest change in the measured shadow response occurs
+                    // between Colour Noise Reduction 0 and 1. Keep fractional edits continuous.
+                    let unfiltered = 1 - ColorPipeline.smoothstep(0, 1, raw.colorNoiseReduction)
+                    tone.shadowProtection = unfiltered * AdaptiveTone.protectionLimit(highlights: h, shadows: s)
+                }
+            }
+            stages.append(.adaptiveTone(tone))
+        }
 
         let localLevels = state.local.enumerated().compactMap { index, adjustment -> Local<LocalTone>? in
             let a = adjustment.develop
@@ -693,13 +822,19 @@ extension RenderPlan {
                 channels: whites == 0 && blacks == 0 ? nil : encoded { FittedModel.localTone(FittedModel.localTone($0, .blacks, blacks), .whites, whites) },
                 tone: contrast == 0 ? nil : encoded { FittedModel.localTone($0, .contrast, contrast) }))
         }
-        let baseCurve = RenderPlan.baseToneCurve(d, raw: camera != nil)
+        let baseCurve = embedded?.curve ?? response?.camera?.curve ?? look.map(RenderPlan.baseToneCurve)
         let levels = ["Whites2012", "Blacks2012", "Contrast2012"].contains { d[$0] != 0 }
             ? Levels(whites: d["Whites2012"], blacks: d["Blacks2012"], contrast: d["Contrast2012"]) : nil
         if baseCurve != nil || levels != nil || !localLevels.isEmpty || !localBalance.isEmpty {
-            stages.append(.toneCurve(ToneCurve(
+            var tone = ToneCurve(
                 curve: baseCurve ?? RenderPlan.table(.sRGB) { $0 }, levels: levels, localTones: localLevels,
-                balance: localBalance.isEmpty ? nil : Balance.fitted(localBalance))))
+                balance: localBalance.isEmpty ? nil : Balance.fitted(localBalance))
+            tone.response = response
+            if look != nil {
+                if warm > 0 { tone.shoulder = 0.8 * warm }
+                tone.greenKnee = 0.035
+            }
+            stages.append(.toneCurve(tone))
         }
 
         if let profile = state.profile, let cube = ColorPipeline.profileCube(profile, size: 33) {
@@ -714,7 +849,8 @@ extension RenderPlan {
         }
         if colour != nil || !localColour.isEmpty { stages.append(.pointColor(PointColor(cube: colour, local: localColour))) }
 
-        let sharpen = d["Sharpness"] == base["Sharpness"] ? 0 : Swift.min(1, d["Sharpness"] / 150)
+        // Neither the RAW decoder nor the raster reader applies sharpening.
+        let sharpen = Swift.min(1, d["Sharpness"] / 150)
         let localSharpen = state.local.enumerated().compactMap { index, a in a.develop["LocalSharpness"] == 0 ? nil : Local(mask: index, value: a.develop["LocalSharpness"] / 100) }
         let localSmooth = state.local.enumerated().compactMap { index, a in
             a.develop["LocalLuminanceNoise"] <= 0 ? nil : Local(mask: index, value: a.develop["LocalLuminanceNoise"] / 100)
@@ -836,12 +972,10 @@ extension RenderPlan {
         return Geometry(outputAspect: outWidth / outHeight, homography: rounded)
     }
 
-    /// Scene light to display light: for a RAW the fitted base curve (`FittedModel`, its colour
-    /// look), for any other file none (nil).
-    static func baseToneCurve(_ d: Develop, raw: Bool = true) -> Table? {
-        guard raw else { return nil }
+    /// Scene light to display light, paired with the selected RAW colour look.
+    static func baseToneCurve(_ look: FittedModelParameters.ProfileMap) -> Table {
         let profile = FittedModelParameters.fitted.profile
-        return table(.log2(minEV: -16, maxEV: 8)) { x in FittedModel.interp(x, profile.curveKnots, profile.colorLook.curve) }
+        return table(.log2(minEV: -16, maxEV: 8)) { x in FittedModel.interp(x, profile.curveKnots, look.curve) }
     }
 
     static func table(_ encoding: TableEncoding, count: Int = 4096, _ f: (Double) -> Double) -> Table {
