@@ -63,13 +63,16 @@ const OP_CANVAS = 12u;
 
 // MARK: Resampling
 
-fn catmull_rom_weights(t: f32) -> vec4f {
+fn cubic_weights(t: f32, amount: f32) -> vec4f {
     let t2 = t * t;
     let t3 = t2 * t;
-    return vec4f((-t3 + 2.0 * t2 - t) * 0.5, (3.0 * t3 - 5.0 * t2 + 2.0) * 0.5, (-3.0 * t3 + 4.0 * t2 + t) * 0.5, (t3 - t2) * 0.5);
+    let sharp = vec4f(-t3 + 2.0 * t2 - t, 3.0 * t3 - 5.0 * t2 + 2.0, -3.0 * t3 + 4.0 * t2 + t, t3 - t2) * 0.5;
+    if (amount == 0.0) { return sharp; }
+    let spline = vec4f(1.0 - 3.0*t + 3.0*t2 - t3, 4.0 - 6.0*t2 + 3.0*t3, 1.0 + 3.0*t + 3.0*t2 - 3.0*t3, t3) / 6.0;
+    return mix(sharp, spline, amount);
 }
 
-// Where ReferenceRenderer.resample reads one output pixel: the Catmull-Rom taps on the
+// Where ReferenceRenderer.resample reads one output pixel: the cubic taps on the
 // block-averaged developed image (edges clamped, in texels of the block region bound), and the lens
 // vignetting's gain. The same for the photo and each of its frame areas.
 struct Taps {
@@ -95,8 +98,8 @@ fn taps(position: vec2i) -> Taps {
     let ix = i32(x0);
     let iy = i32(y0);
     var t: Taps;
-    t.wx = catmull_rom_weights(sx - x0);
-    t.wy = catmull_rom_weights(sy - y0);
+    t.wx = cubic_weights(sx - x0, real(g + 32u));
+    t.wy = cubic_weights(sy - y0, real(g + 33u));
     for (var i = 0; i < 4; i++) {
         t.columns[i] = clamp(ix - 1 + i, 0, size.x - 1) - params.block_origin.x;
         t.rows[i] = clamp(iy - 1 + i, 0, size.y - 1) - params.block_origin.y;

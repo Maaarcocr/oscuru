@@ -396,17 +396,17 @@ public enum ReferenceRenderer {
     /// Each output pixel's centre goes through `place`, and its value is times the lens vignetting's gain. Where an output pixel spans s source
     /// pixels (measured at the frame's middle, the larger of its two steps), the source is first
     /// averaged in blocks of k × k pixels (`blockSize`; blocks at the right and bottom edges average
-    /// the pixels they have); then sampled with Catmull-Rom weights, edges clamped.
+    /// the pixels they have). Sample with a four-tap cubic on each axis, edges clamped.
     static func resample(_ source: ReferenceImage, geometry g: RenderPlan.Geometry, width: Int, height: Int) -> ReferenceImage {
         let sw = Double(source.width)
         let sh = Double(source.height)
-        let k = blockSize(g, sourceWidth: source.width, sourceHeight: source.height, width: width, height: height)
+        let (k, smoothing) = sampling(g, sourceWidth: source.width, sourceHeight: source.height, width: width, height: height)
         let prefiltered = k == 1 ? source : blockAverage(source, k)
         var out = ReferenceImage(width: width, height: height, pixels: [Float](repeating: 0, count: width * height * 3))
         for y in 0..<height {
             for x in 0..<width {
                 let ((sx, sy), gain) = placeAndGain(g, (Double(x) + 0.5) / Double(width), (Double(y) + 0.5) / Double(height), sourceWidth: source.width, sourceHeight: source.height)
-                out[x, y] = catmullRom(prefiltered, sx * sw / Double(k) - 0.5, sy * sh / Double(k) - 0.5).map { $0 * gain }
+                out[x, y] = cubic(prefiltered, sx * sw / Double(k) - 0.5, sy * sh / Double(k) - 0.5, smoothing: smoothing).map { $0 * gain }
             }
         }
         return out
@@ -419,18 +419,44 @@ public enum ReferenceRenderer {
     /// two so that a raw development's noise reduction, made at 1/2 or 1/4 inside the blocks, nests
     /// in them (docs/pipeline.md, stage 1).
     public static func blockSize(_ g: RenderPlan.Geometry, sourceWidth: Int, sourceHeight: Int, width: Int, height: Int) -> Int {
-        func at(_ u: Double, _ v: Double) -> (Double, Double) { place(g, u, v, sourceWidth: sourceWidth, sourceHeight: sourceHeight) }
-        let (cx, cy) = at(0.5, 0.5)
-        let (ax, ay) = at(0.5 + 1 / Double(width), 0.5)
-        let (bx, by) = at(0.5, 0.5 + 1 / Double(height))
-        let sw = Double(sourceWidth)
-        let sh = Double(sourceHeight)
-        let span = Swift.max(hypot((ax - cx) * sw, (ay - cy) * sh), hypot((bx - cx) * sw, (by - cy) * sh))
+        sampling(g, sourceWidth: sourceWidth, sourceHeight: sourceHeight, width: width, height: height).block
+    }
+
+    /// The two steps through the frame give both the block size and the remaining
+    /// footprint on each source axis. Use the same footprint for every tile.
+    package static func sampling(_ g: RenderPlan.Geometry, sourceWidth: Int, sourceHeight: Int, width: Int, height: Int)
+        -> (block: Int, smoothing: SIMD2<Double>)
+    {
+        func steps(_ geometry: RenderPlan.Geometry) -> (SIMD2<Double>, SIMD2<Double>) {
+            func at(_ u: Double, _ v: Double) -> SIMD2<Double> {
+                let (x, y) = place(geometry, u, v, sourceWidth: sourceWidth, sourceHeight: sourceHeight)
+                return SIMD2(x, y)
+            }
+            let size = SIMD2(Double(sourceWidth), Double(sourceHeight))
+            let centre = at(0.5, 0.5)
+            return ((at(0.5 + 1 / Double(width), 0.5) - centre) * size,
+                    (at(0.5, 0.5 + 1 / Double(height)) - centre) * size)
+        }
+        let (dx, dy) = steps(g)
+        let span = Swift.max(hypot(dx.x, dx.y), hypot(dy.x, dy.y))
         let limit = Swift.max(sourceWidth, sourceHeight)
         let half = span.isFinite ? Swift.max(1, Int(Swift.min(Double(limit), (span / 2).rounded(.up)))) : limit
         var k = 1
         while k < half { k *= 2 }
-        return k
+        // Keep Catmull-Rom at native scale and when enlarging. As a pixel
+        // spans one to two blocks, interpolate in squared width towards a
+        // cubic B-spline. This suppresses aliasing without extra texture reads.
+        func smoothing(_ a: Double, _ b: Double) -> Double {
+            let footprint = (a * a + b * b) / (Double(k) * Double(k))
+            guard footprint > 1.000001 else { return 0 }
+            return Swift.min(1, (footprint - 1) / 3)
+        }
+        // A camera's warp is part of native development. Keep its interpolation
+        // identical to the separate colour-plane warps at the sensor's resolution.
+        var framing = g
+        framing.lens = nil
+        let (x, y) = g.lens == nil ? (dx, dy) : steps(framing)
+        return (k, SIMD2(smoothing(x.x, y.x), smoothing(x.y, y.y)))
     }
 
     static func blockAverage(_ image: ReferenceImage, _ k: Int) -> ReferenceImage {
@@ -451,18 +477,25 @@ public enum ReferenceRenderer {
     }
 
     static func catmullRom(_ image: ReferenceImage, _ x: Double, _ y: Double) -> [Double] {
-        func weights(_ t: Double) -> [Double] {
+        cubic(image, x, y, smoothing: .zero)
+    }
+
+    static func cubic(_ image: ReferenceImage, _ x: Double, _ y: Double, smoothing: SIMD2<Double>) -> [Double] {
+        func weights(_ t: Double, _ amount: Double) -> SIMD4<Double> {
             let t2 = t * t
             let t3 = t2 * t
-            return [(-t3 + 2 * t2 - t) / 2, (3 * t3 - 5 * t2 + 2) / 2, (-3 * t3 + 4 * t2 + t) / 2, (t3 - t2) / 2]
+            let sharp = SIMD4(-t3 + 2 * t2 - t, 3 * t3 - 5 * t2 + 2, -3 * t3 + 4 * t2 + t, t3 - t2) / 2
+            guard amount > 0 else { return sharp }
+            let smooth = SIMD4(1 - 3 * t + 3 * t2 - t3, 4 - 6 * t2 + 3 * t3, 1 + 3 * t + 3 * t2 - 3 * t3, t3) / 6
+            return sharp + (smooth - sharp) * amount
         }
         // Match the GPU's resampler. All four taps coincide beyond the edge.
         let x = Swift.min(Double(image.width + 3), Swift.max(-4, x))
         let y = Swift.min(Double(image.height + 3), Swift.max(-4, y))
         let x0 = Int(floor(x))
         let y0 = Int(floor(y))
-        let wx = weights(x - Double(x0))
-        let wy = weights(y - Double(y0))
+        let wx = weights(x - Double(x0), smoothing.x)
+        let wy = weights(y - Double(y0), smoothing.y)
         var sum = [0.0, 0.0, 0.0]
         for j in 0..<4 {
             let row = Swift.min(Swift.max(y0 - 1 + j, 0), image.height - 1)

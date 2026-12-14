@@ -6,7 +6,7 @@
 // the lens vignetting's gain (1 otherwise). The block at `g`: homography (9), has distortion,
 // k0…k3, centre (2), has lens, lens radial (4), tangential (2), lens centre in pixels (2), its
 // corner distance, source width and height, the corner's distance, block size k, block image width
-// and height, vignette terms count, exponent, terms…
+// and height, cubic smoothing on each axis, vignette terms count, exponent, terms…
 fn place_with(g: u32, u: f32, v: f32, gained: bool, lens: bool) -> vec3f {
     let w = real(g + 6u) * u + real(g + 7u) * v + real(g + 8u);
     if (w <= 1e-6) { return vec3f(-1.0, -1.0, 1.0); }
@@ -22,15 +22,15 @@ fn place_with(g: u32, u: f32, v: f32, gained: bool, lens: bool) -> vec3f {
     let dy = (y - cy) * height;
     let r2 = (dx * dx + dy * dy) / (corner * corner);
     var gain = 1.0;
-    let terms = data[g + 32u];
+    let terms = data[g + 34u];
     if (gained && terms > 0u) {
         var sum = 1.0;
         var power = r2;
         for (var j = 0u; j < terms; j++) {
-            sum += real(g + 34u + j) * power;
+            sum += real(g + 36u + j) * power;
             power *= r2;
         }
-        gain = pow(max(sum, 1e-6), real(g + 33u));
+        gain = pow(max(sum, 1e-6), real(g + 35u));
     }
     if (data[g + 9u] != 0u) {
         // Hold the manual distortion at the corner outside the photograph.

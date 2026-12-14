@@ -118,6 +118,21 @@ struct TileTests {
         #expect(difference.meetsSpatial, "\(difference)")
     }
 
+    @Test func shrinkingStripesAtAnIntegerPhaseStillSamplesTheNeighbours() throws {
+        // With a two-pixel step and this offset, every centre lands on a black stripe.
+        // At that phase the cubic B-spline reads one sixth from each white neighbour.
+        let source = ReferenceImage(width: 64, height: 64) { x, _ in
+            let value = x.isMultiple(of: 2) ? 0.0 : 1.0
+            return [value, value, value]
+        }
+        let g = RenderPlan.Geometry(outputAspect: 1, homography: [1, 0, -0.5 / 64, 0, 1, 0, 0, 0, 1])
+        let plan = OscuruGPUTests.plan([.geometry(g)], proxyEdge: 8)
+        let frame = try FrameRender(renderer: renderer, plan: plan, source: ImageSource(source), width: 32, height: 32, output: .linear)
+        let tile = PixelRect(x: 7, y: 9, width: 19, height: 11)
+        let pixels = try rgb(of: try frame.render(tile), gpu: gpu)
+        #expect(pixels.allSatisfy { abs($0 - 1.0 / 3) < 1e-5 })
+    }
+
     @Test func canvasUsesFrameCoordinatesAfterSpatialEffects() throws {
         var state = EditingState()
         try state.set(["PerspectiveScale": .number(50)])

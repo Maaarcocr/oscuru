@@ -14,6 +14,36 @@ final class ReferenceRendererTests: XCTestCase {
         RenderPlan(raw: RenderPlan.RawDevelopment(whiteBalance: .asShot), masks: masks.map(RenderPlan.MaskPlan.init), stages: stages)
     }
 
+    func testCubicFilterFollowsTheSourceAxesAfterTheBlockAverage() {
+        func sample(_ h: [Double], _ width: Int, _ height: Int) -> (block: Int, smoothing: SIMD2<Double>) {
+            let g = RenderPlan.Geometry(outputAspect: Double(width) / Double(height), homography: h)
+            return ReferenceRenderer.sampling(g, sourceWidth: 96, sourceHeight: 64, width: width, height: height)
+        }
+        XCTAssertEqual(sample(identity, 96, 64).smoothing, .zero)
+        XCTAssertEqual(sample(identity, 192, 128).smoothing, .zero)
+        let crop = [0.5, 0, 0.25, 0, 0.5, 0.25, 0, 0, 1]
+        XCTAssertEqual(sample(crop, 48, 32).smoothing, .zero)
+        let turned = sample([0, 1, 0, -1, 0, 1, 0, 0, 1], 64, 64)
+        XCTAssertEqual(turned.smoothing.x, (1.5 * 1.5 - 1) / 3, accuracy: 1e-12)
+        XCTAssertEqual(turned.smoothing.y, 0)
+        let smaller = sample(identity, 32, 32)
+        XCTAssertEqual(smaller.block, 2)
+        XCTAssertEqual(smaller.smoothing.x, turned.smoothing.x, accuracy: 1e-12)
+        XCTAssertEqual(smaller.smoothing.y, 0)
+    }
+
+    func testCubicFilterPreservesFlatFieldsAndLinearGradients() {
+        let ramp = ReferenceImage(width: 8, height: 8) { x, y in [0.25, Double(x), Double(y)] }
+        for amount in [0.0, 0.25, 0.75, 1.0] {
+            for x in [2.0, 2.25, 3.5, 4.875] {
+                let rgb = ReferenceRenderer.cubic(ramp, x, 3.625, smoothing: SIMD2(amount, 1 - amount))
+                XCTAssertEqual(rgb[0], 0.25, accuracy: 1e-12)
+                XCTAssertEqual(rgb[1], x, accuracy: 1e-12)
+                XCTAssertEqual(rgb[2], 3.625, accuracy: 1e-12)
+            }
+        }
+    }
+
     func testAPlanWithNoStagesOnlyEncodesTheOutput() {
         let out = ReferenceRenderer.render(plan([]), developed: grey(0.18), width: 8, height: 6)
         // A neutral stays neutral through the white-point adaptation, sRGB-encoded.

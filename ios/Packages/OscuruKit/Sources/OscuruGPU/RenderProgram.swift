@@ -120,7 +120,7 @@ struct RenderProgram {
 
     /// The block `render.wgsl`'s `place_and_gain` and `resample` read, for a developed image of
     /// `sourceWidth` × `sourceHeight` averaged in blocks of `k`.
-    mutating func geometry(_ g: RenderPlan.Geometry, sourceWidth: Int, sourceHeight: Int, k: Int) -> UInt32 {
+    mutating func geometry(_ g: RenderPlan.Geometry, sourceWidth: Int, sourceHeight: Int, k: Int, smoothing: SIMD2<Double>) -> UInt32 {
         let at = offset
         floats(g.homography, count: 9)
         flag(g.distortion != [1, 0, 0, 0])
@@ -148,6 +148,8 @@ struct RenderProgram {
         uint(k)
         uint((sourceWidth + k - 1) / k)
         uint((sourceHeight + k - 1) / k)
+        float(smoothing.x)
+        float(smoothing.y)
         if let vignette = g.vignette, !vignette.coefficients.isEmpty {
             uint(vignette.coefficients.count)
             float(vignette.exponent)

@@ -125,10 +125,11 @@ final class RenderPass {
         self.output = output
         frame = (width, height)
         geometryStage = plan.geometryStage ?? RenderPlan.Geometry(outputAspect: Double(width) / Double(height), homography: [1, 0, 0, 0, 1, 0, 0, 0, 1])
-        k = ReferenceRenderer.blockSize(geometryStage, sourceWidth: source.width, sourceHeight: source.height, width: width, height: height)
+        let sampling = ReferenceRenderer.sampling(geometryStage, sourceWidth: source.width, sourceHeight: source.height, width: width, height: height)
+        k = sampling.block
         blocks = PixelRect(x: 0, y: 0, width: (source.width + k - 1) / k, height: (source.height + k - 1) / k)
         var program = RenderProgram()
-        geometry = program.geometry(geometryStage, sourceWidth: source.width, sourceHeight: source.height, k: k)
+        geometry = program.geometry(geometryStage, sourceWidth: source.width, sourceHeight: source.height, k: k, smoothing: sampling.smoothing)
 
         // The platform's mattes, each uploaded once.
         var matteList: [Matte] = []
