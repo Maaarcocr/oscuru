@@ -363,6 +363,27 @@ struct RendererTests {
         }
     }
 
+    @Test func dehazeRepeatsAtTheBoundaryOfAClearRegion() throws {
+        // A wide band with no blue has zero veil in the interior. Offset
+        // the edge so clear and hazy pixels share a workgroup.
+        let scene = ReferenceImage(width: 512, height: 224) { x, _ in
+            x < 207 ? [0.8125, 0.25, 0] : [1, 0.5, 0.75]
+        }
+        for amount in [-0.28, 0.28] {
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(dehaze: amount))
+            let edit = plan([.adaptiveTone(tone)])
+            func draw() throws -> [Float] {
+                try renderOnGPU(renderer, edit, scene, width: scene.width, height: scene.height, encoded: false)
+            }
+            let first = try draw()
+            for _ in 0..<3 {
+                let next = try draw()
+                let identical = first.elementsEqual(next)
+                #expect(identical, "Dehaze \(amount) changed pixels on a repeat render")
+            }
+        }
+    }
+
     @Test func positiveDehazeWithColoredAirlight() throws {
         let scene = ReferenceImage(width: 160, height: 120) { x, y in
             if x < 36 && y < 36 { return [0.5, 0.625, 0.75] }

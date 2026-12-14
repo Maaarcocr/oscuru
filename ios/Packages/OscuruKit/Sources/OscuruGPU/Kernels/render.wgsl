@@ -327,8 +327,10 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     if ((fields & 4u) != 0u && dehaze != 0.0) {
         let ab = field_at(coarse2, position, params.frame);
         let d = ab.x * max(luminance(p), 9.5367431640625e-7) + ab.y;
-        if (d <= 0.0) { return c; }
+        // Fetch the frame's airlight before lanes with no veil leave.
+        // A divergent load here gave unstable colours on Radeon via D3D12.
         let light = textureLoad(fine1, vec2i(2, 0), 0);
+        if (d <= 0.0) { return c; }
         let air = light.rgb;
         let white = max(1e-6, dot(air, vec3f(1.0 / 3.0)));
         let a = min(select(1.0, 1.10, dehaze > 0.0), abs(dehaze));
