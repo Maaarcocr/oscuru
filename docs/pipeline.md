@@ -27,6 +27,8 @@ From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM p
    - White balance uses the file's neutral for `asShot`, otherwise kelvin and tint. For a measured camera, solve for the white with the fitted colour matrices, interpolate the fitted forward matrices at that white and apply the camera gains before conversion to ProPhoto. Other files use the DNG colour specification with the file's matrices and calibration.
    - Calibration (`redHue`…`blueSaturation`): a 3×3 on white-balanced camera RGB that moves the camera's own primaries in hue and saturation, then puts white back. Its constants are fitted.
    - Highlight reconstruction where channels clip.
+   - At the active sensor edge, repeat the nearest Bayer pair in each direction before interpolating colours. Interpolate through that margin, then discard it. Tile boundaries inside the sensor use real neighbours. Once each site has RGB, noise reduction extends the nearest pixel at each scale.
+   - In full-resolution Bayer colour noise reduction, the outer two rows and columns have fewer independent samples. Average the two colour differences with the available B3 taps, at full strength on the last row or column and half strength one pixel in. Scale by the colour reduction amount and halve the correction at two sensor noise deviations. Leave luminance intact.
    - Noise reduction (luminance smoothing with detail and contrast, colour with detail and smoothness), on linear data.
    - Baseline exposure, from the file.
    - ProRAW's ProfileGainTableMap (DNG 1.6, tag 52525) is applied here, after baseline exposure, as the DNG specification describes (measured: without it a ProRAW's shadows come out 0.9–1.0 stop darker than Lightroom's).

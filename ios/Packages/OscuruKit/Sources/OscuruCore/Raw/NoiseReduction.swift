@@ -525,11 +525,12 @@ extension NoiseReductionPicture {
 
     // MARK: Index tables
 
-    /// For a spacing, each coordinate's five taps (mirrored about the edge pixel, clamped).
+    /// After interpolation each site has all three channels. Extend the nearest
+    /// pixel at every scale so coarse taps never reflect a distant detail.
     static func tapIndices(_ count: Int, spacing: Int) -> [Int32] {
         var out = [Int32](repeating: 0, count: count * 5)
         for i in 0..<count {
-            for k in 0..<5 { out[i * 5 + k] = Int32(mirror(i + (k - 2) * spacing, count)) }
+            for k in 0..<5 { out[i * 5 + k] = Int32(min(max(i + (k - 2) * spacing, 0), count - 1)) }
         }
         return out
     }
@@ -541,7 +542,7 @@ extension NoiseReductionPicture {
     static func neighbourIndices(_ count: Int, spacing: Int) -> [Int32] {
         var out = [Int32](repeating: 0, count: count * 3)
         for i in 0..<count {
-            for k in 0..<3 { out[i * 3 + k] = Int32(mirror(i + (k - 1) * spacing, count)) }
+            for k in 0..<3 { out[i * 3 + k] = Int32(min(max(i + (k - 1) * spacing, 0), count - 1)) }
         }
         return out
     }
@@ -707,8 +708,50 @@ extension NoiseReductionPicture {
                 c1, c2, guide: y, levels: levels, means: means(levels), detail: tables.detail, difference: tables.difference, rangeLuma: p.chromaRangeLuma,
                 rangeColour: p.chromaRangeColour, bars: Array(p.chromaBars[first..<NoiseReduction.fineLevels]), amount: p.chromaAmount,
                 power: p.chromaPower, model: model, width: width, height: height)
+            if sites != nil { smoothBayerEdges(amount: p.chromaAmount, model: model) }
         }
         if p.jointAmount > 0 { coupleDetail(detail, model: model, amount: p.jointAmount, excessBlue: sites == nil ? 0 : model.excessBlueNoise) }
+    }
+
+    /// A noisy Bayer site repeated beyond the frame can look like a patch of
+    /// colour. In the two rows or columns missing taps, estimate chroma from
+    /// the available samples. Keep changes larger than the sensor noise.
+    mutating func smoothBayerEdges(amount: Float, model: Model) {
+        let taps = NoiseReduction.taps
+        // Defer writes so every tap sees the same image, including at corners.
+        var updates: [(Int, SIMD2<Float>)] = []
+        func estimate(_ x: Int, _ row: Int, _ edge: Int) {
+            let i = row * width + x
+            var total = SIMD3<Float>.zero
+            for v in max(row - 2, 0)...min(row + 2, height - 1) {
+                for u in max(x - 2, 0)...min(x + 2, width - 1) {
+                    let j = v * width + u
+                    total += SIMD3(c1[j], c2[j], 1) * (taps[u - x + 2] * taps[v - row + 2])
+                }
+            }
+            let local = SIMD2(c1[i], c2[i])
+            let delta = SIMD2(total.x, total.y) / total.z - local
+            let s = Self.variance(model, y[i], local.x, local.y)
+            let variance = SIMD2(max(s.x + s.y, 1e-14), max(s.z + s.y, 1e-14))
+            let energy = (delta * delta / variance).sum() * 0.5
+            let weight: Float = edge == 0 ? amount : 0.5 * amount
+            updates.append((i, local + delta * (weight * (4 / (4 + energy)))))
+        }
+        for row in 0..<height {
+            let edge = min(row, height - 1 - row)
+            if edge < 2 || width <= 4 {
+                for x in 0..<width { estimate(x, row, min(edge, x, width - 1 - x)) }
+            } else {
+                estimate(0, row, 0)
+                estimate(1, row, 1)
+                estimate(width - 2, row, 1)
+                estimate(width - 1, row, 0)
+            }
+        }
+        for (i, value) in updates {
+            c1[i] = value.x
+            c2[i] = value.y
+        }
     }
 
     /// Holding R − G and B − G constant while Y varies makes saturated shadows flicker

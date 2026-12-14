@@ -4,6 +4,43 @@ import XCTest
 @testable import OscuruCore
 
 final class NoiseReductionTests: XCTestCase {
+    func testBorderColourUsesOnlyRealNeighboursAndRespectsNoise() {
+        let w = 9, h = 7
+        let n = w * h
+        let model = NoiseReduction.Model(scale: .zero, offset: SIMD3(repeating: 0.0001))
+        func isolatedColour(_ value: Float, amount: Float) -> [Float] {
+            let luma = [Float](repeating: 0.25, count: n)
+            let zero = [Float](repeating: 0, count: n)
+            var picture = NoiseReductionPicture(width: w, height: h, y: luma, c1: zero, c2: zero)
+            picture.c2[0] = value
+            picture.c2[n - 1] = value
+            picture.c2[3 * w + 4] = value
+            picture.smoothBayerEdges(amount: amount, model: model)
+            XCTAssertEqual(picture.y, luma)
+            XCTAssertEqual(picture.c1, zero)
+            XCTAssertEqual(picture.c2[3 * w + 4], value)
+            XCTAssertEqual(picture.c2[0], picture.c2[n - 1], accuracy: 1e-7)
+            return picture.c2
+        }
+        let noisy = isolatedColour(0.001, amount: 1)
+        // The corner has (6 + 4 + 1)² available weight, 6² at its own site.
+        XCTAssertEqual(noisy[0], 0.001 * 36 / 121, accuracy: 1e-6)
+        let half = isolatedColour(0.001, amount: 0.5)
+        XCTAssertEqual(half[0], (0.001 + noisy[0]) * 0.5, accuracy: 1e-7)
+        XCTAssertEqual(isolatedColour(0.001, amount: 0)[0], 0.001)
+        XCTAssertGreaterThan(isolatedColour(0.5, amount: 1)[0], 0.49)
+    }
+
+    func testDenoisingExtendsTheNearestSampleAtEveryScale() {
+        typealias Plane = NoiseReductionPicture
+        XCTAssertEqual(Plane.tapIndices(1, spacing: 8), [0, 0, 0, 0, 0])
+        XCTAssertEqual(Plane.neighbourIndices(2, spacing: 4), [0, 0, 1, 0, 1, 1])
+        let taps = Plane.tapIndices(5, spacing: 2)
+        XCTAssertEqual(Array(taps.prefix(5)), [0, 0, 0, 2, 4])
+        XCTAssertEqual(Array(taps.suffix(5)), [0, 2, 4, 4, 4])
+        XCTAssertEqual(Array(taps[10..<15]), [0, 0, 2, 4, 4])
+    }
+
     /// The tables are what the demosaic and the transforms do to noise: regenerated with
     /// UPDATE_NOISE_TABLES=1, otherwise measured again on smaller pictures (at every working scale)
     /// and must agree.

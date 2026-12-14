@@ -133,10 +133,6 @@ final class RawWork {
         var blocks: RawRect
     }
 
-    /// How far the demosaic's result reaches into the steps after it, in pixels (its widest chain of
-    /// taps reaches 9 photosites). The noise reduction's fine levels reach `NoiseReduction.fineReach`
-    /// on top; its coarse levels are worked out once for the whole picture (`prepare`).
-    static let demosaicReach = 10
     /// The noise reduction's states (what its result is made of) and its local levels (what the
     /// noise and the colour levels' guide are read from). States in half floats leave colour
     /// differences 1 % off in the dark channels of saturated colours; levels in half floats, 0.2 %.
@@ -205,7 +201,7 @@ final class RawWork {
         workingScale = w
         blockOrigin = w > 1 ? developer.blockOrigin(k, scale: w) : (0, 0)
         working = ((area.width - blockOrigin.x + w - 1) / w, (area.height - blockOrigin.y + w - 1) / w)
-        blockMargin = (reduces ? NoiseReduction.fineReach(w) : 0) + ((bayer ? RawWork.demosaicReach : 0) + w - 1) / w
+        blockMargin = (reduces ? NoiseReduction.fineReach(w) : 0) + ((bayer ? Demosaic.reach : 0) + w - 1) / w
         lensReach = plan.lens != nil ? plan.reach : 0
         halo = lensReach + blockMargin * w + w - 1
         let opWords = plan.ops.isEmpty ? [Int32](repeating: 0, count: 16) : plan.ops
@@ -419,9 +415,16 @@ final class RawWork {
             fineOrigin = (rects.cells.x, rects.cells.y)
         }
 
+        // Interior tiles already have real neighbours. At a sensor edge
+        // repeat the outer Bayer pair before any of the interpolation steps.
+        let pad = bayer ? Demosaic.reach : 0
+        let left = work.x == 0 ? pad : 0, top = work.y == 0 ? pad : 0
+        let mw = w + left + (work.maxX == area.width ? pad : 0)
+        let mh = h + top + (work.maxY == area.height ? pad : 0)
+
         // White balance and highlights.
         var p = Params()
-        p.rect(PixelRect(x: work.x, y: work.y, width: w, height: h))
+        p.ivec4(work.x - left, work.y - top, mw, mh)
         p.ivec2(area.width, area.height)
         p.ivec2(cells.width, cells.height)
         let coarse = upload.coarse
@@ -435,24 +438,25 @@ final class RawWork {
         p.float(Highlights.tintCost)
         let highlighted = bayer ? t.mosaic! : t.picture
         commands.dispatch(
-            try RawKernels.kernel(gpu, "highlights", entry: bayer ? "mosaic" : "pixels", format: bayer ? .r32Float : .rgba32Float), width: w, height: h,
+            try RawKernels.kernel(gpu, "highlights", entry: bayer ? "mosaic" : "pixels", format: bayer ? .r32Float : .rgba32Float), width: mw, height: mh,
             [.params(p), .texture(upload.sensor), .buffer(upload.clips), .texture(fine), .texture(coarse ?? t.dummy), .storage(highlighted)])
 
         // Demosaic.
         if bayer {
             var d = Params()
-            d.ivec2(w, h)
-            d.ivec2(work.x, work.y)
+            d.ivec2(mw, mh)
+            d.ivec2(work.x - left, work.y - top)
             d.ivec4(pattern[0], pattern[1], pattern[2], pattern[3])
             d.vec2(values.knee, values.knee.squareRoot())
             d.vec2(values.greenBlend.x, values.greenBlend.y)
             d.vec4(values.noise.scale.x, values.noise.offset.x, values.noise.scale.z, values.noise.offset.z)
+            d.ivec4(left, top, w, h)
             let mosaic = t.mosaic!, differences = t.differences!, sums = t.sums!, green = t.green!, colours = t.colours!
-            commands.dispatch(try RawKernels.kernel(gpu, "demosaic_differences"), width: w, height: h, [.params(d), .texture(mosaic), .storage(differences)])
-            commands.dispatch(try RawKernels.kernel(gpu, "demosaic_sums"), width: w, height: h, [.params(d), .texture(differences), .storage(sums)])
+            commands.dispatch(try RawKernels.kernel(gpu, "demosaic_differences"), width: mw, height: mh, [.params(d), .texture(mosaic), .storage(differences)])
+            commands.dispatch(try RawKernels.kernel(gpu, "demosaic_sums"), width: mw, height: mh, [.params(d), .texture(differences), .storage(sums)])
             commands.dispatch(
-                try RawKernels.kernel(gpu, "demosaic_green"), width: w, height: h, [.params(d), .texture(mosaic), .texture(differences), .texture(sums), .storage(green)])
-            commands.dispatch(try RawKernels.kernel(gpu, "demosaic_colour"), width: w, height: h, [.params(d), .texture(mosaic), .texture(green), .storage(colours)])
+                try RawKernels.kernel(gpu, "demosaic_green"), width: mw, height: mh, [.params(d), .texture(mosaic), .texture(differences), .texture(sums), .storage(green)])
+            commands.dispatch(try RawKernels.kernel(gpu, "demosaic_colour"), width: mw, height: mh, [.params(d), .texture(mosaic), .texture(green), .storage(colours)])
             commands.dispatch(
                 try RawKernels.kernel(gpu, "demosaic_rgb"), width: w, height: h,
                 [.params(d), .texture(mosaic), .texture(green), .texture(colours), .texture(sums), .storage(t.picture)])
@@ -481,7 +485,7 @@ final class RawWork {
     /// The small picture cut into parts whose work areas hold at most about `mostPixels` pixels each.
     func smallParts(mostPixels: Int) -> [SmallPart] {
         let f = smallFactor, w = workingScale
-        let margin = NoiseReduction.smallReach(w) + ((bayer ? RawWork.demosaicReach : 0) + w - 1) / w
+        let margin = NoiseReduction.smallReach(w) + ((bayer ? Demosaic.reach : 0) + w - 1) / w
         let side = max(Int(Double(mostPixels).squareRoot()) - 2 * margin * w, 256)
         let small = smallSize
         let blocks = max(1, side / NoiseReduction.coarseFactor)
@@ -646,7 +650,10 @@ final class RawWork {
         let (luma, colours) = try recordLevels(fineScale, start: start, t, size: size, origin: origin, commands: &commands)
         let flags = (reducesLuma ? 1 : 0) | (correction != nil ? 2 : 0) | (reducesChroma ? 4 : 0)
         var finish = NoiseStep(flags: flags, amount: values.reduction.jointAmount)
-        if bayer && workingScale == 1 { finish.a.x = values.noise.excessBlueNoise }
+        if bayer && workingScale == 1 {
+            finish.a.x = values.noise.excessBlueNoise
+            finish.b.x = values.reduction.chromaAmount
+        }
         finish.a.y = values.reduction.shadowWeights.x
         finish.a.z = values.reduction.shadowWeights.y
         finish.a.w = values.reduction.blueDetailWeight
@@ -883,6 +890,8 @@ final class RawTextures: @unchecked Sendable {
         dummy = try make(previous?.dummy, .rgba32Float, "nothing", 1, 1)
         picture = try make(previous?.picture, .rgba32Float, "picture", w, h)
         if need.bayer {
+            // Only the five Bayer intermediates extend past the active area.
+            let w = need.width + 2 * Demosaic.reach, h = need.height + 2 * Demosaic.reach
             mosaic = try make(previous?.mosaic, .r32Float, "mosaic", w, h)
             differences = try make(previous?.differences, .rg32Float, "demosaic differences", w, h)
             sums = try make(previous?.sums, .rg32Float, "demosaic sums", w, h)

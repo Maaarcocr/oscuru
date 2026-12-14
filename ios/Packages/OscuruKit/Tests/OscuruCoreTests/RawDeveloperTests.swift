@@ -5,6 +5,16 @@ import XCTest
 import RawTestFiles
 
 final class RawDeveloperTests: XCTestCase {
+    func testDemosaicExtendsEachPhaseFromItsNearestAvailableSite() {
+        for size in [4, 5, 16, 17] {
+            for i in -5..<(size + 5) {
+                let expected = (0..<size).filter { ($0 - i).isMultiple(of: 2) }
+                    .min { abs($0 - i) < abs($1 - i) }
+                XCTAssertEqual(Demosaic.site(i, count: size), expected)
+            }
+        }
+    }
+
     func testGreenSamplingLimitIsIndependentOfOrientationAndBayerLayout() {
         let w = 17
         let low: Float = 0.02, high: Float = 0.72
@@ -16,7 +26,7 @@ final class RawDeveloperTests: XCTestCase {
                 }
                 let rgb = Demosaic.bayer(samples, width: w, height: w, cfa: cfa)
                 for i in 0..<(w * w) {
-                    // Opposite green phases should converge even at a mirrored border.
+                    // Opposite green phases should converge even at the border.
                     XCTAssertEqual(rgb[i * 3 + 1], 0.15693, accuracy: 0.0001)
                     let channel = cfa.color(i % w, i / w)
                     if channel != 1 { XCTAssertEqual(rgb[i * 3 + channel], samples[i], accuracy: 1e-6) }

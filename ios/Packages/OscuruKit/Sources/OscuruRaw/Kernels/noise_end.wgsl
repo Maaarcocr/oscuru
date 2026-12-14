@@ -52,6 +52,24 @@ fn corrected(q: vec2i) -> vec3f {
     return sum;
 }
 
+// NoiseReductionPicture.smoothBayerEdges. Count only real taps and back
+// off when the difference exceeds two deviations of sensor noise.
+fn edge_chroma(p: vec2i, y: f32, differences: vec2f, amount: f32) -> vec2f {
+    var total = vec3f(0.0);
+    for (var v = max(0, p.y - 2); v <= min(params.size.y - 1, p.y + 2); v++) {
+        for (var u = max(0, p.x - 2); u <= min(params.size.x - 1, p.x + 2); u++) {
+            let t = textureLoad(colours, vec2i(u, v), 0);
+            let w = b3(u - p.x + 2) * b3(v - p.y + 2);
+            total += vec3f(t.xy + t.zw, 1.0) * w;
+        }
+    }
+    let delta = total.xy / total.z - differences;
+    let s = variance(vec3f(y, differences));
+    let noise = max(vec2f(1e-14), s.rb + vec2f(s.g));
+    let energy = dot(delta * delta / noise, vec2f(0.5));
+    return differences + delta * (amount * (4.0 / (4.0 + energy)));
+}
+
 // The denoised luminance and colour differences of the work area's pixel (or block) p, the coarse
 // levels' correction added.
 fn reduced(p: vec2i) -> vec3f {
@@ -60,6 +78,11 @@ fn reduced(p: vec2i) -> vec3f {
     // The colour differences' last levels and their kept details, or the start's differences.
     let c = textureLoad(colours, p, 0);
     var differences = select(c.yz, c.xy + c.zw, (params.flags & 4) != 0);
+    let rim = min(p, params.size - 1 - p);
+    let edge = min(rim.x, rim.y);
+    if (params.b.x > 0.0 && edge < 2) {
+        differences = edge_chroma(p, y, differences, params.b.x * select(0.5, 1.0, edge == 0));
+    }
     // NoiseReductionPicture.coupleDetail, before adding the coarse correction.
     if (params.amount > 0.0) {
         let base = max(l.x, 0.0);
