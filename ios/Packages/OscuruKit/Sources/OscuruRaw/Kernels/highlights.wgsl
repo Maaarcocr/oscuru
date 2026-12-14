@@ -1,5 +1,5 @@
 // White balance and highlight reconstruction (Highlights.reconstruct) over a work area: every
-// sample multiplied by its colour's balance, and every clipped one given the least-chroma value that
+// sample multiplied by its colour's balance, and every clipped one given a bounded estimate that
 // agrees with what is known around it, against the colour the field says clipped areas there have.
 // `mosaic` for Bayer pictures (the brightest estimate of the four 2 × 2 windows around a photosite),
 // `pixels` for three-plane ones.
@@ -70,10 +70,12 @@ fn chroma_cost(y: vec3f) -> f32 {
 }
 
 fn free_value(c: i32, y: vec3f) -> f32 {
-    let k2 = params.tint_cost * params.tint_cost;
     if (c == 1) { return (y.x + y.z) / 2.0; }
-    if (c == 0) { return (2.0 * k2 * y.y - (k2 - 1.0) * y.z) / (k2 + 1.0); }
-    return (2.0 * k2 * y.y - (k2 - 1.0) * y.x) / (k2 + 1.0);
+    // At most one stop of green over the opposite primary, as in Highlights.free.
+    let opposite = select(y.x, y.z, c == 0);
+    let difference = min(y.y - opposite, 0.69314718);
+    let k2 = params.tint_cost * params.tint_cost;
+    return y.y + (k2 - 1.0) / (k2 + 1.0) * difference;
 }
 
 fn least_chroma(y: vec3f, clipped: vec3<bool>) -> vec3f {

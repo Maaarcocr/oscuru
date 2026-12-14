@@ -443,6 +443,28 @@ final class RawDeveloperTests: XCTestCase {
         XCTAssertEqual(try developer.develop(settings).pixels, before.pixels)
     }
 
+    func testClippedPrimaryDoesNotExtrapolateFromBlack() {
+        let field = SIMD3<Float>(1.5, 1, 0.75)
+        for primary in [0, 2] {
+            let opposite = 2 - primary
+            for dark: Float in [0, 1e-6, 1 / 4095, 0.5] {
+                var light = SIMD3<Float>(repeating: 1)
+                light[opposite] = dark
+                var clipped = SIMD3<Float>.zero
+                clipped[primary] = 1
+                for green: Float in [0, 1] {
+                    clipped.y = green
+                    let result = Highlights.estimate(light * field, clipped: clipped, ratio: field)
+                    XCTAssertEqual(result[primary], field[primary] * exp2(0.8), accuracy: 1e-5)
+                    XCTAssertEqual(result.y, 1, accuracy: 1e-5)
+                }
+            }
+        }
+        // The measured lower bound still wins, even above the extrapolation limit.
+        let blue = Highlights.estimate(SIMD3(0, 0.194, 1.5), clipped: SIMD3(0, 0, 1), ratio: field)
+        XCTAssertEqual(blue.z, 1.5, accuracy: 1e-5)
+    }
+
     func testLeastChromaKeepsWhatIsKnownAndMovesAlongTemperature() {
         func solve(_ values: SIMD3<Float>, _ clipped: (Bool, Bool, Bool)) -> SIMD3<Float> {
             let y = Highlights.leastChroma(SIMD3(log(values.x), log(values.y), log(values.z)), clipped: clipped)

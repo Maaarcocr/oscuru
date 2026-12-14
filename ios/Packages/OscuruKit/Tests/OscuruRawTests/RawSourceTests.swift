@@ -137,6 +137,27 @@ import Testing
         #expect(actual == expected)
     }
 
+    @Test func clippedStageLightStaysColouredAcrossBlackLevel() throws {
+        let width = 64, height = 48, black = 64
+        let region = PixelRect(x: 0, y: 0, width: width, height: height)
+        let patterns: [[UInt8]] = [[0, 1, 1, 2], [1, 0, 2, 1], [1, 2, 0, 1], [2, 1, 1, 0]]
+        for cfa in patterns {
+            for primary in [0, 2] {
+                let samples = TestRaw.mosaic(width: width, height: height, cfa: cfa, black: black) { x, _ in
+                    // Across the centre the opposite channel rises from black to one sensor count.
+                    let dark = x < width / 2 ? 0.0 : 0.0005
+                    return primary == 0 ? SIMD3(3, 0.194, dark) : SIMD3(dark, 0.194, 3)
+                }
+                let raw = TestRaw(width: width, height: height, samples: samples, cfa: cfa, black: black)
+                let pixels = try developOnGPU(RawSource(data: raw.data()), region, k: 1, .init(whiteBalance: .asShot))
+                #expect(pixels.allSatisfy { abs($0) < 3 })
+                let peak = stride(from: primary, to: pixels.count, by: 3).map { pixels[$0] }
+                #expect(peak.min()! > 0.8)
+                #expect(peak.max()! - peak.min()! < 0.01)
+            }
+        }
+    }
+
     @Test func highlightBoundsRespectPackedRowsAndAllPlanes() {
         for planes in [1, 3] {
             for width in [7, 31, 32, 33, 75] {

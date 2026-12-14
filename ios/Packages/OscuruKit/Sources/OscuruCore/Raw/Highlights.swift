@@ -10,11 +10,10 @@ import Foundation
 ///   cells that are almost clipped themselves, as a normalized convolution at two scales that falls
 ///   back to neutral (the white being developed) where there are none. Cells at edges, beside
 ///   clipped cells, or much darker than the clip don't vote: their colour belongs to something else.
-/// - Each clipped photosite then takes the least-chroma colour that agrees with what is known: the
-///   channels that didn't clip keep their values, the clipped ones are at least their clipped value,
-///   and the colour moves away from the field's as little as that allows, in log light, a change of
-///   tint (green against magenta) counting `tintCost`² times a change of temperature (blue against
-///   amber), since light and bright surfaces vary mostly in temperature. A Bayer photosite takes the
+/// - Each clipped photosite takes a bounded least-chroma estimate relative to that field. In log
+///   light a change of tint (green against magenta) costs `tintCost`² times a change of temperature
+///   (blue against amber). Only the first stop of green over blue or red informs the extrapolation
+///   of the opposite primary. Unclipped channels keep their values. A Bayer photosite takes the
 ///   brightest such estimate from the four 2×2 windows around it, so that at an edge the side it
 ///   belongs to wins.
 /// - Clipped photosites only ever get brighter.
@@ -343,18 +342,18 @@ package enum Highlights {
         return tintCost * tintCost * tint * tint + temperature * temperature
     }
 
-    /// The value of channel `c` that costs least with the other two as they are.
+    /// Extrapolating the temperature trend from a channel near black can turn a saturated
+    /// light white. Limit the evidence to one stop above that channel in field-relative light.
     static func free(_ c: Int, _ y: SIMD3<Float>) -> Float {
+        if c == 1 { return (y.x + y.z) / 2 }
+        let opposite = c == 0 ? y.z : y.x
+        let difference = min(y.y - opposite, log(Float(2)))
         let k2 = tintCost * tintCost
-        switch c {
-        case 1: return (y.x + y.z) / 2
-        case 0: return (2 * k2 * y.y - (k2 - 1) * y.z) / (k2 + 1)
-        default: return (2 * k2 * y.y - (k2 - 1) * y.x) / (k2 + 1)
-        }
+        return y.y + (k2 - 1) / (k2 + 1) * difference
     }
 
-    /// Minimizes `chromaCost` over the clipped channels of `y` (log light against the field), each
-    /// at least its value; the others stay. With every channel clipped: a neutral at the highest.
+    /// Choose the bounded estimate with the lowest chroma cost. Each clipped channel keeps at
+    /// least its measured value. With every channel clipped, use a neutral at the highest.
     static func leastChroma(_ y: SIMD3<Float>, clipped: (Bool, Bool, Bool)) -> SIMD3<Float> {
         let flags = [clipped.0, clipped.1, clipped.2]
         let open = flags.indices.filter { flags[$0] }
