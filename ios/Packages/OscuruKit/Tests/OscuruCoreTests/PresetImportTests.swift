@@ -154,6 +154,25 @@ final class PresetImportTests: XCTestCase {
         }
     }
 
+    func testPresetWithLensProfileOffKeepsTheCurrentLensGeometry() throws {
+        let packet = xmp.replacingOccurrences(of: #"LensProfileEnable="1""#, with: #"LensProfileEnable="0""#)
+        let defaults = PhotoDefaults()
+        var uncorrected = EditingState(defaults: defaults)
+        try uncorrected.set(["LensProfileEnable": 0])
+        let template = "s = { value = { settings = { LensProfileEnable = 0, Contrast2012 = -20, }, }, }"
+        let files = [("Lake.xmp", Data(packet.utf8)), ("Lake.dng", dng(packet)), ("Lake.lrtemplate", Data(template.utf8))]
+        for (file, data) in files {
+            let preset = try PresetImport.read(data, fileName: file)
+            XCTAssertNil(preset.look.settings["LensProfileEnable"])
+            XCTAssertFalse(preset.unsupported.contains("LensProfileEnable"))
+            XCTAssertEqual(preset.look.settings["Contrast2012"], -20)
+            for photo in [EditingState(defaults: defaults), uncorrected] {
+                let result = preset.look.applied(to: photo, defaults: defaults)
+                XCTAssertEqual(result.develop["LensProfileEnable"], photo.develop["LensProfileEnable"])
+            }
+        }
+    }
+
     func testReadsAnXMPPreset() throws {
         let preset = try PresetImport.read(Data(xmp.utf8), fileName: "soft-teal.xmp")
         XCTAssertEqual(preset.name, "Soft Teal")

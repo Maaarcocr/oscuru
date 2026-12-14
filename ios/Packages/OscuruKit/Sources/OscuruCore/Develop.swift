@@ -103,7 +103,7 @@ public enum DevelopSpecs {
 
     /// Lens corrections and perspective, on the whole frame before the crop.
     public static let lens: [ParamSpec] = [
-        spec("LensProfileEnable", 0, 1, start: 1, "1 applies the lens corrections the file carries (distortion, vignetting, colour fringes at the edges); 0 shows the lens as it drew."),
+        spec("LensProfileEnable", 0, 1, start: 1, "1 corrects distortion and colour fringes using the geometry in the file. 0 disables those corrections. The file's vignetting correction always applies."),
         spec("LensManualDistortionAmount", -100, 100, "Distortion: positive straightens barrel distortion (lines bowing out), negative pincushion."),
         spec("VignetteAmount", -100, 100, "Lens vignetting, on the whole frame before the crop: positive brightens the corners, negative darkens them."),
         spec("VignetteMidpoint", 0, 100, start: 50, "Lens vignetting: how far from the centre it starts."),
