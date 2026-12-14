@@ -100,6 +100,27 @@ extension RawSourceTests {
         }
     }
 
+    @Test func sonyReferenceWhiteIsIndependentOfTheCodeCeiling() throws {
+        for (model, maximum, reference) in [
+            ("ILCE-7M3", 16383, 16300), ("ILCE-7M3", 16380, 16300),
+            ("ZV-E10", 16383, 16383), ("ZV-E10", 16380, 16380),
+        ] {
+            var sensor = cameraSensor(make: "Sony", model: model)
+            sensor.white = UInt32(maximum)
+            sensor.black = (512, 512, 512, 512)
+            let n = try CameraFile.describe(sensor)
+            #expect(n.whiteLevels == [Double(reference)])
+            #expect(n.baselineExposure == 0.35)
+            let facts = try RawDeveloper.layout(n).facts
+            #expect(facts.baselineExposure == 0.35)
+            #expect(facts.measuredCapture != nil)
+            sensor.black.0 = 0
+            let unknown = try CameraFile.describe(sensor)
+            #expect(unknown.whiteLevels == [Double(maximum)])
+            #expect(unknown.baselineExposure == 0)
+        }
+    }
+
     @Test func nativeCalibrationPreservesSiteBlacksAndAddsCaptureHeadroomOnce() throws {
         var sensor = cameraSensor(make: "Canon", model: "EOS 700D")
         sensor.white = 15360

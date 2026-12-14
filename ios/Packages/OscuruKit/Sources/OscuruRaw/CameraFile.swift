@@ -41,6 +41,15 @@ enum CameraFile {
         ("Nikon D750", 16383, 600, 15520, 0.1),
         ("Olympus E-M10", 4095, 254, 4000, 0.5),
         ("Olympus E-M1MarkII", 4095, 256, 4000, 0.81),
+        // The ARW2 code ceiling, the reported maximum and the reference
+        // white are distinct. The ZV-E10 uses its reported maximum.
+        ("Sony ILCE-6000", 16383, 512, 16300, 0.35),
+        ("Sony ILCE-7", 16383, 512, 16300, 0.35),
+        ("Sony ILCE-7M2", 16383, 512, 16300, 0.35),
+        ("Sony ILCE-7M3", 16380, 512, 16300, 0.35),
+        ("Sony ILCE-7M3", 16383, 512, 16300, 0.35),
+        ("Sony ZV-E10", 16380, 512, 16380, 0.35),
+        ("Sony ZV-E10", 16383, 512, 16383, 0.35),
     ]
 
     static func describe(_ sensor: OscuruSensor) throws -> RawNegative {

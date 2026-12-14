@@ -54,6 +54,19 @@ static void prepareNikonCurve(LibRaw &reader, const void *bytes, size_t count) {
         oscuru_nikon_curve(reader.imgdata.color.curve, 1u << u.tiff_bps);
 }
 
+// ARW2 expands 11-bit codes through even entries of the camera curve.
+// Its last segment can overshoot the 14-bit sensor range. Lightroom clips
+// those codes to 16383, independently of the camera's reference white.
+static void prepareSonyCurve(LibRaw &reader) {
+    const auto &u = reader.get_internal_data_pointer()->unpacker_data;
+    libraw_decoder_info_t info{};
+    if (u.tiff_bps != 14 || reader.get_decoder_info(&info) != LIBRAW_SUCCESS ||
+        !(info.decoder_flags & LIBRAW_DECODER_SONYARW2)) return;
+    auto &curve = reader.imgdata.color.curve;
+    for (unsigned i = 0; i < 4096; i += 2)
+        if (curve[i] > 16383) curve[i] = 16383;
+}
+
 // The native codec ends at unpack(). All development, including black subtraction,
 // white balance, colour and demosaic, belongs to Oscuru.
 uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor) {
@@ -70,6 +83,7 @@ uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor) {
             size.pixel_aspect != 1.0 || size.width < 16 || size.height < 16 ||
             std::strncmp(id.cdesc, "RGB", 3) != 0) return nullptr;
         if (id.maker_index == LIBRAW_CAMERAMAKER_Nikon) prepareNikonCurve(*reader, bytes, count);
+        if (id.maker_index == LIBRAW_CAMERAMAKER_Sony) prepareSonyCurve(*reader);
         if (reader->unpack() != LIBRAW_SUCCESS || reader->error_count() || !data.rawdata.raw_image) return nullptr;
 
         const auto &color = data.color;

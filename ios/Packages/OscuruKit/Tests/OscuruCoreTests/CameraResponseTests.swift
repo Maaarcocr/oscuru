@@ -29,10 +29,6 @@ final class CameraResponseTests: XCTestCase {
     // Lightroom Classic 16-bit ProPhoto TIFF. The 4300 K illuminant was withheld.
     func testIntermediateIlluminantAgainstLightroom() throws {
         let n = try negative()
-        let plan = try plan(n)
-        XCTAssertEqual(plan.raw.response?.name, cameraName)
-        let transform = try RawColor(n).transform(plan.raw)
-        let matrix = RawMatrix(rows: 3, columns: 3, values: transform.cameraToProPhoto)
         let patches: [([Double], [Double])] = [
             ([0.0117048, 0.0203469, 0.0098364], [0.0147415, 0.0147415, 0.0147415]),
             ([0.1097133, 0.1907194, 0.0922005], [0.4138712, 0.4140197, 0.4137413]),
@@ -48,6 +44,42 @@ final class CameraResponseTests: XCTestCase {
             ([0.0224016, 0.0052714, 0.0076817], [0.0305468, 0.0024107, 0.0162187]),
             ([0.1513446, 0.1403093, 0.0098795], [0.4853286, 0.3588608, 0.0134889]),
         ]
+        try checkPatches(n, patches, meanTolerance: 0.0013)
+    }
+
+    /// Camera-linear daylight chart inputs and the corresponding centre patches
+    /// in Lightroom Classic 16-bit ProPhoto exports, including a revised Nikon profile.
+    func testExternalCameraColourAgainstLightroom() throws {
+        var n = try negative()
+        n.make = "Canon"
+        n.uniqueCameraModel = "Canon EOS 5D Mark IV"
+        n.asShotNeutral = [0.45772410, 1, 0.81032237]
+        try checkPatches(n, [
+            ([0.02851349, 0.06229405, 0.05047826], [0.09495954, 0.09500777, 0.09494025]),
+            ([0.21058035, 0.26421697, 0.23038018], [0.77559061, 0.53856989, 0.56819170]),
+            ([0.10251737, 0.57685748, 0.30467656], [0.38316432, 0.87054541, 0.55952604]),
+            ([0.29322308, 0.40886405, 0.07806673], [0.78703565, 0.75260977, 0.14093378]),
+            ([0.04266334, 0.10009868, 0.06607891], [0.16345254, 0.20782592, 0.13162445]),
+            ([0.10730863, 0.57319188, 0.35042179], [0.43276465, 0.87519945, 0.66971488]),
+        ], meanTolerance: 0.002)
+        n.make = "NIKON"
+        n.uniqueCameraModel = "NIKON Z_6"
+        n.asShotNeutral = [0.50922547, 1, 0.88246446]
+        try checkPatches(n, [
+            ([0.03172171, 0.06229405, 0.05497228], [0.09495954, 0.09500777, 0.09494025]),
+            ([0.42634691, 0.05730237, 0.09053904], [0.68763229, 0.18126324, 0.21566484]),
+            ([0.07497465, 0.22580177, 0.15742470], [0.34753296, 0.51230440, 0.35825145]),
+            ([0.05201768, 0.09863211, 0.10335572], [0.19692992, 0.17867430, 0.24075362]),
+            ([0.08987625, 0.12334542, 0.06794494], [0.36419065, 0.28148139, 0.12573965]),
+            ([0.09053159, 0.57224917, 0.38403362], [0.53938376, 0.87903429, 0.71259663]),
+        ], meanTolerance: 0.002)
+    }
+
+    private func checkPatches(_ n: RawNegative, _ patches: [([Double], [Double])], meanTolerance: Double) throws {
+        let plan = try plan(n)
+        XCTAssertEqual(plan.raw.response?.name, n.uniqueCameraModel)
+        let transform = try RawColor(n).transform(plan.raw)
+        let matrix = RawMatrix(rows: 3, columns: 3, values: transform.cameraToProPhoto)
         let chart = ReferenceImage(width: patches.count, height: 1) { x, _ in matrix * patches[x].0 }
         let output = ReferenceRenderer.renderLinear(plan, developed: chart, width: chart.width, height: chart.height)
         var error = 0.0
@@ -57,7 +89,7 @@ final class CameraResponseTests: XCTestCase {
                 error += abs(value - target)
             }
         }
-        XCTAssertLessThan(error / Double(3 * patches.count), 0.0013)
+        XCTAssertLessThan(error / Double(3 * patches.count), meanTolerance, n.uniqueCameraModel)
     }
 
     func testResponseIsRestrictedToMatchingColourCaptures() throws {
@@ -86,6 +118,72 @@ final class CameraResponseTests: XCTestCase {
         other = n
         other.asShotNeutral = [1, 0, 1]
         XCTAssertNil(CameraResponse.Capture(other))
+    }
+
+    func testCameraNamesAndProfileOverrides() throws {
+        var n = try negative()
+        n.make = "Other"
+        XCTAssertNil(CameraResponse.Capture(n))
+        n.uniqueCameraModel = "Hasselblad 39-Coated"
+        XCTAssertNil(CameraResponse.Capture(n))
+        n.uniqueCameraModel = "Google Pixel"
+        XCTAssertNil(CameraResponse.Capture(n))
+        n.make = "Phase One"
+        n.uniqueCameraModel = "Phase One P20+"
+        XCTAssertNotNil(CameraResponse.Capture(n))
+        n.uniqueCameraModel = "Phase One P20++"
+        XCTAssertNil(CameraResponse.Capture(n))
+        n.uniqueCameraModel = "Nikon Z 6"
+        XCTAssertNotNil(CameraResponse.Capture(n))
+        n.profile.baselineExposureOffset = 0.25
+        XCTAssertNil(CameraResponse.Capture(n))
+        n.profile.baselineExposureOffset = 0
+        n.make = "Apple"
+        XCTAssertNil(CameraResponse.Capture(n))
+    }
+
+    func testLibraryRejectsWrongIndexEvenAfterCacheHit() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let bytes = try Data(contentsOf: root.appendingPathComponent("Sources/OscuruCore/CameraLibrary.bin"),
+                             options: .alwaysMapped)
+        let size = Int(bytes.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)) })
+        let first = 4 + size
+        var info = try XCTUnwrap(PropertyListSerialization.propertyList(
+            from: bytes[4..<first], format: nil) as? [String: Any])
+        let index = try XCTUnwrap(info["index"] as? [String: [Int]])
+        let span = try XCTUnwrap(index["nikonz6"])
+        let record = bytes[(first + span[0])..<(first + span[0] + span[1])]
+        info["index"] = ["nikonz6": [0, span[1]], "wrong": [0, span[1]], "pastend": [Int.max, 1]]
+        let header = try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0)
+        var length = UInt32(header.count).littleEndian
+        var data = withUnsafeBytes(of: &length) { Data($0) }
+        data.append(header)
+        data.append(record)
+        let library = try CameraResponse.Library(data)
+        XCTAssertNil(library.camera(named: "wrong"))
+        XCTAssertNotNil(library.camera(named: "Nikon Z 6"))
+        XCTAssertNil(library.camera(named: "wrong"))
+        XCTAssertNil(library.camera(named: "pastend"))
+        data.removeLast()
+        XCTAssertNil(try CameraResponse.Library(data).camera(named: "Nikon Z 6"))
+        XCTAssertThrowsError(try CameraResponse.Library(Data([0xff, 0xff, 0xff, 0xff])))
+    }
+
+    func testPackedMapsRejectBadWidthsAndTruncation() throws {
+        func decode(_ payload: Data) throws -> CameraResponse.Map {
+            let map: [String: Any] = ["hues": 90, "saturations": 30, "values": 1,
+                                      "encoded": false, "packed": payload]
+            let data = try PropertyListSerialization.data(fromPropertyList: map, format: .binary, options: 0)
+            return try PropertyListDecoder().decode(CameraResponse.Map.self, from: data)
+        }
+        // Width zero in every group encodes a neutral map with no payload.
+        var data = Data(repeating: 0, count: 254)
+        XCTAssertEqual(try decode(data).entries.count, 8100)
+        XCTAssertThrowsError(try decode(data.dropLast()))
+        XCTAssertThrowsError(try decode(data + Data([1])))
+        data[0] = 15
+        XCTAssertThrowsError(try decode(data))
     }
 
     /// Two Lightroom Classic exports of a neutral 1024 × 768 Bayer chart with the
@@ -132,9 +230,12 @@ final class CameraResponseTests: XCTestCase {
     }
 
     func testAllCameraMapsPreserveNeutralsHeadroomAndHueWrap() throws {
-        XCTAssertTrue(CameraResponse.cameras.keys.contains(cameraName))
-        for (camera, data) in CameraResponse.cameras {
+        XCTAssertTrue(CameraResponse.iPhones.keys.contains(cameraName))
+        let external = try XCTUnwrap(CameraResponse.library)
+        XCTAssertEqual(external.names.count, 1266)
+        for camera in Array(CameraResponse.iPhones.keys) + external.names.sorted() {
             let response = CameraResponse(name: camera, x: 0.3457, y: 0.3585)
+            let data = try XCTUnwrap(response.camera, camera)
             let scene = try XCTUnwrap(response.scene)
             let finish = try XCTUnwrap(response.finish)
             XCTAssertTrue(zip(data.curve.values, data.curve.values.dropFirst()).allSatisfy { $0 <= $1 })

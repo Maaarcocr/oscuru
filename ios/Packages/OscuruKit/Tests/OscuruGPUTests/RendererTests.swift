@@ -63,8 +63,9 @@ struct RendererTests {
         try perPixel([.exposure(RenderPlan.Exposure(gain: 0.3))])
     }
 
-    @Test func measuredCameraProfile() throws {
-        let response = CameraResponse(name: "iPhone19,2 back telephoto camera", x: 0.3457, y: 0.3585)
+    @Test(arguments: ["iPhone19,2 back telephoto camera", "Nikon Z 6", "Canon EOS 5D Mark IV"])
+    func measuredCameraProfile(_ name: String) throws {
+        let response = CameraResponse(name: name, x: 0.3457, y: 0.3585)
         let camera = try #require(response.camera)
         var profile = RenderPlan.Profile(shadowTint: 0.12)
         profile.response = response
