@@ -308,8 +308,8 @@ final class RawWork {
         need.bayer = bayer
         need.reduces = reducesLuma || reducesChroma
         if need.reduces {
-            // Only the input and the final spread need every photosite. At most two blocks
-            // along each axis can be cut short by the edges of the active area.
+            // Only the input needs every photosite. At most two blocks along each axis can be cut
+            // short by the edges of the active area.
             func blocks(_ length: Int) -> Int { (length + 2 * (workingScale - 1)) / workingScale }
             need.noise = (max(covering.width, blocks(need.width)), max(covering.height, blocks(need.height)))
         }
@@ -324,8 +324,9 @@ final class RawWork {
         let w = work.width, h = work.height
         try recordDevelop(work, t, commands: &commands)
 
-        // Noise reduction.
-        let developed = reducesLuma || reducesChroma ? try recordNoise(core, t, commands: &commands) : t.picture
+        // Noise reduction: the picture itself at scale 1; at a working scale the picture stays as
+        // it is and each block's change goes to `finish`, which adds it as it reads the pixels.
+        let change = reducesLuma || reducesChroma ? try recordNoise(core, t, commands: &commands) : nil
 
         // List 3, colours, crop, upright, blocks.
         var f = Params()
@@ -374,9 +375,15 @@ final class RawWork {
             f.vec4([0, 0, 0, 0])
             f.vec4([0, 1, 1, 1])
         }
+        if change != nil {
+            let s = workingScale
+            f.ivec4(1, s, blockOrigin.x + core.blocks.x * s - work.x, blockOrigin.y + core.blocks.y * s - work.y)
+        } else {
+            f.ivec4(0, 1, 0, 0)
+        }
         commands.dispatch(
             try RawKernels.kernel(gpu, "finish"), width: core.region.width, height: core.region.height,
-            [.params(f), .texture(developed), .buffer(ops), .buffer(numbers), .storage(target)])
+            [.params(f), .texture(t.picture), .buffer(ops), .buffer(numbers), .storage(target), .texture(change ?? t.dummy)])
     }
 
     /// The work area's picture as it reaches the noise reduction, into `t.picture`: white balanced,
@@ -513,7 +520,8 @@ final class RawWork {
         let works = cores.map(\.work)
         guard reducesLuma || reducesChroma else { return try makeTextures(for: works) }
         let smallKey = RawUpload.NoiseKey(
-            balance: values.balance, knee: values.knee, reduction: nil, scale: workingScale, origin: [blockOrigin.x, blockOrigin.y])
+            balance: values.balance, knee: values.knee, greenBlend: [values.greenBlend.x, values.greenBlend.y], reduction: nil, scale: workingScale,
+            origin: [blockOrigin.x, blockOrigin.y])
         var key = smallKey
         key.reduction = values.reduction
         if let found = upload.kept(key) {
@@ -638,9 +646,9 @@ final class RawWork {
 
     /// The fine levels of NoiseReduction.apply on the work area's picture (in `t.picture`) at the
     /// working scale, and the coarse levels' correction added: written back into `t.picture` at
-    /// scale 1; at a working scale, what goes from each block taken from each of its pixels, into
-    /// the colour level's texture (free once the levels are done). Returns where it went.
-    private func recordNoise(_ core: Core, _ t: RawTextures, commands: inout Commands) throws -> Texture {
+    /// scale 1 (returns nil); at a working scale, what changes in each block, which each of its
+    /// pixels receives, into the colour level's texture (free once the levels are done), returned.
+    private func recordNoise(_ core: Core, _ t: RawTextures, commands: inout Commands) throws -> Texture? {
         let work = core.work
         let size = (core.blocks.width, core.blocks.height), origin = (core.blocks.x, core.blocks.y)
         let start = t.start!
@@ -662,13 +670,13 @@ final class RawWork {
             commands.dispatch(
                 try RawKernels.kernel(gpu, "noise_end"), width: size.0, height: size.1,
                 [.params(end), .texture(luma), .texture(colours), .texture(correction ?? t.dummy), .storage(t.picture), .texture(start)])
-            return t.picture
+            return nil
         }
-        let spread = t.chromaLevel!
+        let change = t.chromaLevel!
         commands.dispatch(
             try RawKernels.kernel(gpu, "noise_end", entry: "spread"), width: size.0, height: size.1,
-            [.params(end), .texture(luma), .texture(colours), .texture(correction ?? t.dummy), .storage(spread), .texture(start), .texture(t.picture)])
-        return spread
+            [.params(end), .texture(luma), .texture(colours), .texture(correction ?? t.dummy), .storage(change), .texture(start)])
+        return change
     }
 
     /// A part of the small picture: the plain à trous after the fine levels of its work area's
@@ -920,8 +928,8 @@ final class RawTextures: @unchecked Sendable {
             lumaLevel = try colours ?? level(previous?.lumaLevel, .rg32Float, "noise luminance level")
             chromaA = try level(previous?.chromaA, RawWork.noiseStates, "noise colour")
             chromaB = try level(previous?.chromaB, RawWork.noiseStates, "noise colour")
-            // Also holds the spread back over all the original pixels.
-            chromaLevel = try make(previous?.chromaLevel, RawWork.noiseStates, "noise colour level", w, h)
+            // Also holds each block's change at a working scale.
+            chromaLevel = try level(previous?.chromaLevel, RawWork.noiseStates, "noise colour level")
         } else {
             (start, meansA, meansB, lumaA, lumaB, lumaLevel, chromaA, chromaB, chromaLevel) = (nil, nil, nil, nil, nil, nil, nil, nil, nil)
         }

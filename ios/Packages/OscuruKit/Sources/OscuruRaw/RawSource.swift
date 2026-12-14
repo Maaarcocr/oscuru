@@ -204,6 +204,9 @@ final class RawUpload: @unchecked Sendable {
     struct NoiseKey: Equatable {
         var balance: [Float]
         var knee: Float
+        /// The demosaic's green blend (RawDeveloper.Values.greenBlend), which colour noise
+        /// reduction changes.
+        var greenBlend: [Float]
         var reduction: NoiseReduction.Parameters?
         var scale: Int
         var origin: [Int]

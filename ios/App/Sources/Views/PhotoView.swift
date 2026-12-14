@@ -327,8 +327,9 @@ private struct PhotoCard: View {
     @State private var image: CGImage?
 
     var body: some View {
-        // The picture it last drew, or one the editor already has; a new version fades in over it.
-        let image = image ?? editor.keptPicture(of: state)
+        // The picture it last drew, or one the editor already has (a tapped style's tile until the
+        // version is drawn at full size); a new version fades in over it.
+        let image = image ?? editor.keptPicture(of: state) ?? editor.standIn(for: state)
         return ZStack {
             if let image {
                 Image(decorative: image, scale: 1)

@@ -171,7 +171,8 @@ import Testing
         let buffers = try upload.textures(gpu: gpu, RawTextures.Need(bayer: false))
         #expect(buffers.need.cells.width < w && buffers.need.cells.height < h)
         #expect(buffers.need.noise.width < w && buffers.need.noise.height < h)
-        #expect(buffers.chromaLevel?.width == w)
+        // At a working scale each block's change goes to the finish, not a picture of every pixel.
+        #expect(buffers.chromaLevel?.width == buffers.need.noise.width)
         #expect(buffers.chromaA?.width == buffers.need.noise.width)
 
         // Moving to a tile with a wider highlight must grow only the field.
@@ -344,6 +345,15 @@ import Testing
         settings.luminanceSmoothing = 0
         settings.colorNoiseReduction = 0
         #expect(try developOnGPU(source, region, k: 1, settings) == developOnGPU(RawSource(data: data), region, k: 1, settings), "none")
+        // Colour noise reduction turned on changes the demosaic's green on a noisy picture
+        // (RawDeveloper.Values.greenBlend), and so the small picture made from it.
+        let noisy = Self.bayer(width: 300, height: 200, noise: 0.06).data()
+        let kept = try RawSource(data: noisy)
+        var blend = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        blend.luminanceSmoothing = 30
+        _ = try developOnGPU(kept, region, k: 1, blend)
+        blend.colorNoiseReduction = 40
+        #expect(try developOnGPU(kept, region, k: 1, blend) == developOnGPU(RawSource(data: noisy), region, k: 1, blend), "colour noise reduction on")
         // Each working scale keeps its own: previews at 1/2 and 1/4 and the photo's own size taking
         // turns develop as new sources do.
         settings.colorNoiseReduction = 40
