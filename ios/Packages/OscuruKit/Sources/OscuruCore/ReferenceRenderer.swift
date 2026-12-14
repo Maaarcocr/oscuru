@@ -979,7 +979,7 @@ public enum ReferenceRenderer {
     static func prophotoLuminance(_ p: [Double]) -> Double { 0.2880402 * p[0] + 0.7118741 * p[1] + 0.0000857 * p[2] }
 
     /// Lowering Blacks bends each primary independently. Raising Blacks and
-    /// adjusting Whites scale by luminance. Contrast preserves hue.
+    /// adjusting Whites change luminance. Contrast preserves hue.
     static func toneLevels(_ p: [Double], _ levels: RenderPlan.Levels, _ image: FittedModel.ImageLevels) -> [Double] {
         func adjust(_ value: Double, _ slider: FittedModel.ToneSlider, _ amount: Double) -> Double {
             let e = FittedModel.srgbEncode(Swift.max(0, value))
@@ -995,7 +995,18 @@ public enum ReferenceRenderer {
             if levels.blacks > 0 { e = FittedModel.toneLevel(e, .blacks, levels.blacks, levels: image) }
             e = FittedModel.toneLevel(e, .whites, levels.whites, levels: image)
             let target = FittedModel.srgbDecode(e)
-            rgb = luminance > 1e-9 ? rgb.map { $0 * target / luminance } : [target, target, target]
+            if target > luminance && luminance < 0.01 {
+                // Blue contributes only 0.0000857 to ProPhoto Y. Scaling by target / Y
+                // turns a faint trace of blue into a bright spot when black is lifted.
+                // Apply the lift proportionally above a small neutral pedestal so the
+                // output still has the requested Y and tends to grey at black.
+                let pedestal = 0.0005 * (1 - ColorPipeline.smoothstep(0, 0.01, luminance))
+                let lift = (target - luminance) / (luminance + pedestal)
+                rgb = rgb.map { $0 + ($0 + pedestal) * lift }
+            } else {
+                let scale = luminance > 0 ? target / luminance : 0
+                rgb = rgb.map { $0 * scale }
+            }
         }
         guard levels.contrast != 0 else { return rgb }
         return rgbTone(rgb) { adjust($0, .contrast, levels.contrast) }

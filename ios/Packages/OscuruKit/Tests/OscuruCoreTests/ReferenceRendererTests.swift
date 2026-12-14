@@ -380,6 +380,33 @@ final class ReferenceRendererTests: XCTestCase {
         }
     }
 
+    func testLevelLiftApproachesNeutralBlackWithoutChangingTargetLuminance() {
+        let image = FittedModel.ImageLevels(p1: 0, p50: 0.146, p999: 0.98494, mean: 0.35324)
+        for (whites, blacks) in [(0.0, 100.0), (-100.0, 0.0), (15.0, 43.0)] {
+            let levels = RenderPlan.Levels(whites: whites, blacks: blacks, contrast: 0)
+            func apply(_ p: [Double]) -> [Double] { ReferenceRenderer.toneLevels(p, levels, image) }
+            let black = apply([0, 0, 0])
+            if blacks == 100 { XCTAssertGreaterThan(black[0], 0) }
+            for primary in 0..<3 {
+                for signal in [0.0, 1e-12, 1e-8, 0.000185, 0.001, 0.05, 0.4] {
+                    var p = [0.0, 0.0, 0.0]
+                    p[primary] = signal
+                    let y = ReferenceRenderer.prophotoLuminance(p)
+                    let neutral = apply([y, y, y])
+                    let result = apply(p)
+                    XCTAssertEqual(ReferenceRenderer.prophotoLuminance(result), neutral[0], accuracy: 1e-12)
+                    XCTAssertTrue(result.allSatisfy { $0.isFinite && $0 >= 0 })
+                    if signal < 1e-7 {
+                        for c in 0..<3 { XCTAssertEqual(result[c], black[c], accuracy: 1e-6) }
+                    }
+                    if signal == 0.000185 {
+                        XCTAssertLessThan(result[primary] - result[(primary + 1) % 3], 0.005)
+                    }
+                }
+            }
+        }
+    }
+
     /// Same six Lightroom patches as the Contrast test. The weakest channel
     /// can go to zero while the other two still carry colour.
     func testLowerBlacksOnColouredPatches() {

@@ -441,8 +441,16 @@ fn tone_levels(c: vec3f, setting: u32) -> vec3f {
         var e = srgb_encode(y);
         if (lift) { e = level_adjust(e, 0u, setting); }
         let toned = srgb_decode(level_adjust(e, 1u, setting));
-        if (y > 1e-9) { p = p * toned / y; }
-        else { p = vec3f(toned); }
+        if (toned > y && y < 0.01) {
+            // Same neutral pedestal as ReferenceRenderer.toneLevels. A blue
+            // primary alone has almost zero ProPhoto Y, even at full strength.
+            let pedestal = 0.0005 * (1.0 - smoothstep(0.0, 0.01, y));
+            p += (p + pedestal) * ((toned - y) / (y + pedestal));
+        } else if (y > 0.0) {
+            p *= toned / y;
+        } else {
+            p = vec3f(0.0);
+        }
     }
     if (!level_active(setting, 2u)) { return p; }
     let low = min(p.r, min(p.g, p.b));

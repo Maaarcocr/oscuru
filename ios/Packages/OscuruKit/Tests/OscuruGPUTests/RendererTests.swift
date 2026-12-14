@@ -517,6 +517,24 @@ struct RendererTests {
         ]
     }
 
+    /// A near-black blue sample from the neon stress case. In the 16-bit Lightroom
+    /// export it stayed below 0.003 linear ProPhoto with Blacks at +100.
+    @Test func liftingBlackDoesNotTurnBlueNoiseIntoLight() throws {
+        let chart = ReferenceImage(width: 64, height: 32) { x, _ in
+            if x < 8 { return [0, 0, x < 4 ? 0 : 0.000185] }
+            return x < 56 ? [0.02, 0.02, 0.02] : [1, 1, 1]
+        }
+        let curve = RenderPlan.Table(encoding: .linear(min: 0, max: 1), values: [0, 1])
+        for (whites, blacks) in [(0.0, 100.0), (-100.0, 0.0)] {
+            let levels = RenderPlan.Levels(whites: whites, blacks: blacks, contrast: 0)
+            let stages: [RenderPlan.Stage] = [.toneCurve(.init(curve: curve, levels: levels))]
+            let rgb = try renderOnGPU(renderer, plan(stages), chart, width: 64, height: 32, encoded: false)
+            let black = rgb[0], blue = rgb[4 * 3 + 2]
+            if blacks == 100 { #expect(black > 0) }
+            #expect(blue.isFinite && blue >= black && blue < black + 0.005)
+        }
+    }
+
     /// Whites, Blacks and Contrast after the tone curve, following the levels of the framed
     /// picture through exposure's gain and the curve: each at its fitted values, between them and
     /// together, both ways, over Camera Raw's curve and none, after spatial work, with local
