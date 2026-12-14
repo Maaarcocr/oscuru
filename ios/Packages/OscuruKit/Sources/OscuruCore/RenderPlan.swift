@@ -699,7 +699,11 @@ extension RenderPlan {
         }
         let d = state.develop
         let base = EditingState(defaults: defaults).develop
+        // A very blue neutral can be beyond the highest editable temperature.
+        // Opening it at the file's unbounded white would make a one-kelvin
+        // change jump between two different whites at the end of the range.
         let asShot = d["Temperature"] == base["Temperature"] && d["Tint"] == base["Tint"]
+            && defaults.temperature <= DevelopSpecs.spec(named: "Temperature")!.max
         var raw = RawDevelopment(whiteBalance: asShot ? .asShot : .temperature(kelvin: d["Temperature"], tint: d["Tint"]))
         // Preserve the independently fitted monochrome response. Files
         // with embedded colour data keep their own development path.
