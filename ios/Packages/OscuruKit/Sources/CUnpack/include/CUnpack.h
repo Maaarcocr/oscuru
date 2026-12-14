@@ -11,6 +11,8 @@ typedef struct {
     uint32_t width, height, orientation, white;
     // Recommended image within the active sites, before EXIF orientation.
     int32_t cropX, cropY, cropWidth, cropHeight;
+    // Optional in-camera framing, also in active-site coordinates.
+    int32_t frameX, frameY, frameWidth, frameHeight;
     uint32_t cfa[4], black[4];
     double whiteBalance[3], xyzToCamera[9];
     double iso, seconds, aperture, focalLength;

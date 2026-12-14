@@ -5,6 +5,43 @@ import XCTest
 import RawTestFiles
 
 final class RawDeveloperTests: XCTestCase {
+    func testCameraFramingTurnsWithTheImageAndCanBeExpanded() throws {
+        let image = TestRaw(width: 64, height: 48, samples: Array(repeating: 100, count: 64 * 48))
+        var negative = try RawFile(data: image.data()).negative
+        negative.defaultCrop = (3, 5, 56, 32)
+        // A non-centred rectangle so that mirrors and rotations are distinct.
+        negative.defaultUserCrop = (0.25, 0.125, 0.625, 0.75)
+        let origins = [(1, 2), (2, 2), (2, 3), (1, 3), (2, 1), (3, 1), (3, 2), (2, 2)]
+        for (index, point) in origins.enumerated() {
+            negative.orientation = index + 1
+            let facts = try RawDeveloper.layout(negative).facts
+            XCTAssertEqual(facts.width, index < 4 ? 56 : 32)
+            XCTAssertEqual(facts.height, index < 4 ? 32 : 56)
+            let defaults = facts.photoDefaults
+            var state = EditingState(defaults: defaults)
+            XCTAssertEqual(state.crop.x, Double(point.0) / 8)
+            XCTAssertEqual(state.crop.y, Double(point.1) / 8)
+            XCTAssertEqual(state.crop.width, index < 4 ? 0.625 : 0.375)
+            XCTAssertEqual(state.crop.height, index < 4 ? 0.375 : 0.625)
+            try state.setCrop(["x": 0, "y": 0, "width": 1, "height": 1])
+            XCTAssertEqual(state.crop, Crop())
+            try state.reset(section: "crop", defaults: defaults)
+            XCTAssertEqual(state.crop, defaults.framing)
+        }
+    }
+
+    func testInvalidCameraFramingLeavesTheWholeImageAvailable() throws {
+        let image = TestRaw(width: 64, height: 48, samples: Array(repeating: 100, count: 64 * 48))
+        var negative = try RawFile(data: image.data()).negative
+        for crop: (Double, Double, Double, Double) in [
+            (0, 0, 1, 1), (-0.1, 0, 0.8, 1), (0, 0, 1, 1.1), (0, 0.6, 1, 0.2),
+            (0, 0, 0.01, 1), (0, 0, .nan, 1), (0, 0, 1, .infinity)
+        ] {
+            negative.defaultUserCrop = crop
+            XCTAssertNil(try RawDeveloper.layout(negative).facts.photoDefaults.framing)
+        }
+    }
+
     func testDemosaicExtendsEachPhaseFromItsNearestAvailableSite() {
         for size in [4, 5, 16, 17] {
             for i in -5..<(size + 5) {

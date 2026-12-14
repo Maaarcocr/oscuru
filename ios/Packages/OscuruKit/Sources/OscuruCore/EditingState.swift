@@ -53,8 +53,8 @@ public struct PhotoDefaults: Codable, Equatable, Sendable {
     public var sharpenEdgeMasking: Double?
     public var noiseReduction: Double
     public var colorNoiseReduction: Double
-    /// How the camera framed the photo when it was zoomed between lenses: its settings start with
-    /// this crop, and the rest of the frame is still there to zoom out to. Nil for the whole frame.
+    /// The camera's framing, from a zoom between lenses or a crop recorded in the RAW file.
+    /// The rest of the frame is still there to zoom out to. Nil for the whole frame.
     public var framing: Crop?
     /// How the camera merged a shot's frames into the photo's file, when it kept them: where
     /// their merging starts. Nil for any other photo.

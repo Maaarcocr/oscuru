@@ -29,11 +29,12 @@ public struct RawFacts: Equatable, Sendable {
     public var model: String
     public var isMosaic: Bool
     var measuredCapture: CameraResponse.Capture?
+    var framing: Crop?
 
     /// Where a RAW edit starts. These are ordinary develop values, so setting a control to
     /// zero really disables it. The capture, stored samples and frame merge are untouched.
     public var photoDefaults: PhotoDefaults {
-        var defaults = PhotoDefaults(temperature: asShotTemperature.kelvin, tint: asShotTemperature.tint)
+        var defaults = PhotoDefaults(temperature: asShotTemperature.kelvin, tint: asShotTemperature.tint, framing: framing)
         // Measured on fresh Lightroom imports. Small phone sensors need colour smoothing
         // even at base ISO. Luminance smoothing and edge protection rise with sensitivity.
         let phone = make.lowercased() == "apple" || make.lowercased() == "google"
@@ -197,8 +198,30 @@ public final class RawDeveloper: Sendable {
             asShotWhite: color.asShotWhite, asShotTemperature: color.asShotTemperature, baselineExposure: n.baselineExposure,
             lens: identity ? nil : lens?.shared.upright(crop: crop, orientation: n.orientation),
             noise: n.noiseProfile, profile: n.profile, shadowScale: n.shadowScale, capture: n.capture, make: n.make, model: n.model,
-            isMosaic: n.isMosaic, measuredCapture: CameraResponse.Capture(n))
+            isMosaic: n.isMosaic, measuredCapture: CameraResponse.Capture(n), framing: framing(n))
         return Layout(color: color, crop: crop, lens: lens, facts: facts)
+    }
+
+    /// Camera framing is relative to the recommended image, before orientation.
+    /// Transform opposite corners into the upright unit square. Keep the
+    /// whole image available for a later change of crop.
+    static func framing(_ negative: RawNegative) -> Crop? {
+        let c = negative.defaultUserCrop
+        guard c.top >= 0, c.left >= 0, c.bottom <= 1, c.right <= 1,
+              c.right - c.left >= Specs.minCropSize, c.bottom - c.top >= Specs.minCropSize,
+              c != (0, 0, 1, 1) else { return nil }
+        let o = LensCorrection.orientation(negative.orientation, width: 1, height: 1)
+        func upright(_ x: Double, _ y: Double) -> (x: Double, y: Double) {
+            let dx = x - o.offset.x, dy = y - o.offset.y
+            return (o.m[0] * dx + o.m[2] * dy, o.m[1] * dx + o.m[3] * dy)
+        }
+        let a = upright(c.left, c.top), b = upright(c.right, c.bottom)
+        var frame = Crop()
+        frame.x = min(a.x, b.x)
+        frame.y = min(a.y, b.y)
+        frame.width = abs(b.x - a.x)
+        frame.height = abs(b.y - a.y)
+        return frame
     }
 
     /// What one development's settings come to: the numbers the CPU reference and the GPU developer

@@ -769,8 +769,8 @@ interface ImageMetadata {
   focalLength35mm?: number;
   dateTaken?: string;
   /**
-   * Only when the photo was taken zoomed between two lenses: the crop that framing gave, which its
-   * settings start with. The whole frame is still in the file: widen the crop to zoom out.
+   * The starting crop when the photographer zoomed between lenses or the RAW file records
+   * in-camera framing. Widen the crop to reveal the rest of the frame.
    */
   framedInCamera?: { x: number; y: number; width: number; height: number };
   /**

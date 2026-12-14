@@ -8,6 +8,37 @@ import Testing
 @testable import OscuruRaw
 
 extension RawSourceTests {
+    @Test func secondCameraInsetFramesTheRecommendedImageWithoutTrimmingIt() throws {
+        var sensor = OscuruSensor()
+        sensor.width = 4640
+        sensor.height = 3472
+        sensor.white = 4095
+        sensor.cfa = (0, 1, 1, 2)
+        sensor.whiteBalance = (2, 1, 1.5)
+        sensor.xyzToCamera = (1, 0, 0, 0, 1, 0, 0, 0, 1)
+        sensor.orientation = 1
+        sensor.cropX = 8
+        sensor.cropY = 8
+        sensor.cropWidth = 4608
+        sensor.cropHeight = 3456
+        sensor.frameX = 8
+        sensor.frameY = 200
+        sensor.frameWidth = 4608
+        sensor.frameHeight = 3072
+        let facts = try RawDeveloper.layout(CameraFile.describe(sensor)).facts
+        let frame = try #require(facts.photoDefaults.framing)
+        #expect(facts.width == 4608 && facts.height == 3456)
+        #expect(frame.x == 0 && frame.width == 1)
+        #expect(abs(frame.y * 3456 - 192) < 1e-8)
+        #expect(abs(frame.height * 3456 - 3072) < 1e-8)
+        for invalid: Int32 in [-1, 7, 9, .max] {
+            sensor.frameX = invalid
+            let whole = try RawDeveloper.layout(CameraFile.describe(sensor)).facts
+            #expect(whole.photoDefaults.framing == nil)
+            #expect(whole.width == 4608 && whole.height == 3456)
+        }
+    }
+
     @Test func cameraInsetKeepsTheSensorBorderForDemosaic() throws {
         var sensor = OscuruSensor()
         sensor.width = 128
