@@ -588,20 +588,82 @@ final class RenderPass {
         return input.texture
     }
 
+    /// Evaluate only two frequencies at a time. The frame keeps just the
+    /// packed field, so the pyramid is shared across all export tiles.
+    private func clarityField(_ source: Texture, blur: Texture?, commands: inout Commands) throws -> Texture {
+        enum Step: Int { case guide, phase, reduce, accumulate, expand, pack }
+        let kernel = try renderer.kernel("clarity", "clarity")
+        func apply(_ step: Step, _ image: Texture, low: Texture? = nil, guide: Texture? = nil,
+                   previous: Texture? = nil, level: Int = 0, first: Int = 0) throws -> Texture {
+            let w = step == .reduce ? (image.width + 1) / 2 : image.width
+            let h = step == .reduce ? (image.height + 1) / 2 : image.height
+            let out = try transients.texture(width: w, height: h, format: .rgba32Float, label: "clarity")
+            var params = Params()
+            params.int(step.rawValue)
+            params.int(level)
+            params.int(first)
+            params.int(0)
+            for i in first...first + 1 { params.float(Clarity.frequency(i)) }
+            for i in first...first + 1 { params.float(Clarity.coefficient(Clarity.frequency(i))) }
+            commands.dispatch(kernel, over: out.bounds, [
+                .params(params), .texture(image), .texture(low ?? image), .texture(guide ?? image),
+                .texture(previous ?? image), .storage(out),
+            ])
+            return out
+        }
+
+        let count = Clarity.levels(source.width, source.height)
+        var guide = [try apply(.guide, source)]
+        for level in 0..<count { guide.append(try apply(.reduce, guide[level])) }
+        var bands = [Texture]()
+        for first in stride(from: 1, through: Clarity.harmonics, by: 2) {
+            var signal = try apply(.phase, guide[0], first: first)
+            for level in 0..<count {
+                let next = try apply(.reduce, signal)
+                let prior = first == 1 ? guide[level + 1] : bands[level]
+                let detail = try apply(.accumulate, signal, low: next, guide: guide[level],
+                                       previous: prior, level: level, first: first)
+                if first == 1 {
+                    bands.append(detail)
+                } else {
+                    transients.release(prior)
+                    bands[level] = detail
+                }
+                transients.release(signal)
+                signal = next
+            }
+            transients.release(signal)
+        }
+        let light = guide.removeFirst()
+        transients.release(guide)
+        var result = bands.removeLast()
+        while let band = bands.popLast() {
+            let combined = try apply(.expand, band, low: result)
+            transients.release([result, band])
+            result = combined
+        }
+        let packed = try apply(.pack, result, low: light, guide: blur)
+        transients.release([result, light])
+        if let blur { transients.release(blur) }
+        return packed
+    }
+
     /// The adaptive tone's coarse-tier fields: the guided filter's A and B of log luminance with
-    /// itself, a blur for clarity and the guided dark channel for dehaze.
+    /// itself, contrast fields for clarity and the guided dark channel for dehaze.
     func adaptiveToneFields(_ proxy: Texture, _ tone: RenderPlan.AdaptiveTone, needs: RenderRun.ToneFields, commands: inout Commands) throws -> StageFields {
         let edge = Double(Swift.max(proxy.width, proxy.height))
         let base = needs.needsBase ? try guided(
             proxy, valuesField: .logLuminance, guide: proxy, guideField: .logLuminance, radius: Swift.max(1, Int((tone.baseRadius * edge).rounded())),
             epsilon: 0.25, commands: &commands) : nil
-        let blurred = needs.contains(.clarity) ? try blur(proxy, sigma: tone.clarityRadius * edge, format: .r32Float, field: .logLuminance, commands: &commands) : nil
+        let soften = needs.contains(.soften) ? try blur(
+            proxy, sigma: tone.clarityRadius * edge, format: .r32Float, field: .logLuminance, commands: &commands) : nil
+        let contrast = needs.contains(.clarity) ? try clarityField(proxy, blur: soften, commands: &commands) : soften
         let middles = needs.contains(.middles) ? try adaptiveMiddles(proxy, tone: tone, commands: &commands) : nil
         if needs.contains(.dehaze) {
             let (veil, state) = try atmosphere(proxy, tone: tone, middles: middles, commands: &commands)
-            return .adaptiveTone(base: base, clarity: blurred, veil: veil, middles: state)
+            return .adaptiveTone(base: base, clarity: contrast, veil: veil, middles: state)
         }
-        return .adaptiveTone(base: base, clarity: blurred, veil: nil, middles: middles)
+        return .adaptiveTone(base: base, clarity: contrast, veil: nil, middles: middles)
     }
 
     /// One airlight colour for every tile. Reduce the top 0.1% of the dark

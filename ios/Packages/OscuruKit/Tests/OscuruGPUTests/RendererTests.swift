@@ -259,6 +259,49 @@ struct RendererTests {
         }
     }
 
+    @Test func clarityUsesOnlyTheRequiredDirections() throws {
+        func fields(_ global: Double, _ local: Double, masks: Int) throws -> RenderRun.ToneFields {
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(clarity: global), local: [
+                .init(mask: 0, value: .init(clarity: local))
+            ])
+            var program = RenderProgram()
+            let run = program.run([.adaptiveTone(tone)], frame: (96, 64), locals: true, masks: masks, ending: .linear)
+            for segment in run.segments {
+                if case .adaptiveTone(_, _, let needs) = segment.spatial { return needs }
+            }
+            return []
+        }
+        let positive = try fields(0.5, -0.75, masks: 0)
+        #expect(positive.needsProxy && !positive.needsBase)
+        #expect(positive.contains(.clarity) && !positive.contains(.soften))
+        let negative = try fields(-0.5, 0.75, masks: 0)
+        #expect(negative.needsBase && !negative.contains(.clarity))
+        #expect(negative.contains(.soften))
+        let mixed = try fields(0.5, -0.75, masks: 1)
+        #expect(mixed.contains([.clarity, .soften]))
+        var split = Mask(area: MaskArea(type: "linear"))
+        split.area.from = [0.1, 0.5]
+        split.area.to = [0.9, 0.5]
+        for sign: Double in [-1, 1] {
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(clarity: sign * 0.5), local: [
+                .init(mask: 0, value: .init(clarity: -sign))
+            ])
+            try spatial([.adaptiveTone(tone)], masks: [split], proxyEdges: [160, 101, 63])
+        }
+    }
+
+    @Test func clarityAtReflectedEdges() throws {
+        let tone = RenderPlan.AdaptiveTone(amounts: .init(clarity: 0.8))
+        for (w, h) in [(1, 1), (2, 1), (1, 15), (3, 5), (17, 16), (39, 67), (127, 95)] {
+            let input = ReferenceImage(width: w, height: h) { x, y in
+                let l = (x + 2 * y).isMultiple(of: 7) ? 0.00005 : 0.4
+                return [l, l * 0.75, l * 0.3]
+            }
+            let diff = try compare(renderer, plan([.adaptiveTone(tone)]), developed: input, width: w, height: h)
+            #expect(diff.meetsSpatial, "\(w) × \(h) · \(diff)")
+        }
+    }
+
     @Test func adaptiveFieldsFollowOnlyActiveAmountsAndMasks() throws {
         let tone = RenderPlan.AdaptiveTone(amounts: .init(texture: 0.3), local: [
             .init(mask: 0, value: .init(highlights: 0.2)), .init(mask: 1, value: .init(clarity: 0.2)),

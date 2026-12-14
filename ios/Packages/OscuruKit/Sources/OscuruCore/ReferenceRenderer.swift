@@ -1295,8 +1295,10 @@ public enum ReferenceRenderer {
     ///   midH and midS from `adaptiveMiddles`. Blend positive global Bayer Shadows
     ///   toward `backlitShadows` as the original 90th percentile approaches white.
     ///   Negative amounts darken progressively below a scene-dependent anchor.
-    /// - clarity: ΔL += 0.6 · amount · (L − C↑) · (1 − smoothstep(1.5, 4, |B − m|)), C the coarse
-    ///   tier's L blurred by σ = `clarityRadius` of its long edge;
+    /// - positive clarity enhances local Laplacian detail on the coarse tier and
+    ///   the difference from the full-size image within a narrow range of stops.
+    /// - negative clarity adds 0.6 · amount · (L − C↑) · (1 − smoothstep(1.5, 4, |B − m|)),
+    ///   where C is the coarse log luminance blurred at `clarityRadius` of the long edge.
     /// - texture: ΔL += 0.5 · amount · (L − G(L)), G a blur of σ = `textureRadius` of the full long edge;
     /// - remove haze in incoming light, before multiplying by 2^ΔL.
     ///   Negative Dehaze adds haze after the gain.
@@ -1320,7 +1322,9 @@ public enum ReferenceRenderer {
         let (a, b) = guidedCoefficients(coarseL, guide: coarseL, width: coarse.width, height: coarse.height,
                                         radius: Swift.max(1, Int((tone.baseRadius * coarseEdge).rounded())), epsilon: 0.25)
         let (fullA, fullB) = (up(a), up(b))
-        let clarityBase = clarity.contains { $0 != 0 } ? up(blur(coarseL, width: coarse.width, height: coarse.height, sigma: tone.clarityRadius * coarseEdge)) : logL
+        let clarityBase = clarity.contains { $0 < 0 } ? up(blur(coarseL, width: coarse.width, height: coarse.height, sigma: tone.clarityRadius * coarseEdge)) : logL
+        let detail = clarity.contains { $0 > 0 } ? up(Clarity.detail(coarseL, width: coarse.width, height: coarse.height)) : []
+        let guide = detail.isEmpty ? [] : up(coarseL)
         let textureBase = texture.contains { $0 != 0 } ? blur(logL, width: width, height: height, sigma: tone.textureRadius * Double(image.longEdge)) : logL
         func atmosphere() -> (air: Airlight, a: [Float], b: [Float])? {
             guard dehaze.contains(where: { $0 != 0 }) else { return nil }
@@ -1400,7 +1404,13 @@ public enum ReferenceRenderer {
                     delta += balance * dim * extra
                 }
             }
-            delta += 0.6 * clarity[index] * (l - Double(clarityBase[index])) * (1 - ColorPipeline.smoothstep(1.5, 4, abs(base - middle)))
+            if clarity[index] > 0 {
+                let difference = l - Double(guide[index])
+                let fine = difference * exp(-difference * difference / 4.5)
+                delta += clarity[index] * (Double(detail[index]) + 1.0028 * fine)
+            } else {
+                delta += 0.6 * clarity[index] * (l - Double(clarityBase[index])) * (1 - ColorPipeline.smoothstep(1.5, 4, abs(base - middle)))
+            }
             delta += 0.5 * texture[index] * (l - Double(textureBase[index]))
             let gain = exp2(delta)
             let at = index * 3

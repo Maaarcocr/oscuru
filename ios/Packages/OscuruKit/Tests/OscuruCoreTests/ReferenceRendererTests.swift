@@ -532,6 +532,38 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertEqual(image[35, 5][0], 0.9, accuracy: 0.01)
     }
 
+    func testPositiveClarityPreservesUniformColoursAndSignedSamples() {
+        for (width, height) in [(1, 1), (2, 1), (1, 13), (31, 37)] {
+            let frame = ReferenceImage(width: width, height: height) { _, _ in [-0.01, 0.21, 0.6] }
+            var changed = frame
+            ReferenceRenderer.adaptiveTone(
+                &changed, RenderPlan.AdaptiveTone(amounts: .init(clarity: 1)), weight: { _ in nil }, coarse: frame)
+            for i in frame.pixels.indices {
+                XCTAssertEqual(changed.pixels[i], frame.pixels[i], accuracy: 1e-6)
+            }
+        }
+    }
+
+    func testPositiveClarityBoostsDetailWithinAnExposureBand() {
+        // Equal fractional texture in two patches six stops apart. The transition
+        // between the patches should not also gain six stops of local contrast.
+        let frame = ReferenceImage(width: 128, height: 32) { x, y in
+            let light = x < 64 ? 0.01 : 0.64
+            let detail = (x + y).isMultiple(of: 2) ? 1.04 : 0.96
+            return Array(repeating: light * detail, count: 3)
+        }
+        var result = frame
+        ReferenceRenderer.adaptiveTone(
+            &result, RenderPlan.AdaptiveTone(amounts: .init(clarity: 1)), weight: { _ in nil }, coarse: frame)
+        for x in [24, 96] {
+            let ratio = result[x, 16][0] / result[x + 1, 16][0]
+            XCTAssertGreaterThan(ratio, 1.12)
+            XCTAssertLessThan(ratio, 1.22)
+        }
+        XCTAssertTrue(result.pixels.allSatisfy { $0.isFinite && $0 > 0 })
+        XCTAssertLessThan(result[64, 16][0] / result[63, 16][0], 95)
+    }
+
     func testClarityAndTextureLeaveAFlatPictureAlone() {
         var image = grey(0.3, width: 30, height: 20)
         let imageCoarse = ReferenceRenderer.proxy(image, edge: 1024)

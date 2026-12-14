@@ -233,7 +233,7 @@ fn profile(p: vec3f, o: u32) -> vec3f {
 const MIDDLE = -2.4739311883324122; // log₂ 0.18
 
 // [highlights, shadows, clarity, texture, dehaze, fields, count, shadow protection,
-// shadow exposure EV, (mask, five amounts)…]. 1 clarity's blur (coarse1), 2 texture's blur
+// shadow exposure EV, (mask, five amounts)…]. 1 clarity (coarse1), 2 texture's blur
 // (fine0), 4 guided veil (coarse2) and airlight (fine1[2]), 8 highlights and shadows (fine1[0]).
 // 16 adjusts global Bayer shadow lift using the frame's spread of light (fine1[1]).
 fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
@@ -252,7 +252,8 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     let fields = data[o + 5u];
     let l = log_luminance(p);
     var delta = 0.0;
-    if ((fields & 9u) != 0u) {
+    // Only the percentile controls (8) and softening (32) need the guided base.
+    if ((fields & 40u) != 0u) {
         let ab = field_at(coarse0, position, params.frame);
         let base = ab.x * l + ab.y;
         if ((fields & 8u) != 0u) {
@@ -325,10 +326,16 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
                 }
             }
         }
-        if ((fields & 1u) != 0u) {
+        if (clarity < 0.0) {
             let blurred = field_at(coarse1, position, params.frame).x;
             delta += 0.6 * clarity * (l - blurred) * (1.0 - smooth01(1.5, 4.0, abs(base - MIDDLE)));
         }
+    }
+    if (clarity > 0.0) {
+        let guide = field_at(coarse1, position, params.frame);
+        let d = l - guide.z;
+        let fine = d * exp((-1.0 / 4.5) * d * d);
+        delta += clarity * (guide.y + 1.0028 * fine);
     }
     if ((fields & 2u) != 0u) {
         delta += 0.5 * texture * (l - fine_at(fine0, position).x);
