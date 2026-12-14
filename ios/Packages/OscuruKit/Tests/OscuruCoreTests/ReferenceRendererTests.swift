@@ -875,6 +875,59 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertEqual(render(file)[32, 0][0], 0.25, accuracy: 1e-6)
     }
 
+    func testPerspectiveShiftInFractionsOfTheUprightFrame() {
+        // Offsets from the white border on Lightroom charts at X = Y = 40.
+        // An antialiased boundary can occupy part of the next pixel.
+        for (width, height, left, bottom) in [(768, 512, 248, 165), (512, 768, 165, 248), (640, 640, 162, 162), (896, 448, 360, 179)] {
+            let w = Double(width), h = Double(height)
+            for sign in [-1.0, 1.0] {
+                let m = FittedModel.perspective(x: sign * 40, y: sign * 40, imageAspect: w / h)
+                XCTAssertEqual(-sign * m[2] * w, Double(left), accuracy: 1.5)
+                XCTAssertEqual(sign * m[5] * h, Double(bottom), accuracy: 1.5)
+            }
+        }
+    }
+
+    func testTiltUsesEquivalentFocalLengthAndAnUntaggedFallback() {
+        // Measured axis scale and projective term from two Lightroom exports and a line grid.
+        let settings = FittedSettings(["PerspectiveHorizontal": 100])
+        for (mm, scale, slope) in [(26.0, 0.757928, 0.454758), (29, 0.695760, 0.417481), (35, 0.595259, 0.357289), (105, 0.498618, 0.142429)] {
+            let m = FittedModel.perspectiveMatrix(settings, focalLength35mm: mm)
+            XCTAssertEqual(m[0, 0], scale, accuracy: 0.0002)
+            XCTAssertEqual(m[2, 0], slope, accuracy: 0.0002)
+            XCTAssertEqual(m[1, 1], 1)
+        }
+        let grid = FittedModel.perspectiveMatrix(settings, focalLength35mm: 35)
+        for missing in [nil, 0.0, -1.0, Double.nan, Double.infinity] {
+            XCTAssertEqual(FittedModel.perspectiveMatrix(settings, focalLength35mm: missing), grid)
+        }
+    }
+
+    func testHorizontalTiltFollowsTheSensorOnAPortrait() throws {
+        var state = EditingState()
+        try state.set(["PerspectiveHorizontal": 100])
+        let g = RenderPlan.geometry(state.crop, aspect: 2.0 / 3, develop: state.develop, focalLength35mm: 24, orientation: 8)
+        // The Lightroom export of the rotated 24 mm frame has its contraction on the vertical axis.
+        let expected = RenderPlan.Geometry(outputAspect: 2.0 / 3, homography: FittedModel.perspective(vertical: -100, imageAspect: 2.0 / 3, focalLength35mm: 24))
+        for (u, v) in [(0.5, 0.5), (0.25, 0.75), (0.75, 0.25)] {
+            let p = ReferenceRenderer.place(g, u, v, sourceWidth: 4000, sourceHeight: 6000)
+            let q = ReferenceRenderer.place(expected, u, v, sourceWidth: 4000, sourceHeight: 6000)
+            XCTAssertEqual(p.0, q.0, accuracy: 1e-10)
+            XCTAssertEqual(p.1, q.1, accuracy: 1e-10)
+        }
+    }
+
+    func testFractionalCanvasCoverageOnAShiftedChart() throws {
+        var state = EditingState()
+        try state.set(["PerspectiveX": 40])
+        let g = RenderPlan.geometry(state.crop, aspect: 4.0 / 3, develop: state.develop)
+        let image = ReferenceRenderer.renderLinear(plan([.geometry(g)]), developed: grey(0.25, width: 128, height: 96), width: 64, height: 48)
+        // Shift 19.2 pixels. Pixel centre 18.5 is 0.7 pixels outside the source.
+        XCTAssertEqual(image[17, 24][0], 1)
+        XCTAssertEqual(image[18, 24][0], 0.7225, accuracy: 1e-5)
+        XCTAssertEqual(image[19, 24][0], 0.25, accuracy: 1e-5)
+    }
+
     func testLensSettingsBecomeTheFittedGeometry() throws {
         var state = EditingState()
         try state.set(["PerspectiveVertical": .number(30), "LensManualDistortionAmount": .number(40), "VignetteAmount": .number(-50)])

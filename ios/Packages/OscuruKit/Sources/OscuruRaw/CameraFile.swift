@@ -91,6 +91,7 @@ enum CameraFile {
         negative.capture.exposureTime = positive(sensor.seconds)
         negative.capture.fNumber = positive(sensor.aperture)
         negative.capture.focalLength = positive(sensor.focalLength)
+        negative.capture.focalLength35mm = positive(sensor.focalLength35mm)
         return negative
     }
 

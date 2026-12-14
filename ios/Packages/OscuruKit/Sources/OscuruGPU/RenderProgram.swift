@@ -443,7 +443,7 @@ extension RenderProgram {
         var segments: [RenderRun.Segment] = []
         var current = RenderRun.Segment()
         var ops: [(UInt32, UInt32)] = []
-        var whiteOutside = false
+        var canvasHeight: Double?
         func close() {
             current.opStart = offset
             current.opCount = ops.count
@@ -464,7 +464,7 @@ extension RenderProgram {
         for (index, stage) in stages.enumerated() {
             switch stage {
             case .geometry(let geometry):
-                whiteOutside = geometry.whiteOutside == true
+                canvasHeight = geometry.canvasHeight
             case .exposure(let exposure):
                 let at = offset
                 float(exposure.gain)
@@ -599,7 +599,10 @@ extension RenderProgram {
             }
         }
         // Mask measurements keep the clamped samples used by the spatial stages.
-        if locals && whiteOutside { ops.append((Op.canvas, 0)) }
+        if locals, let canvasHeight {
+            ops.append((Op.canvas, offset))
+            float(canvasHeight)
+        }
         switch ending {
         case .linear:
             break

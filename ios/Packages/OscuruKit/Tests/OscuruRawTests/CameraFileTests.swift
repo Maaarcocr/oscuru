@@ -77,6 +77,17 @@ extension RawSourceTests {
         return sensor
     }
 
+    @Test func cameraKeepsEquivalentFocalLengthSeparateFromLensMillimetres() throws {
+        var sensor = cameraSensor()
+        sensor.focalLength = 70
+        let untagged = try CameraFile.describe(sensor)
+        #expect(untagged.capture.focalLength35mm == nil)
+        sensor.focalLength35mm = 105
+        let tagged = try CameraFile.describe(sensor)
+        #expect(tagged.capture.focalLength == 70)
+        #expect(tagged.capture.focalLength35mm == 105)
+    }
+
     @Test func standardCanonHighlightPriorityRestoresOneStopOnly() throws {
         var sensor = cameraSensor()
         for mode: Int32 in [0, 1, 2, -1, .max] {

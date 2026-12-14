@@ -18,7 +18,7 @@ typedef struct {
     int32_t canonHighlightTonePriority;
     uint32_t cfa[4], black[4];
     double whiteBalance[3], xyzToCamera[9];
-    double iso, seconds, aperture, focalLength;
+    double iso, seconds, aperture, focalLength, focalLength35mm;
     char make[64], model[64];
 } OscuruSensor;
 

@@ -139,8 +139,9 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// developed image so that the whole geometry is one resampling.
         public var lens: WarpRectilinear?
 
-        /// Manual transforms can uncover the canvas. Older plans clamp the edges throughout.
-        package var whiteOutside: Bool?
+        /// Height of the white canvas in units of the upright source height. A manual
+        /// transform moves the image inside this canvas without changing the crop.
+        package var canvasHeight: Double?
 
         /// Manual lens vignetting: a gain on the source at its radius (normalized as for `distortion`),
         /// (1 + c1 r² + c2 r⁴ + …)^exponent.
@@ -159,7 +160,7 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         }
 
         public var isIdentity: Bool {
-            homography == [1, 0, 0, 0, 1, 0, 0, 0, 1] && distortion == [1, 0, 0, 0] && lens == nil && vignette == nil
+            canvasHeight == nil && homography == [1, 0, 0, 0, 1, 0, 0, 0, 1] && distortion == [1, 0, 0, 0] && lens == nil && vignette == nil
         }
     }
 
@@ -684,7 +685,7 @@ extension RenderPlan {
     /// (`FittedModel.defaultExposure`), and its black and white is the fitted monochrome treatment.
     public init(
         state: EditingState, defaults: PhotoDefaults, aspect: Double, camera: String? = nil, lens: WarpRectilinear? = nil,
-        orientation: Int = 1, output: Output = Output(), rawFacts: RawFacts? = nil
+        orientation: Int = 1, output: Output = Output(), rawFacts: RawFacts? = nil, focalLength35mm: Double? = nil
     ) {
         let camera = rawFacts?.make ?? camera
         let orientation = rawFacts?.orientation ?? orientation
@@ -733,7 +734,8 @@ extension RenderPlan {
         self.output = output
         var stages: [Stage] = []
 
-        var geometry = RenderPlan.geometry(state.crop, aspect: aspect, develop: d)
+        var geometry = RenderPlan.geometry(
+            state.crop, aspect: aspect, develop: d, focalLength35mm: rawFacts?.capture.focalLength35mm ?? focalLength35mm, orientation: orientation)
         if raw.lensProfileEnable { geometry.lens = lens }
         if !geometry.isIdentity { stages.append(.geometry(geometry)) }
 
@@ -909,21 +911,33 @@ extension RenderPlan {
         }
     }
 
-    static func geometry(_ crop: Crop, aspect: Double, develop d: Develop = .photo) -> Geometry {
-        var geometry = framing(crop, aspect: aspect)
+    static func geometry(_ crop: Crop, aspect: Double, develop d: Develop = .photo, focalLength35mm: Double? = nil, orientation: Int = 1) -> Geometry {
         let perspective = ["PerspectiveVertical", "PerspectiveHorizontal", "PerspectiveRotate", "PerspectiveAspect", "PerspectiveX", "PerspectiveY"].contains { d[$0] != 0 }
             || d["PerspectiveScale"] != 100
+        let manual = perspective || d["LensManualDistortionAmount"] != 0
+        var geometry = framing(crop, aspect: aspect, canvas: manual)
         if perspective {
+            // XMP transforms refer to the unrotated sensor. Conjugate the matrix once
+            // so that resampling and the rest of the plan stay in the upright frame.
+            let origin = sensorPoint(0, 0, orientation: orientation)
+            let x = sensorPoint(1, 0, orientation: orientation)
+            let y = sensorPoint(0, 1, orientation: orientation)
+            let sensor = Matrix3([
+                x.0 - origin.0, y.0 - origin.0, origin.0,
+                x.1 - origin.1, y.1 - origin.1, origin.1,
+                0, 0, 1,
+            ])
             let p = FittedModel.perspective(
                 vertical: d["PerspectiveVertical"], horizontal: d["PerspectiveHorizontal"], rotate: d["PerspectiveRotate"], scale: d["PerspectiveScale"],
-                aspect: d["PerspectiveAspect"], x: d["PerspectiveX"], y: d["PerspectiveY"], imageAspect: aspect)
-            geometry.homography = ProfileTables.multiply(p, geometry.homography).map { abs($0) < 1e-12 ? 0 : $0 }
+                aspect: d["PerspectiveAspect"], x: d["PerspectiveX"], y: d["PerspectiveY"],
+                imageAspect: (5...8).contains(orientation) ? 1 / aspect : aspect, focalLength35mm: focalLength35mm)
+            let upright = sensor.inverse * Matrix3(p) * sensor
+            geometry.homography = (upright * Matrix3(geometry.homography)).m.map { abs($0) < 1e-12 ? 0 : $0 }
         }
         if d["LensManualDistortionAmount"] != 0 {
             let k = FittedModel.manualDistortion(amount: d["LensManualDistortionAmount"])
             geometry.distortion = [k[0], k[0] * k[1], k[0] * k[2], k[0] * k[3]]
         }
-        if perspective || d["LensManualDistortionAmount"] != 0 { geometry.whiteOutside = true }
         if d["VignetteAmount"] != 0 {
             geometry.vignette = lensVignette(amount: d["VignetteAmount"], midpoint: d["VignetteMidpoint"])
         }
@@ -943,7 +957,7 @@ extension RenderPlan {
     }
 
     /// The crop, straightening, quarter turns and flips alone.
-    static func framing(_ crop: Crop, aspect: Double) -> Geometry {
+    static func framing(_ crop: Crop, aspect: Double, canvas: Bool = false) -> Geometry {
         // Work in source pixels of a frame `aspect` wide and 1 high, then normalize.
         let turned = crop.rotation % 180 != 0
         let frameWidth = turned ? 1.0 : aspect
@@ -977,7 +991,9 @@ extension RenderPlan {
             0, 0, 1,
         ]
         let rounded = h.map { abs($0) < 1e-12 ? 0 : $0 }
-        return Geometry(outputAspect: outWidth / outHeight, homography: rounded)
+        var geometry = Geometry(outputAspect: outWidth / outHeight, homography: rounded)
+        if canvas { geometry.canvasHeight = outHeight }
+        return geometry
     }
 
     /// Scene light to display light, paired with the selected RAW colour look.

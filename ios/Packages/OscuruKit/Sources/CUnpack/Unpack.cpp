@@ -134,6 +134,7 @@ uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor) {
         sensor->seconds = data.other.shutter;
         sensor->aperture = data.other.aperture;
         sensor->focalLength = data.other.focal_len;
+        sensor->focalLength35mm = data.lens.FocalLengthIn35mmFormat;
         std::strncpy(sensor->make, id.make, sizeof(sensor->make) - 1);
         std::strncpy(sensor->model, id.model, sizeof(sensor->model) - 1);
         const size_t width = size.width;

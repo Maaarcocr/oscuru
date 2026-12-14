@@ -690,7 +690,19 @@ fn run(@builtin(global_invocation_id) id: vec3u) {
                 // Frame coordinates keep coverage identical in a tile and a whole export.
                 let uv = (vec2f(position) + vec2f(0.5)) / vec2f(params.frame);
                 let xy = place_with(params.geometry, uv.x, uv.y, false, false).xy;
-                if (!(all(xy >= vec2f(0.0)) && all(xy <= vec2f(1.0)))) { p = vec3f(1.0); }
+                if (!(all(xy >= vec2f(0.0)) && all(xy <= vec2f(1.0)))) {
+                    let size = vec2f(real(params.geometry + 26u), real(params.geometry + 27u));
+                    let scale = f32(params.frame.y) / (real(o) * size.y);
+                    let distance = min(xy, vec2f(1.0) - xy) * size * scale;
+                    let weight = clamp(vec2f(1.0) + distance, vec2f(0.0), vec2f(1.0));
+                    let a = weight.x * weight.y;
+                    if (a > 0.0) {
+                        let c = mix(vec3f(1.0), sqrt(max(p, vec3f(0.0))), a);
+                        p = c * c;
+                    } else {
+                        p = vec3f(1.0);
+                    }
+                }
             }
             case OP_OUTPUT: { p = output_space(p, o); }
             default: {}

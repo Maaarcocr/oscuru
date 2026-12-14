@@ -46,6 +46,34 @@ import Testing
         #expect(abs(kept.width - 400 * trim) < 1e-6 && abs(kept.height - 300 * trim) < 1e-6, "\(kept) for a trim of \(trim)")
     }
 
+    @Test func manualTransformsPreserveTheCroppedCanvas() throws {
+        for key in ["PerspectiveHorizontal", "PerspectiveScale", "LensManualDistortionAmount"] {
+            var edit = try state { try $0.set([key: .number(key == "PerspectiveScale" ? 50 : 100)]) }
+            func frame(_ state: EditingState) -> RenderPlan {
+                RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1.5, focalLength35mm: 105)
+            }
+            #expect(frame(edit).renderSize(sourceWidth: 6000, sourceHeight: 4000, maxEdge: 0) == (6000, 4000))
+            #expect(frame(edit).renderSize(sourceWidth: 6000, sourceHeight: 4000, maxEdge: 1200) == (1200, 800))
+            edit.crop.rotation = 90
+            edit.crop.width = 0.5
+            edit.crop.height = 0.8
+            #expect(frame(edit).renderSize(sourceWidth: 6000, sourceHeight: 4000, maxEdge: 0) == (2000, 4800))
+            #expect(frame(edit).renderSize(sourceWidth: 6000, sourceHeight: 4000, maxEdge: 1200) == (500, 1200))
+        }
+    }
+
+    @Test func aCropAndScaleCanCancelWithoutRestoringTheOriginalDimensions() throws {
+        let edit = try state {
+            try $0.set(["PerspectiveScale": 50])
+            $0.crop.x = 0.25
+            $0.crop.y = 0.25
+            $0.crop.width = 0.5
+            $0.crop.height = 0.5
+        }
+        let frame = plan(edit, width: 4000, height: 3000)
+        #expect(frame.renderSize(sourceWidth: 4000, sourceHeight: 3000, maxEdge: 0) == (2000, 1500))
+    }
+
     @Test func previewsAreScaledByWhatTheyShowAndNeverEnlarged() throws {
         let plan = plan(EditingState(defaults: PhotoDefaults()), width: 400, height: 200)
         #expect(plan.renderSize(sourceWidth: 400, sourceHeight: 200, maxEdge: 100) == (100, 50))

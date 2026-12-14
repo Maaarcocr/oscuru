@@ -180,16 +180,27 @@ public enum ReferenceRenderer {
         ).0
         // Keep edge samples for the filters. Only the finished picture reveals the canvas,
         // and the file's own lens correction never changes its coverage.
-        if geometry.whiteOutside == true {
+        if let canvas = geometry.canvasHeight {
             var coverage = geometry
             coverage.lens = nil
             coverage.vignette = nil
+            let scale = Double(height) / (canvas * Double(developed.height))
+            func weight(_ p: Double, _ size: Int) -> Double {
+                guard p.isFinite else { return 0 }
+                return min(1, max(0, 1 + min(p, 1 - p) * Double(size) * scale))
+            }
             for y in 0..<height {
                 let v = (Double(y) + 0.5) / Double(height)
                 for x in 0..<width {
                     let u = (Double(x) + 0.5) / Double(width)
                     let (sx, sy) = place(coverage, u, v, sourceWidth: developed.width, sourceHeight: developed.height)
-                    if !(0...1).contains(sx) || !(0...1).contains(sy) { image[x, y] = [1, 1, 1] }
+                    if (0...1).contains(sx) && (0...1).contains(sy) { continue }
+                    // Across the last pixel Lightroom blends toward white in square-root light.
+                    let a = weight(sx, developed.width) * weight(sy, developed.height)
+                    image[x, y] = a == 0 ? [1, 1, 1] : image[x, y].map {
+                        let c = (1 - a) + a * max(0, $0).squareRoot()
+                        return c * c
+                    }
                 }
             }
         }
@@ -342,8 +353,12 @@ public enum ReferenceRenderer {
     static func placeAndGain(_ g: RenderPlan.Geometry, _ u: Double, _ v: Double, sourceWidth: Int, sourceHeight: Int) -> ((Double, Double), Double) {
         let h = g.homography
         let w = h[6] * u + h[7] * v + h[8]
+        guard w > 1e-6 else { return ((-1, -1), 1) }
         var x = (h[0] * u + h[1] * v + h[2]) / w
         var y = (h[3] * u + h[4] * v + h[5]) / w
+        // Extrapolating lens polynomials far outside the sensor can fold a
+        // point near the perspective horizon back onto the photograph.
+        guard (-1...2).contains(x), (-1...2).contains(y) else { return ((x, y), 1) }
         let width = Double(sourceWidth)
         let height = Double(sourceHeight)
         let corner = hypot(width / 2, height / 2)
@@ -407,7 +422,8 @@ public enum ReferenceRenderer {
         let sw = Double(sourceWidth)
         let sh = Double(sourceHeight)
         let span = Swift.max(hypot((ax - cx) * sw, (ay - cy) * sh), hypot((bx - cx) * sw, (by - cy) * sh))
-        let half = Swift.max(1, Int((span / 2).rounded(.up)))
+        let limit = Swift.max(sourceWidth, sourceHeight)
+        let half = span.isFinite ? Swift.max(1, Int(Swift.min(Double(limit), (span / 2).rounded(.up)))) : limit
         var k = 1
         while k < half { k *= 2 }
         return k
@@ -436,6 +452,9 @@ public enum ReferenceRenderer {
             let t3 = t2 * t
             return [(-t3 + 2 * t2 - t) / 2, (3 * t3 - 5 * t2 + 2) / 2, (-3 * t3 + 4 * t2 + t) / 2, (t3 - t2) / 2]
         }
+        // Match the GPU's resampler. All four taps coincide beyond the edge.
+        let x = Swift.min(Double(image.width + 3), Swift.max(-4, x))
+        let y = Swift.min(Double(image.height + 3), Swift.max(-4, y))
         let x0 = Int(floor(x))
         let y0 = Int(floor(y))
         let wx = weights(x - Double(x0))

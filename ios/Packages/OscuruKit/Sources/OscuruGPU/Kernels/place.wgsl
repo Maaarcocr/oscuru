@@ -9,8 +9,10 @@
 // and height, vignette terms count, exponent, terms…
 fn place_with(g: u32, u: f32, v: f32, gained: bool, lens: bool) -> vec3f {
     let w = real(g + 6u) * u + real(g + 7u) * v + real(g + 8u);
+    if (w <= 1e-6) { return vec3f(-1.0, -1.0, 1.0); }
     var x = (real(g) * u + real(g + 1u) * v + real(g + 2u)) / w;
     var y = (real(g + 3u) * u + real(g + 4u) * v + real(g + 5u)) / w;
+    if (x < -1.0 || x > 2.0 || y < -1.0 || y > 2.0) { return vec3f(x, y, 1.0); }
     let width = real(g + 26u);
     let height = real(g + 27u);
     let corner = real(g + 28u);

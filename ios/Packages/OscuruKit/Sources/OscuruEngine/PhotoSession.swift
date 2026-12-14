@@ -228,7 +228,7 @@ public final class PhotoSession {
     } else {
       plan = RenderPlan(
         state: state, defaults: defaults, aspect: key.aspect, camera: isRaw ? (info.make ?? "") : nil,
-        orientation: orientation, rawFacts: rawFacts)
+        orientation: orientation, rawFacts: rawFacts, focalLength35mm: info.focalLength35mm)
       plans.append((key, plan))
       if plans.count > PhotoSession.plansKept { plans.removeFirst() }
     }
