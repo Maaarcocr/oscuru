@@ -336,6 +336,39 @@ import Testing
         #expect(try developOnGPU(source, size, k: 8, settings) == developOnGPU(fresh, size, k: 8, settings), "after the as-shot tile kept it")
     }
 
+    /// A development at scale 1 shown at about half size (RenderPlan.RawDevelopment.shownAtHalfSize)
+    /// reduces noise on 2 × 2 blocks, each pixel keeping its own detail, with the as-shot coarse
+    /// correction carried to its balance, as the reference does: whole, a part, in work areas,
+    /// turned and cropped, three planes too.
+    @Test func halfSizeViewsReduceNoiseOnBlocksAsTheReferenceDoes() throws {
+        var raw = Self.bayer(width: 160, height: 120, noise: 0.03)
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .temperature(kelvin: 3600, tint: -15))
+        settings.luminanceSmoothing = 60
+        settings.colorNoiseReduction = 50
+        settings.shownAtHalfSize = true
+        let developer = try RawDeveloper(data: raw.data())
+        #expect(developer.noiseScale(1, shownAtHalfSize: true) == 2)
+        #expect(developer.noiseScale(1) == 1)
+        #expect(developer.smallSettings(settings, k: 1) != nil)
+        var exact = settings
+        exact.shownAtHalfSize = false
+        let blocks = try developer.develop(settings).pixels, own = try developer.develop(exact).pixels
+        #expect(blocks != own)
+        // Each pixel keeps its own detail: the difference from the exact development is far
+        // smaller than the noise.
+        let mean = zip(blocks, own).map { abs($0 - $1) }.reduce(0, +) / Float(blocks.count)
+        #expect(mean < 0.01)
+        try compare(raw, settings: settings, tolerance: 4e-3, "whole")
+        try compare(raw, region: PixelRect(x: 5, y: 3, width: 41, height: 29), settings: settings, tolerance: 4e-3, "a part")
+        try compare(raw, settings: settings, mostWorkPixels: 1, tolerance: 4e-3, "in work areas")
+        raw.orientation = 6
+        raw.defaultCrop = (3, 5, 151, 109)
+        try compare(raw, settings: settings, mostWorkPixels: 1, tolerance: 4e-3, "turned, cropped, in work areas")
+        let w = 80, h = 64
+        let planes = TestRaw(width: w, height: h, samples: TestRaw.planes(width: w, height: h, light: Self.scene(width: w, height: h, noise: 0.03)), planes: 3, white: 65535)
+        try compare(planes, settings: settings, tolerance: 4e-3, "three planes")
+    }
+
     @Test func noiseReductionAtAWorkingScaleInWorkAreasJoinsWithoutSeams() throws {
         var raw = Self.bayer(width: 900, height: 640, noise: 0.03)
         raw.orientation = 8

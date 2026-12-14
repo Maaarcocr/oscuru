@@ -165,8 +165,11 @@ public final class RawDeveloper: Sendable {
     /// On a dark, noisy photo, averaging before reduction loses the fine levels that account
     /// for much of the correction. Keep them for large previews below a signal-to-noise ratio
     /// of eight in green. The decision belongs to the whole negative, including for tiles.
-    package func noiseScale(_ k: Int) -> Int {
+    /// A development at scale 1 shown at about half size (`RenderPlan.RawDevelopment.shownAtHalfSize`)
+    /// works on 2 × 2 blocks, its pixels keeping their own detail, unless the photo is low light.
+    package func noiseScale(_ k: Int, shownAtHalfSize: Bool = false) -> Int {
         if (k == 2 || k == 4) && isLowLight { return 1 }
+        if k == 1 && shownAtHalfSize && !isLowLight { return 2 }
         return NoiseReduction.workingScale(k)
     }
 
@@ -203,14 +206,15 @@ public final class RawDeveloper: Sendable {
     package func carriesReduction(_ k: Int) -> Bool { k >= 8 && k % 4 == 0 }
 
     /// The settings a development's noise reduction makes its coarse levels at, when not its own:
-    /// a preview (k > 1) of a photo that isn't low light makes them once as the photo opens (the
+    /// a preview (k > 1, or shown at about half size) of a photo that isn't low light makes them
+    /// once as the photo opens (the
     /// as-shot balance and the measured response chosen for it, with the development's other
     /// settings) and carries their correction to its own balance colour by colour
     /// (`NoiseReduction.Correction.carried`), so that trying other balances or black and white
     /// doesn't develop the whole picture twice (docs/pipeline.md, stage 1). nil: its own.
     package func smallSettings(_ settings: RenderPlan.RawDevelopment, k: Int) -> RenderPlan.RawDevelopment? {
         let response = facts.measuredCapture?.resolve(.asShot)
-        guard k > 1, !isLowLight, settings.whiteBalance != .asShot || settings.response != response else { return nil }
+        guard k > 1 || settings.shownAtHalfSize, !isLowLight, settings.whiteBalance != .asShot || settings.response != response else { return nil }
         var asShot = settings
         asShot.whiteBalance = .asShot
         // As the photo opens: with the measured response chosen for the as-shot balance
@@ -294,6 +298,8 @@ public final class RawDeveloper: Sendable {
         /// nil otherwise.
         package var warpIndex: Int?
         package var reduction: NoiseReduction.Parameters
+        /// `RenderPlan.RawDevelopment.shownAtHalfSize`.
+        package var shownAtHalfSize = false
     }
 
     package func values(_ settings: RenderPlan.RawDevelopment) throws -> Values {
@@ -324,7 +330,8 @@ public final class RawDeveloper: Sendable {
         return Values(
             transform: transform, balance: balance, noise: balanced, knee: Demosaic.knee(for: balanced), greenBlend: greenBlend, levels: levels, output: m,
             warpIndex: warpIndex,
-            reduction: NoiseReduction.Parameters(settings, bayerNoise: n.isMosaic ? balanced : nil, baselineGain: Float(exposure)))
+            reduction: NoiseReduction.Parameters(settings, bayerNoise: n.isMosaic ? balanced : nil, baselineGain: Float(exposure)),
+            shownAtHalfSize: settings.shownAtHalfSize)
     }
 
     /// The sensor's samples ready for the white balance: linearized, with every sample that reached
@@ -435,7 +442,8 @@ public final class RawDeveloper: Sendable {
     /// The developed picture for `settings` at 1/k: the full-size development averaged over k × k
     /// blocks (`ReferenceRenderer.blockAverage`), except for its noise reduction, which a development
     /// at 1/k makes at `noiseScale(k)` on blocks nested in k's (docs/pipeline.md,
-    /// stage 1). At k = 1 every step is made on the picture's own pixels.
+    /// stage 1). At k = 1 every step is made on the picture's own pixels, except a noise
+    /// reduction shown at about half size, which works on 2 × 2 blocks.
     public func develop(_ settings: RenderPlan.RawDevelopment, k: Int = 1) throws -> ReferenceImage {
         let v = try values(settings)
         let n = negative
@@ -443,7 +451,7 @@ public final class RawDeveloper: Sendable {
         let bounds = (width: area.width, height: area.height)
         var rgb = try demosaiced(v)
         // Noise reduction, on the white-balanced camera colours.
-        let w = noiseScale(k)
+        let w = noiseScale(k, shownAtHalfSize: v.shownAtHalfSize)
         let origin = w == 1 ? (x: 0, y: 0) : blockOrigin(k, scale: w)
         var correction: NoiseReduction.Correction?
         var carried = false
@@ -480,8 +488,9 @@ public final class RawDeveloper: Sendable {
         }
         // At a working scale, each pixel takes its block's mean as the reduction leaves it: what
         // follows reads the blocks, not the pixels (docs/pipeline.md, stage 1). A carried
-        // reduction keeps the pixels, each with its block's change.
-        if w > 1, !carried, v.reduction.reducesLuma || v.reduction.reducesChroma {
+        // reduction, and one on blocks larger than the development's own, keeps the pixels,
+        // each with its block's change.
+        if w > 1, w <= k, !carried, v.reduction.reducesLuma || v.reduction.reducesChroma {
             rgb.samples = Self.blockMeans(rgb.samples, width: rgb.width, height: rgb.height, scale: w, origin: origin)
         }
         // Opcode list 3, on the demosaiced picture (per-plane gains commute with the balance). With

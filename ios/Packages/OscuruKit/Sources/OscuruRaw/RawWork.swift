@@ -203,7 +203,7 @@ final class RawWork {
         field = RawField(developer: developer, values: values)
         self.k = k
         let reduces = reducesLuma || reducesChroma
-        let w = reduces ? developer.noiseScale(k) : 1
+        let w = reduces ? developer.noiseScale(k, shownAtHalfSize: values.shownAtHalfSize) : 1
         workingScale = w
         blockOrigin = w > 1 ? developer.blockOrigin(k, scale: w) : (0, 0)
         working = ((area.width - blockOrigin.x + w - 1) / w, (area.height - blockOrigin.y + w - 1) / w)
@@ -344,7 +344,9 @@ final class RawWork {
         let reduces = carried == nil && (reducesLuma || reducesChroma)
         // With a reduction the demosaic's pixels are read only by its first step: at a working scale
         // the last step reads the blocks, and at scale 1 the reduction writes the pixels again.
-        let started = try recordDevelop(work, t, start: reduces ? core.blocks : nil, keep: !reduces, commands: &commands)
+        // On blocks larger than the development's own, the pixels keep their detail.
+        let keepsDetail = workingScale > k
+        let started = try recordDevelop(work, t, start: reduces ? core.blocks : nil, keep: !reduces || keepsDetail, commands: &commands)
 
         // Noise reduction: the picture itself at scale 1; at a working scale each block's mean as
         // the reduction leaves it, which `finish` reads for each of the block's pixels (made here,
@@ -410,7 +412,7 @@ final class RawWork {
             f.ivec4(blockOrigin.x - work.x, blockOrigin.y - work.y, 0, 0)
             f.vec4(carried.ratio.x, carried.ratio.y, carried.ratio.z, 0)
         } else if reduced != nil {
-            f.ivec4(1, s, first.x, first.y)
+            f.ivec4(keepsDetail ? 3 : 1, s, first.x, first.y)
             f.ivec4(0, 0, 0, 0)
             f.vec4(1, 1, 1, 0)
         } else {
@@ -419,9 +421,10 @@ final class RawWork {
             f.vec4(1, 1, 1, 0)
         }
         let blocks = reduced ?? t.dummy
+        let change = carried?.change ?? (reduced != nil && keepsDetail ? t.start! : t.dummy)
         commands.dispatch(
             try RawKernels.kernel(gpu, "finish"), width: core.region.width, height: core.region.height,
-            [.params(f), .texture(t.picture), .buffer(ops), .buffer(numbers), .storage(target), .texture(blocks), .texture(carried?.change ?? t.dummy)])
+            [.params(f), .texture(t.picture), .buffer(ops), .buffer(numbers), .storage(target), .texture(blocks), .texture(change)])
     }
 
     /// The work area's picture as it reaches the noise reduction, into `t.picture`: white balanced,
