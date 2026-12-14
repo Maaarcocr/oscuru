@@ -63,8 +63,9 @@ struct RendererTests {
         try perPixel([.exposure(RenderPlan.Exposure(gain: 0.3))])
     }
 
-    @Test func measuredCameraProfile() throws {
-        let response = CameraResponse(name: "iPhone19,2 back telephoto camera", x: 0.3457, y: 0.3585)
+    @Test(arguments: ["iPhone19,2 back telephoto camera", "Nikon Z 6", "Canon EOS 5D Mark IV"])
+    func measuredCameraProfile(_ name: String) throws {
+        let response = CameraResponse(name: name, x: 0.3457, y: 0.3585)
         let camera = try #require(response.camera)
         var profile = RenderPlan.Profile(shadowTint: 0.12)
         profile.response = response
@@ -347,6 +348,22 @@ struct RendererTests {
         }
     }
 
+    @Test func positiveShadowsWhenExposureDarkensANarrowRange() throws {
+        let scene = ReferenceImage(width: 160, height: 120) { x, _ in
+            let level = exp2(-5.0 + 2.0 * Double(x) / 160)
+            return [level, level, level]
+        }
+        for exposure in [-2.0, -0.75, 0] {
+            for highlights in [0.0, -0.8] {
+                var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: highlights, shadows: 0.6))
+                tone.shadowExposureEV = exposure
+                let stages: [RenderPlan.Stage] = [.exposure(.init(gain: exp2(exposure))), .adaptiveTone(tone)]
+                let difference = try compare(renderer, plan(stages, proxyEdge: 96), developed: scene, width: 160, height: 120)
+                #expect(difference.meetsSpatial, "\(difference)")
+            }
+        }
+    }
+
     @Test func positiveShadowsInABacklitFrame() throws {
         let scene = ReferenceImage(width: 160, height: 120) { x, _ in
             let level = x < 128 ? exp2(-7 + 7 * Double(x) / 128) : 1.8
@@ -359,6 +376,27 @@ struct RendererTests {
                 let stages: [RenderPlan.Stage] = [.exposure(.init(gain: exp2(exposure))), .adaptiveTone(tone)]
                 let difference = try compare(renderer, plan(stages, proxyEdge: 96), developed: scene, width: 160, height: 120)
                 #expect(difference.meetsSpatial, "\(difference)")
+            }
+        }
+    }
+
+    @Test func dehazeRepeatsAtTheBoundaryOfAClearRegion() throws {
+        // A wide band with no blue has zero veil in the interior. Offset
+        // the edge so clear and hazy pixels share a workgroup.
+        let scene = ReferenceImage(width: 512, height: 224) { x, _ in
+            x < 207 ? [0.8125, 0.25, 0] : [1, 0.5, 0.75]
+        }
+        for amount in [-0.28, 0.28] {
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(dehaze: amount))
+            let edit = plan([.adaptiveTone(tone)])
+            func draw() throws -> [Float] {
+                try renderOnGPU(renderer, edit, scene, width: scene.width, height: scene.height, encoded: false)
+            }
+            let first = try draw()
+            for _ in 0..<3 {
+                let next = try draw()
+                let identical = first.elementsEqual(next)
+                #expect(identical, "Dehaze \(amount) changed pixels on a repeat render")
             }
         }
     }
@@ -477,6 +515,24 @@ struct RendererTests {
             RenderPlan.table(.log2(minEV: -16, maxEV: 8)) { FittedModel.interp($0, profile.curveKnots, profile.colorLook.curve) },
             RenderPlan.table(.sRGB) { $0 },
         ]
+    }
+
+    /// A near-black blue sample from the neon stress case. In the 16-bit Lightroom
+    /// export it stayed below 0.003 linear ProPhoto with Blacks at +100.
+    @Test func liftingBlackDoesNotTurnBlueNoiseIntoLight() throws {
+        let chart = ReferenceImage(width: 64, height: 32) { x, _ in
+            if x < 8 { return [0, 0, x < 4 ? 0 : 0.000185] }
+            return x < 56 ? [0.02, 0.02, 0.02] : [1, 1, 1]
+        }
+        let curve = RenderPlan.Table(encoding: .linear(min: 0, max: 1), values: [0, 1])
+        for (whites, blacks) in [(0.0, 100.0), (-100.0, 0.0)] {
+            let levels = RenderPlan.Levels(whites: whites, blacks: blacks, contrast: 0)
+            let stages: [RenderPlan.Stage] = [.toneCurve(.init(curve: curve, levels: levels))]
+            let rgb = try renderOnGPU(renderer, plan(stages), chart, width: 64, height: 32, encoded: false)
+            let black = rgb[0], blue = rgb[4 * 3 + 2]
+            if blacks == 100 { #expect(black > 0) }
+            #expect(blue.isFinite && blue >= black && blue < black + 0.005)
+        }
     }
 
     /// Whites, Blacks and Contrast after the tone curve, following the levels of the framed

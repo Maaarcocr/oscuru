@@ -101,6 +101,27 @@ public struct RawNegative: Sendable {
     /// Applied just after demosaicing.
     public var opcodes3: [RawOpcode] = []
 
+    /// Lightroom's response to a single FixVignetteRadial on these Bayer cameras.
+    /// Changing the polynomial on a flat field gives the same maximum gain of 2.5 at r = 1.
+    /// The whole field scales about unity, including points well inside the corners.
+    var lensOpcodes: [RawOpcode] {
+        guard opcodes3.count == 1, case let .fixVignetteRadial(k, centre) = opcodes3[0].operation,
+              isMosaic, make.lowercased() == "apple" else { return opcodes3 }
+        switch uniqueCameraModel {
+        case "iPhone8,2 back camera", "iPhone8,4 back camera",
+             "iPhone9,3 back camera", "iPhone9,4 back camera",
+             "iPhone10,1 back camera", "iPhone11,2 back camera", "iPhone12,1 back camera":
+            let excess = k.reduce(0, +)
+            guard excess.isFinite, excess > 1.5 else { return opcodes3 }
+            let scale = 1.5 / excess
+            var radial = opcodes3[0]
+            radial.operation = .fixVignetteRadial(coefficients: k.map { $0 * scale }, centre: centre)
+            return [radial]
+        default:
+            return opcodes3
+        }
+    }
+
     // MARK: The file's own profile, reported for the stages that use it
 
     public var profile = EmbeddedProfile()

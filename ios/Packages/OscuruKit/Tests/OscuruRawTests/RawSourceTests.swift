@@ -137,6 +137,27 @@ import Testing
         #expect(actual == expected)
     }
 
+    @Test func clippedStageLightStaysColouredAcrossBlackLevel() throws {
+        let width = 64, height = 48, black = 64
+        let region = PixelRect(x: 0, y: 0, width: width, height: height)
+        let patterns: [[UInt8]] = [[0, 1, 1, 2], [1, 0, 2, 1], [1, 2, 0, 1], [2, 1, 1, 0]]
+        for cfa in patterns {
+            for primary in [0, 2] {
+                let samples = TestRaw.mosaic(width: width, height: height, cfa: cfa, black: black) { x, _ in
+                    // Across the centre the opposite channel rises from black to one sensor count.
+                    let dark = x < width / 2 ? 0.0 : 0.0005
+                    return primary == 0 ? SIMD3(3, 0.194, dark) : SIMD3(dark, 0.194, 3)
+                }
+                let raw = TestRaw(width: width, height: height, samples: samples, cfa: cfa, black: black)
+                let pixels = try developOnGPU(RawSource(data: raw.data()), region, k: 1, .init(whiteBalance: .asShot))
+                #expect(pixels.allSatisfy { abs($0) < 3 })
+                let peak = stride(from: primary, to: pixels.count, by: 3).map { pixels[$0] }
+                #expect(peak.min()! > 0.8)
+                #expect(peak.max()! - peak.min()! < 0.01)
+            }
+        }
+    }
+
     @Test func highlightBoundsRespectPackedRowsAndAllPlanes() {
         for planes in [1, 3] {
             for width in [7, 31, 32, 33, 75] {
@@ -376,6 +397,26 @@ import Testing
         #expect(w.difference < 1e-3, "\(w.difference) at (\(w.x), \(w.y))")
     }
 
+    @Test func changingColourNoiseReductionRebuildsTheSmallDemosaic() throws {
+        let data = Self.bayer(width: 300, height: 200, noise: 0.06).data()
+        let developer = try RawDeveloper(data: data)
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .temperature(kelvin: 4200, tint: 12))
+        settings.luminanceSmoothing = 30
+        settings.colorNoiseReduction = 0
+        let unfiltered = try developer.values(settings).greenBlend
+        try #require(unfiltered != .zero)
+        let shared = try RawSource(data: data)
+        let region = try shared.developedSize(at: 1).size
+        // Keep luminance reduction active so the small picture is used on both sides.
+        for amount in [0.0, 25, 0, 0.5, 1] {
+            settings.colorNoiseReduction = amount
+            let previous = try developOnGPU(shared, region, k: 1, settings)
+            let fresh = try developOnGPU(RawSource(data: data), region, k: 1, settings)
+            let error = worst(previous, fresh, width: region.width)
+            #expect(error.difference == 0, "colour reduction \(amount) after editing")
+        }
+    }
+
     @Test func whatASourceKeepsFollowsTheSettings() throws {
         // A source keeps the coarse levels' small picture for a white balance and their correction
         // for the noise settings too: changing either develops as a new source does.
@@ -407,6 +448,29 @@ import Testing
         for k in [2, 4, 1, 2, 8, 1] {
             let size = try source.developedSize(at: 1 / Double(k)).size
             #expect(try developOnGPU(source, size, k: k, settings) == developOnGPU(RawSource(data: data), size, k: k, settings), "at 1/\(k)")
+        }
+    }
+
+    @Test func measuredRadialGainAppliesOnceAndLeavesTheNegativeIntact() throws {
+        let w = 96, h = 64
+        let samples = TestRaw.mosaic(width: w, height: h, black: 0) { _, _ in SIMD3(repeating: 0.12) }
+        func file(_ coefficient: Double) -> Data {
+            var writer = DNGWriter(width: w, height: h)
+            writer.make = "Apple"
+            writer.uniqueCameraModel = "iPhone10,1 back camera"
+            writer.opcodeList3 = TestOpcodes.list([TestOpcodes.fixVignetteRadial([coefficient], centre: (0.5, 0.5))])
+            return writer.data(samples: samples)
+        }
+        let data = file(2.5)
+        let developer = try RawDeveloper(data: data)
+        #expect(developer.negative.opcodes3 == (try RawNegative(dng: data)).opcodes3)
+        let region = PixelRect(x: 0, y: 0, width: w, height: h)
+        let source = try RawSource(data: data)
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        let expected = try developOnGPU(RawSource(data: file(1.5)), region, k: 1, settings)
+        for enabled in [false, true] {
+            settings.lensProfileEnable = enabled
+            #expect(try developOnGPU(source, region, k: 1, settings) == expected)
         }
     }
 

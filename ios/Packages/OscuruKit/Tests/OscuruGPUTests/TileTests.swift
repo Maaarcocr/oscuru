@@ -118,6 +118,89 @@ struct TileTests {
         #expect(difference.meetsSpatial, "\(difference)")
     }
 
+    @Test func canvasUsesFrameCoordinatesAfterSpatialEffects() throws {
+        var state = EditingState()
+        try state.set(["PerspectiveScale": .number(50)])
+        let geometry = RenderPlan.geometry(state.crop, aspect: 4.0 / 3, develop: state.develop)
+        let plan = OscuruGPUTests.plan([
+            .geometry(geometry), .exposure(.init(gain: 0.25)), .detail(.init(sharpen: 0.5, radius: 0.01)),
+        ], proxyEdge: 16)
+        let source = ReferenceImage(width: 64, height: 48) { _, _ in [0.5, 0.5, 0.5] }
+        let frame = try FrameRender(renderer: renderer, plan: plan, source: ImageSource(source), width: 64, height: 48, output: .linear)
+        let tile = PixelRect(x: 41, y: 30, width: 17, height: 13)
+        let pixels = try rgb(of: try frame.render(tile), gpu: gpu)
+        for y in 0..<tile.height {
+            for x in 0..<tile.width {
+                let covered = x + tile.x < 48 && y + tile.y < 36
+                let value = pixels[(y * tile.width + x) * 3]
+                #expect(abs(value - (covered ? 0.125 : 1)) < 1e-5)
+            }
+        }
+    }
+
+    @Test func manualDistortionCannotReflectThePhotoIntoTheCanvas() throws {
+        var state = EditingState()
+        try state.set(["PerspectiveScale": 50, "LensManualDistortionAmount": 100])
+        let g = RenderPlan.geometry(state.crop, aspect: 4.0 / 3, develop: state.develop)
+        let plan = OscuruGPUTests.plan([.geometry(g)], proxyEdge: 16)
+        let source = ReferenceImage(width: 128, height: 96) { _, _ in [0.25, 0.25, 0.25] }
+        let frame = try FrameRender(renderer: renderer, plan: plan, source: ImageSource(source), width: 128, height: 96, output: .linear)
+        for y in [0, 84] {
+            for x in [0, 112] {
+                let (u, v) = ReferenceRenderer.place(g, Double(x) / 128, Double(y) / 96, sourceWidth: 128, sourceHeight: 96)
+                #expect(!(0...1).contains(u) && !(0...1).contains(v))
+                let tile = PixelRect(x: x, y: y, width: 16, height: 12)
+                let pixels = try rgb(of: try frame.render(tile), gpu: gpu)
+                #expect(pixels.allSatisfy { $0 == 1 })
+            }
+        }
+        let middle = try rgb(of: try frame.render(PixelRect(x: 63, y: 47, width: 2, height: 2)), gpu: gpu)
+        #expect(middle.allSatisfy { abs($0 - 0.25) < 1e-5 })
+    }
+
+    @Test func canvasEdgeBlendsOverOneOutputPixel() throws {
+        var state = EditingState()
+        try state.set(["PerspectiveX": 40])
+        let geometry = RenderPlan.geometry(state.crop, aspect: 4.0 / 3, develop: state.develop)
+        let plan = OscuruGPUTests.plan([.geometry(geometry)], proxyEdge: 16)
+        let source = ReferenceImage(width: 128, height: 96) { _, _ in [0.25, 0.25, 0.25] }
+        let frame = try FrameRender(renderer: renderer, plan: plan, source: ImageSource(source), width: 64, height: 48, output: .linear)
+        let tile = PixelRect(x: 17, y: 24, width: 3, height: 1)
+        let pixels = try rgb(of: try frame.render(tile), gpu: gpu)
+        #expect(pixels[0] == 1)
+        #expect(abs(pixels[3] - 0.7225) < 1e-5)
+        #expect(abs(pixels[6] - 0.25) < 1e-5)
+    }
+
+    @Test func aTileOutsideOneEdgeStillSamplesAlongTheOtherAxis() throws {
+        // Inspect the clamped pixels that spatial filters see before the canvas fill.
+        let geometry = RenderPlan.Geometry(outputAspect: 4.0 / 3, homography: [1, 0, -0.125, 0, 1, 0, 0, 0, 1])
+        let plan = OscuruGPUTests.plan([.geometry(geometry)], proxyEdge: 16)
+        // Binary fractions survive the half-float source texture exactly.
+        let source = ReferenceImage(width: 64, height: 48) { _, y in [Double(y) / 64, 0, 0] }
+        let frame = try FrameRender(renderer: renderer, plan: plan, source: ImageSource(source), width: 64, height: 48, output: .linear)
+        let strip = try rgb(of: try frame.render(PixelRect(x: 0, y: 0, width: 1, height: 48)), gpu: gpu)
+        for y in 0..<48 { #expect(abs(strip[3 * y] - Float(y) / 64) < 1e-5) }
+    }
+
+    @Test func anUltrawideTiltCanPutTheHorizonInsideTheFrame() throws {
+        var state = EditingState()
+        try state.set(["PerspectiveHorizontal": 100, "PerspectiveVertical": 100, "LensManualDistortionAmount": -50])
+        let g = RenderPlan.geometry(state.crop, aspect: 4.0 / 3, develop: state.develop, focalLength35mm: 10)
+        #expect(g.homography[8] < 0)
+        let corner = ReferenceRenderer.place(g, 0, 0, sourceWidth: 64, sourceHeight: 48)
+        #expect(corner == (-1, -1))
+        let pole = -g.homography[8] / g.homography[6]
+        #expect(ReferenceRenderer.place(g, pole, 0, sourceWidth: 64, sourceHeight: 48) == (-1, -1))
+        let plan = OscuruGPUTests.plan([.geometry(g)], proxyEdge: 16)
+        let source = ReferenceImage(width: 64, height: 48) { _, _ in [0.25, 0.25, 0.25] }
+        let frame = try FrameRender(renderer: renderer, plan: plan, source: ImageSource(source), width: 64, height: 48, output: .linear)
+        let pixels = try rgb(of: try frame.render(PixelRect(x: 0, y: 0, width: 64, height: 48)), gpu: gpu)
+        #expect(pixels.allSatisfy { $0.isFinite })
+        #expect(pixels[0] == 1)
+        #expect(abs(pixels[(24 * 64 + 32) * 3] - 0.25) < 1e-5)
+    }
+
     @Test func aRegionsMasksAreTheWholeFramesMasks() throws {
         let plan = plan(proxyEdge: 64)
         let frame = try FrameRender(renderer: renderer, plan: plan, source: shot(plan).source, width: 200, height: 150, mattes: mattes.gpu, output: .linear)

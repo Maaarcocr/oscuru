@@ -202,11 +202,15 @@ extension RenderPlan {
         return nil
     }
 
-    /// The output frame's size at full resolution over a developed image of `sourceWidth` ×
-    /// `sourceHeight`: as many pixels across and down as the developed image has along the frame's
-    /// middle, the way `ReferenceRenderer.blockSize` measures spans. Not rounded.
+    /// The unrounded size of the full-resolution frame. Manual transforms keep the crop's
+    /// canvas. Otherwise measure the source span at the frame's middle, as in
+    /// `ReferenceRenderer.blockSize`.
     public func frameSize(sourceWidth: Int, sourceHeight: Int) -> (width: Double, height: Double) {
         guard let geometry = geometryStage else { return (Double(sourceWidth), Double(sourceHeight)) }
+        if let canvas = geometry.canvasHeight {
+            let height = canvas * Double(sourceHeight)
+            return (geometry.outputAspect * height, height)
+        }
         let step = 1e-3
         func at(_ u: Double, _ v: Double) -> (Double, Double) {
             ReferenceRenderer.place(geometry, u, v, sourceWidth: sourceWidth, sourceHeight: sourceHeight)

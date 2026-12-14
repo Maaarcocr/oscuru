@@ -985,35 +985,56 @@ public enum FittedModel {
     /// an output position (0…1 over the frame) to a source position (0…1 over the developed image),
     /// before crop, for an image of width / height = imageAspect.
     public static func perspective(vertical: Double = 0, horizontal: Double = 0, rotate: Double = 0, scale: Double = 100, aspect: Double = 0,
-                                   x: Double = 0, y: Double = 0, imageAspect: Double, _ P: Parameters = .fitted) -> [Double] {
+                                   x: Double = 0, y: Double = 0, imageAspect: Double, focalLength35mm: Double? = nil, _ P: Parameters = .fitted) -> [Double] {
         let st = FittedSettings([
             "PerspectiveVertical": vertical, "PerspectiveHorizontal": horizontal, "PerspectiveRotate": rotate, "PerspectiveScale": scale,
             "PerspectiveAspect": aspect, "PerspectiveX": x, "PerspectiveY": y,
         ])
         let hd = (imageAspect * imageAspect + 1).squareRoot() / 2
         let N = Matrix3([imageAspect / hd, 0, -0.5 * imageAspect / hd, 0, 1 / hd, -0.5 / hd, 0, 0, 1])
-        let H = N.inverse * perspectiveMatrix(st, P) * N
-        return H.m.map { $0 / H[2, 2] }
+        let H = N.inverse * perspectiveMatrix(st, P, imageAspect: imageAspect, focalLength35mm: focalLength35mm) * N
+        // A combined tilt on an ultrawide can put the corner behind the camera.
+        // Keep the centre's positive depth in that case, even at a pole.
+        let divisor = H[2, 2] > 1e-6 ? H[2, 2] : 1
+        return H.m.map { $0 / divisor }
     }
 
-    /// The transform sliders: the homography taking normalised output points to source points.
-    public static func perspectiveMatrix(_ st: Settings, _ P: Parameters = .fitted) -> Matrix3 {
-        let L = P.lens
-        func sign(_ v: Double) -> Double { v > 0 ? 1 : (v < 0 ? -1 : 0) }
-        func keystone(_ v: Double) -> Double { sign(v) * interp(abs(v), L.keystoneValues, L.keystone) }
+    /// Points are centred and measured in half diagonals. The calibration grid is 3:2.
+    public static func perspectiveMatrix(_ st: Settings, _ P: Parameters = .fitted, imageAspect: Double = 1.5, focalLength35mm: Double? = nil) -> Matrix3 {
+        // A single tilt in the direction of the combined controls. Only that axis
+        // foreshortens. Use the angle of view, so a phone and a full-frame lens
+        // framing the same scene produce the same transform.
+        let h = st["PerspectiveHorizontal"], v = st["PerspectiveVertical"]
+        let r = hypot(h, v)
         var K = Matrix3.identity
-        K[2, 1] = keystone(st["PerspectiveVertical"])
-        K[2, 0] = keystone(st["PerspectiveHorizontal"])
+        if r > 0 {
+            let f = focalLength35mm.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 35
+            // Longer lenses traverse a smaller angle for the same edit.
+            let d = 0.006 * r * min(1, 50 / f)
+            let along = 1 / ((1 + d) * hypot(1 - d, d * (f / hypot(18.0, 12.0))))
+            let x = h / r, y = v / r
+            K[0, 0] += (along - 1) * x * x
+            K[0, 1] = (along - 1) * x * y
+            K[1, 0] = K[0, 1]
+            K[1, 1] += (along - 1) * y * y
+            K[2, 0] = along * d * x
+            K[2, 1] = along * d * y
+        }
         let t = st["PerspectiveRotate"] * .pi / 180
         let R = Matrix3([cos(t), sin(t), 0, -sin(t), cos(t), 0, 0, 0, 1])
         let av = st["PerspectiveAspect"]
-        let a = sign(av) * interp(abs(av), L.aspectValues, L.aspectLog)
+        // Aspect changes the ratio of the two axes while preserving area.
+        let stretch = sqrt(1 + 0.002 * abs(av))
+        let a = av < 0 ? 1 / stretch : stretch
         let sc = 100.0 / (st.has("PerspectiveScale") ? st["PerspectiveScale"] : 100)
-        let A = Matrix3.diagonal(RGB(sc * exp(a), sc * exp(-a), 1))
+        let A = Matrix3.diagonal(RGB(sc * a, sc / a, 1))
         var T = Matrix3.identity
-        T[0, 2] = L.offsetX * st["PerspectiveX"]
-        T[1, 2] = L.offsetY * st["PerspectiveY"]
-        return T * A * R * K
+        // The same frame fraction on each axis, normalized by the shorter side.
+        T[0, 2] = -0.009 * max(imageAspect, 1) * st["PerspectiveX"]
+        T[1, 2] = 0.009 * max(1 / imageAspect, 1) * st["PerspectiveY"]
+        // Output to source. Shift the pivot in the output frame before scaling
+        // and tilting. The tilt's depth depends on that scaled displacement.
+        return R * K * A * T
     }
 }
 

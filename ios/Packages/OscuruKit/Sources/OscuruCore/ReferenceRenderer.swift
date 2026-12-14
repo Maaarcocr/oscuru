@@ -174,10 +174,37 @@ public enum ReferenceRenderer {
                 areas: areas.map { resample($0, geometry: geometry, width: 2 * pw, height: 2 * ph) }, inputs: inputs, coarse: nil
             ).1
         }
-        return pass(
+        var image = pass(
             plan, framed: resample(developed, geometry: geometry, width: width, height: height),
             areas: areas.map { resample($0, geometry: geometry, width: width, height: height) }, inputs: inputs, coarse: coarse
         ).0
+        // Keep edge samples for the filters. Only the finished picture reveals the canvas,
+        // and the file's own lens correction never changes its coverage.
+        if let canvas = geometry.canvasHeight {
+            var coverage = geometry
+            coverage.lens = nil
+            coverage.vignette = nil
+            let scale = Double(height) / (canvas * Double(developed.height))
+            func weight(_ p: Double, _ size: Int) -> Double {
+                guard p.isFinite else { return 0 }
+                return min(1, max(0, 1 + min(p, 1 - p) * Double(size) * scale))
+            }
+            for y in 0..<height {
+                let v = (Double(y) + 0.5) / Double(height)
+                for x in 0..<width {
+                    let u = (Double(x) + 0.5) / Double(width)
+                    let (sx, sy) = place(coverage, u, v, sourceWidth: developed.width, sourceHeight: developed.height)
+                    if (0...1).contains(sx) && (0...1).contains(sy) { continue }
+                    // Across the last pixel Lightroom blends toward white in square-root light.
+                    let a = weight(sx, developed.width) * weight(sy, developed.height)
+                    image[x, y] = a == 0 ? [1, 1, 1] : image[x, y].map {
+                        let c = (1 - a) + a * max(0, $0).squareRoot()
+                        return c * c
+                    }
+                }
+            }
+        }
+        return image
     }
 
     /// Coarse-tier inputs by stage index, for the plan, its "current" measurement and its
@@ -326,8 +353,12 @@ public enum ReferenceRenderer {
     static func placeAndGain(_ g: RenderPlan.Geometry, _ u: Double, _ v: Double, sourceWidth: Int, sourceHeight: Int) -> ((Double, Double), Double) {
         let h = g.homography
         let w = h[6] * u + h[7] * v + h[8]
+        guard w > 1e-6 else { return ((-1, -1), 1) }
         var x = (h[0] * u + h[1] * v + h[2]) / w
         var y = (h[3] * u + h[4] * v + h[5]) / w
+        // Extrapolating lens polynomials far outside the sensor can fold a
+        // point near the perspective horizon back onto the photograph.
+        guard (-1...2).contains(x), (-1...2).contains(y) else { return ((x, y), 1) }
         let width = Double(sourceWidth)
         let height = Double(sourceHeight)
         let corner = hypot(width / 2, height / 2)
@@ -336,8 +367,12 @@ public enum ReferenceRenderer {
         let r2 = (dx * dx + dy * dy) / (corner * corner)
         let gain = g.vignette?.gain(r2.squareRoot()) ?? 1
         if g.distortion != [1, 0, 0, 0] {
+            // The manual curve is measured out to the corner, where its
+            // scale is one. Beyond it extrapolation can reflect the image
+            // back into the uncovered canvas when the photo is scaled down.
             let k = g.distortion
-            let factor = k[0] + k[1] * r2 + k[2] * r2 * r2 + k[3] * r2 * r2 * r2
+            let t = min(1, r2)
+            let factor = k[0] + k[1] * t + k[2] * t * t + k[3] * t * t * t
             x = g.centre[0] + (x - g.centre[0]) * factor
             y = g.centre[1] + (y - g.centre[1]) * factor
         }
@@ -391,7 +426,8 @@ public enum ReferenceRenderer {
         let sw = Double(sourceWidth)
         let sh = Double(sourceHeight)
         let span = Swift.max(hypot((ax - cx) * sw, (ay - cy) * sh), hypot((bx - cx) * sw, (by - cy) * sh))
-        let half = Swift.max(1, Int((span / 2).rounded(.up)))
+        let limit = Swift.max(sourceWidth, sourceHeight)
+        let half = span.isFinite ? Swift.max(1, Int(Swift.min(Double(limit), (span / 2).rounded(.up)))) : limit
         var k = 1
         while k < half { k *= 2 }
         return k
@@ -420,6 +456,9 @@ public enum ReferenceRenderer {
             let t3 = t2 * t
             return [(-t3 + 2 * t2 - t) / 2, (3 * t3 - 5 * t2 + 2) / 2, (-3 * t3 + 4 * t2 + t) / 2, (t3 - t2) / 2]
         }
+        // Match the GPU's resampler. All four taps coincide beyond the edge.
+        let x = Swift.min(Double(image.width + 3), Swift.max(-4, x))
+        let y = Swift.min(Double(image.height + 3), Swift.max(-4, y))
         let x0 = Int(floor(x))
         let y0 = Int(floor(y))
         let wx = weights(x - Double(x0))
@@ -907,7 +946,7 @@ public enum ReferenceRenderer {
     static func prophotoLuminance(_ p: [Double]) -> Double { 0.2880402 * p[0] + 0.7118741 * p[1] + 0.0000857 * p[2] }
 
     /// Lowering Blacks bends each primary independently. Raising Blacks and
-    /// adjusting Whites scale by luminance. Contrast preserves hue.
+    /// adjusting Whites change luminance. Contrast preserves hue.
     static func toneLevels(_ p: [Double], _ levels: RenderPlan.Levels, _ image: FittedModel.ImageLevels) -> [Double] {
         func adjust(_ value: Double, _ slider: FittedModel.ToneSlider, _ amount: Double) -> Double {
             let e = FittedModel.srgbEncode(Swift.max(0, value))
@@ -923,7 +962,18 @@ public enum ReferenceRenderer {
             if levels.blacks > 0 { e = FittedModel.toneLevel(e, .blacks, levels.blacks, levels: image) }
             e = FittedModel.toneLevel(e, .whites, levels.whites, levels: image)
             let target = FittedModel.srgbDecode(e)
-            rgb = luminance > 1e-9 ? rgb.map { $0 * target / luminance } : [target, target, target]
+            if target > luminance && luminance < 0.01 {
+                // Blue contributes only 0.0000857 to ProPhoto Y. Scaling by target / Y
+                // turns a faint trace of blue into a bright spot when black is lifted.
+                // Apply the lift proportionally above a small neutral pedestal so the
+                // output still has the requested Y and tends to grey at black.
+                let pedestal = 0.0005 * (1 - ColorPipeline.smoothstep(0, 0.01, luminance))
+                let lift = (target - luminance) / (luminance + pedestal)
+                rgb = rgb.map { $0 + ($0 + pedestal) * lift }
+            } else {
+                let scale = luminance > 0 ? target / luminance : 0
+                rgb = rgb.map { $0 * scale }
+            }
         }
         guard levels.contrast != 0 else { return rgb }
         return rgbTone(rgb) { adjust($0, .contrast, levels.contrast) }
@@ -1299,11 +1349,15 @@ public enum ReferenceRenderer {
         let recovery = frameRecovery(tone, coarse: coarse, logLight: coarseL, key: key, p90: p90, p99: p99)
         let protection = Swift.min(tone.shadowProtection ?? 0, Swift.max(-recovery, 0)) * ColorPipeline.smoothstep(2, 3, p90 - key)
         let backlit = tone.shadowExposureEV.map { ColorPipeline.smoothstep(-1.5, 0.5, p90 - $0) } ?? 0
-        var range = 0.0, dim = 0.0
-        if let exposure = tone.shadowExposureEV, tone.shadowBalance > 0 {
+        var range = 0.0, dim = 0.0, narrow = 0.0, anchor = 0.0
+        if let exposure = tone.shadowExposureEV, tone.amounts.shadows > 0 {
             range = brightSpread(coarseL, key: key, exposure: exposure)
             let sparse = 1 - ColorPipeline.smoothstep(-1.75, -0.75, p90 - exposure)
             dim = ColorPipeline.smoothstep(4.25, 5.75, exposure - key) * sparse * ColorPipeline.smoothstep(1.5, 2.25, range)
+            // Pulling exposure down moves a narrow band of midtones into the
+            // ordinary shadow curve. Keep the knee tied to the scene instead.
+            narrow = (1 - backlit) * ColorPipeline.smoothstep(0, 1.5, -exposure) * (1 - ColorPipeline.smoothstep(0.5, 1.5, range))
+            anchor = p90 - 1.75 - 0.25 * (key - exposure + 3.5)
         }
         for index in 0..<count {
             let l = Double(logL[index])
@@ -1325,12 +1379,18 @@ public enum ReferenceRenderer {
             } else {
                 delta += 1.5 * shadows[index] * ordinary
             }
-            if (backlit > 0 || dim > 0), let ev = tone.shadowExposureEV {
+            if (backlit > 0 || dim > 0 || narrow > 0), let ev = tone.shadowExposureEV {
                 let amount = Swift.max(0, Swift.min(tone.amounts.shadows, shadows[index]))
                 let balance = Swift.max(0, Swift.min(tone.amounts.highlights, 0) + amount)
                 if backlit > 0 {
                     let lift = backlitShadows(base - ev, highlights: tone.amounts.highlights)
                     delta += amount * backlit * (lift - 1.5 * ordinary)
+                }
+                if narrow > 0 {
+                    let x = anchor - base
+                    let depth = Swift.max(x, 0) + 0.5 * log1p(exp(-2 * abs(x)))
+                    let lift = Swift.min(2.25, 0.125 + 0.5 * depth)
+                    delta += amount * narrow * (lift - 1.5 * ordinary)
                 }
                 if balance * dim > 0 {
                     let i = index * 3
