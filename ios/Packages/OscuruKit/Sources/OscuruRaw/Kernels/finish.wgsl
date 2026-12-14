@@ -45,9 +45,15 @@ struct Params {
     gtm_frame: vec4f,
     gtm_weights: vec4f,
     gtm_more: vec4f,
-    // At a noise reduction's working scale: (on, w, where the work area's first block starts in
-    // its pixels, x and y); each pixel receives its block's change (noise_end.wgsl, `spread`).
+    // At a noise reduction's working scale: (how, w, where the work area's first block starts in
+    // its pixels, x and y). How 1: each pixel takes its block's mean as the reduction left it
+    // (noise_end.wgsl, `spread`). How 2: each pixel keeps its own value plus its block's change in
+    // a reduction carried from another development (`carried`, the whole picture's blocks), each
+    // colour multiplied by `ratio`.
     spread: vec4i,
+    // Where the work area's first block starts in its pixels, in the whole picture's blocks (how 2).
+    carried: vec4i,
+    ratio: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -59,13 +65,20 @@ struct Params {
 // The ops' numbers, then per colour 20 of the file's warp: kr0…kr14, kt0, kt1, valid radius.
 @group(0) @binding(3) var<storage, read> values: array<f32>;
 @group(0) @binding(4) var output: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(5) var change: texture_2d<f32>;
+@group(0) @binding(5) var blocks: texture_2d<f32>;
+@group(0) @binding(6) var carried: texture_2d<f32>;
 
 // The work area's pixel q (from its corner) as the noise reduction leaves it.
 fn source(q: vec2i) -> vec3f {
-    var rgb = textureLoad(picture, q, 0).rgb;
-    if (params.spread.x != 0) { rgb += textureLoad(change, (q - params.spread.zw) / params.spread.y, 0).rgb; }
-    return rgb;
+    let w = params.spread.y;
+    switch params.spread.x {
+        case 1: { return textureLoad(blocks, (q - params.spread.zw) / w, 0).rgb; }
+        case 2: {
+            let change = textureLoad(carried, (q - params.carried.xy) / w, 0).rgb;
+            return textureLoad(picture, q, 0).rgb + change * params.ratio.rgb;
+        }
+        default: { return textureLoad(picture, q, 0).rgb; }
+    }
 }
 
 // RawDeveloper.oriented: where upright pixel u is in the stored (cropped) picture.

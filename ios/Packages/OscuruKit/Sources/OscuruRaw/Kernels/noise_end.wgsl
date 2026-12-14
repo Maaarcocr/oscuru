@@ -1,6 +1,6 @@
 // Noise reduction, last: the coarse levels' correction added, and back to red, green and blue from
-// the denoised luminance and colour differences (`main`), or at a working scale what that changes
-// in each block (`spread`), which each of the block's pixels receives.
+// the denoised luminance and colour differences (`main`), or at a working scale each block's mean
+// as the reduction leaves it (`spread`), which each of the block's pixels takes.
 
 //! raw "raw"
 //! raw "noise_params"
@@ -137,7 +137,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 fn spread(@builtin(global_invocation_id) id: vec3u) {
     let b = vec2i(id.xy);
     if (any(b >= params.size)) { return; }
-    let d = reduced(b) - textureLoad(start, b, 0).xyz;
+    let d = reduced(b);
     let g = d.x - (d.y + d.z) / 4.0;
     textureStore(output, b, vec4f(d.y + g, g, d.z + g, 0.0));
 }

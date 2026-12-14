@@ -191,6 +191,53 @@ final class RawDeveloperTests: XCTestCase {
         XCTAssertEqual(bright.noiseScale(4), 4)
     }
 
+    /// Previews at another balance make the coarse levels' small picture at the as-shot one
+    /// (RawDeveloper.smallSettings) with the measured response chosen for it, as the photo opened
+    /// as shot develops; low-light photos and exports make their own; tiles carry the whole
+    /// reduction.
+    func testPreviewsCarryNoiseReductionFromTheAsShotBalance() throws {
+        let width = 64, height = 48
+        var writer = DNGWriter(width: width, height: height, colorMatrix: [
+            0.881, -0.340, -0.122, -0.410, 1.289, 0.097, -0.093, 0.188, 0.479,
+        ], asShotNeutral: [0.405, 1, 0.579])
+        writer.make = "Apple"
+        writer.model = "iPhone 18 Pro"
+        writer.uniqueCameraModel = "iPhone19,2 back camera"
+        writer.black = 64
+        writer.white = 65535
+        writer.cfa = [2, 1, 1, 0]
+        let samples = TestRaw.mosaic(width: width, height: height, neutral: writer.asShotNeutral, cfa: writer.cfa, black: writer.black, white: writer.white) { x, y in
+            SIMD3(repeating: 0.1 + 0.4 * Double(x * y) / Double(width * height))
+        }
+        let data = writer.data(samples: samples)
+        let developer = try RawDeveloper(data: data)
+        let facts = developer.facts
+        XCTAssertNotNil(facts.measuredCapture)
+        XCTAssertFalse(developer.isLowLight)
+        let defaults = facts.photoDefaults
+        func raw(_ changes: JSONValue) throws -> RenderPlan.RawDevelopment {
+            var state = EditingState(defaults: defaults)
+            try state.set(changes)
+            return RenderPlan(
+                state: state, defaults: defaults, aspect: Double(width) / Double(height), camera: facts.make, orientation: facts.orientation, rawFacts: facts
+            ).raw
+        }
+        let opened = try raw(.object([:])), warm = try raw(.object(["Temperature": .number(defaults.temperature + 1500)]))
+        XCTAssertNil(developer.smallSettings(opened, k: 2))
+        XCTAssertNil(developer.smallSettings(warm, k: 1))
+        let carried = try XCTUnwrap(developer.smallSettings(warm, k: 2))
+        XCTAssertEqual(try developer.values(carried).balance, try developer.values(opened).balance)
+        XCTAssertNotEqual(try developer.values(warm).balance, try developer.values(opened).balance)
+        // Black and white develops without the response, and carries the colour photo's.
+        let mono = try raw(.object(["ConvertToGrayscale": true]))
+        let monoSmall = try XCTUnwrap(developer.smallSettings(mono, k: 8))
+        XCTAssertEqual(try developer.values(monoSmall).balance, try developer.values(opened).balance)
+        XCTAssertTrue(developer.carriesReduction(8))
+        XCTAssertFalse(developer.carriesReduction(2))
+        let dark = try RawDeveloper(data: TestRaw(width: 128, height: 96, samples: TestRaw.mosaic(width: 128, height: 96) { _, _ in SIMD3(repeating: 0.006) }).data())
+        XCTAssertNil(dark.smallSettings(RenderPlan.RawDevelopment(whiteBalance: .temperature(kelvin: 4000, tint: 0)), k: 2))
+    }
+
     /// A noisy made-up scene: colour patches, a diagonal edge and a ramp, with a sensor's noise at a
     /// high ISO (shot noise and read noise), cropped at odd places so the blocks of a development at
     /// 1/k start at odd places of the active area.
