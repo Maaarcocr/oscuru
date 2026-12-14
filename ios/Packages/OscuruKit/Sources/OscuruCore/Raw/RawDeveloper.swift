@@ -166,9 +166,57 @@ public final class RawDeveloper: Sendable {
     /// for much of the correction. Keep them for large previews below a signal-to-noise ratio
     /// of eight in green. The decision belongs to the whole negative, including for tiles.
     package func noiseScale(_ k: Int) -> Int {
-        if (k == 2 || k == 4), let signal = medianGreen,
-           signal * signal < 64 * (noise.scale.y * signal + noise.offset.y) { return 1 }
+        if (k == 2 || k == 4) && isLowLight { return 1 }
         return NoiseReduction.workingScale(k)
+    }
+
+    /// Whether green's signal-to-noise ratio is below eight (the signal is the mean in the median
+    /// green bin of the sensor survey).
+    package var isLowLight: Bool {
+        guard let signal = medianGreen else { return false }
+        return signal * signal < 64 * (noise.scale.y * signal + noise.offset.y)
+    }
+
+    /// `rgb` (interleaved) with each pixel replaced by the mean of its w × w block, the first block
+    /// starting at `origin` (blocks at the edges over the pixels they have).
+    static func blockMeans(_ rgb: [Float], width: Int, height: Int, scale w: Int, origin: (x: Int, y: Int)) -> [Float] {
+        let blocks = NoiseReductionPicture(blocksOf: rgb, width: width, height: height, scale: w, origin: origin)
+        var out = rgb
+        let bw = blocks.width
+        for y in 0..<height {
+            for x in 0..<width {
+                let b = ((y - origin.y) / w) * bw + (x - origin.x) / w
+                let g = blocks.y[b] - (blocks.c1[b] + blocks.c2[b]) / 4
+                let i = (y * width + x) * 3
+                out[i] = blocks.c1[b] + g
+                out[i + 1] = g
+                out[i + 2] = blocks.c2[b] + g
+            }
+        }
+        return out
+    }
+
+    /// Whether a development at 1/k (a style's tile: at most an eighth of the photo's size, made at
+    /// working scale 4) that carries from the as-shot balance (`smallSettings`) carries the as-shot
+    /// development's whole noise reduction, block by block, rather than reducing its own picture
+    /// (docs/pipeline.md, stage 1): trying a style on a tile then only develops the picture.
+    package func carriesReduction(_ k: Int) -> Bool { k >= 8 && k % 4 == 0 }
+
+    /// The settings a development's noise reduction makes its coarse levels at, when not its own:
+    /// a preview (k > 1) of a photo that isn't low light makes them once as the photo opens (the
+    /// as-shot balance and the measured response chosen for it, with the development's other
+    /// settings) and carries their correction to its own balance colour by colour
+    /// (`NoiseReduction.Correction.carried`), so that trying other balances or black and white
+    /// doesn't develop the whole picture twice (docs/pipeline.md, stage 1). nil: its own.
+    package func smallSettings(_ settings: RenderPlan.RawDevelopment, k: Int) -> RenderPlan.RawDevelopment? {
+        let response = facts.measuredCapture?.resolve(.asShot)
+        guard k > 1, !isLowLight, settings.whiteBalance != .asShot || settings.response != response else { return nil }
+        var asShot = settings
+        asShot.whiteBalance = .asShot
+        // As the photo opens: with the measured response chosen for the as-shot balance
+        // (RenderPlan), black and white too, which carries the colour photo's.
+        asShot.response = facts.measuredCapture?.resolve(.asShot)
+        return asShot
     }
 
     /// What a file's development is, known before its picture is decoded: whether it can be
@@ -396,12 +444,45 @@ public final class RawDeveloper: Sendable {
         var rgb = try demosaiced(v)
         // Noise reduction, on the white-balanced camera colours.
         let w = noiseScale(k)
-        if w == 1 {
-            NoiseReduction.apply(&rgb.samples, width: rgb.width, height: rgb.height, cfa: n.cfa, model: v.noise, parameters: v.reduction)
+        let origin = w == 1 ? (x: 0, y: 0) : blockOrigin(k, scale: w)
+        var correction: NoiseReduction.Correction?
+        var carried = false
+        if v.reduction.reducesLuma || v.reduction.reducesChroma, let other = smallSettings(settings, k: k) {
+            let o = try values(other)
+            let picture = try demosaiced(o)
+            if carriesReduction(k) {
+                // The as-shot development's reduction, each block's change in camera colours,
+                // carried to this balance.
+                var reduced = picture.samples
+                NoiseReduction.apply(
+                    &reduced, width: picture.width, height: picture.height, bayer: n.cfa != nil, model: o.noise, parameters: o.reduction, scale: w,
+                    origin: origin)
+                let ratio = (0..<3).map { v.balance[$0] / o.balance[$0] }
+                for i in rgb.samples.indices { rgb.samples[i] += (reduced[i] - picture.samples[i]) * ratio[i % 3] }
+                carried = true
+            } else {
+                // The as-shot development's coarse correction, carried to this balance.
+                let start = w == 1
+                    ? NoiseReductionPicture(picture.samples, width: picture.width, height: picture.height)
+                    : NoiseReductionPicture(blocksOf: picture.samples, width: picture.width, height: picture.height, scale: w, origin: origin)
+                let tables = w == 1 ? NoiseReduction.Tables.for(bayer: n.cfa != nil) : NoiseReduction.Tables.for(bayer: n.cfa != nil, scale: w)
+                correction = start.small(scale: w).coarse(o.reduction, model: o.noise, tables: tables).carried(from: o.balance, to: v.balance)
+            }
+        }
+        if carried {
+            // Reduced already.
+        } else if w == 1 {
+            NoiseReduction.apply(&rgb.samples, width: rgb.width, height: rgb.height, cfa: n.cfa, model: v.noise, parameters: v.reduction, correction: correction)
         } else {
             NoiseReduction.apply(
                 &rgb.samples, width: rgb.width, height: rgb.height, bayer: n.cfa != nil, model: v.noise, parameters: v.reduction, scale: w,
-                origin: blockOrigin(k, scale: w))
+                origin: origin, correction: correction)
+        }
+        // At a working scale, each pixel takes its block's mean as the reduction leaves it: what
+        // follows reads the blocks, not the pixels (docs/pipeline.md, stage 1). A carried
+        // reduction keeps the pixels, each with its block's change.
+        if w > 1, !carried, v.reduction.reducesLuma || v.reduction.reducesChroma {
+            rgb.samples = Self.blockMeans(rgb.samples, width: rgb.width, height: rgb.height, scale: w, origin: origin)
         }
         // Opcode list 3, on the demosaiced picture (per-plane gains commute with the balance). With
         // lens corrections on, the colours' own warps and what comes after the warp are the lens

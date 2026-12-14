@@ -86,8 +86,11 @@ struct PhotoViewer: View {
         }
         .statusBarHidden()
         .task {
-            image = await editor.picture(of: item.state, filling: true)
-            if let before = item.before { beforeImage = await editor.picture(of: before, filling: true) }
+            // The thread's own pictures of the versions at once, then each drawn to fill the screen.
+            image = editor.keptPicture(of: item.state)
+            beforeImage = item.before.flatMap { editor.keptPicture(of: $0) }
+            if let filling = await editor.picture(of: item.state, filling: true) { image = filling }
+            if let before = item.before, let filling = await editor.picture(of: before, filling: true) { beforeImage = filling }
         }
     }
 }

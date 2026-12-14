@@ -45,6 +45,15 @@ struct Params {
     gtm_frame: vec4f,
     gtm_weights: vec4f,
     gtm_more: vec4f,
+    // At a noise reduction's working scale: (how, w, where the work area's first block starts in
+    // its pixels, x and y). How 1: each pixel takes its block's mean as the reduction left it
+    // (noise_end.wgsl, `spread`). How 2: each pixel keeps its own value plus its block's change in
+    // a reduction carried from another development (`carried`, the whole picture's blocks), each
+    // colour multiplied by `ratio`.
+    spread: vec4i,
+    // Where the work area's first block starts in its pixels, in the whole picture's blocks (how 2).
+    carried: vec4i,
+    ratio: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -56,6 +65,21 @@ struct Params {
 // The ops' numbers, then per colour 20 of the file's warp: kr0…kr14, kt0, kt1, valid radius.
 @group(0) @binding(3) var<storage, read> values: array<f32>;
 @group(0) @binding(4) var output: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(5) var blocks: texture_2d<f32>;
+@group(0) @binding(6) var carried: texture_2d<f32>;
+
+// The work area's pixel q (from its corner) as the noise reduction leaves it.
+fn source(q: vec2i) -> vec3f {
+    let w = params.spread.y;
+    switch params.spread.x {
+        case 1: { return textureLoad(blocks, (q - params.spread.zw) / w, 0).rgb; }
+        case 2: {
+            let change = textureLoad(carried, (q - params.carried.xy) / w, 0).rgb;
+            return textureLoad(picture, q, 0).rgb + change * params.ratio.rgb;
+        }
+        default: { return textureLoad(picture, q, 0).rgb; }
+    }
+}
 
 // RawDeveloper.oriented: where upright pixel u is in the stored (cropped) picture.
 fn stored(u: vec2i) -> vec2i {
@@ -226,7 +250,7 @@ fn resampled(p: vec2f, c: i32) -> f32 {
         for (var i = 0; i < 4; i++) {
             let x = clamp(first.x + i, params.work.x, params.work.x + params.work.z - 1);
             let q = vec2i(x, y);
-            var v = textureLoad(picture, q - params.work.xy, 0)[c];
+            var v = source(q - params.work.xy)[c];
             if (params.before > 0) { v *= gains(0, params.before, f32(x), f32(y), true, q)[c]; }
             row += wx[i] * v;
         }
@@ -240,7 +264,7 @@ fn resampled(p: vec2f, c: i32) -> f32 {
 fn developed(a: vec2i, at: vec2f) -> vec3f {
     let x = f32(a.x);
     let y = f32(a.y);
-    var rgb = textureLoad(picture, a - params.work.xy, 0).rgb;
+    var rgb = source(a - params.work.xy);
     if (params.lens == 0) {
         return rgb * gains(0, params.ops, x, y, true, a);
     }

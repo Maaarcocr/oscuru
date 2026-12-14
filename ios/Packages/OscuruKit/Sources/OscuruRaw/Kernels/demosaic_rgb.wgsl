@@ -10,10 +10,8 @@
 @group(0) @binding(4) var sums: texture_2d<f32>;
 @group(0) @binding(5) var output: texture_storage_2d<rgba32float, write>;
 
-@compute @workgroup_size(16, 16)
-fn main(@builtin(global_invocation_id) id: vec3u) {
-    let local = vec2i(id.xy);
-    if (any(local >= params.crop.zw)) { return; }
+// The work area's pixel `local` (from its corner), in linear light.
+fn developed(local: vec2i) -> vec3f {
     let p = params.crop.xy + local;
     let g = textureLoad(green, p, 0).r;
     var r: f32;
@@ -47,5 +45,46 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             b = g - d.y;
         }
     }
-    textureStore(output, local, vec4f(inverse(r, params.curve), inverse(g, params.curve), inverse(b, params.curve), 0.0));
+    return vec3f(inverse(r, params.curve), inverse(g, params.curve), inverse(b, params.curve));
+}
+
+@compute @workgroup_size(16, 16)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    let local = vec2i(id.xy);
+    if (any(local >= params.crop.zw)) { return; }
+    textureStore(output, local, vec4f(developed(local), 0.0));
+}
+
+// With the noise reduction's first step (noise_start.wgsl) made as the pixels are: one invocation
+// per block of the working scale, its pixels stored when a later step reads them (store 1), and
+// their mean as luminance and colour differences into `start`.
+struct Blocks {
+    // The working scale w, and where the work area's first block starts in its pixels (1 − w … 0);
+    // whether the pixels are stored.
+    blocks: vec4i,
+    // The blocks, and the work area's size in pixels.
+    size: vec2i,
+    pixels: vec2i,
+}
+
+@group(0) @binding(6) var start: texture_storage_2d<{{FORMAT}}, write>;
+@group(0) @binding(7) var<uniform> blocks: Blocks;
+
+@compute @workgroup_size(16, 16)
+fn blocked(@builtin(global_invocation_id) id: vec3u) {
+    let p = vec2i(id.xy);
+    if (p.x >= blocks.size.x || p.y >= blocks.size.y) { return; }
+    let w = blocks.blocks.x;
+    let low = max(blocks.blocks.yz + p * w, vec2i(0));
+    let high = min(blocks.blocks.yz + (p + 1) * w, blocks.pixels);
+    var sum = vec3f(0.0);
+    for (var y = low.y; y < high.y; y++) {
+        for (var x = low.x; x < high.x; x++) {
+            let rgb = developed(vec2i(x, y));
+            if (blocks.blocks.w != 0) { textureStore(output, vec2i(x, y), vec4f(rgb, 0.0)); }
+            sum += rgb;
+        }
+    }
+    let rgb = sum / f32((high.x - low.x) * (high.y - low.y));
+    textureStore(start, p, vec4f((rgb.r + 2.0 * rgb.g + rgb.b) / 4.0, rgb.r - rgb.g, rgb.b - rgb.g, 0.0));
 }

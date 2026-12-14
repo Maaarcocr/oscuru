@@ -328,11 +328,15 @@ package enum NoiseReduction {
         apply(&rgb, width: width, height: height, cfa: cfa, model: model, parameters: Parameters(settings))
     }
 
-    static func apply(_ rgb: inout [Float], width: Int, height: Int, cfa: ColorFilterArray?, model: Model, parameters: Parameters) {
+    /// `correction`: the coarse levels' when they are not made from this picture
+    /// (RawDeveloper.smallSettings).
+    static func apply(
+        _ rgb: inout [Float], width: Int, height: Int, cfa: ColorFilterArray?, model: Model, parameters: Parameters, correction carried: Correction? = nil
+    ) {
         guard parameters.reducesLuma || parameters.reducesChroma else { return }
         var picture = Picture(rgb, width: width, height: height)
         let tables = Tables.for(bayer: cfa != nil)
-        let correction = Correction(of: picture, model: model, tables: tables, parameters: parameters)
+        let correction = carried ?? picture.small().coarse(parameters, model: model, tables: tables)
         let blue = picture.c2
         picture.reduceFine(parameters, model: model, tables: tables, sites: cfa.map { Picture.sites($0, width: width, height: height) })
         picture.add(correction, origin: (0, 0))
@@ -348,12 +352,13 @@ package enum NoiseReduction {
     /// away from a block is taken away from each of the block's pixels, so the picture averaged over
     /// any blocks made of these is what the reduction at w leaves.
     static func apply(
-        _ rgb: inout [Float], width: Int, height: Int, bayer: Bool, model: Model, parameters: Parameters, scale w: Int, origin: (x: Int, y: Int)
+        _ rgb: inout [Float], width: Int, height: Int, bayer: Bool, model: Model, parameters: Parameters, scale w: Int, origin: (x: Int, y: Int),
+        correction carried: Correction? = nil
     ) {
         guard parameters.reducesLuma || parameters.reducesChroma else { return }
         let start = Picture(blocksOf: rgb, width: width, height: height, scale: w, origin: origin)
         let tables = Tables.for(bayer: bayer, scale: w)
-        let correction = start.small(scale: w).coarse(parameters, model: model, tables: tables)
+        let correction = carried ?? start.small(scale: w).coarse(parameters, model: model, tables: tables)
         var picture = start
         picture.reduceFine(parameters, model: model, tables: tables, sites: nil, first: firstLevel(w))
         picture.add(correction, origin: (0, 0), scale: w)
@@ -412,6 +417,22 @@ package enum NoiseReduction {
         init(of picture: Picture, model: Model, tables: Tables, parameters p: Parameters) {
             let small = picture.small()
             self = small.coarse(p, model: model, tables: tables)
+        }
+
+        /// This correction (of a picture white balanced by `from`, per camera colour) as white
+        /// balance `to` would have it: each colour multiplied by to / from.
+        package func carried(from: [Float], to: [Float]) -> Correction {
+            let r = to[0] / from[0], g = to[1] / from[1], b = to[2] / from[2]
+            var out = self
+            for i in 0..<(width * height) {
+                let green = y[i] - (c1[i] + c2[i]) / 4
+                let red = (c1[i] + green) * r, blue = (c2[i] + green) * b
+                let green2 = green * g
+                out.y[i] = (red + 2 * green2 + blue) / 4
+                out.c1[i] = red - green2
+                out.c2[i] = blue - green2
+            }
+            return out
         }
 
         /// Nothing taken away.

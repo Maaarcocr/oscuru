@@ -111,13 +111,41 @@ public final class RawSource: SceneSource, @unchecked Sendable {
             return
         }
         let upload = try upload(for: gpu, developer: developer, values: values)
-        let work = try RawWork(gpu: gpu, upload: upload, developer: developer, values: values, plan: plan, k: k)
+        let small = try developer.smallSettings(settings, k: k).map { try developer.values($0) }
+        let work = try RawWork(gpu: gpu, upload: upload, developer: developer, values: values, plan: plan, k: k, small: small)
         let cores = work.cores(region, mostPixels: mostWorkPixels)
+        // A style's tile at another balance carries the as-shot development's whole noise
+        // reduction (RawDeveloper.carriesReduction); the as-shot one keeps it when it makes it.
+        let reduces = values.reduction.lumaAmount > 0 || values.reduction.chromaAmount > 0
+        let carries = reduces && developer.carriesReduction(k) && !developer.isLowLight
+        let whole = try developedSize(at: scale).size
         do {
+            if carries, let small {
+                let maker = try RawWork(gpu: gpu, upload: upload, developer: developer, values: small, plan: RawWork.Plan(developer: developer, values: small) ?? plan, k: k)
+                let key = maker.reductionKey
+                var change = upload.keptReduction(key)
+                if change == nil {
+                    let makerCores = maker.cores(whole, mostPixels: mostWorkPixels)
+                    try maker.prepare(for: makerCores, mostPixels: mostWorkPixels, commands: &commands)
+                    let made = try maker.wholeChange()
+                    for core in makerCores { try maker.recordReduction(core, keeping: made, commands: &commands) }
+                    upload.keepReduction(made, for: key)
+                    change = made
+                }
+                let ratio = SIMD3((0..<3).map { values.balance[$0] / small.balance[$0] })
+                try work.prepareCarried(for: cores)
+                for core in cores {
+                    try work.record(
+                        core, region: region, into: texture, at: origin, carried: RawWork.CarriedReduction(change: change!, ratio: ratio), commands: &commands)
+                }
+                return
+            }
+            let keeping = carries && region == whole && upload.keptReduction(work.reductionKey) == nil ? try work.wholeChange() : nil
             try work.prepare(for: cores, mostPixels: mostWorkPixels, commands: &commands)
             for core in cores {
-                try work.record(core, region: region, into: texture, at: origin, commands: &commands)
+                try work.record(core, region: region, into: texture, at: origin, keeping: keeping, commands: &commands)
             }
+            if let keeping { upload.keepReduction(keeping, for: work.reductionKey) }
         } catch {
             // What the upload kept for these settings is made by work that won't run.
             upload.forgetNoise()
@@ -204,9 +232,17 @@ final class RawUpload: @unchecked Sendable {
     struct NoiseKey: Equatable {
         var balance: [Float]
         var knee: Float
+        /// The demosaic's green blend (RawDeveloper.Values.greenBlend), which colour noise
+        /// reduction changes.
+        var greenBlend: [Float]
         var reduction: NoiseReduction.Parameters?
         var scale: Int
         var origin: [Int]
+        /// A correction carried from another balance (RawDeveloper.smallSettings).
+        var carried = false
+
+        /// Where a correction is kept: the one made and the one carried from it each have their own.
+        var slot: Int { scale * 2 + (carried ? 1 : 0) }
     }
 
     /// r16Float for a Bayer mosaic, rgba16Float (three planes) otherwise, over the active area.
@@ -219,10 +255,14 @@ final class RawUpload: @unchecked Sendable {
     private let lock = NSLock()
     private var kept: RawTextures?
     /// The small picture and the correction for the last settings at each working scale (previews
-    /// at two scales and an export at the photo's own take turns), made into the commands of the
-    /// development that first needed them (which run before any later development's).
+    /// at two scales and an export at the photo's own take turns), and the last correction carried
+    /// to another balance at each, made into the commands of the development that first needed
+    /// them (which run before any later development's).
     private var small: [Int: (key: NoiseKey, texture: Texture)] = [:]
     private var correction: [Int: (key: NoiseKey, texture: Texture)] = [:]
+    /// The whole picture's noise reduction (each block's change) for the last settings at each
+    /// working scale, which tiles at other balances carry (RawDeveloper.carriesReduction).
+    private var reduction: [Int: (key: NoiseKey, texture: Texture)] = [:]
 
     init(gpu: GPU, developer: RawDeveloper, values: RawDeveloper.Values) throws {
         let n = developer.negative
@@ -245,14 +285,14 @@ final class RawUpload: @unchecked Sendable {
     /// The small picture (`key.reduction` nil) or the correction kept for `key`.
     func kept(_ key: NoiseKey) -> Texture? {
         lock.withLock {
-            let found = key.reduction == nil ? small[key.scale] : correction[key.scale]
+            let found = key.reduction == nil ? small[key.scale] : correction[key.slot]
             return found?.key == key ? found?.texture : nil
         }
     }
 
     func keep(_ texture: Texture, for key: NoiseKey) {
         lock.withLock {
-            if key.reduction == nil { small[key.scale] = (key, texture) } else { correction[key.scale] = (key, texture) }
+            if key.reduction == nil { small[key.scale] = (key, texture) } else { correction[key.slot] = (key, texture) }
         }
     }
 
@@ -261,7 +301,16 @@ final class RawUpload: @unchecked Sendable {
         lock.withLock {
             small = [:]
             correction = [:]
+            reduction = [:]
         }
+    }
+
+    func keptReduction(_ key: NoiseKey) -> Texture? {
+        lock.withLock { reduction[key.scale].flatMap { $0.key == key ? $0.texture : nil } }
+    }
+
+    func keepReduction(_ texture: Texture, for key: NoiseKey) {
+        lock.withLock { reduction[key.scale] = (key, texture) }
     }
 
     /// Textures for a development that needs `need`: the ones kept, or larger ones made (and kept).
