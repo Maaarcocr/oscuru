@@ -174,10 +174,26 @@ public enum ReferenceRenderer {
                 areas: areas.map { resample($0, geometry: geometry, width: 2 * pw, height: 2 * ph) }, inputs: inputs, coarse: nil
             ).1
         }
-        return pass(
+        var image = pass(
             plan, framed: resample(developed, geometry: geometry, width: width, height: height),
             areas: areas.map { resample($0, geometry: geometry, width: width, height: height) }, inputs: inputs, coarse: coarse
         ).0
+        // Keep edge samples for the filters. Only the finished picture reveals the canvas,
+        // and the file's own lens correction never changes its coverage.
+        if geometry.whiteOutside == true {
+            var coverage = geometry
+            coverage.lens = nil
+            coverage.vignette = nil
+            for y in 0..<height {
+                let v = (Double(y) + 0.5) / Double(height)
+                for x in 0..<width {
+                    let u = (Double(x) + 0.5) / Double(width)
+                    let (sx, sy) = place(coverage, u, v, sourceWidth: developed.width, sourceHeight: developed.height)
+                    if !(0...1).contains(sx) || !(0...1).contains(sy) { image[x, y] = [1, 1, 1] }
+                }
+            }
+        }
+        return image
     }
 
     /// Coarse-tier inputs by stage index, for the plan, its "current" measurement and its

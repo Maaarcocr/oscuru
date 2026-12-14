@@ -7,7 +7,7 @@
 // k0…k3, centre (2), has lens, lens radial (4), tangential (2), lens centre in pixels (2), its
 // corner distance, source width and height, the corner's distance, block size k, block image width
 // and height, vignette terms count, exponent, terms…
-fn place_with(g: u32, u: f32, v: f32, gained: bool) -> vec3f {
+fn place_with(g: u32, u: f32, v: f32, gained: bool, lens: bool) -> vec3f {
     let w = real(g + 6u) * u + real(g + 7u) * v + real(g + 8u);
     var x = (real(g) * u + real(g + 1u) * v + real(g + 2u)) / w;
     var y = (real(g + 3u) * u + real(g + 4u) * v + real(g + 5u)) / w;
@@ -35,7 +35,7 @@ fn place_with(g: u32, u: f32, v: f32, gained: bool) -> vec3f {
         x = cx + (x - cx) * factor;
         y = cy + (y - cy) * factor;
     }
-    if (data[g + 16u] != 0u) {
+    if (lens && data[g + 16u] != 0u) {
         let lx = real(g + 23u);
         let ly = real(g + 24u);
         let m = real(g + 25u);
@@ -54,12 +54,12 @@ fn place_with(g: u32, u: f32, v: f32, gained: bool) -> vec3f {
 }
 
 fn place_and_gain(g: u32, u: f32, v: f32) -> vec3f {
-    return place_with(g, u, v, true);
+    return place_with(g, u, v, true, true);
 }
 
 // ReferenceRenderer.place.
 fn place(g: u32, u: f32, v: f32) -> vec2f {
-    return place_with(g, u, v, false).xy;
+    return place_with(g, u, v, false, true).xy;
 }
 
 // RenderPlan.sensorPoint: where a place on the upright developed image (fractions from its

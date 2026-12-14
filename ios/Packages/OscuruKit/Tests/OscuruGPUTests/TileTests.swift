@@ -118,6 +118,26 @@ struct TileTests {
         #expect(difference.meetsSpatial, "\(difference)")
     }
 
+    @Test func canvasUsesFrameCoordinatesAfterSpatialEffects() throws {
+        var state = EditingState()
+        try state.set(["PerspectiveScale": .number(50)])
+        let geometry = RenderPlan.geometry(state.crop, aspect: 4.0 / 3, develop: state.develop)
+        let plan = OscuruGPUTests.plan([
+            .geometry(geometry), .exposure(.init(gain: 0.25)), .detail(.init(sharpen: 0.5, radius: 0.01)),
+        ], proxyEdge: 16)
+        let source = ReferenceImage(width: 64, height: 48) { _, _ in [0.5, 0.5, 0.5] }
+        let frame = try FrameRender(renderer: renderer, plan: plan, source: ImageSource(source), width: 64, height: 48, output: .linear)
+        let tile = PixelRect(x: 41, y: 30, width: 17, height: 13)
+        let pixels = try rgb(of: try frame.render(tile), gpu: gpu)
+        for y in 0..<tile.height {
+            for x in 0..<tile.width {
+                let covered = x + tile.x < 48 && y + tile.y < 36
+                let value = pixels[(y * tile.width + x) * 3]
+                #expect(abs(value - (covered ? 0.125 : 1)) < 1e-5)
+            }
+        }
+    }
+
     @Test func aRegionsMasksAreTheWholeFramesMasks() throws {
         let plan = plan(proxyEdge: 64)
         let frame = try FrameRender(renderer: renderer, plan: plan, source: shot(plan).source, width: 200, height: 150, mattes: mattes.gpu, output: .linear)

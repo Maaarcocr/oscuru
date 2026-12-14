@@ -59,6 +59,7 @@ const OP_VIGNETTE = 8u;
 const OP_HALATION = 9u;
 const OP_GRAIN = 10u;
 const OP_OUTPUT = 11u;
+const OP_CANVAS = 12u;
 
 // MARK: Resampling
 
@@ -685,6 +686,12 @@ fn run(@builtin(global_invocation_id) id: vec3u) {
             case OP_VIGNETTE: { p = vignette(p, o, position); }
             case OP_HALATION: { p = halation(p, o, position); }
             case OP_GRAIN: { p = grain(p, o, position); }
+            case OP_CANVAS: {
+                // Frame coordinates keep coverage identical in a tile and a whole export.
+                let uv = (vec2f(position) + vec2f(0.5)) / vec2f(params.frame);
+                let xy = place_with(params.geometry, uv.x, uv.y, false, false).xy;
+                if (!(all(xy >= vec2f(0.0)) && all(xy <= vec2f(1.0)))) { p = vec3f(1.0); }
+            }
             case OP_OUTPUT: { p = output_space(p, o); }
             default: {}
         }

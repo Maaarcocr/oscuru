@@ -841,6 +841,40 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertEqual(out[4, 7][1], 0.6, accuracy: 0.02)
     }
 
+    func testManualTransformRevealsWhiteAfterExposure() throws {
+        var state = EditingState()
+        try state.set(["PerspectiveScale": .number(50)])
+        var g = RenderPlan.geometry(state.crop, aspect: 4.0 / 3, develop: state.develop)
+        // The file warp maps some covered pixels beyond the sensor. These still clamp.
+        g.lens = .init(radial: [1.5, 0, 0, 0])
+        let out = ReferenceRenderer.renderLinear(
+            plan([.geometry(g), .exposure(.init(gain: 0.25))]), developed: grey(0.5), width: 16, height: 12)
+        // Lightroom at Scale 50 leaves exactly the central quarter of the canvas covered.
+        for y in 0..<12 {
+            for x in 0..<16 {
+                let covered = (4..<12).contains(x) && (3..<9).contains(y)
+                XCTAssertEqual(out[x, y][0], covered ? 0.125 : 1, accuracy: 1e-6)
+            }
+        }
+    }
+
+    func testCanvasFollowsManualDistortionOnly() throws {
+        var state = EditingState()
+        try state.set(["LensManualDistortionAmount": .number(100)])
+        let manual = RenderPlan.geometry(state.crop, aspect: 4.0 / 3, develop: state.develop)
+        var file = RenderPlan.geometry(state.crop, aspect: 4.0 / 3)
+        file.lens = .init(radial: manual.distortion)
+        func render(_ g: RenderPlan.Geometry) -> ReferenceImage {
+            ReferenceRenderer.renderLinear(plan([.geometry(g)]), developed: grey(0.25), width: 64, height: 48)
+        }
+        let result = render(manual)
+        // The polynomial returns to unity at the corner. The top middle crosses the edge.
+        XCTAssertEqual(result[32, 0], [1, 1, 1])
+        XCTAssertEqual(result[0, 0][0], 0.25, accuracy: 1e-6)
+        XCTAssertEqual(result[32, 24][0], 0.25, accuracy: 1e-6)
+        XCTAssertEqual(render(file)[32, 0][0], 0.25, accuracy: 1e-6)
+    }
+
     func testLensSettingsBecomeTheFittedGeometry() throws {
         var state = EditingState()
         try state.set(["PerspectiveVertical": .number(30), "LensManualDistortionAmount": .number(40), "VignetteAmount": .number(-50)])

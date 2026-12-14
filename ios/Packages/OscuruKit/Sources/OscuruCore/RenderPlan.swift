@@ -139,6 +139,9 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// developed image so that the whole geometry is one resampling.
         public var lens: WarpRectilinear?
 
+        /// Manual transforms can uncover the canvas. Older plans clamp the edges throughout.
+        package var whiteOutside: Bool?
+
         /// Manual lens vignetting: a gain on the source at its radius (normalized as for `distortion`),
         /// (1 + c1 r² + c2 r⁴ + …)^exponent.
         public var vignette: LensVignette?
@@ -920,6 +923,7 @@ extension RenderPlan {
             let k = FittedModel.manualDistortion(amount: d["LensManualDistortionAmount"])
             geometry.distortion = [k[0], k[0] * k[1], k[0] * k[2], k[0] * k[3]]
         }
+        if perspective || d["LensManualDistortionAmount"] != 0 { geometry.whiteOutside = true }
         if d["VignetteAmount"] != 0 {
             geometry.vignette = lensVignette(amount: d["VignetteAmount"], midpoint: d["VignetteMidpoint"])
         }
