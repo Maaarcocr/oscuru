@@ -504,6 +504,28 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertLessThan(image[96, 3][0], 0.25 / 8)
     }
 
+    func testLoweringExposureDoesNotTurnAFlatSubjectIntoDeepShadows() {
+        let level = 1.0 / 64
+        let scene = grey(level)
+        func stops(_ ev: Double?, global: Double = 1, local: Double = 0) -> Double {
+            var result = scene
+            var tone = RenderPlan.AdaptiveTone(amounts: .init(shadows: global))
+            tone.shadowExposureEV = ev
+            tone.local = [.init(mask: 0, value: .init(shadows: local))]
+            let mask = [Float](repeating: 1, count: scene.width * scene.height)
+            ReferenceRenderer.adaptiveTone(&result, tone, weight: { _ in mask }, coarse: scene)
+            return log2(result[3, 3][0] / level)
+        }
+        let lift = stops(-2)
+        XCTAssertGreaterThan(lift, 0)
+        XCTAssertLessThan(lift, 0.2)
+        XCTAssertGreaterThan(stops(0), 0.9)
+        XCTAssertEqual(stops(0), stops(nil), accuracy: 1e-6)
+        XCTAssertEqual(stops(-2, local: -1), 0, accuracy: 1e-6)
+        XCTAssertEqual(stops(-2, global: 0, local: 1), stops(nil), accuracy: 1e-6)
+        XCTAssertEqual(stops(-2, local: -0.5), 0.5 * lift, accuracy: 1e-6)
+    }
+
     func testShadowsLiftTheDarkAndLeaveTheBright() {
         let halves = ReferenceImage(width: 40, height: 10) { x, _ in x < 20 ? [0.01, 0.01, 0.01] : [0.9, 0.9, 0.9] }
         var image = halves

@@ -1371,11 +1371,15 @@ public enum ReferenceRenderer {
         let recovery = frameRecovery(tone, coarse: coarse, logLight: coarseL, key: key, p90: p90, p99: p99)
         let protection = Swift.min(tone.shadowProtection ?? 0, Swift.max(-recovery, 0)) * ColorPipeline.smoothstep(2, 3, p90 - key)
         let backlit = tone.shadowExposureEV.map { ColorPipeline.smoothstep(-1.5, 0.5, p90 - $0) } ?? 0
-        var range = 0.0, dim = 0.0
-        if let exposure = tone.shadowExposureEV, tone.shadowBalance > 0 {
+        var range = 0.0, dim = 0.0, narrow = 0.0, anchor = 0.0
+        if let exposure = tone.shadowExposureEV, tone.amounts.shadows > 0 {
             range = brightSpread(coarseL, key: key, exposure: exposure)
             let sparse = 1 - ColorPipeline.smoothstep(-1.75, -0.75, p90 - exposure)
             dim = ColorPipeline.smoothstep(4.25, 5.75, exposure - key) * sparse * ColorPipeline.smoothstep(1.5, 2.25, range)
+            // Pulling exposure down moves a narrow band of midtones into the
+            // ordinary shadow curve. Keep the knee tied to the scene instead.
+            narrow = (1 - backlit) * ColorPipeline.smoothstep(0, 1.5, -exposure) * (1 - ColorPipeline.smoothstep(0.5, 1.5, range))
+            anchor = p90 - 1.75 - 0.25 * (key - exposure + 3.5)
         }
         for index in 0..<count {
             let l = Double(logL[index])
@@ -1397,12 +1401,18 @@ public enum ReferenceRenderer {
             } else {
                 delta += 1.5 * shadows[index] * ordinary
             }
-            if (backlit > 0 || dim > 0), let ev = tone.shadowExposureEV {
+            if (backlit > 0 || dim > 0 || narrow > 0), let ev = tone.shadowExposureEV {
                 let amount = Swift.max(0, Swift.min(tone.amounts.shadows, shadows[index]))
                 let balance = Swift.max(0, Swift.min(tone.amounts.highlights, 0) + amount)
                 if backlit > 0 {
                     let lift = backlitShadows(base - ev, highlights: tone.amounts.highlights)
                     delta += amount * backlit * (lift - 1.5 * ordinary)
+                }
+                if narrow > 0 {
+                    let x = anchor - base
+                    let depth = Swift.max(x, 0) + 0.5 * log1p(exp(-2 * abs(x)))
+                    let lift = Swift.min(2.25, 0.125 + 0.5 * depth)
+                    delta += amount * narrow * (lift - 1.5 * ordinary)
                 }
                 if balance * dim > 0 {
                     let i = index * 3

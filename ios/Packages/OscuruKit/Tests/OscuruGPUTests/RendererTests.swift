@@ -348,6 +348,22 @@ struct RendererTests {
         }
     }
 
+    @Test func positiveShadowsWhenExposureDarkensANarrowRange() throws {
+        let scene = ReferenceImage(width: 160, height: 120) { x, _ in
+            let level = exp2(-5.0 + 2.0 * Double(x) / 160)
+            return [level, level, level]
+        }
+        for exposure in [-2.0, -0.75, 0] {
+            for highlights in [0.0, -0.8] {
+                var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: highlights, shadows: 0.6))
+                tone.shadowExposureEV = exposure
+                let stages: [RenderPlan.Stage] = [.exposure(.init(gain: exp2(exposure))), .adaptiveTone(tone)]
+                let difference = try compare(renderer, plan(stages, proxyEdge: 96), developed: scene, width: 160, height: 120)
+                #expect(difference.meetsSpatial, "\(difference)")
+            }
+        }
+    }
+
     @Test func positiveShadowsInABacklitFrame() throws {
         let scene = ReferenceImage(width: 160, height: 120) { x, _ in
             let level = x < 128 ? exp2(-7 + 7 * Double(x) / 128) : 1.8

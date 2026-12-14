@@ -299,11 +299,21 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
                 let lift = 2.25 * (1.0 + 0.33 * min(real(o), 0.0)) * (1.0 - smoothstep(-6.0, -0.1, base - exposure));
                 let amount = max(0.0, min(real(o + 1u), shadows));
                 delta += amount * backlit * (lift - 1.5 * ordinary);
+                let spread = textureLoad(fine1, vec2i(1, 0), 0).x;
+                // In low contrast, keep the shadow knee relative to the
+                // scene as negative exposure darkens the midtones.
+                if (exposure < 0.0 && amount > 0.0 && spread < 1.5) {
+                    let anchor = p90 - 1.75 - 0.25 * (key - exposure + 3.5);
+                    let x = anchor - base;
+                    let depth = max(x, 0.0) + 0.5 * log(1.0 + exp(-2.0 * abs(x)));
+                    let narrow = min(2.25, 0.125 + 0.5 * depth);
+                    let weight = smoothstep(0.0, 1.5, -exposure) * (1.0 - smoothstep(0.5, 1.5, spread));
+                    delta += amount * (1.0 - backlit) * weight * (narrow - 1.5 * ordinary);
+                }
                 // A local adjustment can cancel the extra lift, but cannot
                 // apply the whole frame's metering to a purely local edit.
                 let balance = max(0.0, min(real(o), 0.0) + amount);
                 if (balance > 0.0) {
-                    let spread = textureLoad(fine1, vec2i(1, 0), 0).x;
                     let dim = smoothstep(4.25, 5.75, exposure - key);
                     let sparse = 1.0 - smoothstep(-1.75, -0.75, p90 - exposure);
                     if (dim > 0.0 && spread > 1.5 && sparse > 0.0) {
