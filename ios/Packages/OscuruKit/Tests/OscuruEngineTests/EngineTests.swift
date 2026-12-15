@@ -356,13 +356,43 @@ final class EngineTests: XCTestCase {
 
   // MARK: Light
 
-  func testExposureWorksInLinearLight() throws {
+  func testProcessedExposureMatchesLightroomAcrossTheGreyScale() throws {
+    // Lightroom Classic, tagged sRGB, sharpening and noise reduction off.
+    // These are 8-bit sRGB samples of the same grey ramp at each exposure.
+    let input = [0, 16, 32, 64, 96, 128, 160, 192, 224, 240, 255]
+    let cases: [(Double, [Int])] = [
+      (-2.25, [0, 4, 9, 18, 30, 44, 60, 82, 115, 140, 183]),
+      (-1, [0, 9, 18, 38, 60, 83, 108, 141, 185, 213, 255]),
+      (0, input),
+      (1, [0, 28, 55, 102, 146, 181, 207, 229, 245, 251, 255]),
+    ]
+    let url = try makePNG("ramp.png", width: input.count * 16, height: 16) { x, _ in
+      let level = Double(input[x / 16]) / 255
+      return (level, level, level)
+    }
+    _ = try engine.open(id: "a", url: url)
+    for (ev, expected) in cases {
+      let edit = try state { try $0.set(["Exposure2012": .number(ev)]) }
+      let (_, pixels) = try render("a", edit)
+      XCTAssertEqual(expected.count, input.count)
+      for (i, code) in expected.enumerated() {
+        let p = pixels.at(i * 16 + 8, 8)
+        for channel in [p.r, p.g, p.b] {
+          XCTAssertEqual(channel, code, accuracy: 1, "Grey \(input[i]) at \(ev) EV")
+        }
+      }
+    }
+  }
+
+  func testLocalExposureDoublesLinearLightAtOneStop() throws {
     let url = try makePNG("grey.png", width: 16, height: 16, paint: grey(0.5))
     _ = try engine.open(id: "a", url: url)
-    let (_, pixels) = try render("a", try state { try $0.set(["Exposure2012": 1]) })
-    // sRGB 0.5 is 0.214 linear; one stop up is 0.428 linear, which is sRGB 0.686 (175).
-    // Doubling the encoded value instead would give 255.
-    XCTAssertEqual(pixels.mean.g, 175, accuracy: 4)
+    let edit = try state {
+      try $0.setLocal(name: "light", settings: ["mask": ["area": ["type": "frame"]], "settings": ["LocalExposure2012": 1]])
+    }
+    let (_, pixels) = try render("a", edit)
+    // Local exposure applies a gain directly. sRGB 128 becomes 175 at twice the linear intensity.
+    XCTAssertEqual(pixels.mean.g, 175, accuracy: 1)
   }
 
   func testShadowAndHighlightRecoveryMoveTheRightWay() throws {
