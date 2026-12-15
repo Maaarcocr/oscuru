@@ -98,8 +98,8 @@ public final class RawSource: SceneSource, @unchecked Sendable {
         return made
     }
 
-    public func recolouring(from other: RenderPlan.RawDevelopment, to settings: RenderPlan.RawDevelopment) throws -> [Float]? {
-        try developer().recolouring(from: other, to: settings)
+    public func recolouring(for settings: RenderPlan.RawDevelopment) throws -> (base: RenderPlan.RawDevelopment, matrix: [Float])? {
+        try developer().recolouring(for: settings)
     }
 
     public func develop(

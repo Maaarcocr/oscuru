@@ -6,8 +6,8 @@ import OscuruCore
 /// enough, and the renders that follow read it in place (`whole`) or copy from it. Changing
 /// anything but the raw development (white balance, noise reduction, calibration, frames) never
 /// develops the photo again. Nor does a change that only takes the camera's colours to ProPhoto
-/// differently (black and white leaving out the measured camera response, a calibration): a kept
-/// development with the same picture is turned by the source's matrix (`SceneSource.recolouring`).
+/// differently. Black and white and calibration use the same colour development as their
+/// starting point, regardless of which edit was drawn first (`SceneSource.recolouring`).
 /// A development larger than `roomForOne` is developed region by region each time instead,
 /// as its source does it.
 public final class KeptDevelopments: SceneSource, @unchecked Sendable {
@@ -22,7 +22,9 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
 
     private let lock = NSLock()
     /// The kept developments, the one used last at the end.
-    private var kept: [(k: Int, settings: RenderPlan.RawDevelopment, gpu: ObjectIdentifier, texture: Texture)] = []
+    typealias Development = (k: Int, settings: RenderPlan.RawDevelopment, gpu: ObjectIdentifier, texture: Texture)
+    private var kept: [Development] = []
+    private var generation = 0
 
     public init(_ source: SceneSource, room: Int = 256_000_000, roomForOne: Int = 128_000_000) {
         self.source = source
@@ -50,34 +52,39 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
     public func whole(scale: Double, settings: RenderPlan.RawDevelopment, gpu: GPU, commands: inout Commands) throws -> Texture? {
         let (k, size) = try developedSize(at: scale)
         let device = ObjectIdentifier(gpu)
-        if let found = development(k, settings, device) { return found }
+        let generation = lock.withLock { self.generation }
+        func cached(_ settings: RenderPlan.RawDevelopment) -> Texture? {
+            let pending = commands.developments.last {
+                $0.owner === self && $0.generation == generation && $0.item.k == k && $0.item.gpu == device && $0.item.settings == settings
+            }
+            return pending?.item.texture ?? development(k, settings, device)
+        }
+        if let found = cached(settings) { return found }
         guard size.width * size.height * PixelFormat.rgba16Float.bytesPerPixel <= roomForOne else { return nil }
-        let made = try gpu.texture(width: size.width, height: size.height, format: .rgba16Float, label: "kept development")
-        if let (base, m) = try recolourable(k, settings, device) {
-            var params = Params()
-            params.ivec2(size.width, size.height)
-            for r in 0..<3 { params.vec4(m[r * 3], m[r * 3 + 1], m[r * 3 + 2], 0) }
-            commands.dispatch(
-                try gpu.kernel(file: "recolour", constants: ["FORMAT": made.format.wgsl]), over: size, [.params(params), .texture(base), .storage(made)])
-        } else {
-            try source.develop(size, scale: scale, settings: settings, gpu: gpu, into: made, at: (0, 0), commands: &commands)
+        func develop(_ base: RenderPlan.RawDevelopment) throws -> Texture {
+            let image = try gpu.texture(width: size.width, height: size.height, format: .rgba16Float, label: "kept development")
+            try source.develop(size, scale: scale, settings: base, gpu: gpu, into: image, at: (0, 0), commands: &commands)
+            commands.developments.append((self, generation, (k, base, device, image)))
+            return image
         }
-        keep(k, settings, device, made)
+        guard let (base, m) = try source.recolouring(for: settings) else { return try develop(settings) }
+        let input = try cached(base) ?? develop(base)
+        let made = try gpu.texture(width: size.width, height: size.height, format: .rgba16Float, label: "recoloured development")
+        var params = Params()
+        params.ivec2(size.width, size.height)
+        for r in 0..<3 { params.vec4(m[r * 3], m[r * 3 + 1], m[r * 3 + 2], 0) }
+        commands.dispatch(
+            try gpu.kernel(file: "recolour", constants: ["FORMAT": made.format.wgsl]), over: size, [.params(params), .texture(input), .storage(made)])
+        commands.developments.append((self, generation, (k, settings, device, made)))
         return made
-    }
-
-    /// A kept development at k that the source turns into the one for `settings` by a matrix.
-    private func recolourable(_ k: Int, _ settings: RenderPlan.RawDevelopment, _ device: ObjectIdentifier) throws -> (Texture, [Float])? {
-        let candidates = lock.withLock { kept.filter { $0.k == k && $0.gpu == device }.reversed() }
-        for candidate in candidates {
-            if let m = try source.recolouring(from: candidate.settings, to: settings) { return (candidate.texture, m) }
-        }
-        return nil
     }
 
     /// Lets go of every kept development (work already recorded that copies from one still can).
     public func letGo() {
-        lock.withLock { kept = [] }
+        lock.withLock {
+            generation &+= 1
+            kept = []
+        }
     }
 
     /// What the kept developments take now, in bytes.
@@ -92,11 +99,13 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
         }
     }
 
-    private func keep(_ k: Int, _ settings: RenderPlan.RawDevelopment, _ device: ObjectIdentifier, _ texture: Texture) {
+    /// Publish only once the GPU has produced the pixels. A recording made
+    /// before letGo() can finish, but should not fill the cache again.
+    func keep(_ item: Development, generation: Int) {
         lock.withLock {
-            // A device that was lost and opened again leaves nothing usable behind.
-            kept.removeAll { $0.gpu != device }
-            kept.append((k, settings, device, texture))
+            guard generation == self.generation else { return }
+            kept.removeAll { $0.gpu != item.gpu || ($0.k == item.k && $0.settings == item.settings) }
+            kept.append(item)
             while kept.count > 1, kept.reduce(0, { $0 + $1.texture.bytes }) > room { kept.removeFirst() }
         }
     }

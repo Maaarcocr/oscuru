@@ -392,7 +392,7 @@ import Testing
 
     /// Kept developments serve black and white (no measured response) from the colour one by the
     /// source's matrix, as a fresh development of it would be.
-    @Test func keptDevelopmentsRecolourForBlackAndWhite() throws {
+    @Test func keptDevelopmentsAreIndependentOfCalibrationOrder() throws {
         let width = 160, height = 120
         var writer = DNGWriter(width: width, height: height, colorMatrix: [
             0.881, -0.340, -0.122, -0.410, 1.289, 0.097, -0.093, 0.188, 0.479,
@@ -418,7 +418,9 @@ import Testing
             ).raw
         }
         let colour = try settings(.object([:])), mono = try settings(.object(["ConvertToGrayscale": true]))
-        #expect(try raw.recolouring(from: colour, to: mono) != nil)
+        #expect(try raw.recolouring(for: mono)?.base == colour)
+        let cool = try settings(.object(["BlueSaturation": -100, "RedHue": 25]))
+        let warm = try settings(.object(["GreenHue": -80, "RedSaturation": 90]))
         let kept = KeptDevelopments(raw)
         try kept.prepare(gpu: gpu)
         for k in [1, 2] {
@@ -434,6 +436,27 @@ import Testing
             let own = try developOnGPU(try RawSource(data: data), size, k: k, mono)
             let worst = zip(recoloured, own).map { abs($0 - $1) / max(1, abs($1)) }.max() ?? 0
             #expect(worst < 4e-3, "at 1/\(k): \(worst)")
+
+            // Changing the order of the edits, including after an eviction, must
+            // never change the half-float samples for a given development.
+            func read(_ settings: RenderPlan.RawDevelopment, in cache: KeptDevelopments) throws -> [Float] {
+                var out: Readback?
+                try gpu.run { commands in
+                    let image = try #require(try cache.whole(scale: 1 / Double(k), settings: settings, gpu: gpu, commands: &commands))
+                    out = commands.read(image)
+                }
+                return try #require(out).floats
+            }
+            let choices = [colour, mono, cool, warm]
+            let fresh = try choices.map { try read($0, in: KeptDevelopments(raw)) }
+            let bytes = size.width * size.height * 8
+            let small = KeptDevelopments(raw, room: 2 * bytes)
+            for i in [2, 3, 0, 1, 3, 2, 1, 0] {
+                let pixels = try read(choices[i], in: small)
+                let identical = pixels.elementsEqual(fresh[i])
+                #expect(identical, "edit \(i) after other calibrations at 1/\(k)")
+                #expect(small.keptBytes <= 2 * bytes)
+            }
         }
     }
 

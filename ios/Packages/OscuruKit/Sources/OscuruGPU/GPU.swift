@@ -479,6 +479,9 @@ public final class GPU: @unchecked Sendable {
                 try encodeAndSubmit(commands, label: label)
             }
             try finish(readbacks)
+            for pending in commands.developments {
+                pending.owner.keep(pending.item, generation: pending.generation)
+            }
         }
     }
 

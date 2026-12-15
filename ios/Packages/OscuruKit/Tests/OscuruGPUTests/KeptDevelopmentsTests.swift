@@ -80,6 +80,45 @@ import Testing
         #expect(kept.keptBytes == 0)
     }
 
+    @Test func aDiscardedRecordingCannotSupplyAnotherRender() throws {
+        let counting = Counting()
+        let kept = KeptDevelopments(counting)
+        let asShot = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        var abandoned = Commands()
+        let first = try #require(try kept.whole(scale: 1, settings: asShot, gpu: gpu, commands: &abandoned))
+        let same = try #require(try kept.whole(scale: 1, settings: asShot, gpu: gpu, commands: &abandoned))
+        #expect(first === same)
+        #expect(kept.keptBytes == 0)
+        // Another recording can finish before the first or the first may never run.
+        let part = PixelRect(x: 10, y: 20, width: 50, height: 40)
+        let actual = try developed(kept, part, k: 1, asShot)
+        let reference = try developed(counting.inner, part, k: 1, asShot)
+        #expect(actual.elementsEqual(reference))
+        #expect(counting.asked.count == 2)
+        _ = try developed(kept, part, k: 1, asShot)
+        #expect(counting.asked.count == 2)
+    }
+
+    @Test func anAppendedRecordingPublishesOnceAndRespectsEviction() throws {
+        let counting = Counting()
+        let kept = KeptDevelopments(counting)
+        let asShot = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        var first = Commands()
+        let image = try #require(try kept.whole(scale: 1, settings: asShot, gpu: gpu, commands: &first))
+        var joined = Commands()
+        joined.append(first)
+        let shared = try #require(try kept.whole(scale: 1, settings: asShot, gpu: gpu, commands: &joined))
+        #expect(shared === image)
+        #expect(counting.asked.count == 1)
+        try gpu.run(joined)
+        #expect(kept.keptBytes == 300 * 200 * 8)
+        try gpu.run(joined)
+        #expect(kept.keptBytes == 300 * 200 * 8)
+        kept.letGo()
+        try gpu.run(joined)
+        #expect(kept.keptBytes == 0)
+    }
+
     @Test func oneTooLargeToKeepIsDevelopedRegionByRegion() throws {
         let counting = Counting()
         let kept = KeptDevelopments(counting, roomForOne: 300 * 200 * 8 - 1)
