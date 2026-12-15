@@ -127,6 +127,8 @@ public struct Commands: Sendable {
     }
 
     var operations: [Operation] = []
+    // Until the work succeeds, only this recording can read what it develops.
+    var developments: [(owner: KeptDevelopments, generation: Int, item: KeptDevelopments.Development)] = []
 
     public init() {}
 
@@ -163,6 +165,7 @@ public struct Commands: Sendable {
     /// Adds work recorded elsewhere, to run after what is already here.
     public mutating func append(_ other: Commands) {
         operations += other.operations
+        developments += other.developments
     }
 }
 
