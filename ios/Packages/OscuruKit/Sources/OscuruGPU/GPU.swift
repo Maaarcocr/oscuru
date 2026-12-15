@@ -356,7 +356,10 @@ public final class GPU: @unchecked Sendable {
                 descriptor.dimension = dimension
                 descriptor.size = CWebGPUExtent3D(UInt32(width), UInt32(height), UInt32(depth))
                 descriptor.format = format.wgpu
-                descriptor.usage = format.usage
+                // A 2D texture is also something to draw into: the graphics library clears a new
+                // texture before its first use, and it does so far faster with a render pass than
+                // by copying zeros into it (about 150 ms for a 12-megapixel development on a Mac).
+                descriptor.usage = format.usage | (dimension == WGPUTextureDimension_2D ? WGPUTextureUsage_RenderAttachment : 0)
                 let texture: WGPUTexture? = withStringView(label) { name in
                     descriptor.label = name
                     return wgpuDeviceCreateTexture(device, &descriptor)
