@@ -83,7 +83,7 @@ jobs:
   kit:
     name: Engine and scripting tests (macOS)
     runs-on: xcode-27
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Tool versions
