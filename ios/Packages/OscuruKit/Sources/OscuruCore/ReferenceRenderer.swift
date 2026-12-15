@@ -300,7 +300,9 @@ public enum ReferenceRenderer {
         }
         return plan.stages.compactMap { stage -> RenderPlan.Stage? in
             switch stage {
-            case .exposure(let exposure): return .exposure(RenderPlan.Exposure(gain: exposure.gain))
+            case .exposure(var exposure):
+                exposure.local = []
+                return .exposure(exposure)
             case .toneCurve(let curve): return .toneCurve(RenderPlan.ToneCurve(curve: curve.curve))
             default: return nil
             }
@@ -913,7 +915,12 @@ public enum ReferenceRenderer {
                 guard let w = weight(local.mask)?[index], w > 0 else { continue }
                 for c in 0..<3 { gains[c] *= pow(local.value[c], Double(w)) }
             }
-            for c in 0..<3 { image.pixels[index * 3 + c] = Float(Double(image.pixels[index * 3 + c]) * gains[c]) }
+            if let rendered = exposure.rendered {
+                let rgb = rendered.apply((0..<3).map { Double(image.pixels[index * 3 + $0]) })
+                for c in 0..<3 { image.pixels[index * 3 + c] = Float(rgb[c] * gains[c]) }
+            } else {
+                for c in 0..<3 { image.pixels[index * 3 + c] = Float(Double(image.pixels[index * 3 + c]) * gains[c]) }
+            }
         }
     }
 

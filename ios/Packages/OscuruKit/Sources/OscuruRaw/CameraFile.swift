@@ -2,25 +2,44 @@ import CUnpack
 import Foundation
 import OscuruCore
 
-/// Only non-DNG Bayer cameras enter this adapter. In particular, never turn an
+/// Only non-DNG Bayer and X-Trans cameras enter this adapter. In particular, never turn an
 /// unsupported DNG or a camera's embedded JPEG into a new kind of negative.
 enum CameraFile {
     static func open(_ data: Data) throws -> RawFile {
         let (sensor, sites) = try unpack(data)
         let negative = try describe(sensor)
-        return try RawFile(negative: negative, sites: sites) {
+        return try RawFile(negative: negative, sites: sites, expand: expansion(sensor)) {
             let (next, samples) = try unpack(data)
-            guard next.width == sensor.width, next.height == sensor.height else {
-                throw RawNegative.Failure.damaged("the camera image changed size")
+            let sameTile = withUnsafeBytes(of: next.xtrans) { a in
+                withUnsafeBytes(of: sensor.xtrans) { a.elementsEqual($0) }
+            }
+            guard next.width == sensor.width, next.height == sensor.height,
+                  next.isXTrans == sensor.isXTrans, sameTile else {
+                throw RawNegative.Failure.damaged("the camera image changed size or pattern")
             }
             return samples
+        }
+    }
+
+    // Keep a single plane until rendering. Camera RGB then uses the existing
+    // linear developer with the original sensor black, white and colour profile.
+    static func expansion(_ sensor: OscuruSensor) -> (@Sendable ([UInt16]) throws -> [UInt16])? {
+        guard sensor.isXTrans else { return nil }
+        return { sites in
+            var description = sensor
+            return try [UInt16](unsafeUninitializedCapacity: sites.count * 3) { output, count in
+                guard oscuru_demosaic_xtrans(&description, sites, sites.count, output.baseAddress, output.count) else {
+                    throw RawNegative.Failure.damaged("invalid X-Trans mosaic")
+                }
+                count = output.count
+            }
         }
     }
 
     private static func unpack(_ data: Data) throws -> (OscuruSensor, [UInt16]) {
         var sensor = OscuruSensor()
         guard let sites = data.withUnsafeBytes({ oscuru_unpack($0.baseAddress, $0.count, &sensor) }) else {
-            throw RawNegative.Failure.unsupported("the camera file has no supported Bayer mosaic")
+            throw RawNegative.Failure.unsupported("the camera file has no supported mosaic")
         }
         defer { oscuru_release(sites) }
         return (sensor, Array(UnsafeBufferPointer(start: sites, count: Int(sensor.width) * Int(sensor.height))))
@@ -80,9 +99,13 @@ enum CameraFile {
         }
         let make = name(sensor.make), model = name(sensor.model)
         let camera = [make, model].joined(separator: " ")
+        if sensor.isXTrans {
+            let valid = withUnsafeBytes(of: sensor.xtrans) { oscuru_is_xtrans($0.bindMemory(to: UInt8.self).baseAddress) }
+            guard make == "Fujifilm", valid else { throw RawNegative.Failure.unsupported("unknown X-Trans pattern") }
+        }
         let (c0, c1, c2, c3) = sensor.cfa
         let (b0, b1, b2, b3) = sensor.black
-        let black = [b0, b1, b2, b3]
+        let black = sensor.isXTrans ? [b0, b1, b2] : [b0, b1, b2, b3]
         // The two greens can differ by one code. Keep every site's measured
         // black level and leave unknown modes entirely on the unpacker's data.
         let calibration = calibrations.first { mode in
@@ -92,8 +115,8 @@ enum CameraFile {
         let (r, g, b) = sensor.whiteBalance
         let (xx, xy, xz, yx, yy, yz, zx, zy, zz) = sensor.xyzToCamera
         var negative = try RawNegative(
-            bayerWidth: Int(sensor.width), height: Int(sensor.height), orientation: Int(sensor.orientation),
-            pattern: [c0, c1, c2, c3].map(Int.init), black: black.map(Double.init),
+            sensorWidth: Int(sensor.width), height: Int(sensor.height), orientation: Int(sensor.orientation),
+            bayer: sensor.isXTrans ? nil : [c0, c1, c2, c3].map(Int.init), black: black.map(Double.init),
             white: calibration?.white ?? Double(sensor.white), gains: [r, g, b], xyzToCamera: [xx, xy, xz, yx, yy, yz, zx, zy, zz])
         // Leave the border in place for demosaic. The developer crops after interpolation,
         // exactly as it does for a DNG, so an odd origin cannot change the Bayer phase.
@@ -121,6 +144,26 @@ enum CameraFile {
         // Standard Canon Highlight Tone Priority reserves one stop at capture.
         // Restore it once, independently of the photographer's exposure edit.
         if sensor.canonHighlightTonePriority == 1 { negative.baselineExposure += 1 }
+        // DR200 and DR400 reserve one and two stops of highlight headroom.
+        if sensor.isXTrans {
+            func table<T>(_ field: T, _ length: UInt8) -> [Double] {
+                withUnsafeBytes(of: field) { Array($0.bindMemory(to: Double.self).prefix(Int(length))) }
+            }
+            let distortion = table(sensor.rafDistortion, sensor.distortionLength)
+            let illumination = table(sensor.rafIllumination, sensor.illuminationLength)
+            negative.applyRAFOptics(distortion: distortion, illumination: illumination)
+            // The camera baseline is independent of the capture headroom.
+            if sensor.white == 16383, black.allSatisfy({ (1018...1024).contains($0) }) {
+                switch camera {
+                case "Fujifilm X-S10": negative.baselineExposure += 0.07
+                case "Fujifilm X-T30": negative.baselineExposure += 0.12
+                case "Fujifilm X100F", "Fujifilm X-T2": negative.baselineExposure += 0.15
+                default: break
+                }
+            }
+            if sensor.fujiDynamicRange == 200 { negative.baselineExposure += 1 }
+            if sensor.fujiDynamicRange == 400 { negative.baselineExposure += 2 }
+        }
         negative.capture.iso = positive(sensor.iso)
         negative.capture.exposureTime = positive(sensor.seconds)
         negative.capture.fNumber = positive(sensor.aperture)

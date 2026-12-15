@@ -22,6 +22,26 @@ struct RenderProgram {
     }
     mutating func flag(_ value: Bool) { words.append(value ? 1 : 0) }
 
+    private var renderedAt: (RenderPlan.RenderedExposure, UInt32)?
+
+    /// Scene conversion and the return to display light are shared by the
+    /// image, the original and edited mask measurements, and picture levels.
+    mutating func rendered(_ step: RenderPlan.RenderedExposure?) -> UInt32 {
+        guard let step else { return Self.none }
+        if let (prior, at) = renderedAt, prior == step { return at }
+        let scene = table(RenderPlan.RenderedExposure.toScene)
+        let positive = step.positive.map { table($0) } ?? Self.none
+        let display = table(step.display)
+        let at = offset
+        uint(scene)
+        uint(positive)
+        uint(display)
+        flag(step.calibration != nil)
+        if let matrix = step.calibration { floats(matrix, count: 9) }
+        renderedAt = (step, at)
+        return at
+    }
+
     // MARK: Tables
 
     /// [encoding, a, b, count, values…]
@@ -468,10 +488,12 @@ extension RenderProgram {
             case .geometry(let geometry):
                 canvasHeight = geometry.canvasHeight
             case .exposure(let exposure):
+                let response = rendered(exposure.rendered)
                 let at = offset
                 float(exposure.gain)
                 let list = kept(exposure.local)
                 uint(list.count)
+                uint(response)
                 for local in list {
                     uint(local.mask)
                     floats(local.value, count: 3)

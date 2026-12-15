@@ -37,7 +37,7 @@ final class RenderPass {
     /// What the picture's levels are measured through (`pictureLevels`): exposure's global gain,
     /// the base curve's table and the fitted model's offset; nil when no tone curve has Whites,
     /// Blacks or Contrast.
-    let levelsMeasure: (gain: Double, curve: UInt32, model: UInt32)?
+    let levelsMeasure: (gain: Double, rendered: UInt32, curve: UInt32, model: UInt32)?
     let data: Buffer
     let mattes: Buffer
     /// The textures this render needs only for a while, shared with the frame's other pass.
@@ -204,16 +204,19 @@ final class RenderPass {
 
         // ReferenceRenderer.pictureLevels measures through the "original" measurement's stages.
         var gain = 1.0
+        var rendered = RenderProgram.none
         var baseCurve: RenderPlan.Table?
         for stage in ReferenceRenderer.measurementStages(plan, original: true) {
             switch stage {
-            case .exposure(let exposure): gain *= exposure.gain
+            case .exposure(let exposure):
+                gain *= exposure.gain
+                rendered = program.rendered(exposure.rendered)
             case .toneCurve(let tone): baseCurve = tone.curve
             default: break
             }
         }
         if let baseCurve, plan.stages.contains(where: { if case .toneCurve(let tone) = $0 { tone.levels != nil } else { false } }) {
-            levelsMeasure = (gain, program.table(baseCurve), program.levelsModel())
+            levelsMeasure = (gain, rendered, program.table(baseCurve), program.levelsModel())
         } else {
             levelsMeasure = nil
         }
@@ -921,7 +924,8 @@ final class RenderPass {
             proxy = try self.proxy(framed, commands: &commands)
             if framed !== shared?.texture && framed !== proxy { transients.release(framed) }
         }
-        let found = try levels(proxy, gain: measure.gain, curve: measure.curve, model: measure.model, commands: &commands)
+        let found = try levels(proxy, gain: measure.gain, rendered: measure.rendered,
+                               curve: measure.curve, model: measure.model, commands: &commands)
         if coarse?.framed == nil {
             if keepsFields { record.framed = proxy } else if proxy !== shared?.texture { transients.release(proxy) }
         }
@@ -977,7 +981,8 @@ final class RenderPass {
 
     /// `ReferenceRenderer.imageLevels` of a coarse picture through `gain` and the `curve` table, and
     /// the terms of each row of the fitted `model` for them: a 13 × 1 texture (`levels_finish.wgsl`).
-    func levels(_ proxy: Texture, gain: Double, curve: UInt32, model: UInt32, commands: inout Commands) throws -> Texture {
+    func levels(_ proxy: Texture, gain: Double, rendered: UInt32 = RenderProgram.none,
+                curve: UInt32, model: UInt32, commands: inout Commands) throws -> Texture {
         let side = Self.levelsBlock(width: proxy.width, height: proxy.height)
         let (across, down) = (proxy.width / side, proxy.height / side)
         let values = try transients.texture(width: across, height: down, format: .r32Float, label: "level blocks")
@@ -986,6 +991,7 @@ final class RenderPass {
         blocks.int(side)
         blocks.uint(Int(curve))
         blocks.float(gain)
+        blocks.uint(Int(rendered))
         commands.dispatch(
             try renderer.kernel("levels_blocks", "levels_blocks"), width: across, height: down, [.params(blocks), .buffer(data), .texture(proxy), .storage(values)])
         // The ranks each percentile lies between (linear between them, as FittedModel.imageLevels).

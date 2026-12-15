@@ -91,19 +91,60 @@ void oscuru_repair_lx7(const OscuruSensor *sensor, uint16_t *samples, size_t cou
     }
 }
 
+namespace {
+// LibRaw rounds the X-Trans inset origin up to a six-site boundary,
+// discarding up to five rows or columns. We need only the active sensor
+// aligned. Keep the requested crop for use *after* interpolation.
+class CameraReader final : public LibRaw {
+public:
+    libraw_raw_inset_crop_t requested[2] = {};
+    void readOptics(OscuruSensor *sensor) {
+        set_exifparser_handler([](void *context, int tag, int type, int length, unsigned, void *, INT64) {
+            auto &reader = *static_cast<CameraReader *>(context);
+            tag &= 0xffff;
+            if ((tag != 0xf00b && tag != 0xf010) || type != 10 || (length != 19 && length != 23)) return;
+            double values[23] = {};
+            for (int i = 0; i < length; ++i) {
+                const auto a = int32_t(reader.get4());
+                const auto b = int32_t(reader.get4());
+                if (b <= 0) return;
+                values[i] = double(a) / b;
+            }
+            auto *target = tag == 0xf00b ? reader.optics->rafDistortion : reader.optics->rafIllumination;
+            std::memcpy(target, values, sizeof values);
+            (tag == 0xf00b ? reader.optics->distortionLength : reader.optics->illuminationLength) = uint8_t(length);
+        }, this);
+        optics = sensor;
+    }
+    OscuruSensor *optics = nullptr;
+
+    CameraReader() {
+        callbacks.post_identify_cb = [](void *context) {
+            auto &reader = *static_cast<CameraReader *>(static_cast<LibRaw *>(context));
+            for (int i = 0; i < 2; ++i)
+                reader.requested[i] = reader.imgdata.sizes.raw_inset_crops[i];
+        };
+    }
+};
+}
+
 // The native codec ends at unpack(). All development, including black subtraction,
 // white balance, colour and demosaic, belongs to Oscuru.
 uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor) {
     if (!bytes || !sensor || count < 16) return nullptr;
     try {
         // The decoder contains large lookup tables. Keep it off worker thread stacks.
-        auto reader = std::make_unique<LibRaw>();
+        auto reader = std::make_unique<CameraReader>();
+        *sensor = {};
+        const bool raf = std::memcmp(bytes, "FUJIFILMCCD-RAW ", 16) == 0;
+        if (raf) reader->readOptics(sensor);
         auto &data = reader->imgdata;
         data.rawparams.max_raw_memory_mb = 512;
         if (reader->open_buffer(const_cast<void *>(bytes), count) != LIBRAW_SUCCESS) return nullptr;
         const auto &id = data.idata;
         const auto &size = data.sizes;
-        if (id.dng_version || id.raw_count != 1 || id.colors != 3 || id.filters < 1000 ||
+        const bool xtrans = raf && id.filters == 9 && id.maker_index == LIBRAW_CAMERAMAKER_Fujifilm;
+        if (id.dng_version || id.raw_count != 1 || id.colors != 3 || (id.filters < 1000 && !xtrans) ||
             size.pixel_aspect != 1.0 || size.width < 16 || size.height < 16 ||
             std::strncmp(id.cdesc, "RGB", 3) != 0) return nullptr;
         if (id.maker_index == LIBRAW_CAMERAMAKER_Nikon) prepareNikonCurve(*reader, bytes, count);
@@ -111,16 +152,22 @@ uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor) {
         if (reader->unpack() != LIBRAW_SUCCESS || reader->error_count() || !data.rawdata.raw_image) return nullptr;
 
         const auto &color = data.color;
-        if (!color.maximum || color.maximum > 65535 || color.cblack[4] || color.cblack[5] ||
+        uint32_t pedestal = 0;
+        if (color.cblack[4] || color.cblack[5]) {
+            if (!xtrans || color.cblack[4] != 6 || color.cblack[5] != 6) return nullptr;
+            pedestal = color.cblack[6];
+            for (int i = 1; i < 36; ++i)
+                if (color.cblack[6 + i] != pedestal) return nullptr;
+        }
+        if (!color.maximum || color.maximum > 65535 ||
             size.left_margin + size.width > size.raw_width || size.top_margin + size.height > size.raw_height ||
             size.raw_pitch % 2 || size.raw_pitch / 2 < size.raw_width || size.raw_pitch / 2 > 65536) return nullptr;
-        *sensor = {};
         sensor->width = size.width;
         sensor->height = size.height;
         // The inset refers to the stored sensor. The samples we return start at the
         // active area. Some cameras supply only the dimensions of a centred image.
         auto inset = [&](int index, int32_t &x, int32_t &y, int32_t &width, int32_t &height) {
-            const auto &crop = size.raw_inset_crops[index];
+            const auto &crop = xtrans ? reader->requested[index] : size.raw_inset_crops[index];
             width = crop.cwidth;
             height = crop.cheight;
             if (crop.cleft == 0xffff && crop.ctop == 0xffff) {
@@ -150,21 +197,36 @@ uint16_t *oscuru_unpack(const void *bytes, size_t count, OscuruSensor *sensor) {
         // LibRaw's COLOR coordinates start at the active area. The second green
         // can have its own subtraction level, though both greens use one matrix row.
         sensor->white = color.maximum;
-        for (int y = 0; y < 8; ++y) {
-            for (int x = 0; x < 2; ++x) {
-                const int index = (y % 2) * 2 + x;
-                const int c = reader->COLOR(y, x);
-                if (c < 0 || c > 3 || (c == 3 && id.cdesc[c] != 'G')) return nullptr;
-                const unsigned channel = c == 3 ? 1 : c;
-                const uint64_t black = uint64_t(color.black) + color.cblack[c];
+        if (xtrans) {
+            sensor->isXTrans = true;
+            sensor->fujiDynamicRange = data.makernotes.fuji.DevelopmentDynamicRange;
+            for (int y = 0; y < 6; ++y)
+                for (int x = 0; x < 6; ++x)
+                    sensor->xtrans[y*6 + x] = reader->COLOR(y, x);
+            if (!oscuru_is_xtrans(sensor->xtrans)) return nullptr;
+            for (int c = 0; c < 3; ++c) {
+                const uint64_t black = uint64_t(color.black) + color.cblack[c] + pedestal;
                 if (black >= sensor->white) return nullptr;
-                if (y >= 2 && (sensor->cfa[index] != channel || sensor->black[index] != black)) return nullptr;
-                sensor->cfa[index] = channel;
-                sensor->black[index] = uint32_t(black);
+                sensor->black[c] = uint32_t(black);
+            }
+        } else {
+            for (int y = 0; y < 8; ++y) {
+                for (int x = 0; x < 2; ++x) {
+                    const int index = (y % 2) * 2 + x;
+                    const int c = reader->COLOR(y, x);
+                    if (c < 0 || c > 3 || (c == 3 && id.cdesc[c] != 'G')) return nullptr;
+                    const unsigned channel = c == 3 ? 1 : c;
+                    const uint64_t black = uint64_t(color.black) + color.cblack[c];
+                    if (black >= sensor->white) return nullptr;
+                    if (y >= 2 && (sensor->cfa[index] != channel || sensor->black[index] != black)) return nullptr;
+                    sensor->cfa[index] = channel;
+                    sensor->black[index] = uint32_t(black);
+                }
             }
         }
         for (int c = 0; c < 3; ++c) {
             if (!(color.cam_mul[c] > 0) || !std::isfinite(color.cam_mul[c])) return nullptr;
+            if (xtrans && !(color.cam_mul[1] / color.cam_mul[c] < 64)) return nullptr;
             sensor->whiteBalance[c] = color.cam_mul[c];
             for (int i = 0; i < 3; ++i) sensor->xyzToCamera[c * 3 + i] = color.cam_xyz[c][i];
         }

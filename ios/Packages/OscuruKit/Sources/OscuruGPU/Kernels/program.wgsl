@@ -53,6 +53,48 @@ fn table_eval(t: u32, x: f32) -> f32 {
     return real(t + 4u + index) * (1.0 - fraction) + real(t + 5u + index) * fraction;
 }
 
+fn matrix_at(o: u32) -> mat3x3f {
+    // Row-major in the data, so its columns are every third value.
+    return mat3x3f(
+        vec3f(real(o), real(o + 3u), real(o + 6u)),
+        vec3f(real(o + 1u), real(o + 4u), real(o + 7u)),
+        vec3f(real(o + 2u), real(o + 5u), real(o + 8u)));
+}
+
+// Hue-preserving response measured on colour ramps. The curve sees
+// the two interior channel values. Clip the extrapolated endpoints
+// before restoring the middle channel, so saturated colours hold hue.
+fn curved_rgb(p: vec3f, t: u32) -> vec3f {
+    let order = channel_order(p);
+    let hi = p[order.x];
+    let lo = p[order.z];
+    if (hi <= lo) { return vec3f(table_eval(t, lo)); }
+    let h = (p - vec3f(lo)) / (hi - lo);
+    let f = h[order.y];
+    let s = 0.5 * f * (1.0 - f);
+    let a = s * (1.0 - f);
+    let b = s * f;
+    let left = table_eval(t, mix(lo,hi,a));
+    let right = table_eval(t, mix(hi,lo,b));
+    let dy = (right - left) / (1.0 - s);
+    let l = clamp(left - a * dy, 0.0, 1.0);
+    let r = clamp(right + b * dy, 0.0, 1.0);
+    return mix(vec3f(l),vec3f(r),h);
+}
+
+
+// [scene, positive shoulder or NONE, display, has calibration, matrix...]
+fn rendered_exposure(p: vec3f, o: u32) -> vec3f {
+    if (o == NONE) { return p; }
+    var light = curved_rgb(p, data[o]);
+    if (data[o + 3u] != 0u) {
+        light = clamp(matrix_at(o + 4u) * light, vec3f(0.0), vec3f(1.0));
+    }
+    let positive = data[o + 1u];
+    if (positive != NONE) { light = rgb_tone(light, positive); }
+    return curved_rgb(light, data[o + 2u]);
+}
+
 // ReferenceRenderer.rgbTone: the largest and smallest channels through the table, the middle one
 // kept in proportion between them.
 fn rgb_tone(p: vec3f, t: u32) -> vec3f {

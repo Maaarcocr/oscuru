@@ -58,6 +58,39 @@ struct RendererTests {
         try perPixel([.exposure(RenderPlan.Exposure(gain: 3))], space: space, encoded: true)
     }
 
+    @Test func processedExposure() throws {
+        for ev in [-2.0, -0.35, 0, 0.7, 2.6, 5] {
+            var state = EditingState()
+            try state.set(["Exposure2012": .number(ev), "GreenHue": -23, "RedSaturation": 40, "BlueSaturation": -100])
+            let processed = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1.5)
+            try perPixel(processed.stages)
+        }
+    }
+
+    @Test func processedExposureWithLevelsAndLocalGains() throws {
+        var state = EditingState()
+        try state.set(["Exposure2012": -0.73, "BlueHue": 43, "Whites2012": 34, "Contrast2012": 12])
+        try state.setLocal(name: "edge", settings: [
+            "mask": ["area": ["type": "linear", "from": [0.5, 0], "to": [0.5, 0.45]], "color": ["hue": 220, "range": 90]],
+            "settings": ["LocalExposure2012": 0.8],
+        ])
+        var processed = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1.5)
+        processed.proxyEdge = 32
+        let difference = try compare(renderer, processed, developed: developed, width: 96, height: 64)
+        #expect(difference.meetsSpatial, "\(difference)")
+        let frame = try FrameRender(renderer: renderer, plan: processed, source: ImageSource(developed),
+                                    width: 96, height: 64, mattes: MaskMattes(), output: .linear)
+        let whole = try rgb(of: try frame.render(frame.bounds), gpu: gpu)
+        let region = PixelRect(x: 29, y: 7, width: 31, height: 50)
+        let part = try rgb(of: try frame.render(region), gpu: gpu)
+        for y in 0..<region.height {
+            let offset = ((y + region.y) * 96 + region.x) * 3
+            let count = region.width * 3
+            let row = part[(y * count)..<((y + 1) * count)]
+            #expect(whole[offset..<(offset + count)].elementsEqual(row))
+        }
+    }
+
     @Test func exposure() throws {
         try perPixel([.exposure(RenderPlan.Exposure(gain: 1.7))])
         try perPixel([.exposure(RenderPlan.Exposure(gain: 0.3))])

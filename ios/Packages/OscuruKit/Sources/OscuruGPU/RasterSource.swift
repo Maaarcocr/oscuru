@@ -2,8 +2,9 @@ import Foundation
 import OscuruCore
 
 /// Stage 1 for a picture the camera already processed. The host supplies colour-managed
-/// pixels in file order. Oscuru turns them upright, averages in linear light, corrects white
-/// and primaries, and reduces noise in the same space on every device.
+/// pixels in file order. Oscuru turns them upright, averages in linear light,
+/// corrects white and reduces noise. Global exposure and primary changes follow
+/// in the render plan, after estimating scene light from the processed image.
 public final class RasterSource: SceneSource, Sendable {
     /// A decoder can supply a smaller, prefiltered raster for previews. No rotation or
     /// mirroring is applied yet. Fill a tightly packed strip in extended linear sRGB,

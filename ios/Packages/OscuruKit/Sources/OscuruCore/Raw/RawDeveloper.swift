@@ -367,7 +367,7 @@ public final class RawDeveloper: Sendable {
         return Values(
             transform: transform, balance: balance, noise: balanced, knee: Demosaic.knee(for: balanced), greenBlend: greenBlend, levels: levels, output: m,
             warpIndex: warpIndex,
-            reduction: NoiseReduction.Parameters(settings, bayerNoise: n.isMosaic ? balanced : nil, baselineGain: Float(exposure)),
+            reduction: NoiseReduction.Parameters(settings, bayerNoise: n.cfa != nil ? balanced : nil, baselineGain: Float(exposure)),
             shownAtHalfSize: settings.shownAtHalfSize)
     }
 
