@@ -174,9 +174,24 @@ public enum ReferenceRenderer {
                 areas: areas.map { resample($0, geometry: geometry, width: 2 * pw, height: 2 * ph) }, inputs: inputs, coarse: nil
             ).1
         }
+        let k = blockSize(geometry, sourceWidth: developed.width, sourceHeight: developed.height, width: width, height: height)
+        let sampling = PreviewSampling(plan, geometry: geometry, sourceWidth: developed.width,
+                                       sourceHeight: developed.height, width: width, height: height, k: k)
+        var meter: ReferenceImage?
+        if sampling?.meter == true, coarse == nil {
+            var original = resample(developed, geometry: geometry, width: width, height: height)
+            for stage in plan.stages {
+                switch stage {
+                case .exposure(let e): exposure(&original, e) { _ in nil }
+                case .profile(let p): profile(&original, p)
+                default: break
+                }
+            }
+            meter = proxy(original, edge: plan.proxyEdge)
+        }
         var image = pass(
-            plan, framed: resample(developed, geometry: geometry, width: width, height: height),
-            areas: areas.map { resample($0, geometry: geometry, width: width, height: height) }, inputs: inputs, coarse: coarse
+            plan, framed: resample(developed, geometry: geometry, width: width, height: height, sampling: sampling),
+            areas: areas.map { resample($0, geometry: geometry, width: width, height: height) }, inputs: inputs, coarse: coarse, meter: meter
         ).0
         // Keep edge samples for the filters. Only the finished picture reveals the canvas,
         // and the file's own lens correction never changes its coverage.
@@ -221,7 +236,7 @@ public enum ReferenceRenderer {
 
     /// Masks (measured on `framed` alone), the framed areas laid over it by theirs, then every
     /// stage; with the coarse-tier inputs it used.
-    static func pass(_ plan: RenderPlan, framed: ReferenceImage, areas: [ReferenceImage] = [], inputs: MaskInputs, coarse: Coarse?) -> (ReferenceImage, Coarse) {
+    static func pass(_ plan: RenderPlan, framed: ReferenceImage, areas: [ReferenceImage] = [], inputs: MaskInputs, coarse: Coarse?, meter: ReferenceImage? = nil) -> (ReferenceImage, Coarse) {
         var used = Coarse()
         var levels: FittedModel.ImageLevels?
         if plan.stages.contains(where: { if case .toneCurve(let tone) = $0 { return tone.levels != nil } else { return false } }) {
@@ -235,7 +250,7 @@ public enum ReferenceRenderer {
             var current: ReferenceImage?
             var original: ReferenceImage?
             if plan.masks.contains(where: { measures($0.mask) && $0.mask.measure != "original" }) {
-                current = toDisplayP3(run(measurementStages(plan, original: false), on: framed, weights: [], proxyEdge: plan.proxyEdge, coarse: coarse?.current, used: &used.current, levels: levels))
+                current = toDisplayP3(run(measurementStages(plan, original: false), on: framed, weights: [], proxyEdge: plan.proxyEdge, coarse: coarse?.current, used: &used.current, levels: levels, meter: meter))
                 used.currentMeasured = coarse?.currentMeasured ?? current.map { proxy($0, edge: plan.proxyEdge) }
             }
             if plan.masks.contains(where: { measures($0.mask) && $0.mask.measure == "original" }) {
@@ -251,7 +266,7 @@ public enum ReferenceRenderer {
         }
         var composed = framed
         for (area, picture) in zip(plan.areas, areas) { mix(&composed, picture, by: weights[area.mask]) }
-        let image = run(plan.stages, on: composed, weights: weights, proxyEdge: plan.proxyEdge, coarse: coarse?.main, used: &used.main, levels: levels)
+        let image = run(plan.stages, on: composed, weights: weights, proxyEdge: plan.proxyEdge, coarse: coarse?.main, used: &used.main, levels: levels, meter: meter)
         return (image, used)
     }
 
@@ -303,7 +318,7 @@ public enum ReferenceRenderer {
     /// `levels` are the picture's (`pictureLevels`), for a tone curve stage that has any.
     static func run(
         _ stages: [RenderPlan.Stage], on framed: ReferenceImage, weights: [[Float]], proxyEdge: Int, coarse: [Int: ReferenceImage]?, used: inout [Int: ReferenceImage],
-        levels: FittedModel.ImageLevels? = nil
+        levels: FittedModel.ImageLevels? = nil, meter: ReferenceImage? = nil
     ) -> ReferenceImage {
         var image = framed
         func weight(_ mask: Int) -> [Float]? { mask < weights.count ? weights[mask] : nil }
@@ -319,7 +334,7 @@ public enum ReferenceRenderer {
             case .profile(let profile): self.profile(&image, profile)
             case .adaptiveTone(let tone):
                 let input = coarseInput(index)
-                adaptiveTone(&image, tone, weight: weight, coarse: input)
+                adaptiveTone(&image, tone, weight: weight, coarse: input, meter: meter)
             case .toneCurve(let curve): toneCurve(&image, curve, levels: levels, weight: weight)
             case .creativeProfile(let cube): apply(cube, to: &image)
             case .pointColor(let colour):
@@ -397,7 +412,7 @@ public enum ReferenceRenderer {
     /// pixels (measured at the frame's middle, the larger of its two steps), the source is first
     /// averaged in blocks of k × k pixels (`blockSize`; blocks at the right and bottom edges average
     /// the pixels they have); then sampled with Catmull-Rom weights, edges clamped.
-    static func resample(_ source: ReferenceImage, geometry g: RenderPlan.Geometry, width: Int, height: Int) -> ReferenceImage {
+    static func resample(_ source: ReferenceImage, geometry g: RenderPlan.Geometry, width: Int, height: Int, sampling: PreviewSampling? = nil) -> ReferenceImage {
         let sw = Double(source.width)
         let sh = Double(source.height)
         let k = blockSize(g, sourceWidth: source.width, sourceHeight: source.height, width: width, height: height)
@@ -406,7 +421,9 @@ public enum ReferenceRenderer {
         for y in 0..<height {
             for x in 0..<width {
                 let ((sx, sy), gain) = placeAndGain(g, (Double(x) + 0.5) / Double(width), (Double(y) + 0.5) / Double(height), sourceWidth: source.width, sourceHeight: source.height)
-                out[x, y] = catmullRom(prefiltered, sx * sw / Double(k) - 0.5, sy * sh / Double(k) - 0.5).map { $0 * gain }
+                let u = sx * sw / Double(k) - 0.5, v = sy * sh / Double(k) - 0.5
+                let sample = catmullRom(prefiltered, u, v, sampling: sampling)
+                out[x, y] = sample.map { $0 * gain }
             }
         }
         return out
@@ -450,30 +467,42 @@ public enum ReferenceRenderer {
         }
     }
 
-    static func catmullRom(_ image: ReferenceImage, _ x: Double, _ y: Double) -> [Double] {
-        func weights(_ t: Double) -> [Double] {
-            let t2 = t * t
-            let t3 = t2 * t
-            return [(-t3 + 2 * t2 - t) / 2, (3 * t3 - 5 * t2 + 2) / 2, (-3 * t3 + 4 * t2 + t) / 2, (t3 - t2) / 2]
-        }
+    static func cubicWeights(_ t: Double) -> [Double] {
+        let t2 = t * t
+        let t3 = t2 * t
+        return [(-t3 + 2 * t2 - t) / 2, (3 * t3 - 5 * t2 + 2) / 2, (-3 * t3 + 4 * t2 + t) / 2, (t3 - t2) / 2]
+    }
+
+    static func catmullRom(_ image: ReferenceImage, _ x: Double, _ y: Double, sampling: PreviewSampling? = nil) -> [Double] {
         // Match the GPU's resampler. All four taps coincide beyond the edge.
         let x = Swift.min(Double(image.width + 3), Swift.max(-4, x))
         let y = Swift.min(Double(image.height + 3), Swift.max(-4, y))
         let x0 = Int(floor(x))
         let y0 = Int(floor(y))
-        let wx = weights(x - Double(x0))
-        let wy = weights(y - Double(y0))
-        var sum = [0.0, 0.0, 0.0]
+        let tx = x - Double(x0), ty = y - Double(y0)
+        let wx = cubicWeights(tx), wy = cubicWeights(ty)
+        let px = sampling.map { PreviewSampling.weights(tx, $0.radius.x) } ?? wx
+        let py = sampling.map { PreviewSampling.weights(ty, $0.radius.y) } ?? wy
+        var sum = [0.0, 0.0, 0.0], linear = sum, toe = sum
         for j in 0..<4 {
             let row = Swift.min(Swift.max(y0 - 1 + j, 0), image.height - 1)
             for i in 0..<4 {
                 let column = Swift.min(Swift.max(x0 - 1 + i, 0), image.width - 1)
                 let w = wx[i] * wy[j]
                 let index = (row * image.width + column) * 3
-                for c in 0..<3 { sum[c] += w * Double(image.pixels[index + c]) }
+                for c in 0..<3 {
+                    let value = Double(image.pixels[index + c])
+                    sum[c] += w * value
+                    if let sampling {
+                        let z = max(value, 0)
+                        let weight = px[i] * py[j]
+                        linear[c] += weight * value
+                        toe[c] += weight * z * (z / (z + sampling.knee))
+                    }
+                }
             }
         }
-        return sum
+        return sampling?.combine(linear, toe: toe, original: sum) ?? sum
     }
 
     // MARK: Tiers
@@ -1310,7 +1339,7 @@ public enum ReferenceRenderer {
     /// - texture: ΔL += 0.5 · amount · (L − G(L)), G a blur of σ = `textureRadius` of the full long edge;
     /// - remove haze in incoming light, before multiplying by 2^ΔL.
     ///   Negative Dehaze adds haze after the gain.
-    static func adaptiveTone(_ image: inout ReferenceImage, _ tone: RenderPlan.AdaptiveTone, weight: (Int) -> [Float]?, coarse: ReferenceImage) {
+    static func adaptiveTone(_ image: inout ReferenceImage, _ tone: RenderPlan.AdaptiveTone, weight: (Int) -> [Float]?, coarse: ReferenceImage, meter: ReferenceImage? = nil) {
         let (width, height) = (image.width, image.height)
         let count = width * height
         func total(_ value: (RenderPlan.AdaptiveTone.Amounts) -> Double) -> [Double] {
@@ -1349,7 +1378,8 @@ public enum ReferenceRenderer {
         }
         let haze = atmosphere()
         let middle = log2(0.18)
-        let (midH, midS, p90, p99, key) = adaptiveMiddles(coarseL)
+        let light = meter.map { channel($0, logLuminance) } ?? coarseL
+        let (midH, midS, p90, p99, key) = adaptiveMiddles(light)
         let shadowAnchor = key - 0.8108 + 0.634 * (p90 - key)
         // A broad bright area above white can inflate the measured range.
         let extent = ColorPipeline.smoothstep(2, 4, p90 - key) * (1 - ColorPipeline.smoothstep(-0.15, 0.6, p90))
@@ -1358,12 +1388,12 @@ public enum ReferenceRenderer {
         let bright = ColorPipeline.smoothstep(0, 7.25, spread) * ColorPipeline.smoothstep(-1.75, 0, p99)
         let sparse = ColorPipeline.smoothstep(5.25, 7, -key) * ColorPipeline.smoothstep(3.25, 4.5, spread)
         let tail = Swift.max(bright, sparse)
-        let recovery = frameRecovery(tone, coarse: coarse, logLight: coarseL, key: key, p90: p90, p99: p99)
+        let recovery = frameRecovery(tone, coarse: coarse, logLight: light, key: key, p90: p90, p99: p99)
         let protection = Swift.min(tone.shadowProtection ?? 0, Swift.max(-recovery, 0)) * ColorPipeline.smoothstep(2, 3, p90 - key)
         let backlit = tone.shadowExposureEV.map { ColorPipeline.smoothstep(-1.5, 0.5, p90 - $0) } ?? 0
         var range = 0.0, dim = 0.0, narrow = 0.0, anchor = 0.0
         if let exposure = tone.shadowExposureEV, tone.amounts.shadows > 0 {
-            range = brightSpread(coarseL, key: key, exposure: exposure)
+            range = brightSpread(light, key: key, exposure: exposure)
             let sparse = 1 - ColorPipeline.smoothstep(-1.75, -0.75, p90 - exposure)
             dim = ColorPipeline.smoothstep(4.25, 5.75, exposure - key) * sparse * ColorPipeline.smoothstep(1.5, 2.25, range)
             // Pulling exposure down moves a narrow band of midtones into the
@@ -1413,7 +1443,7 @@ public enum ReferenceRenderer {
         let global = tone.amounts
         let curve = ShadowResponse(tone).map { response in
             let weights = response.coefficients(key: key, p90: p90, p99: p99, bright: range,
-                                               dark: darkSpread(coarseL, key: key), saturation: meanSaturation(coarse))
+                                               dark: darkSpread(light, key: key), saturation: meanSaturation(coarse))
             return response.curve(weights, key: key, p90: p90, midH: midH, midS: midS) {
                 gain($0, peak: $0, highlights: global.highlights, shadows: global.shadows)
             }

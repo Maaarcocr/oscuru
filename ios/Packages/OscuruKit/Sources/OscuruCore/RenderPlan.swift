@@ -17,6 +17,8 @@ public struct RenderPlan: Codable, Equatable, Sendable {
 
     /// What the RAW developer does before the stages (pipeline stage 1).
     public var raw: RawDevelopment
+    /// Global exposure before camera offsets. Only a RAW photo has a scene-light preview.
+    package var previewExposure: Double?
     /// Where each local adjustment applies, by index; stages refer to these. After the local
     /// adjustments' masks come those of `areas`, in order.
     public var masks: [MaskPlan]
@@ -922,6 +924,7 @@ extension RenderPlan {
             stages.append(.grain(FittedModel.grain(amount: d["GrainAmount"], size: d["GrainSize"], frequency: d["GrainFrequency"])))
         }
         self.stages = stages
+        if rawFacts?.isMosaic == true { previewExposure = d["Exposure2012"] }
     }
 
     /// The crop, straightening, quarter turns and flips, then the perspective sliders, manual

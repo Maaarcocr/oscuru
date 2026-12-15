@@ -19,6 +19,7 @@ final class RenderPass {
     let geometryStage: RenderPlan.Geometry
     /// The developed image is averaged in blocks of k × k before it is resampled: the block image.
     let k: Int
+    let sampling: ReferenceRenderer.PreviewSampling?
     let blocks: PixelRect
     let geometry: UInt32
     let main: RenderRun
@@ -127,8 +128,11 @@ final class RenderPass {
         geometryStage = plan.geometryStage ?? RenderPlan.Geometry(outputAspect: Double(width) / Double(height), homography: [1, 0, 0, 0, 1, 0, 0, 0, 1])
         k = ReferenceRenderer.blockSize(geometryStage, sourceWidth: source.width, sourceHeight: source.height, width: width, height: height)
         blocks = PixelRect(x: 0, y: 0, width: (source.width + k - 1) / k, height: (source.height + k - 1) / k)
+        sampling = keepsFields ? nil : ReferenceRenderer.PreviewSampling(
+            plan, geometry: geometryStage, sourceWidth: source.width, sourceHeight: source.height, width: width, height: height, k: k)
         var program = RenderProgram()
         geometry = program.geometry(geometryStage, sourceWidth: source.width, sourceHeight: source.height, k: k)
+        if let sampling { program.floats([sampling.radius.x, sampling.radius.y, sampling.knee]) }
 
         // The platform's mattes, each uploaded once.
         var matteList: [Matte] = []
@@ -566,7 +570,15 @@ final class RenderPass {
             params.ivec2(masks.region.x, masks.region.y)
             params.uint(Int(segment.opStart))
             params.uint(segment.opCount)
-            params.uint(input == nil ? 1 : 0)
+            // Only a transient before an adaptive stage uses its fourth channel for meter light.
+            var fetch = input == nil ? 1 : 0
+            if let sampling, index == 0 {
+                if input == nil { fetch = 2 }
+                if sampling.meter, run.segments.count > 1, case .adaptiveTone = run.segments[1].spatial {
+                    fetch = input == nil ? 3 : 5
+                }
+            }
+            params.uint(fetch)
             params.uint(Int(geometry))
             let laid = input == nil ? areas : nil
             params.uint(Int(laid != nil ? areaList : RenderProgram.none))
@@ -748,6 +760,7 @@ final class RenderPass {
             params.float(tone?.recoveryEV ?? 0)
             params.float(tone?.shadowExposureEV ?? 0)
             params.float(tone?.shadowBalance ?? 0)
+            params.uint(!darkChannel && sampling?.meter == true ? 1 : 0)
             params.uint(tone?.shadowExposureEV == nil ? 0 : 1)
             params.uint(highlights ? 1 : 0)
             commands.dispatch(try renderer.kernel("middles", "histogram"), width: 256 * bands,
@@ -936,9 +949,12 @@ final class RenderPass {
         params.ivec2(developed.region.x, developed.region.y)
         params.ivec2(0, 0)
         params.ivec2(0, 0)
-        params.uint(0)
-        params.uint(0)
-        params.uint(1)
+        // A shared framed picture has no exposure or profile in its RGB. Its optional
+        // meter sample still passes through those operations, just as in an unshared run.
+        let meter = sampling?.meter == true
+        params.uint(meter ? Int(main.segments[0].opStart) : 0)
+        params.uint(meter ? main.segments[0].opCount : 0)
+        params.uint(meter ? 4 : (sampling == nil ? 1 : 2))
         params.uint(Int(geometry))
         params.uint(Int(RenderProgram.none))
         let nothing = renderer.nothing

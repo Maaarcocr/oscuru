@@ -26,6 +26,8 @@ struct Params {
     op_start: u32,
     op_count: u32,
     // 0 loads `input`; 1 resamples it as the block-averaged developed image (geometry at `geometry`).
+    // 2 resamples a preview, 3 also stores the original light for the next stage.
+    // 4 produces a shared preview with that light, 5 forwards it from a shared preview.
     fetch: u32,
     geometry: u32,
     // When resampling, the frame areas to lay over the picture: [count, mask…] at this word, each
@@ -73,6 +75,7 @@ fn catmull_rom_weights(t: f32) -> vec4f {
 // block-averaged developed image (edges clamped, in texels of the block region bound), and the lens
 // vignetting's gain. The same for the photo and each of its frame areas.
 struct Taps {
+    location: vec2f,
     columns: vec4i,
     rows: vec4i,
     wx: vec4f,
@@ -95,6 +98,7 @@ fn taps(position: vec2i) -> Taps {
     let ix = i32(x0);
     let iy = i32(y0);
     var t: Taps;
+    t.location = vec2f(sx, sy);
     t.wx = catmull_rom_weights(sx - x0);
     t.wy = catmull_rom_weights(sy - y0);
     for (var i = 0; i < 4; i++) {
@@ -129,6 +133,50 @@ fn resample_area(t: Taps, layer: i32) -> vec3f {
         sum += t.wy[j] * across;
     }
     return sum * t.gain;
+}
+
+// Second differences widen the existing four taps without biasing their centroid.
+fn wider(w: vec4f, t: f32, amount: f32) -> vec4f {
+    return w + amount * vec4f(1.0 - t, 3.0 * t - 2.0, 1.0 - 3.0 * t, t);
+}
+
+struct PreviewSamples {
+    color: vec3f,
+    original: vec3f,
+}
+
+fn preview(t: Taps) -> PreviewSamples {
+    let g = params.geometry;
+    // The preview terms follow the lens vignette coefficients.
+    let at = g + 34u + data[g + 32u];
+    let radius = vec2f(real(at), real(at + 1u));
+    let knee = real(at + 2u);
+    let amount = max(radius.x, radius.y) - 1.0;
+    let phase = fract(t.location);
+    let variance = (radius * radius - vec2f(1.0)) / 32.0;
+    let wx = wider(t.wx, phase.x, variance.x);
+    let wy = wider(t.wy, phase.y, variance.y);
+    var linear = vec3f(0.0);
+    var transformed = vec3f(0.0);
+    var original = vec3f(0.0);
+    for (var j = 0; j < 4; j++) {
+        var row = vec3f(0.0);
+        for (var i = 0; i < 4; i++) {
+            let tap = textureLoad(input, vec2i(t.columns[i], t.rows[j]), 0).rgb;
+            let w = wx[i] * wy[j];
+            linear += tap * w;
+            let z = max(tap, vec3f(0.0));
+            transformed += z * (z / (z + knee)) * w;
+            row += t.wx[i] * tap;
+        }
+        original += t.wy[j] * row;
+    }
+    let other = max(vec3f(0.0), transformed);
+    let raised = 0.5 * (other + sqrt(other * (other + 4.0 * knee)));
+    let color = linear + amount * max(vec3f(0.0), raised - max(linear, vec3f(0.0)));
+    let level = max(0.0, max(luminance(color), luminance(original)));
+    let fade = smoothstep(0.5 * knee, 4.0 * knee, level);
+    return PreviewSamples(mix(color, original, fade) * t.gain, original * t.gain);
 }
 
 // MARK: Masks
@@ -640,7 +688,25 @@ fn run(@builtin(global_invocation_id) id: vec3u) {
     let texel = rect_pixel(id.xy, params.rect);
     let position = params.origin + texel;
     var p: vec3f;
-    if (params.fetch == 1u) {
+    var fourth = 1.0;
+    if (params.fetch >= 2u && params.fetch <= 4u) {
+        let v = preview(taps(position));
+        p = v.color;
+        if (params.fetch >= 3u) {
+            var meter = v.original;
+            for (var i = 0u; i < params.op_count; i++) {
+                let at = params.op_start + 2u * i;
+                let o = data[at + 1u];
+                if (data[at] == OP_EXPOSURE) { meter *= real(o); }
+                if (data[at] == OP_PROFILE) { meter = profile(meter, o); }
+            }
+            fourth = luminance(meter);
+        }
+        if (params.fetch == 4u) {
+            textureStore(output, texel, vec4f(p, fourth));
+            return;
+        }
+    } else if (params.fetch == 1u) {
         let t = taps(position);
         p = resample(t);
         // ReferenceRenderer.pass: each area over the framed picture by its mask, later over earlier.
@@ -652,7 +718,9 @@ fn run(@builtin(global_invocation_id) id: vec3u) {
             }
         }
     } else {
-        p = textureLoad(input, position - params.input_origin, 0).rgb;
+        let sample = textureLoad(input, position - params.input_origin, 0);
+        p = sample.rgb;
+        if (params.fetch == 5u) { fourth = sample.w; }
     }
     for (var i = 0u; i < params.op_count; i++) {
         let at = params.op_start + 2u * i;
@@ -690,5 +758,5 @@ fn run(@builtin(global_invocation_id) id: vec3u) {
             default: {}
         }
     }
-    textureStore(output, texel, vec4f(p, 1.0));
+    textureStore(output, texel, vec4f(p, fourth));
 }

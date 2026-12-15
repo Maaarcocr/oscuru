@@ -12,6 +12,7 @@ struct Params {
     ev: f32,
     exposure: f32,
     balance: f32,
+    original_light: u32,
     meter_shadows: u32,
     recover_highlights: u32,
 }
@@ -48,8 +49,10 @@ fn histogram(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_inde
     var lower = 0.0;
     if (meter) { lower = exp2(textureLoad(previous, vec2i(0), 0).z - 6.0); }
     for (var i = 256u * group.x + lane; i < params.pixels; i += 256u * params.bands) {
-        let rgb = textureLoad(source, vec2u(i % width, i / width), 0).rgb;
-        let y = select(max(luminance(rgb), 9.5367431640625e-7), rgb.g, params.dark != 0u);
+        let rgba = textureLoad(source, vec2u(i % width, i / width), 0);
+        let rgb = rgba.rgb;
+        let light = select(luminance(rgb), rgba.w, params.original_light != 0u);
+        let y = select(max(light, 9.5367431640625e-7), rgb.g, params.dark != 0u);
         if (params.shift == 24u && params.dark == 0u) {
             sum += log2(y);
             let peak = max(rgb.r, max(rgb.g, rgb.b));
