@@ -14,8 +14,9 @@ struct Params {
     side: i32,
     // The base tone curve's table.
     curve: u32,
-    // Exposure's global gain.
+    // Global exposure and the response for an already processed photo.
     gain: f32,
+    rendered: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -31,7 +32,8 @@ fn levels_blocks(@builtin(global_invocation_id) id: vec3u) {
     var sum = 0.0;
     for (var y = 0; y < f; y++) {
         for (var x = 0; x < f; x++) {
-            let p = textureLoad(proxy, block * f + vec2i(x, y), 0).rgb * params.gain;
+            let source = textureLoad(proxy, block * f + vec2i(x, y), 0).rgb;
+            let p = rendered_exposure(source, params.rendered) * params.gain;
             sum += min(1.0, srgb_encode(max(0.0, luminance(rgb_tone(p, params.curve)))));
         }
     }

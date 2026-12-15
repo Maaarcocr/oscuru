@@ -194,18 +194,18 @@ fn fine_at(field: texture_2d<f32>, position: vec2i) -> vec4f {
 
 // MARK: Operations
 
-// [gain, count, (mask, r, g, b)…]
+// [gain, count, response, (mask, r, g, b)…]
 fn exposure(p: vec3f, o: u32, position: vec2i) -> vec3f {
     var gains = vec3f(real(o));
     let count = data[o + 1u];
     for (var l = 0u; l < count; l++) {
-        let at = o + 2u + 4u * l;
+        let at = o + 3u + 4u * l;
         let w = mask_weight(data[at], position);
         if (w > 0.0) {
             gains *= pow(vec3f(real(at + 1u), real(at + 2u), real(at + 3u)), vec3f(w));
         }
     }
-    return p * gains;
+    return rendered_exposure(p, data[o + 2u]) * gains;
 }
 
 fn camera_entry(i: u32) -> vec3f {
@@ -686,14 +686,6 @@ fn grain(p: vec3f, o: u32, position: vec2i) -> vec3f {
         srgb_decode(max(0.0, srgb_encode(max(0.0, p.r)) + shift)),
         srgb_decode(max(0.0, srgb_encode(max(0.0, p.g)) + shift)),
         srgb_decode(max(0.0, srgb_encode(max(0.0, p.b)) + shift)));
-}
-
-fn matrix_at(o: u32) -> mat3x3f {
-    // Row-major in the data, so its columns are every third value.
-    return mat3x3f(
-        vec3f(real(o), real(o + 3u), real(o + 6u)),
-        vec3f(real(o + 1u), real(o + 4u), real(o + 7u)),
-        vec3f(real(o + 2u), real(o + 5u), real(o + 8u)));
 }
 
 // [matrix (9, row-major)]: ReferenceRenderer.output, including Display P3 mask measurements.

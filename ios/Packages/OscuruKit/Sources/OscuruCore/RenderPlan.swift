@@ -207,9 +207,10 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         }
     }
 
-    /// Scene-light gain: every channel times `gain`, and times `local[i].value` raised to the
-    /// mask's weight.
+    /// Adjust global exposure on the light in a RAW or through the estimated
+    /// response of a processed photo. Local gains follow at their mask weights.
     public struct Exposure: Codable, Equatable, Sendable {
+        package var rendered: RenderedExposure?
         public var gain: Double
         public var local: [Local<[Double]>] = []
 
@@ -797,12 +798,14 @@ extension RenderPlan {
         // with embedded colour data keep their own development path.
         let response = d.convertToGrayscale ? nil : rawFacts?.measuredCapture?.resolve(raw.whiteBalance)
         raw.response = response
-        raw.redHue = d["RedHue"]
-        raw.redSaturation = d["RedSaturation"]
-        raw.greenHue = d["GreenHue"]
-        raw.greenSaturation = d["GreenSaturation"]
-        raw.blueHue = d["BlueHue"]
-        raw.blueSaturation = d["BlueSaturation"]
+        if camera != nil {
+            raw.redHue = d["RedHue"]
+            raw.redSaturation = d["RedSaturation"]
+            raw.greenHue = d["GreenHue"]
+            raw.greenSaturation = d["GreenSaturation"]
+            raw.blueHue = d["BlueHue"]
+            raw.blueSaturation = d["BlueSaturation"]
+        }
         raw.luminanceSmoothing = d["LuminanceSmoothing"]
         raw.colorNoiseReduction = d["ColorNoiseReduction"]
         raw.luminanceNoiseReductionDetail = d["LuminanceNoiseReductionDetail"]
@@ -843,7 +846,12 @@ extension RenderPlan {
         let embedded = supplied ?? (matrixOnly ? (curve: EmbeddedProfile.matrixTone, offset: 0.0) : nil)
         let offset = embedded?.offset ?? (response == nil ? camera.map { FittedModel.defaultExposure(make: $0) } ?? 0 : 0)
         let exposure = d["Exposure2012"] + offset
-        if exposure != 0 || !localGains.isEmpty { stages.append(.exposure(Exposure(gain: pow(2, exposure), local: localGains))) }
+        let rendered = camera == nil ? RenderedExposure(d, ev: exposure) : nil
+        if exposure != 0 || rendered != nil || !localGains.isEmpty {
+            var step = Exposure(gain: rendered == nil ? pow(2, exposure) : 1, local: localGains)
+            step.rendered = rendered
+            stages.append(.exposure(step))
+        }
 
         // A RAW gets the fitted base: profile maps and base curve. Any other file is already a
         // picture, so like Camera Raw's embedded profile it keeps its own colours and tones.
