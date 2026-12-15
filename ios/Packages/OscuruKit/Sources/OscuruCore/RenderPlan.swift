@@ -17,6 +17,8 @@ public struct RenderPlan: Codable, Equatable, Sendable {
 
     /// What the RAW developer does before the stages (pipeline stage 1).
     public var raw: RawDevelopment
+    /// Global exposure before camera offsets. Only a RAW photo has a scene-light preview.
+    package var previewExposure: Double?
     /// Where each local adjustment applies, by index; stages refer to these. After the local
     /// adjustments' masks come those of `areas`, in order.
     public var masks: [MaskPlan]
@@ -298,6 +300,10 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// On a fitted Bayer negative, meter the shadow distribution and
         /// backlighting before the user's exposure edit.
         public var shadowExposureEV: Double?
+        /// Levels modulate the measured shadow curve on fitted Bayer images.
+        package var shadowLevels: Levels?
+        /// The weight of the measured correction, independent of the exposure edit.
+        package var shadowCorrectionWeight: Double = 1
 
         /// Opposing global adjustments cancel the shared part of the response.
         /// A mask must never change the metering of the rest of the picture.
@@ -407,7 +413,10 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// in warm colours for half the difference to follow its own curve.
         public var greenKnee: Double?
         package var response: CameraResponse?
-        /// The photo's Whites, Blacks and Contrast, which follow the picture's own levels; nil when all are 0.
+        /// Negative Whites and positive Blacks on colour mosaics act on
+        /// scene luminance before the curve compresses the highlights.
+        package var scene: SceneLevels?
+        /// The controls that remain on the display side of the curve.
         public var levels: Levels?
         /// Local adjustments' Whites, Blacks and Contrast: fixed curves (measured: the same on
         /// every picture), each blended by its mask after the curve and before `levels`.
@@ -421,6 +430,45 @@ public struct RenderPlan: Codable, Equatable, Sendable {
             self.levels = levels
             self.localTones = localTones
             self.balance = balance
+        }
+
+        /// Scene light that reaches neutral L* 50 through this camera's
+        /// curve and its finishing curve. Both are monotonic on the gray axis.
+        func middleGray() -> Double {
+            let goal = pow(66.0 / 116.0, 3.0)
+            let finish = response?.finish?.curve
+            func output(_ x: Double) -> Double {
+                let value = curve.evaluate(x)
+                guard let finish else { return value }
+                return FittedModel.srgbDecode(finish.evaluate(FittedModel.srgbEncode(value)))
+            }
+            // An embedded curve need not span middle gray. Use the
+            // daylight fit in that case, keeping the anchor above zero.
+            guard output(0) < goal, output(1) > goal else { return 0.088684 }
+            var lo = 0.0, hi = 1.0
+            for _ in 0..<24 {
+                let mid = 0.5 * (lo + hi)
+                if output(mid) < goal { lo = mid } else { hi = mid }
+            }
+            return 0.5 * (lo + hi)
+        }
+    }
+
+    /// Parameters fitted on pairs of Lightroom RAW ramps. The curve sets
+    /// the scale once per plan, leaving one luminance gain for each pixel.
+    package struct SceneLevels: Codable, Equatable, Sendable {
+        package let whiteScale, whiteRate, whiteSpan: Double
+        package let blackLift, blackKnee: Double
+
+        package init(whites: Double, blacks: Double, gray: Double, linear: Bool) {
+            // With a linear profile Whites still turns at the lower scene
+            // level measured on the ramps. Blacks keeps its own anchor.
+            whiteScale = (linear ? exp2(1.03) : 1) / gray
+            let amount = Swift.max(0, -whites / 100)
+            whiteRate = -0.208351 * pow(amount, 0.096567)
+            whiteSpan = 7.248642 * pow(amount, 1.348774)
+            blackLift = gray * 0.38245 * pow(Swift.max(0, blacks / 100), 1.45998)
+            blackKnee = gray * 0.34383
         }
     }
 
@@ -463,8 +511,7 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         }
     }
 
-    /// Whites2012, Blacks2012 and Contrast2012 (−100…100), applied after the curve relative to the
-    /// levels of the picture the curve makes (`FittedModel.imageLevels`, `toneLevel`).
+    /// Whites2012, Blacks2012 and Contrast2012 in the user's units (−100…100).
     public struct Levels: Codable, Equatable, Sendable {
         public var whites: Double
         public var blacks: Double
@@ -551,16 +598,13 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         }
     }
 
-    /// Post-crop vignette, Camera Raw's highlight priority style, on display light over the output
-    /// frame. Each pixel's radius d = hypot(2u, 2v) / √2 (u, v its place from the centre as
-    /// fractions of the frame: an ellipse that follows the frame, 1 at the corners) picks a value
-    /// from `byRadius`. Darkening (measured: a change of rendered exposure) takes the pixel to scene
-    /// light through `toScene` (as `rgbTone`), times 2^value, and back through `toDisplay`
-    /// (`FittedModel.exposure`'s form); lightening (`lighten`) moves each channel the value's
-    /// share of the way to white.
+    /// Post-crop vignette in the output frame. A RAW lightening vignette
+    /// carries its scene white and takes squared distance as the table argument.
+    /// A rendered vignette takes radius and acts after detail.
     public struct Vignette: Codable, Equatable, Sendable {
         public var lighten: Bool
-        /// Over d, 0…1: EV when darkening, the share to white when lightening.
+        package var light: Light?
+        /// EV when darkening, the share to white when lightening.
         public var byRadius: Table
         public var toScene: Table
         public var toDisplay: Table
@@ -568,17 +612,26 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// The fitted vignette (`FittedModel.postCropVignette`): `amount` −1…1, `midpoint` and
         /// `feather` 0…1, `roundness` −1…1, as Camera Raw's sliders over 100.
         public init(amount: Double, midpoint: Double = 0.5, roundness: Double = 0, feather: Double = 0.5) {
-            let (a, m, f, r) = (amount * 100, midpoint * 100, feather * 100, roundness * 100)
+            self.init(amount: amount, midpoint: midpoint, roundness: roundness, feather: feather, light: nil)
+        }
+
+        init(amount: Double, midpoint: Double, roundness: Double, feather: Double, light: Light?) {
+            self.light = light
             lighten = amount > 0
+            let balance = Balance.fitted([])
+            toScene = balance.toScene
+            toDisplay = balance.toDisplay
+            if light != nil {
+                byRadius = Light.falloff(amount: amount, midpoint: midpoint, feather: feather)
+                return
+            }
+            let (a, m, f, r) = (amount * 100, midpoint * 100, feather * 100, roundness * 100)
             // Along the diagonal u = v = d / 2, where the radius is d.
             byRadius = RenderPlan.table(.linear(min: 0, max: 1), count: 1024) { d in
                 amount > 0
                     ? FittedModel.postCropVignetteWhiteBlend(u: d / 2, v: d / 2, amount: a, midpoint: m, feather: f, roundness: r)
                     : FittedModel.postCropVignette(u: d / 2, v: d / 2, amount: a, midpoint: m, feather: f, roundness: r)
             }
-            let balance = Balance.fitted([])
-            toScene = balance.toScene
-            toDisplay = balance.toDisplay
         }
     }
 
@@ -827,11 +880,24 @@ extension RenderPlan {
             let values = amounts(adjustment.develop, prefix: "Local")
             return values.isZero ? nil : Local(mask: index, value: values)
         }
+        let requested = Levels(whites: d["Whites2012"], blacks: d["Blacks2012"], contrast: d["Contrast2012"])
+        let sceneLevels = rawFacts?.isMosaic == true && !d.convertToGrayscale
+            && (requested.whites < 0 || requested.blacks > 0)
+        var display = requested
+        if sceneLevels {
+            display.whites = Swift.max(0, display.whites)
+            display.blacks = Swift.min(0, display.blacks)
+        }
+        let levels = display.whites != 0 || display.blacks != 0 || display.contrast != 0 ? display : nil
         let global = amounts(d, prefix: "")
         if !global.isZero || !localTone.isEmpty {
             var tone = AdaptiveTone(amounts: global, local: localTone)
             if fitted, rawFacts?.isMosaic == true, global.shadows > 0 || global.highlights < 0 {
                 tone.shadowExposureEV = d["Exposure2012"]
+                if global.shadows > 0 {
+                    tone.shadowLevels = requested
+                    tone.shadowCorrectionWeight = ShadowResponse.weight(baselineEV: rawFacts?.baselineExposure ?? 0)
+                }
             }
             // The wider response was measured under the same conditions as
             // the tungsten profile. Noise tags alone can be wildly overstated.
@@ -853,6 +919,19 @@ extension RenderPlan {
             stages.append(.adaptiveTone(tone))
         }
 
+        // Keep the vignette out of the whole-frame meter. A bright RAW vignette
+        // shares adaptive tone's local gain before the camera curve compresses it.
+        let vignette: Vignette? = {
+            let amount = d["PostCropVignetteAmount"] / 100
+            guard amount != 0 else { return nil }
+            let roundness = d["PostCropVignetteRoundness"] / 100
+            let light = amount > 0 && supplied == nil
+                ? Vignette.Light.resolve(facts: rawFacts, raw: raw, exposure: exposure, roundness: roundness) : nil
+            return Vignette(amount: amount, midpoint: d["PostCropVignetteMidpoint"] / 100,
+                            roundness: roundness, feather: d["PostCropVignetteFeather"] / 100, light: light)
+        }()
+        if let vignette, vignette.light != nil { stages.append(.vignette(vignette)) }
+
         let localLevels = state.local.enumerated().compactMap { index, adjustment -> Local<LocalTone>? in
             let a = adjustment.develop
             let (whites, blacks, contrast) = (a["LocalWhites2012"] / 100, a["LocalBlacks2012"] / 100, a["LocalContrast2012"] / 100)
@@ -865,13 +944,15 @@ extension RenderPlan {
                 tone: contrast == 0 ? nil : encoded { FittedModel.localTone($0, .contrast, contrast) }))
         }
         let baseCurve = embedded?.curve ?? response?.camera?.curve ?? look.map(RenderPlan.baseToneCurve)
-        let levels = ["Whites2012", "Blacks2012", "Contrast2012"].contains { d[$0] != 0 }
-            ? Levels(whites: d["Whites2012"], blacks: d["Blacks2012"], contrast: d["Contrast2012"]) : nil
-        if baseCurve != nil || levels != nil || !localLevels.isEmpty || !localBalance.isEmpty {
+        if sceneLevels || baseCurve != nil || levels != nil || !localLevels.isEmpty || !localBalance.isEmpty {
             var tone = ToneCurve(
                 curve: baseCurve ?? RenderPlan.table(.sRGB) { $0 }, levels: levels, localTones: localLevels,
                 balance: localBalance.isEmpty ? nil : Balance.fitted(localBalance))
             tone.response = response
+            if sceneLevels {
+                tone.scene = SceneLevels(whites: requested.whites, blacks: requested.blacks, gray: tone.middleGray(),
+                                         linear: rawFacts?.profile.toneCurve == [0, 0, 1, 1])
+            }
             if look != nil {
                 if warm > 0 { tone.shoulder = 0.8 * warm }
                 tone.greenKnee = 0.035
@@ -906,11 +987,7 @@ extension RenderPlan {
             stages.append(.detail(detail))
         }
 
-        if d["PostCropVignetteAmount"] != 0 {
-            stages.append(.vignette(Vignette(
-                amount: d["PostCropVignetteAmount"] / 100, midpoint: d["PostCropVignetteMidpoint"] / 100,
-                roundness: d["PostCropVignetteRoundness"] / 100, feather: d["PostCropVignetteFeather"] / 100)))
-        }
+        if let vignette, vignette.light == nil { stages.append(.vignette(vignette)) }
         if d["HalationAmount"] > 0 {
             stages.append(
                 .halation(
@@ -922,6 +999,7 @@ extension RenderPlan {
             stages.append(.grain(FittedModel.grain(amount: d["GrainAmount"], size: d["GrainSize"], frequency: d["GrainFrequency"])))
         }
         self.stages = stages
+        if rawFacts?.isMosaic == true { previewExposure = d["Exposure2012"] }
     }
 
     /// The crop, straightening, quarter turns and flips, then the perspective sliders, manual

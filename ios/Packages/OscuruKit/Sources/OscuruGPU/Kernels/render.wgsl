@@ -5,7 +5,7 @@
 // worked out from the segment's input (`coarse*`, `fine*`).
 
 //! include "common"
-//! include "color"
+//! include "tone"
 //! include "program"
 //! include "place"
 
@@ -26,6 +26,8 @@ struct Params {
     op_start: u32,
     op_count: u32,
     // 0 loads `input`; 1 resamples it as the block-averaged developed image (geometry at `geometry`).
+    // 2 resamples a preview, 3 also stores the original light for the next stage.
+    // 4 produces a shared preview with that light, 5 forwards it from a shared preview.
     fetch: u32,
     geometry: u32,
     // When resampling, the frame areas to lay over the picture: [count, mask…] at this word, each
@@ -73,6 +75,7 @@ fn catmull_rom_weights(t: f32) -> vec4f {
 // block-averaged developed image (edges clamped, in texels of the block region bound), and the lens
 // vignetting's gain. The same for the photo and each of its frame areas.
 struct Taps {
+    location: vec2f,
     columns: vec4i,
     rows: vec4i,
     wx: vec4f,
@@ -95,6 +98,7 @@ fn taps(position: vec2i) -> Taps {
     let ix = i32(x0);
     let iy = i32(y0);
     var t: Taps;
+    t.location = vec2f(sx, sy);
     t.wx = catmull_rom_weights(sx - x0);
     t.wy = catmull_rom_weights(sy - y0);
     for (var i = 0; i < 4; i++) {
@@ -129,6 +133,50 @@ fn resample_area(t: Taps, layer: i32) -> vec3f {
         sum += t.wy[j] * across;
     }
     return sum * t.gain;
+}
+
+// Second differences widen the existing four taps without biasing their centroid.
+fn wider(w: vec4f, t: f32, amount: f32) -> vec4f {
+    return w + amount * vec4f(1.0 - t, 3.0 * t - 2.0, 1.0 - 3.0 * t, t);
+}
+
+struct PreviewSamples {
+    color: vec3f,
+    original: vec3f,
+}
+
+fn preview(t: Taps) -> PreviewSamples {
+    let g = params.geometry;
+    // The preview terms follow the lens vignette coefficients.
+    let at = g + 34u + data[g + 32u];
+    let radius = vec2f(real(at), real(at + 1u));
+    let knee = real(at + 2u);
+    let amount = max(radius.x, radius.y) - 1.0;
+    let phase = fract(t.location);
+    let variance = (radius * radius - vec2f(1.0)) / 32.0;
+    let wx = wider(t.wx, phase.x, variance.x);
+    let wy = wider(t.wy, phase.y, variance.y);
+    var linear = vec3f(0.0);
+    var transformed = vec3f(0.0);
+    var original = vec3f(0.0);
+    for (var j = 0; j < 4; j++) {
+        var row = vec3f(0.0);
+        for (var i = 0; i < 4; i++) {
+            let tap = textureLoad(input, vec2i(t.columns[i], t.rows[j]), 0).rgb;
+            let w = wx[i] * wy[j];
+            linear += tap * w;
+            let z = max(tap, vec3f(0.0));
+            transformed += z * (z / (z + knee)) * w;
+            row += t.wx[i] * tap;
+        }
+        original += t.wy[j] * row;
+    }
+    let other = max(vec3f(0.0), transformed);
+    let raised = 0.5 * (other + sqrt(other * (other + 4.0 * knee)));
+    let color = linear + amount * max(vec3f(0.0), raised - max(linear, vec3f(0.0)));
+    let level = max(0.0, max(luminance(color), luminance(original)));
+    let fade = smoothstep(0.5 * knee, 4.0 * knee, level);
+    return PreviewSamples(mix(color, original, fade) * t.gain, original * t.gain);
 }
 
 // MARK: Masks
@@ -230,13 +278,11 @@ fn profile(p: vec3f, o: u32) -> vec3f {
     return c;
 }
 
-const MIDDLE = -2.4739311883324122; // log₂ 0.18
-
 // [highlights, shadows, clarity, texture, dehaze, fields, count, shadow protection,
-// shadow exposure EV, (mask, five amounts)…]. 1 clarity's blur (coarse1), 2 texture's blur
+// shadow exposure EV, (mask, five amounts)…]. 1 clarity (coarse1), 2 texture's blur
 // (fine0), 4 guided veil (coarse2) and airlight (fine1[2]), 8 highlights and shadows (fine1[0]).
 // 16 adjusts global Bayer shadow lift using the frame's spread of light (fine1[1]).
-fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
+fn adaptive_tone(p: vec3f, o: u32, position: vec2i, light: ptr<function, f32>) -> vec3f {
     var local = array<f32, 5>(0.0, 0.0, 0.0, 0.0, 0.0);
     let count = data[o + 6u];
     for (var l = 0u; l < count; l++) {
@@ -252,88 +298,55 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     let fields = data[o + 5u];
     let l = log_luminance(p);
     var delta = 0.0;
-    if ((fields & 9u) != 0u) {
+    // Only the percentile controls (8) and softening (32) need the guided base.
+    if ((fields & 40u) != 0u) {
         let ab = field_at(coarse0, position, params.frame);
         let base = ab.x * l + ab.y;
         if ((fields & 8u) != 0u) {
             let mid = textureLoad(fine1, vec2i(0), 0);
-            // Invert the two midpoints from middles.select_byte.
-            let p90 = (mid.x - 0.25 * MIDDLE) / 0.75 + 1.5;
-            let key = 2.0 * mid.y - MIDDLE;
-            let p99 = mid.w;
-            let recovery = mid.z;
-            var response = 1.5 * smooth01(mid.x - 2.0, mid.x + 5.0, base);
-            if (real(o) < 0.0) {
-                // A few very bright sources can move the response far past
-                // the ordinary shoulder. Use the same guided base for both.
-                let x = base - key - 1.3217;
-                let rise = max(x, 0.0) + 0.458 * log(1.0 + exp(-abs(x) / 0.458));
-                let spread = p99 - key;
-                let bright = smoothstep(0.0, 7.25, spread) * smoothstep(-1.75, 0.0, p99);
-                // On a very dark frame even p99 can be well below white.
-                // Keep the sloping shoulder for sparse, widely separated lights.
-                let sparse = smoothstep(5.25, 7.0, -key) * smoothstep(3.25, 4.5, spread);
-                let weight = max(bright, sparse);
-                if (highlights < 0.0) { response = mix(response, 0.0888 + 0.8017 * rise, weight); }
+            let settings = vec4f(real(o + 8u), real(o), real(o + 1u), real(o + 7u));
+            var spread = -1.0;
+            if ((fields & 16u) != 0u) { spread = textureLoad(fine1, vec2i(1, 0), 0).x; }
+            var fitted = vec3f(0.0);
+            let use_curve = textureDimensions(fine1).x > 3u && settings.z > 0.0;
+            if (use_curve) {
+                let u = clamp((base + 20.0) * 8.0, 0.0, 255.0);
+                let i = min(254, i32(u));
+                let a = textureLoad(fine1, vec2i(3 + i, 0), 0).xyz;
+                let b = textureLoad(fine1, vec2i(4 + i, 0), 0).xyz;
+                fitted = mix(a, b, u - f32(i));
             }
-            let protect = min(real(o + 7u), max(-recovery, 0.0)) * smoothstep(2.0, 3.0, p90 - key);
-            delta = recovery + protect * (1.0 - smoothstep(mid.x - 1.5, mid.x + 0.75, base));
-            delta += highlights * response;
-            let ordinary = 1.0 - smooth01(mid.y - 3.0, mid.y + 0.375, base);
-            if (shadows < 0.0) {
-                let anchor = key - 0.8108 + 0.634 * (p90 - key);
-                let x = anchor - base;
-                let extent = smoothstep(2.0, 4.0, p90 - key) * (1.0 - smoothstep(-0.15, 0.6, p90));
-                let width = mix(0.691, 0.875, extent);
-                let depth = max(x, 0.0) + width * log(1.0 + exp(-abs(x) / width));
-                delta += shadows * (0.0277 + 0.4772 * depth);
+            if (use_curve && local[0] == 0.0 && local[1] == 0.0) {
+                delta = fitted.x;
+                if (fitted.z > 0.0) {
+                    let actual = shadow_detail(mid, spread, base, shadow_peak(p));
+                    delta += fitted.z * (actual - shadow_detail(mid, spread, base, base));
+                }
             } else {
-                delta += 1.5 * shadows * ordinary;
-            }
-            if ((fields & 16u) != 0u) {
-                let exposure = real(o + 8u);
-                let backlit = smoothstep(-1.5, 0.5, p90 - exposure);
-                let lift = 2.25 * (1.0 + 0.33 * min(real(o), 0.0)) * (1.0 - smoothstep(-6.0, -0.1, base - exposure));
-                let amount = max(0.0, min(real(o + 1u), shadows));
-                delta += amount * backlit * (lift - 1.5 * ordinary);
-                let spread = textureLoad(fine1, vec2i(1, 0), 0).x;
-                // In low contrast, keep the shadow knee relative to the
-                // scene as negative exposure darkens the midtones.
-                if (exposure < 0.0 && amount > 0.0 && spread < 1.5) {
-                    let anchor = p90 - 1.75 - 0.25 * (key - exposure + 3.5);
-                    let x = anchor - base;
-                    let depth = max(x, 0.0) + 0.5 * log(1.0 + exp(-2.0 * abs(x)));
-                    let narrow = min(2.25, 0.125 + 0.5 * depth);
-                    let weight = smoothstep(0.0, 1.5, -exposure) * (1.0 - smoothstep(0.5, 1.5, spread));
-                    delta += amount * (1.0 - backlit) * weight * (narrow - 1.5 * ordinary);
+                let stock = tone_gain(mid, spread, base, settings, highlights, shadows);
+                delta = stock.x;
+                if (stock.y > 0.0) {
+                    delta += stock.y * shadow_detail(mid, spread, base, shadow_peak(p));
                 }
-                // A local adjustment can cancel the extra lift, but cannot
-                // apply the whole frame's metering to a purely local edit.
-                let balance = max(0.0, min(real(o), 0.0) + amount);
-                if (balance > 0.0) {
-                    let dim = smoothstep(4.25, 5.75, exposure - key);
-                    let sparse = 1.0 - smoothstep(-1.75, -0.75, p90 - exposure);
-                    if (dim > 0.0 && spread > 1.5 && sparse > 0.0) {
-                        let x = -0.60 + 0.76 * spread + 0.58 * (key - base);
-                        let toe = 0.025 + 0.085 * spread + max(x, 0.0) + 0.175 * log(1.0 + exp(-abs(x) / 0.175));
-                        let peak = max(max(p.r, p.g), max(p.b, 9.5367431640625e-7));
-                        let log_peak = log2(peak);
-                        let lift = min(toe, 0.625 * max(0.0, -2.5 - log_peak));
-                        let weight = balance * dim * sparse * smoothstep(1.5, 2.25, spread);
-                        delta += weight * smoothstep(-14.0, -10.0, log_peak) * clamp(lift - 1.5 * ordinary, 0.0, 3.0);
-                    }
-                }
+                if (use_curve) { delta += fitted.y * clamp(shadows / settings.z, 0.0, 1.0); }
             }
         }
-        if ((fields & 1u) != 0u) {
+        if (clarity < 0.0) {
             let blurred = field_at(coarse1, position, params.frame).x;
             delta += 0.6 * clarity * (l - blurred) * (1.0 - smooth01(1.5, 4.0, abs(base - MIDDLE)));
         }
+    }
+    if (clarity > 0.0) {
+        let guide = field_at(coarse1, position, params.frame);
+        let d = l - guide.z;
+        let fine = d * exp((-1.0 / 4.5) * d * d);
+        delta += clarity * (guide.y + 1.0028 * fine);
     }
     if ((fields & 2u) != 0u) {
         delta += 0.5 * texture * (l - fine_at(fine0, position).x);
     }
     let gain = exp2(delta);
+    *light = gain;
     var c = p * gain;
     if ((fields & 4u) != 0u && dehaze != 0.0) {
         let ab = field_at(coarse2, position, params.frame);
@@ -479,19 +492,30 @@ fn tone_balance(p: vec3f, b: u32, position: vec2i) -> vec3f {
 }
 
 // ReferenceRenderer.toneCurve: [curve table, the photo's Whites, Blacks and Contrast (or NONE),
-// local Temperature and Tint (or NONE), count, shoulder, green knee, camera finish, (mask, Whites and Blacks table or NONE, Contrast
+// local Temperature and Tint (or NONE), count, shoulder, green knee, camera finish, white scale, rate, span, black lift and knee, (mask, Whites and Blacks table or NONE, Contrast
 // table or NONE)…]. After the curve, each local adjustment's Temperature and Tint
 // (`tone_balance`); then each one's Whites and Blacks (one table on each channel alike) and then
 // its Contrast (hue-preserving), blended in by its mask in turn; then the photo's own Whites,
 // Blacks and Contrast, which follow the picture's levels.
 fn tone_curve(p: vec3f, o: u32, position: vec2i) -> vec3f {
-    var c = base_tone(p, data[o], real(o + 4u), real(o + 5u));
+    var scene = p;
+    let rate = real(o + 8u);
+    let lift = real(o + 10u);
+    if (rate < 0.0) {
+        let y = clamp(luminance(scene) * real(o + 7u), 0.000244140625, 256.0);
+        let z = pow(y, 1.133333);
+        scene *= exp2(rate * z / (1.0 + z / real(o + 9u)));
+    }
+    if (lift > 0.0) {
+        scene *= 1.0 + lift / (max(0.0, luminance(scene)) + real(o + 11u));
+    }
+    var c = base_tone(scene, data[o], real(o + 4u), real(o + 5u));
     if (data[o + 6u] != NONE) { c = camera_finish(c, data[o + 6u]); }
     let balance = data[o + 2u];
     if (balance != NONE) { c = tone_balance(c, balance, position); }
     let count = data[o + 3u];
     for (var l = 0u; l < count; l++) {
-        let at = o + 7u + 3u * l;
+        let at = o + 12u + 3u * l;
         let w = mask_weight(data[at], position);
         if (w > 0.0) {
             var adjusted = c;
@@ -582,9 +606,17 @@ fn detail(p: vec3f, o: u32, position: vec2i) -> vec3f {
 
 // [lighten, by radius, to scene, to display]: the value at the pixel's radius over the frame
 // (1 at the corners), as a share of the way to white or as a change of rendered exposure.
-fn vignette(p: vec3f, o: u32, position: vec2i) -> vec3f {
+// [2, by squared radius, scene white, x scale, y scale, x weight] before the camera curve.
+fn vignette(p: vec3f, o: u32, position: vec2i, light: f32) -> vec3f {
     let u = (f32(position.x) + 0.5) / f32(params.frame.x) - 0.5;
     let v = (f32(position.y) + 0.5) / f32(params.frame.y) - 0.5;
+    if (data[o] == 2u) {
+        let scale = vec2f(real(o + 3u), real(o + 4u));
+        let axis = max(vec2f(0.0), 1.0 - (1.0 - abs(2.0 * vec2f(u, v))) * scale);
+        let d = mix(axis.y * axis.y, axis.x * axis.x, real(o + 5u));
+        let weight = table_eval(data[o + 1u], d);
+        return mix(p, vec3f(real(o + 2u) * light), weight);
+    }
     let value = table_eval(data[o + 1u], length(vec2f(2.0 * u, 2.0 * v)) / sqrt(2.0));
     if (data[o] != 0u) { return p + (1.0 - p) * value; }
     if (value == 0.0) { return p; }
@@ -676,7 +708,25 @@ fn run(@builtin(global_invocation_id) id: vec3u) {
     let texel = rect_pixel(id.xy, params.rect);
     let position = params.origin + texel;
     var p: vec3f;
-    if (params.fetch == 1u) {
+    var fourth = 1.0;
+    if (params.fetch >= 2u && params.fetch <= 4u) {
+        let v = preview(taps(position));
+        p = v.color;
+        if (params.fetch >= 3u) {
+            var meter = v.original;
+            for (var i = 0u; i < params.op_count; i++) {
+                let at = params.op_start + 2u * i;
+                let o = data[at + 1u];
+                if (data[at] == OP_EXPOSURE) { meter *= real(o); }
+                if (data[at] == OP_PROFILE) { meter = profile(meter, o); }
+            }
+            fourth = luminance(meter);
+        }
+        if (params.fetch == 4u) {
+            textureStore(output, texel, vec4f(p, fourth));
+            return;
+        }
+    } else if (params.fetch == 1u) {
         let t = taps(position);
         p = resample(t);
         // ReferenceRenderer.pass: each area over the framed picture by its mask, later over earlier.
@@ -688,20 +738,23 @@ fn run(@builtin(global_invocation_id) id: vec3u) {
             }
         }
     } else {
-        p = textureLoad(input, position - params.input_origin, 0).rgb;
+        let sample = textureLoad(input, position - params.input_origin, 0);
+        p = sample.rgb;
+        if (params.fetch == 5u) { fourth = sample.w; }
     }
+    var light = 1.0;
     for (var i = 0u; i < params.op_count; i++) {
         let at = params.op_start + 2u * i;
         let o = data[at + 1u];
         switch data[at] {
             case OP_EXPOSURE: { p = exposure(p, o, position); }
             case OP_PROFILE: { p = profile(p, o); }
-            case OP_ADAPTIVE_TONE: { p = adaptive_tone(p, o, position); }
+            case OP_ADAPTIVE_TONE: { p = adaptive_tone(p, o, position, &light); }
             case OP_TONE_CURVE: { p = tone_curve(p, o, position); }
             case OP_CUBE: { p = cube_lookup(data[o], p); }
             case OP_LOCAL_CUBES: { p = local_cubes(p, o, position); }
             case OP_DETAIL: { p = detail(p, o, position); }
-            case OP_VIGNETTE: { p = vignette(p, o, position); }
+            case OP_VIGNETTE: { p = vignette(p, o, position, light); }
             case OP_HALATION: { p = halation(p, o, position); }
             case OP_GRAIN: { p = grain(p, o, position); }
             case OP_CANVAS: {
@@ -726,5 +779,5 @@ fn run(@builtin(global_invocation_id) id: vec3u) {
             default: {}
         }
     }
-    textureStore(output, texel, vec4f(p, 1.0));
+    textureStore(output, texel, vec4f(p, fourth));
 }

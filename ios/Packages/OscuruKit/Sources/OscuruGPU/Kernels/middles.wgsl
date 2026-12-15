@@ -12,7 +12,9 @@ struct Params {
     ev: f32,
     exposure: f32,
     balance: f32,
+    original_light: u32,
     meter_shadows: u32,
+    recover_highlights: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -47,8 +49,10 @@ fn histogram(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_inde
     var lower = 0.0;
     if (meter) { lower = exp2(textureLoad(previous, vec2i(0), 0).z - 6.0); }
     for (var i = 256u * group.x + lane; i < params.pixels; i += 256u * params.bands) {
-        let rgb = textureLoad(source, vec2u(i % width, i / width), 0).rgb;
-        let y = select(max(luminance(rgb), 9.5367431640625e-7), rgb.g, params.dark != 0u);
+        let rgba = textureLoad(source, vec2u(i % width, i / width), 0);
+        let rgb = rgba.rgb;
+        let light = select(luminance(rgb), rgba.w, params.original_light != 0u);
+        let y = select(max(light, 9.5367431640625e-7), rgb.g, params.dark != 0u);
         if (params.shift == 24u && params.dark == 0u) {
             sum += log2(y);
             let peak = max(rgb.r, max(rgb.g, rgb.b));
@@ -149,11 +153,12 @@ fn select_byte(@builtin(local_invocation_index) lane: u32) {
         let m = -2.4739311883324122; // log₂ 0.18
         let p90 = log2(y);
         let p99 = log2(bitcast<f32>(select(prefix, upper_prefix, params.tail_rank != 0u)));
-        let recovery = frame_recovery(key, p90, p99, saturation, sum);
+        let recovery = frame_recovery(key, p90, select(p90, p99, params.recover_highlights != 0u), saturation, sum);
         state = vec4f(m + 0.75 * (p90 - m - 1.5), 0.5 * (m + key), recovery, p99);
         if (params.meter_shadows != 0u) {
             let spread = clamp(log2(chroma / f32(params.pixels)) - key, 0.0, 5.0);
-            textureStore(written, vec2i(1, 0), vec4f(spread, 0.0, 0.0, 0.0));
+            let dark = key + log2(sum / f32(params.pixels));
+            textureStore(written, vec2i(1, 0), vec4f(spread, dark, saturation, p99));
         }
     } else if (params.tail_rank != 0u) {
         textureStore(written, vec2i(1, 0), vec4f(bitcast<f32>(upper_prefix), f32(upper_remaining), 0.0, 0.0));

@@ -36,7 +36,7 @@ struct RendererTests {
             ("levels_blocks", "levels_blocks", nil), ("levels_rank", "levels_rank", nil), ("levels_finish", "levels_finish", nil),
             ("box_terms", "box_rows_shared", .rg32Float), ("box_terms", "box_rows", .rg32Float), ("box_terms", "box_rows_tiled", .rg32Float),
             ("box", "box_columns", .rg32Float), ("box", "box_columns_tiled", .rg32Float),
-            ("middles", "histogram", nil), ("middles", "select_byte", nil),
+            ("middles", "histogram", nil), ("middles", "select_byte", nil), ("shadow", "fit", nil),
         ]
         for (file, entry, format) in kernels {
             do { _ = try renderer.kernel(file, entry, format: format) } catch { Issue.record("\(file).\(entry): \(error)") }
@@ -134,6 +134,18 @@ struct RendererTests {
         }
     }
 
+    @Test func rawSceneLevels() throws {
+        let response = CameraResponse(name: "iPhone19,2 back telephoto camera", x: 0.3457, y: 0.3585)
+        let camera = try #require(response.camera)
+        var tone = RenderPlan.ToneCurve(curve: camera.curve)
+        tone.response = response
+        let gray = tone.middleGray()
+        for (whites, blacks) in [(-100.0, 0.0), (0, 100), (-100, 100), (-0.01, 50)] {
+            tone.scene = .init(whites: whites, blacks: blacks, gray: gray, linear: false)
+            try perPixel([.exposure(.init(gain: 4)), .toneCurve(tone)])
+        }
+    }
+
     @Test func toneCurves() throws {
         let encodings: [RenderPlan.TableEncoding] = [.log2(minEV: -12, maxEV: 4), .linear(min: 0, max: 2), .gamma18, .sRGB]
         for encoding in encodings {
@@ -202,6 +214,17 @@ struct RendererTests {
         }
     }
 
+    @Test func brightRawVignetteKeepsTheSpatialToneGain() throws {
+        let tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.68, shadows: 0.35))
+        let curve = RenderPlan.ToneCurve(curve: .init(encoding: .sRGB, values: [0, 0.35, 1]))
+        for r in [-0.85, 0.0, 1.0] {
+            let v = RenderPlan.Vignette(amount: 0.75, midpoint: 0.45, roundness: r, feather: 0.55,
+                                        light: .init(white: 1.75, roundness: r))
+            try spatial([.vignette(v), .toneCurve(curve)], proxyEdges: [96])
+            try spatial([.adaptiveTone(tone), .vignette(v), .toneCurve(curve)], proxyEdges: [160, 96])
+        }
+    }
+
     @Test func grain() throws {
         try perPixel([.exposure(RenderPlan.Exposure(gain: 0.4)), .grain(RenderPlan.Grain(strength: 0.4, size: 0.02, roughness: 0.5))])
         try perPixel([.exposure(RenderPlan.Exposure(gain: 0.4)), .grain(RenderPlan.Grain(strength: 0.6, size: 0.002, roughness: 0, seed: 42))])
@@ -259,6 +282,49 @@ struct RendererTests {
         }
     }
 
+    @Test func clarityUsesOnlyTheRequiredDirections() throws {
+        func fields(_ global: Double, _ local: Double, masks: Int) throws -> RenderRun.ToneFields {
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(clarity: global), local: [
+                .init(mask: 0, value: .init(clarity: local))
+            ])
+            var program = RenderProgram()
+            let run = program.run([.adaptiveTone(tone)], frame: (96, 64), locals: true, masks: masks, ending: .linear)
+            for segment in run.segments {
+                if case .adaptiveTone(_, _, let needs) = segment.spatial { return needs }
+            }
+            return []
+        }
+        let positive = try fields(0.5, -0.75, masks: 0)
+        #expect(positive.needsProxy && !positive.needsBase)
+        #expect(positive.contains(.clarity) && !positive.contains(.soften))
+        let negative = try fields(-0.5, 0.75, masks: 0)
+        #expect(negative.needsBase && !negative.contains(.clarity))
+        #expect(negative.contains(.soften))
+        let mixed = try fields(0.5, -0.75, masks: 1)
+        #expect(mixed.contains([.clarity, .soften]))
+        var split = Mask(area: MaskArea(type: "linear"))
+        split.area.from = [0.1, 0.5]
+        split.area.to = [0.9, 0.5]
+        for sign: Double in [-1, 1] {
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(clarity: sign * 0.5), local: [
+                .init(mask: 0, value: .init(clarity: -sign))
+            ])
+            try spatial([.adaptiveTone(tone)], masks: [split], proxyEdges: [160, 101, 63])
+        }
+    }
+
+    @Test func clarityAtReflectedEdges() throws {
+        let tone = RenderPlan.AdaptiveTone(amounts: .init(clarity: 0.8))
+        for (w, h) in [(1, 1), (2, 1), (1, 15), (3, 5), (17, 16), (39, 67), (127, 95)] {
+            let input = ReferenceImage(width: w, height: h) { x, y in
+                let l = (x + 2 * y).isMultiple(of: 7) ? 0.00005 : 0.4
+                return [l, l * 0.75, l * 0.3]
+            }
+            let diff = try compare(renderer, plan([.adaptiveTone(tone)]), developed: input, width: w, height: h)
+            #expect(diff.meetsSpatial, "\(w) × \(h) · \(diff)")
+        }
+    }
+
     @Test func adaptiveFieldsFollowOnlyActiveAmountsAndMasks() throws {
         let tone = RenderPlan.AdaptiveTone(amounts: .init(texture: 0.3), local: [
             .init(mask: 0, value: .init(highlights: 0.2)), .init(mask: 1, value: .init(clarity: 0.2)),
@@ -309,6 +375,70 @@ struct RendererTests {
             tone.shadowExposureEV = 1.25
             let stages: [RenderPlan.Stage] = [.exposure(.init(gain: exp2(1.25))), .adaptiveTone(tone)]
             let result = try compare(renderer, plan(stages, proxyEdge: 160), developed: scene, width: 160, height: 120)
+            #expect(result.meetsSpatial, "\(result)")
+        }
+    }
+
+    @Test func combinedToneGainKeepsItsOrderOnTheGPU() throws {
+        // A small group of lights in a very dark frame puts the steep part
+        // of both knees on the same interval. Read the actual table before
+        // filtering or a display transform can hide a reversal.
+        let picture = ReferenceImage(width: 128, height: 48) { x, _ in
+            let light = x < 124 ? exp2(-11.0) : 0.125
+            return [light, light, light]
+        }
+        let texture = try gpu.texture(width: picture.width, height: picture.height, format: .rgba32Float, label: "meter")
+        var rgba = [Float]()
+        for i in stride(from: 0, to: picture.pixels.count, by: 3) {
+            rgba += [picture.pixels[i], picture.pixels[i + 1], picture.pixels[i + 2], 1]
+        }
+        try rgba.withUnsafeBytes { try gpu.write($0, rowBytes: picture.width * 16, to: texture) }
+        var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -1, shadows: 1))
+        tone.shadowExposureEV = 0
+        tone.shadowLevels = .init(whites: 0, blacks: 0, contrast: 0)
+        let pass = try RenderPass(renderer: renderer, plan: plan([.adaptiveTone(tone)]), source: ImageSource(picture),
+                                  width: picture.width, height: picture.height, mattes: MaskMattes(), output: .linear,
+                                  transients: Transients(gpu: gpu))
+        var commands = Commands()
+        let fields = try pass.adaptiveToneFields(texture, tone, needs: [.middles], commands: &commands)
+        guard case .adaptiveTone(_, _, _, let table?) = fields else {
+            Issue.record("Missing global shadow curve")
+            return
+        }
+        let read = commands.read(table)
+        try gpu.run(commands, label: "combined tone curve")
+        let values = read.floats
+        try #require(table.width == 259)
+        let light = (0..<256).map { i in Float(i) / 8 + values[4 * (3 + i)] }
+        let slopes = (1..<256).map { (light[$0] - light[$0 - 1]) * 8 }
+        #expect(slopes.allSatisfy { $0 >= 0.0299 })
+        #expect(slopes.contains { $0 < 0.031 })
+    }
+
+    @Test func measuredShadowCurveSharesItsMeterWithMasksAndAirlight() throws {
+        var split = Mask(area: MaskArea(type: "linear"))
+        split.area.from = [0.1, 0.5]
+        split.area.to = [0.9, 0.5]
+        for h in [-1.0, 0, 0.4] {
+            var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: h, shadows: 1, clarity: 0.45, dehaze: 0.12),
+                                               local: [.init(mask: 0, value: .init(highlights: 0.2, shadows: -1.25))])
+            tone.shadowExposureEV = -1.25
+            tone.shadowLevels = .init(whites: 8, blacks: -10, contrast: 17)
+            try spatial([.adaptiveTone(tone)], masks: [split], proxyEdges: [160, 101, 63])
+        }
+    }
+
+    @Test func measuredShadowCurveHandlesSparseLightsAndCollapsedRanks() throws {
+        for (w, h) in [(1, 1), (2, 1), (1, 15), (3, 5), (127, 95)] {
+            let scene = ReferenceImage(width: w, height: h) { x, y in
+                if x < w / 20 { return [1.25, 0.4, 0.7] }
+                let light = exp2(-12.0 + 7 * Double(x) / Double(w))
+                return y.isMultiple(of: 3) ? [light, light, light] : [1.3 * light, light, 0.3 * light]
+            }
+            var tone = RenderPlan.AdaptiveTone(amounts: .init(shadows: 0.75))
+            tone.shadowExposureEV = 1
+            tone.shadowLevels = .init(whites: 0, blacks: 0, contrast: 0)
+            let result = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 128), developed: scene, width: w, height: h)
             #expect(result.meetsSpatial, "\(result)")
         }
     }
@@ -567,6 +697,12 @@ struct RendererTests {
             RenderPlan.Local(mask: 0, value: RenderPlan.LocalTone(channels: channels, tone: more)),
             RenderPlan.Local(mask: 1, value: RenderPlan.LocalTone(tone: less)),
         ]
+        // Exercise both scene gains and the local table offsets in one
+        // program, with display contrast still using the picture meter.
+        var scene = RenderPlan.ToneCurve(curve: curves[0], levels: .init(whites: 0, blacks: 0, contrast: 20), localTones: tones)
+        scene.scene = .init(whites: -66, blacks: 95, gray: scene.middleGray(), linear: false)
+        let combined = try compare(renderer, plan([.toneCurve(scene)], masks: [ring, corner]), developed: developed, width: 96, height: 64)
+        #expect(combined.meetsPerPixel, "\(combined)")
         for curve in curves {
             for levels in settings {
                 let stages: [RenderPlan.Stage] = [

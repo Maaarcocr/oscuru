@@ -211,21 +211,26 @@ public enum FittedModel {
         return [1, cos(r), sin(r), cos(2 * r), sin(2 * r), cos(3 * r), sin(3 * r)]
     }
 
-    static func windowWeights(_ hue: Double, _ w: Parameters.HueWindows) -> [Double] {
-        let h = mod(hue, 360)
-        let c = w.centres.map { mod($0, 360) }
-        var out = [Double](repeating: 0, count: 8)
+    /// Resolve exactly one adjacent pair in a single turn of the colour wheel.
+    /// Two independent modulo tests can both miss a hue one ulp below a centre.
+    static func windowWeights(_ hue: Double, _ w: Parameters.HueWindows) -> SIMD8<Double> {
+        let start = w.centres[0]
+        let h = mod(hue - start, 360)
+        var weights = SIMD8<Double>.zero
+        var lower = 0.0
         for i in 0..<8 {
-            let span = mod(c[(i + 1) % 8] - c[i], 360)
-            let t = mod(h - c[i], 360) / span
-            guard t < 1 else { continue }
-            let tt = clip(t, 0, 1)
-            let a = pow(tt, w.power), b = pow(1 - tt, w.power)
-            let sb = a / (a + b)
-            out[i] += 1 - sb
-            out[(i + 1) % 8] += sb
+            let upper = i == 7 ? 360 : w.centres[i + 1] - start
+            if h <= upper {
+                let t = clip((h - lower) / (upper - lower), 0, 1)
+                let a = pow(t, w.power), b = pow(1 - t, w.power)
+                let mix = a / (a + b)
+                weights[i] = 1 - mix
+                weights[(i + 1) % 8] = mix
+                break
+            }
+            lower = upper
         }
-        return out
+        return weights
     }
 
     static func roundChroma(_ h: Double, _ amp: Double) -> Double {
@@ -243,6 +248,29 @@ public enum FittedModel {
     static func mixFeat(_ s: Double, _ v: Double) -> [Double] { [1, s, v, s * v, v * v, s * s] }
 
     enum HSLKind { case hue, saturation, luminance }
+
+    /// Camera Raw's luminance adjustment keeps hue. Fit the logarithms of the
+    /// saturation and value ratios to keep both positive at the gamut boundary.
+    /// Each half holds the 15 terms s^i sqrt(v)^j, i + j ≤ 4, ordered by i then j.
+    /// Evaluate by Horner's rule without allocating a feature array per cube node.
+    static func rangeLuminance(_ h: Double, _ s: Double, _ v: Double, _ e: Double,
+                               saturation: [Double], value: [Double]) -> RGB {
+        let u = max(0, v).squareRoot()
+        func ratio(_ coefficients: [Double]) -> Double {
+            var k = 15
+            var polynomial = 0.0
+            for degree in 0...4 {
+                var row = 0.0
+                for _ in 0...degree {
+                    k -= 1
+                    row = row * u + (coefficients[k] + e * coefficients[k + 15])
+                }
+                polynomial = polynomial * s + row
+            }
+            return exp(clip(e * polynomial, -20, 20))
+        }
+        return rgb(h, clip(s * ratio(saturation), 0, 1), clip(v * ratio(value), 0, 1))
+    }
 
     static func hslOne(_ lin: RGB, _ P: Parameters.HSL, _ ci: Int, _ kind: HSLKind, _ a: Double, weight: Double) -> RGB {
         let win = P.windows
@@ -275,7 +303,7 @@ public enum FittedModel {
             return rgb(h, clip(s2, 0, 1), max(v * (1 + e * dot(F, coef.value)), 0))
         case .luminance:
             let coef = a > 0 ? colour.luminancePositive : colour.luminanceNegative
-            return rgb(h, clip(s * (1 + dot(A, coef.saturation)), 0, 1), max(v * (1 + dot(A, coef.value)), 0))
+            return rangeLuminance(h, s, v, e, saturation: coef.saturation, value: coef.value)
         }
     }
 

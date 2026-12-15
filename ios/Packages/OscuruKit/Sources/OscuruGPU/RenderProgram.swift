@@ -398,12 +398,14 @@ struct RenderRun {
         static let dehaze = Self(rawValue: 4)
         static let middles = Self(rawValue: 8)
         static let backlitShadows = Self(rawValue: 16)
+        static let soften = Self(rawValue: 32)
 
-        var needsBase: Bool { !isDisjoint(with: [.clarity, .middles]) }
-        var needsProxy: Bool { needsBase || contains(.dehaze) }
+        var needsBase: Bool { !isDisjoint(with: [.soften, .middles]) }
+        var needsProxy: Bool { needsBase || contains(.clarity) || contains(.dehaze) }
 
         mutating func include(_ amounts: RenderPlan.AdaptiveTone.Amounts) {
-            if amounts.clarity != 0 { insert(.clarity) }
+            if amounts.clarity < 0 { insert(.soften) }
+            if amounts.clarity > 0 { insert(.clarity) }
             if amounts.texture != 0 { insert(.texture) }
             if amounts.dehaze != 0 { insert(.dehaze) }
             if amounts.highlights != 0 || amounts.shadows != 0 { insert(.middles) }
@@ -506,8 +508,8 @@ extension RenderProgram {
                 }
                 ops.append((Op.adaptiveTone, at))
             case .toneCurve(let tone):
-                // Whites, Blacks and Contrast follow the picture's levels, worked out once for the
-                // whole render (`RenderPass.pictureLevels`): no segment of their own.
+                // Scene gains use the camera's gray. Only the remaining display
+                // controls need the picture levels measured by RenderPass.
                 let finish = cameraFinish(tone)
                 let curve = table(tone.curve)
                 let global = tone.levels.map { levels($0) } ?? Self.none
@@ -523,6 +525,11 @@ extension RenderProgram {
                 float(tone.shoulder ?? 0)
                 float(tone.greenKnee ?? 0)
                 uint(finish)
+                float(tone.scene?.whiteScale ?? 1)
+                float(tone.scene?.whiteRate ?? 0)
+                float(tone.scene?.whiteSpan ?? 0)
+                float(tone.scene?.blackLift ?? 0)
+                float(tone.scene?.blackKnee ?? 1)
                 for (mask, channels, toned) in list {
                     uint(mask)
                     uint(channels)
@@ -577,10 +584,17 @@ extension RenderProgram {
                 let scene = vignette.lighten ? Self.none : table(vignette.toScene)
                 let display = vignette.lighten ? Self.none : table(vignette.toDisplay)
                 let at = offset
-                flag(vignette.lighten)
-                uint(radius)
-                uint(scene)
-                uint(display)
+                if let light = vignette.light {
+                    let axes = light.axes(width: frame.width, height: frame.height)
+                    uint(2)
+                    uint(radius)
+                    floats([light.white, axes.x, axes.y, axes.z])
+                } else {
+                    flag(vignette.lighten)
+                    uint(radius)
+                    uint(scene)
+                    uint(display)
+                }
                 ops.append((Op.vignette, at))
             case .halation(let halation):
                 start(.halation(index: index, halation))

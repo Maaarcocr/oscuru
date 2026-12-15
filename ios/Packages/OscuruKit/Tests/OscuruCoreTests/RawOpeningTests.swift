@@ -108,6 +108,78 @@ final class RawOpeningTests: XCTestCase {
         XCTAssertTrue(RenderPlan(state: state, defaults: defaults, aspect: 1).stages.isEmpty)
     }
 
+    func testBrightRawVignetteFollowsWhiteBalanceAndExposureBeforeTheCurve() throws {
+        var facts = try phone()
+        let defaults = facts.photoDefaults
+        var state = EditingState(defaults: defaults)
+        try state.set(["PostCropVignetteAmount": 75, "Shadows2012": 30, "Exposure2012": 0])
+        func plan(_ f: RawFacts?) -> RenderPlan {
+            RenderPlan(state: state, defaults: defaults, aspect: 1, rawFacts: f)
+        }
+        func light() throws -> Double {
+            let p = plan(facts)
+            let i = try XCTUnwrap(p.stages.firstIndex { if case .vignette = $0 { return true }; return false })
+            XCTAssertGreaterThan(i, 0)
+            XCTAssertLessThan(i + 1, p.stages.count)
+            guard case .vignette(let v) = p.stages[i],
+                  case .adaptiveTone = p.stages[i - 1], case .toneCurve = p.stages[i + 1] else {
+                XCTFail("The vignette must follow metering and precede the camera curve")
+                return -1
+            }
+            return try XCTUnwrap(v.light).white
+        }
+        let base = try light()
+        XCTAssertGreaterThan(base, 0)
+        try state.set(["Exposure2012": 1])
+        XCTAssertEqual(try light(), base * 2, accuracy: 1e-10)
+        try state.set(["Temperature": 3200, "Tint": 15])
+        let p = plan(facts)
+        let transform = try XCTUnwrap(facts.cameraColor).transform(p.raw)
+        let weakest = try XCTUnwrap(transform.cameraWhite.min())
+        let gain = try XCTUnwrap(p.stages.compactMap { stage -> Double? in
+            if case .exposure(let e) = stage { return e.gain }
+            return nil
+        }.first)
+        XCTAssertEqual(try light(), gain * exp2(facts.baselineExposure) / weakest, accuracy: 1e-10)
+
+        func checkDisplay(_ f: RawFacts?) throws {
+            let stages = plan(f).stages
+            let i = try XCTUnwrap(stages.firstIndex { if case .vignette = $0 { return true }; return false })
+            if case .vignette(let v) = stages[i] { XCTAssertNil(v.light) }
+            XCTAssertFalse(stages.dropFirst(i).contains { if case .toneCurve = $0 { return true }; return false })
+        }
+        try checkDisplay(nil)
+        var embedded = facts
+        embedded.profile.toneCurve = [0, 0, 1, 1]
+        try checkDisplay(embedded)
+        try state.set(["PostCropVignetteAmount": -60])
+        try checkDisplay(facts)
+        facts.cameraColor = nil
+        try state.set(["PostCropVignetteAmount": 75])
+        try checkDisplay(facts)
+    }
+
+    func testVignetteDistanceAndFeatherAreInTheOutputFrame() {
+        typealias Light = RenderPlan.Vignette.Light
+        let circle = Light(white: 1, roundness: 1)
+        XCTAssertEqual(circle.axes(width: 200, height: 100).z, 0.8, accuracy: 1e-12)
+        XCTAssertEqual(circle.axes(width: 100, height: 200).z, 0.2, accuracy: 1e-12)
+        let rectangle = Light(white: 1, roundness: -1).axes(width: 200, height: 100)
+        XCTAssertEqual(rectangle.x, 10, accuracy: 1e-12)
+        XCTAssertEqual(rectangle.y, 5, accuracy: 1e-12)
+        XCTAssertEqual(rectangle.z, 0.5)
+        let soft = Light.falloff(amount: 1, midpoint: 0.5, feather: 1)
+        XCTAssertEqual(soft.evaluate(0), 0)
+        XCTAssertEqual(soft.evaluate(0.25), 0.0508760882, accuracy: 1e-7)
+        XCTAssertEqual(soft.evaluate(0.5), 0.2140411405, accuracy: 1e-7)
+        XCTAssertEqual(soft.evaluate(1), 1)
+        let hard = Light.falloff(amount: 0.5, midpoint: 0.5, feather: 0)
+        XCTAssertEqual(hard.evaluate(0.25), 0, accuracy: 1e-10)
+        XCTAssertEqual(hard.evaluate(0.5), 0.2140411405 * 0.2140411405, accuracy: 1e-7)
+        XCTAssertEqual(hard.evaluate(0.75), 0.2140411405, accuracy: 1e-7)
+        XCTAssertTrue(zip(hard.values, hard.values.dropFirst()).allSatisfy { $0 <= $1 })
+    }
+
     func testEmbeddedToneReplacesCameraResponseAndKeepsUserExposure() throws {
         var profile = EmbeddedProfile()
         profile.toneCurve = [0, 0, 0.25, 0.5, 1, 1]
@@ -190,6 +262,210 @@ final class RawOpeningTests: XCTestCase {
         facts.isMosaic = true
         facts.profile.toneCurve = [0, 0, 1, 1]
         XCTAssertNil(exposure())
+    }
+
+    func testSceneLevelsRunOnceAndLeaveShadowMeteringIntact() throws {
+        var facts = try phone()
+        var state = EditingState()
+        func plan(_ facts: RawFacts?) -> RenderPlan {
+            RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
+        }
+        func tone(_ facts: RawFacts?) throws -> RenderPlan.ToneCurve {
+            try XCTUnwrap(plan(facts).stages.compactMap { stage in
+                if case .toneCurve(let t) = stage { return t }
+                return nil
+            }.first)
+        }
+        try state.set(["Whites2012": -66, "Blacks2012": 95, "Shadows2012": 35, "Contrast2012": 12])
+        let scene = try XCTUnwrap(tone(facts).scene)
+        XCTAssertLessThan(scene.whiteRate, 0)
+        XCTAssertGreaterThan(scene.blackLift, 0)
+        XCTAssertEqual(try tone(facts).levels, .init(whites: 0, blacks: 0, contrast: 12))
+        let adaptive = try XCTUnwrap(plan(facts).stages.compactMap { stage in
+            if case .adaptiveTone(let t) = stage { return t }
+            return nil
+        }.first)
+        XCTAssertEqual(adaptive.shadowLevels, .init(whites: -66, blacks: 95, contrast: 12))
+        try state.set(["Contrast2012": 0])
+        XCTAssertNil(try tone(facts).levels)
+        XCTAssertNil(try tone(nil).scene)
+        XCTAssertEqual(try tone(nil).levels, .init(whites: -66, blacks: 95, contrast: 0))
+        facts.isMosaic = false
+        XCTAssertNil(try tone(facts).scene)
+        facts.isMosaic = true
+        try state.set(["ConvertToGrayscale": true])
+        XCTAssertNil(try tone(facts).scene)
+        try state.set(["ConvertToGrayscale": false, "Whites2012": 20, "Blacks2012": -10])
+        XCTAssertNil(try tone(facts).scene)
+        XCTAssertEqual(try tone(facts).levels, .init(whites: 20, blacks: -10, contrast: 0))
+        try state.set(["Whites2012": -50])
+        XCTAssertEqual(try tone(facts).levels, .init(whites: 0, blacks: -10, contrast: 0))
+        try state.set(["Whites2012": 20, "Blacks2012": 50])
+        XCTAssertEqual(try tone(facts).levels, .init(whites: 20, blacks: 0, contrast: 0))
+    }
+
+    func testLinearProfilePreservesBlackAndDoesNotMoveTheLiftWhenWhitesStarts() throws {
+        var facts = try phone()
+        facts.profile.toneCurve = [0, 0, 1, 1]
+        var state = EditingState()
+        func tone() throws -> RenderPlan.ToneCurve {
+            let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
+            return try XCTUnwrap(plan.stages.compactMap { stage in
+                if case .toneCurve(let t) = stage { return t }
+                return nil
+            }.first)
+        }
+        try state.set(["Whites2012": 0, "Blacks2012": 100])
+        let first = try XCTUnwrap(tone().scene)
+        XCTAssertEqual(try tone().middleGray(), pow(66.0 / 116.0, 3.0), accuracy: 1e-5)
+        try state.set(["Whites2012": -0.01])
+        let both = try XCTUnwrap(tone().scene)
+        XCTAssertEqual(first.blackKnee, both.blackKnee)
+        XCTAssertEqual(first.blackLift, both.blackLift)
+        try state.set(["Whites2012": -100])
+        let combined = try tone()
+        var image = ReferenceImage(width: 1025, height: 1) { x, _ in
+            let y = Double(x) / 1024
+            return [y, 0.6 * y, 0.4 * y]
+        }
+        ReferenceRenderer.toneCurve(&image, combined) { _ in nil }
+        XCTAssertEqual(image[0, 0], [0, 0, 0])
+        for i in 1..<1025 {
+            let p = image[i, 0]
+            XCTAssertGreaterThan(p[0], image[i - 1, 0][0])
+            XCTAssertEqual(p[1], 0.6 * p[0], accuracy: 0.00001)
+            XCTAssertEqual(p[2], 0.4 * p[0], accuracy: 0.00001)
+        }
+    }
+
+    func testSceneLevelsMatchTheMeasuredLinearRawRamp() throws {
+        // Neutral 48 px squares on a generated RGGB DNG. The profile is
+        // linear, with unit white balance, no default black and no NR.
+        // Each reference is the mean of the three linear ProPhoto channels
+        // in the central 14 × 14 pixels of a full-size Lightroom export.
+        var facts = try phone()
+        facts.profile.toneCurve = [0, 0, 1, 1]
+        let input = [0.002, 0.008, 0.018, 0.032, 0.048, 0.072, 0.102, 0.140,
+                     0.188, 0.242, 0.304, 0.376, 0.468, 0.546, 0.660, 0.792]
+        func check(whites: Double, reference: [Double], peak: Double) throws {
+            var state = EditingState()
+            try state.set(["Whites2012": .number(whites), "Blacks2012": 50])
+            let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
+            let tone = try XCTUnwrap(plan.stages.compactMap { stage in
+                if case .toneCurve(let t) = stage { return t }
+                return nil
+            }.first)
+            var image = ReferenceImage(width: input.count, height: 1) { x, _ in
+                [input[x], input[x], input[x]]
+            }
+            ReferenceRenderer.toneCurve(&image, tone) { _ in nil }
+            XCTAssertEqual(reference.count, input.count)
+            let stops = reference.indices.map { abs(log2(image[$0, 0][1] / reference[$0])) }
+            XCTAssertLessThan(stops.reduce(0, +) / Double(stops.count), 0.036)
+            XCTAssertLessThan(try XCTUnwrap(stops.max()), peak)
+        }
+        try check(whites: 0, reference: [
+            0.002708, 0.010664, 0.023303, 0.040095, 0.058383, 0.084596, 0.116094, 0.154796,
+            0.202698, 0.255849, 0.316514, 0.386797, 0.476631, 0.552908, 0.664633, 0.794454
+        ], peak: 0.045)
+        // The largest remaining difference is in the brightest square.
+        try check(whites: -50, reference: [
+            0.002708, 0.010579, 0.022923, 0.038993, 0.056075, 0.079832, 0.107324, 0.139667,
+            0.177894, 0.218637, 0.263953, 0.316305, 0.385567, 0.448767, 0.552816, 0.697680
+        ], peak: 0.21)
+    }
+
+    func testMeteredShadowCurveUsesOnlyFittedPositiveGlobalLift() throws {
+        var facts = try phone()
+        var state = EditingState()
+        func adaptive() throws -> RenderPlan.AdaptiveTone {
+            let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
+            return try XCTUnwrap(plan.stages.compactMap { stage in
+                if case .adaptiveTone(let tone) = stage { return tone }
+                return nil
+            }.first)
+        }
+        try state.set(["Exposure2012": 1.25, "Highlights2012": -68])
+        XCTAssertNil(ShadowResponse(try adaptive()))
+        try state.set(["Shadows2012": -12])
+        XCTAssertNil(ShadowResponse(try adaptive()))
+        try state.set(["Shadows2012": 35, "Contrast2012": 17, "Whites2012": -8, "Blacks2012": -10])
+        let tone = try adaptive()
+        let response = try XCTUnwrap(ShadowResponse(tone))
+        let weights = response.coefficients(key: -4.5, p90: -2.25, p99: -0.75, bright: 1.2, dark: 1, saturation: 0.35)
+        // Fixed row from the independent double-precision fit. All six adjustments
+        // are nonzero to catch swapped columns and signs in the interaction terms.
+        let expected = [-0.00797289, -0.00654486, -0.16286846, 0.01495030, 0.12467776, 0.02606624, -0.02599258]
+        for i in expected.indices { XCTAssertEqual(weights[i], expected[i], accuracy: 1e-7) }
+        let middle = log2(0.18)
+        let curve = response.curve(weights, key: -4.5, p90: -2.25, midH: middle + 0.75 * (-2.25 - middle - 1.5),
+                                   midS: (middle - 4.5) * 0.5) { _ in 0 }
+        XCTAssertEqual(curve.sample(-8).x, 0.02706554, accuracy: 1e-7)
+        XCTAssertEqual(curve.sample(-4).y, 0.01049561, accuracy: 1e-7)
+        XCTAssertEqual(curve.sample(-32), curve.sample(-20))
+        XCTAssertEqual(curve.sample(20), curve.sample(11.875))
+        // Only the camera's baseline controls the taper. Keep the 1.25 stop
+        // exposure edit fixed as the baseline crosses both boundaries.
+        for (ev, scale) in [(1.5, 1.0), (2, 0.5), (2.5, 0), (4, 0)] {
+            facts.baselineExposure = ev
+            let faded = try XCTUnwrap(ShadowResponse(try adaptive()))
+            XCTAssertEqual(faded.rows, response.rows.map { $0 * scale })
+        }
+        facts.isMosaic = false
+        XCTAssertNil(ShadowResponse(try adaptive()))
+        facts.isMosaic = true
+        facts.profile.toneCurve = [0, 0, 1, 1]
+        XCTAssertNil(ShadowResponse(try adaptive()))
+    }
+
+    func testOverlappingShadowAndHighlightKneesKeepTheCombinedResponseIncreasing() throws {
+        var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -1, shadows: 1))
+        tone.shadowLevels = .init(whites: -8, blacks: -10, contrast: 0)
+        tone.shadowExposureEV = 0
+        let fit = try XCTUnwrap(ShadowResponse(tone))
+        let middle = log2(0.18)
+        for key in [-12.0, -8, -4, -2, 0] {
+            for span in [0.0, 0.5, 1.5, 4, 8] {
+                let p90 = key + span
+                let h = middle + 0.75 * (p90 - middle - 1.5), s = (middle + key) * 0.5
+                let coefficients = fit.coefficients(key: key, p90: p90, p99: p90 + 2, bright: 1.5, dark: 2, saturation: 0.4)
+                let curve = fit.curve(coefficients, key: key, p90: p90, midH: h, midS: s) { base in
+                    let x = base - key - 1.3217
+                    let rise = max(x, 0) + 0.458 * log1p(exp(-abs(x) / 0.458))
+                    let shadows = 1.5 * (1 - ColorPipeline.smoothstep(s - 3, s + 0.375, base))
+                    return shadows - (0.0888 + 0.8017 * rise)
+                }
+                var minimum = Double.infinity
+                var previous = -20 + curve.sample(-20).x
+                for i in 1...2048 {
+                    let light = Double(i) / 64 - 20
+                    let value = light + curve.sample(light).x
+                    minimum = min(minimum, (value - previous) * 64)
+                    previous = value
+                }
+                XCTAssertGreaterThanOrEqual(minimum, 0.03 - 1e-10)
+            }
+        }
+    }
+
+    func testOpposingMaskCancelsTheMeteredShadowCorrection() {
+        let scene = ReferenceImage(width: 64, height: 32) { x, _ in
+            let light = exp2(Double(x) * 0.125 - 8)
+            return [light, 0.8 * light, 0.4 * light]
+        }
+        var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.65, shadows: 0.5),
+                                          local: [.init(mask: 0, value: .init(shadows: -0.5))])
+        tone.shadowExposureEV = -0.25
+        func render(_ weight: Float) -> [Float] {
+            var output = scene
+            let weights = [Float](repeating: weight, count: scene.width * scene.height)
+            ReferenceRenderer.adaptiveTone(&output, tone, weight: { _ in weights }, coarse: scene)
+            return output.pixels
+        }
+        let cancelled = render(1), active = render(0)
+        tone.shadowLevels = .init(whites: 0, blacks: 0, contrast: 0)
+        XCTAssertEqual(render(1), cancelled)
+        XCTAssertNotEqual(render(0), active)
     }
 
     func testDimSubjectWithADarkTailUsesOneFrameWideCorrection() {
