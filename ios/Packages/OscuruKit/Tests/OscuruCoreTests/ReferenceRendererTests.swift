@@ -350,6 +350,33 @@ final class ReferenceRendererTests: XCTestCase {
         }
     }
 
+    func testLevelLiftApproachesNeutralBlackWithoutChangingTargetLuminance() {
+        let image = FittedModel.ImageLevels(p1: 0, p50: 0.146, p999: 0.98494, mean: 0.35324)
+        for (whites, blacks) in [(0.0, 100.0), (-100.0, 0.0), (15.0, 43.0)] {
+            let levels = RenderPlan.Levels(whites: whites, blacks: blacks, contrast: 0)
+            func apply(_ p: [Double]) -> [Double] { ReferenceRenderer.toneLevels(p, levels, image) }
+            let black = apply([0, 0, 0])
+            if blacks == 100 { XCTAssertGreaterThan(black[0], 0) }
+            for primary in 0..<3 {
+                for signal in [0.0, 1e-12, 1e-8, 0.000185, 0.001, 0.05, 0.4] {
+                    var p = [0.0, 0.0, 0.0]
+                    p[primary] = signal
+                    let y = ReferenceRenderer.prophotoLuminance(p)
+                    let neutral = apply([y, y, y])
+                    let result = apply(p)
+                    XCTAssertEqual(ReferenceRenderer.prophotoLuminance(result), neutral[0], accuracy: 1e-12)
+                    XCTAssertTrue(result.allSatisfy { $0.isFinite && $0 >= 0 })
+                    if signal < 1e-7 {
+                        for c in 0..<3 { XCTAssertEqual(result[c], black[c], accuracy: 1e-6) }
+                    }
+                    if signal == 0.000185 {
+                        XCTAssertLessThan(result[primary] - result[(primary + 1) % 3], 0.005)
+                    }
+                }
+            }
+        }
+    }
+
     /// Same six Lightroom patches as the Contrast test. The weakest channel
     /// can go to zero while the other two still carry colour.
     func testLowerBlacksOnColouredPatches() {
@@ -472,6 +499,28 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertGreaterThan(image[32, 3][0], image[32, 48][0])
         XCTAssertGreaterThan(image[96, 3][0], image[32, 3][0])
         XCTAssertLessThan(image[96, 3][0], 0.25 / 8)
+    }
+
+    func testLoweringExposureDoesNotTurnAFlatSubjectIntoDeepShadows() {
+        let level = 1.0 / 64
+        let scene = grey(level)
+        func stops(_ ev: Double?, global: Double = 1, local: Double = 0) -> Double {
+            var result = scene
+            var tone = RenderPlan.AdaptiveTone(amounts: .init(shadows: global))
+            tone.shadowExposureEV = ev
+            tone.local = [.init(mask: 0, value: .init(shadows: local))]
+            let mask = [Float](repeating: 1, count: scene.width * scene.height)
+            ReferenceRenderer.adaptiveTone(&result, tone, weight: { _ in mask }, coarse: scene)
+            return log2(result[3, 3][0] / level)
+        }
+        let lift = stops(-2)
+        XCTAssertGreaterThan(lift, 0)
+        XCTAssertLessThan(lift, 0.2)
+        XCTAssertGreaterThan(stops(0), 0.9)
+        XCTAssertEqual(stops(0), stops(nil), accuracy: 1e-6)
+        XCTAssertEqual(stops(-2, local: -1), 0, accuracy: 1e-6)
+        XCTAssertEqual(stops(-2, global: 0, local: 1), stops(nil), accuracy: 1e-6)
+        XCTAssertEqual(stops(-2, local: -0.5), 0.5 * lift, accuracy: 1e-6)
     }
 
     func testShadowsLiftTheDarkAndLeaveTheBright() {
@@ -839,6 +888,115 @@ final class ReferenceRendererTests: XCTestCase {
         let out = ReferenceRenderer.renderLinear(plan, developed: base, areas: [other], width: 8, height: 8)
         XCTAssertEqual(out[4, 0][1], 0.2, accuracy: 1e-6)
         XCTAssertEqual(out[4, 7][1], 0.6, accuracy: 0.02)
+    }
+
+    func testManualTransformRevealsWhiteAfterExposure() throws {
+        var state = EditingState()
+        try state.set(["PerspectiveScale": .number(50)])
+        var g = RenderPlan.geometry(state.crop, aspect: 4.0 / 3, develop: state.develop)
+        // The file warp maps some covered pixels beyond the sensor. These still clamp.
+        g.lens = .init(radial: [1.5, 0, 0, 0])
+        let out = ReferenceRenderer.renderLinear(
+            plan([.geometry(g), .exposure(.init(gain: 0.25))]), developed: grey(0.5), width: 16, height: 12)
+        // Lightroom at Scale 50 leaves exactly the central quarter of the canvas covered.
+        for y in 0..<12 {
+            for x in 0..<16 {
+                let covered = (4..<12).contains(x) && (3..<9).contains(y)
+                XCTAssertEqual(out[x, y][0], covered ? 0.125 : 1, accuracy: 1e-6)
+            }
+        }
+    }
+
+    func testCanvasFollowsManualDistortionOnly() throws {
+        var state = EditingState()
+        try state.set(["LensManualDistortionAmount": .number(100)])
+        let manual = RenderPlan.geometry(state.crop, aspect: 4.0 / 3, develop: state.develop)
+        var file = RenderPlan.geometry(state.crop, aspect: 4.0 / 3)
+        file.lens = .init(radial: manual.distortion)
+        func render(_ g: RenderPlan.Geometry) -> ReferenceImage {
+            ReferenceRenderer.renderLinear(plan([.geometry(g)]), developed: grey(0.25), width: 64, height: 48)
+        }
+        let result = render(manual)
+        // The polynomial returns to unity at the corner. The top middle crosses the edge.
+        XCTAssertEqual(result[32, 0], [1, 1, 1])
+        XCTAssertEqual(result[0, 0][0], 0.25, accuracy: 1e-6)
+        XCTAssertEqual(result[32, 24][0], 0.25, accuracy: 1e-6)
+        XCTAssertEqual(render(file)[32, 0][0], 0.25, accuracy: 1e-6)
+    }
+
+    func testPerspectiveShiftInFractionsOfTheUprightFrame() {
+        // Offsets from the white border on Lightroom charts at X = Y = 40.
+        // An antialiased boundary can occupy part of the next pixel.
+        for (width, height, left, bottom) in [(768, 512, 248, 165), (512, 768, 165, 248), (640, 640, 162, 162), (896, 448, 360, 179)] {
+            let w = Double(width), h = Double(height)
+            for sign in [-1.0, 1.0] {
+                let m = FittedModel.perspective(x: sign * 40, y: sign * 40, imageAspect: w / h)
+                XCTAssertEqual(-sign * m[2] * w, Double(left), accuracy: 1.5)
+                XCTAssertEqual(sign * m[5] * h, Double(bottom), accuracy: 1.5)
+            }
+        }
+    }
+
+    func testTiltUsesEquivalentFocalLengthAndAnUntaggedFallback() {
+        // Measured axis scale and projective term from two Lightroom exports and a line grid.
+        let settings = FittedSettings(["PerspectiveHorizontal": 100])
+        for (mm, scale, slope) in [(26.0, 0.757928, 0.454758), (29, 0.695760, 0.417481), (35, 0.595259, 0.357289), (105, 0.498618, 0.142429)] {
+            let m = FittedModel.perspectiveMatrix(settings, focalLength35mm: mm)
+            XCTAssertEqual(m[0, 0], scale, accuracy: 0.0002)
+            XCTAssertEqual(m[2, 0], slope, accuracy: 0.0002)
+            XCTAssertEqual(m[1, 1], 1)
+        }
+        let grid = FittedModel.perspectiveMatrix(settings, focalLength35mm: 35)
+        for missing in [nil, 0.0, -1.0, Double.nan, Double.infinity] {
+            XCTAssertEqual(FittedModel.perspectiveMatrix(settings, focalLength35mm: missing), grid)
+        }
+    }
+
+    func testTransformMovesThePivotBeforeScalingAndTilting() {
+        let ratio = 4.0 / 3
+        let m = FittedModel.perspective(vertical: -27, horizontal: 50, rotate: 7, scale: 64, aspect: -54,
+                                        x: -21, y: 14, imageAspect: ratio)
+        let g = RenderPlan.Geometry(outputAspect: ratio, homography: m)
+        // The shifted origin still maps to the source centre after any of these operations.
+        let unit = 0.009 * hypot(ratio, 1.0) / 2
+        let pivot = ReferenceRenderer.place(g, 0.5 - 21 * unit, 0.5 - 14 * unit, sourceWidth: 768, sourceHeight: 576)
+        XCTAssertEqual(pivot.0, 0.5, accuracy: 1e-12)
+        XCTAssertEqual(pivot.1, 0.5, accuracy: 1e-12)
+        // Two independent grid combinations checked against Lightroom's checkerboard and borders.
+        let centre = ReferenceRenderer.place(g, 0.5, 0.5, sourceWidth: 768, sourceHeight: 576)
+        XCTAssertEqual(centre.0, 0.7174432, accuracy: 1e-6)
+        XCTAssertEqual(centre.1, 0.6386738, accuracy: 1e-6)
+        let n = FittedModel.perspective(vertical: 60, horizontal: -50, rotate: -6, scale: 135, aspect: 72,
+                                        x: 16, y: -24, imageAspect: ratio)
+        let other = RenderPlan.Geometry(outputAspect: ratio, homography: n)
+        let p = ReferenceRenderer.place(other, 0.24, 0.76, sourceWidth: 768, sourceHeight: 576)
+        XCTAssertEqual(p.0, 0.2676372, accuracy: 1e-6)
+        XCTAssertEqual(p.1, 0.4625411, accuracy: 1e-6)
+    }
+
+    func testHorizontalTiltFollowsTheSensorOnAPortrait() throws {
+        var state = EditingState()
+        try state.set(["PerspectiveHorizontal": 100])
+        let g = RenderPlan.geometry(state.crop, aspect: 2.0 / 3, develop: state.develop, focalLength35mm: 24, orientation: 8)
+        // The Lightroom export of the rotated 24 mm frame has its contraction on the vertical axis.
+        let expected = RenderPlan.Geometry(outputAspect: 2.0 / 3, homography: FittedModel.perspective(vertical: -100, imageAspect: 2.0 / 3, focalLength35mm: 24))
+        for (u, v) in [(0.5, 0.5), (0.25, 0.75), (0.75, 0.25)] {
+            let p = ReferenceRenderer.place(g, u, v, sourceWidth: 4000, sourceHeight: 6000)
+            let q = ReferenceRenderer.place(expected, u, v, sourceWidth: 4000, sourceHeight: 6000)
+            XCTAssertEqual(p.0, q.0, accuracy: 1e-10)
+            XCTAssertEqual(p.1, q.1, accuracy: 1e-10)
+        }
+    }
+
+    func testFractionalCanvasCoverageOnAShiftedChart() throws {
+        var state = EditingState()
+        try state.set(["PerspectiveX": 40])
+        let g = RenderPlan.geometry(state.crop, aspect: 4.0 / 3, develop: state.develop)
+        let image = ReferenceRenderer.renderLinear(plan([.geometry(g)]), developed: grey(0.25, width: 128, height: 96), width: 64, height: 48)
+        // Shift 19.2 pixels. Pixel centre 18.5 is 0.7 pixels outside the source.
+        XCTAssertEqual(image[17, 24][0], 1)
+        XCTAssertEqual(image[18, 24][0], 0.7225, accuracy: 1e-5)
+        XCTAssertEqual(image[19, 24][0], 0.25, accuracy: 1e-5)
     }
 
     func testLensSettingsBecomeTheFittedGeometry() throws {

@@ -191,7 +191,12 @@ extension NoiseReduction {
             for p in positions {
                 let colour = cfa.map { $0.color(p & 1, p >> 1) } ?? p
                 for b in 0..<21 where variances[p][b].count >= 300 {
-                    points[colour].append((means[p][b] / Double(variances[p][b].count), percentile(variances[p][b].sorted(), 5) / correction))
+                    let variance = percentile(variances[p][b].sorted(), 5)
+                    // A few exactly constant patches can pin the lower tail to zero.
+                    // That bin cannot measure the noise floor. Giving it inverse
+                    // variance weight would silence the other levels as well.
+                    guard variance > 0 else { continue }
+                    points[colour].append((means[p][b] / Double(variances[p][b].count), variance / correction))
                 }
             }
             return points

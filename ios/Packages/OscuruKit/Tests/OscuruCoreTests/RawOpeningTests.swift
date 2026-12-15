@@ -14,6 +14,37 @@ final class RawOpeningTests: XCTestCase {
         return facts
     }
 
+    func testWhiteBeyondTheTemperatureCeilingUsesTheEditableEndpoint() throws {
+        var facts = try phone()
+        facts.asShotWhite = Chromaticity(x: 0.167, y: 0.150)
+        facts.asShotTemperature = WhiteTemperature(facts.asShotWhite)
+        let defaults = facts.photoDefaults
+        let ceiling = try XCTUnwrap(DevelopSpecs.spec(named: "Temperature")).max
+        XCTAssertGreaterThan(defaults.temperature, ceiling)
+        var state = EditingState(defaults: defaults)
+        let tint = state.value("Tint")
+        func balance() -> RenderPlan.RawDevelopment.WhiteBalance {
+            RenderPlan(state: state, defaults: defaults, aspect: 1, rawFacts: facts).raw.whiteBalance
+        }
+        XCTAssertEqual(state.value("Temperature"), ceiling)
+        XCTAssertEqual(balance(), .temperature(kelvin: ceiling, tint: tint))
+        try state.set(["Temperature": .number(ceiling - 1)])
+        XCTAssertEqual(balance(), .temperature(kelvin: ceiling - 1, tint: tint))
+        try state.reset(defaults: defaults)
+        XCTAssertEqual(balance(), .temperature(kelvin: ceiling, tint: tint))
+    }
+
+    func testRepresentableWhiteKeepsTheOriginalChromaticityAtTheCeiling() throws {
+        let ceiling = try XCTUnwrap(DevelopSpecs.spec(named: "Temperature")).max
+        for value in [ceiling - 0.4, ceiling] {
+            let defaults = PhotoDefaults(temperature: value, tint: 1.4)
+            let state = EditingState(defaults: defaults)
+            let plan = RenderPlan(state: state, defaults: defaults, aspect: 1, camera: "")
+            XCTAssertEqual(state.value("Temperature"), ceiling)
+            XCTAssertEqual(plan.raw.whiteBalance, .asShot)
+        }
+    }
+
     func testOpeningAHighISOPhoneCaptureKeepsDetailEditable() throws {
         var facts = try phone()
         let defaults = facts.photoDefaults

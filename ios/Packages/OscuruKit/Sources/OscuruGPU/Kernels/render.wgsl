@@ -59,6 +59,7 @@ const OP_VIGNETTE = 8u;
 const OP_HALATION = 9u;
 const OP_GRAIN = 10u;
 const OP_OUTPUT = 11u;
+const OP_CANVAS = 12u;
 
 // MARK: Resampling
 
@@ -295,11 +296,21 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
                 let lift = 2.25 * (1.0 + 0.33 * min(real(o), 0.0)) * (1.0 - smoothstep(-6.0, -0.1, base - exposure));
                 let amount = max(0.0, min(real(o + 1u), shadows));
                 delta += amount * backlit * (lift - 1.5 * ordinary);
+                let spread = textureLoad(fine1, vec2i(1, 0), 0).x;
+                // In low contrast, keep the shadow knee relative to the
+                // scene as negative exposure darkens the midtones.
+                if (exposure < 0.0 && amount > 0.0 && spread < 1.5) {
+                    let anchor = p90 - 1.75 - 0.25 * (key - exposure + 3.5);
+                    let x = anchor - base;
+                    let depth = max(x, 0.0) + 0.5 * log(1.0 + exp(-2.0 * abs(x)));
+                    let narrow = min(2.25, 0.125 + 0.5 * depth);
+                    let weight = smoothstep(0.0, 1.5, -exposure) * (1.0 - smoothstep(0.5, 1.5, spread));
+                    delta += amount * (1.0 - backlit) * weight * (narrow - 1.5 * ordinary);
+                }
                 // A local adjustment can cancel the extra lift, but cannot
                 // apply the whole frame's metering to a purely local edit.
                 let balance = max(0.0, min(real(o), 0.0) + amount);
                 if (balance > 0.0) {
-                    let spread = textureLoad(fine1, vec2i(1, 0), 0).x;
                     let dim = smoothstep(4.25, 5.75, exposure - key);
                     let sparse = 1.0 - smoothstep(-1.75, -0.75, p90 - exposure);
                     if (dim > 0.0 && spread > 1.5 && sparse > 0.0) {
@@ -327,8 +338,10 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
     if ((fields & 4u) != 0u && dehaze != 0.0) {
         let ab = field_at(coarse2, position, params.frame);
         let d = ab.x * max(luminance(p), 9.5367431640625e-7) + ab.y;
-        if (d <= 0.0) { return c; }
+        // Fetch the frame's airlight before lanes with no veil leave.
+        // A divergent load here gave unstable colours on Radeon via D3D12.
         let light = textureLoad(fine1, vec2i(2, 0), 0);
+        if (d <= 0.0) { return c; }
         let air = light.rgb;
         let white = max(1e-6, dot(air, vec3f(1.0 / 3.0)));
         let a = min(select(1.0, 1.10, dehaze > 0.0), abs(dehaze));
@@ -425,8 +438,16 @@ fn tone_levels(c: vec3f, setting: u32) -> vec3f {
         var e = srgb_encode(y);
         if (lift) { e = level_adjust(e, 0u, setting); }
         let toned = srgb_decode(level_adjust(e, 1u, setting));
-        if (y > 1e-9) { p = p * toned / y; }
-        else { p = vec3f(toned); }
+        if (toned > y && y < 0.01) {
+            // Same neutral pedestal as ReferenceRenderer.toneLevels. A blue
+            // primary alone has almost zero ProPhoto Y, even at full strength.
+            let pedestal = 0.0005 * (1.0 - smoothstep(0.0, 0.01, y));
+            p += (p + pedestal) * ((toned - y) / (y + pedestal));
+        } else if (y > 0.0) {
+            p *= toned / y;
+        } else {
+            p = vec3f(0.0);
+        }
     }
     if (!level_active(setting, 2u)) { return p; }
     let low = min(p.r, min(p.g, p.b));
@@ -683,6 +704,24 @@ fn run(@builtin(global_invocation_id) id: vec3u) {
             case OP_VIGNETTE: { p = vignette(p, o, position); }
             case OP_HALATION: { p = halation(p, o, position); }
             case OP_GRAIN: { p = grain(p, o, position); }
+            case OP_CANVAS: {
+                // Frame coordinates keep coverage identical in a tile and a whole export.
+                let uv = (vec2f(position) + vec2f(0.5)) / vec2f(params.frame);
+                let xy = place_with(params.geometry, uv.x, uv.y, false, false).xy;
+                if (!(all(xy >= vec2f(0.0)) && all(xy <= vec2f(1.0)))) {
+                    let size = vec2f(real(params.geometry + 26u), real(params.geometry + 27u));
+                    let scale = f32(params.frame.y) / (real(o) * size.y);
+                    let distance = min(xy, vec2f(1.0) - xy) * size * scale;
+                    let weight = clamp(vec2f(1.0) + distance, vec2f(0.0), vec2f(1.0));
+                    let a = weight.x * weight.y;
+                    if (a > 0.0) {
+                        let c = mix(vec3f(1.0), sqrt(max(p, vec3f(0.0))), a);
+                        p = c * c;
+                    } else {
+                        p = vec3f(1.0);
+                    }
+                }
+            }
             case OP_OUTPUT: { p = output_space(p, o); }
             default: {}
         }

@@ -43,7 +43,7 @@ final class RawWork {
 
         init?(developer: RawDeveloper, values: RawDeveloper.Values) {
             let n = developer.negative
-            let list = n.opcodes3
+            let list = developer.lensOpcodes
             let bounds = (width: n.activeArea.width, height: n.activeArea.height)
             let pixelAspect = n.defaultScale.h / n.defaultScale.v
             /// Whether the kernels apply list 3's opcode `i` (nil: they can't).
@@ -572,13 +572,13 @@ final class RawWork {
 
     /// Makes the textures `cores` need and, when the noise reduction runs, finds its coarse levels'
     /// correction: the one the upload keeps for these settings, or one made now into `commands`
-    /// (from the small picture the upload keeps for this white balance, or one made now too).
+    /// (from the small picture kept for this demosaic, or one made now too).
     func prepare(for cores: [Core], mostPixels: Int, commands: inout Commands) throws {
         let works = cores.map(\.work)
         guard reducesLuma || reducesChroma else { return try makeTextures(for: works) }
         func key(_ v: RawDeveloper.Values, _ reduction: NoiseReduction.Parameters?, carried: Bool = false) -> RawUpload.NoiseKey {
             RawUpload.NoiseKey(
-                balance: v.balance, knee: v.knee, greenBlend: [v.greenBlend.x, v.greenBlend.y], reduction: reduction, scale: workingScale,
+                balance: v.balance, knee: v.knee, greenBlend: v.greenBlend, reduction: reduction, scale: workingScale,
                 origin: [blockOrigin.x, blockOrigin.y], carried: carried)
         }
         // The coarse levels are made with the values they are made at (`small`, else the
@@ -782,7 +782,7 @@ final class RawWork {
     /// The key the whole picture's change is kept for.
     var reductionKey: RawUpload.NoiseKey {
         RawUpload.NoiseKey(
-            balance: values.balance, knee: values.knee, greenBlend: [values.greenBlend.x, values.greenBlend.y], reduction: values.reduction, scale: workingScale,
+            balance: values.balance, knee: values.knee, greenBlend: values.greenBlend, reduction: values.reduction, scale: workingScale,
             origin: [blockOrigin.x, blockOrigin.y])
     }
 

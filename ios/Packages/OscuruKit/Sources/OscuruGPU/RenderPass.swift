@@ -305,12 +305,14 @@ final class RenderPass {
         }
         return { u, v in
             let w = h6 * u + h7 * v + h8
+            guard w > 1e-6 else { return (-1, -1) }
             var x = (h0 * u + h1 * v + h2) / w
             var y = (h3 * u + h4 * v + h5) / w
+            guard (-1...2).contains(x), (-1...2).contains(y) else { return (x, y) }
             if distorts {
                 let dx = (x - c0) * width
                 let dy = (y - c1) * height
-                let r2 = (dx * dx + dy * dy) / corner2
+                let r2 = min(1, (dx * dx + dy * dy) / corner2)
                 let factor = d0 + d1 * r2 + d2 * r2 * r2 + d3 * r2 * r2 * r2
                 x = c0 + (x - c0) * factor
                 y = c1 + (y - c1) * factor
@@ -363,11 +365,12 @@ final class RenderPass {
         }
         guard low.x.isFinite, low.y.isFinite, high.x.isFinite, high.y.isFinite else { return blocks }
         // Taps run from one before the sample's cell to two after; one more for rounding.
-        let x0 = Swift.max(0, Int(floor(low.x)) - 2)
-        let y0 = Swift.max(0, Int(floor(low.y)) - 2)
-        let x1 = Swift.min(blocks.width - 1, Int(floor(high.x)) + 3)
-        let y1 = Swift.min(blocks.height - 1, Int(floor(high.y)) + 3)
-        guard x1 >= x0, y1 >= y0 else { return PixelRect(x: Swift.min(x0, blocks.width - 1), y: Swift.min(y0, blocks.height - 1), width: 1, height: 1) }
+        // A tile beyond one edge can still need the whole strip along the other axis.
+        func bound(_ i: Int, _ count: Int) -> Int { Swift.min(Swift.max(i, 0), count - 1) }
+        let x0 = bound(Int(floor(low.x)) - 2, blocks.width)
+        let y0 = bound(Int(floor(low.y)) - 2, blocks.height)
+        let x1 = bound(Int(floor(high.x)) + 3, blocks.width)
+        let y1 = bound(Int(floor(high.y)) + 3, blocks.height)
         return PixelRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)
     }
 

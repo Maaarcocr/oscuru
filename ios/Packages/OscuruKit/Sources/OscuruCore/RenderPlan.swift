@@ -147,6 +147,10 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// developed image so that the whole geometry is one resampling.
         public var lens: WarpRectilinear?
 
+        /// Height of the white canvas in units of the upright source height. A manual
+        /// transform moves the image inside this canvas without changing the crop.
+        package var canvasHeight: Double?
+
         /// Manual lens vignetting: a gain on the source at its radius (normalized as for `distortion`),
         /// (1 + c1 r² + c2 r⁴ + …)^exponent.
         public var vignette: LensVignette?
@@ -164,7 +168,7 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         }
 
         public var isIdentity: Bool {
-            homography == [1, 0, 0, 0, 1, 0, 0, 0, 1] && distortion == [1, 0, 0, 0] && lens == nil && vignette == nil
+            canvasHeight == nil && homography == [1, 0, 0, 0, 1, 0, 0, 0, 1] && distortion == [1, 0, 0, 0] && lens == nil && vignette == nil
         }
     }
 
@@ -661,6 +665,29 @@ private extension RawFacts {
 }
 
 private extension EmbeddedProfile {
+    // Neutral ramp measured on a matrix-only Bayer DNG. Linear ProPhoto
+    // in and out. Quarter stops near black, then uniform steps to white. Extrapolate the shoulder.
+    static let matrixTone: RenderPlan.Table = {
+        var inputs = [0.0]
+        for i in -52 ... -14 { inputs.append(exp2(Double(i) / 4)) }
+        for i in 4 ... 40 { inputs.append(Double(i) / 40) }
+        inputs += [1.25, 1.5, 2, 3, 4, 8]
+        let outputs: [Double] = [
+            0.0000000, 0.0000003, 0.0000030, 0.0000031, 0.0000080, 0.0000126, 0.0000207, 0.0000361,
+            0.0000579, 0.0000790, 0.0001399, 0.0001980, 0.0002859, 0.0004047, 0.0005516, 0.0007229,
+            0.0009133, 0.0011339, 0.0013994, 0.0017216, 0.0021133, 0.0025657, 0.0030521, 0.0036345,
+            0.0043547, 0.0052842, 0.0064650, 0.0080340, 0.0101035, 0.0128869, 0.0165925, 0.0214949,
+            0.0279416, 0.0362887, 0.0469224, 0.0603204, 0.0771479, 0.0983544, 0.1249395, 0.1582735,
+            0.1870489, 0.2517259, 0.3133826, 0.3702998, 0.4229190, 0.4710845, 0.5144818, 0.5534085,
+            0.5880351, 0.6195546, 0.6477941, 0.6736657, 0.6971767, 0.7185916, 0.7383698, 0.7563943,
+            0.7731335, 0.7886140, 0.8028437, 0.8158558, 0.8280944, 0.8394245, 0.8499822, 0.8597902,
+            0.8688213, 0.8773583, 0.8853059, 0.8927398, 0.8996726, 0.9060897, 0.9121763, 0.9178514,
+            0.9231903, 0.9281915, 0.9328131, 0.9372220, 0.9413488, 0.9690000, 0.9818000, 0.9923000,
+            0.9978000, 0.9990000, 1.0000000,
+        ]
+        return RenderPlan.table(.log2(minEV: -16, maxEV: 8)) { FittedModel.interp($0, inputs, outputs) }
+    }()
+
     /// ProfileToneCurve is a list of linear input/output pairs. Validate it as a whole
     /// before replacing the fitted curve, including its accompanying exposure offset.
     var renderCurve: (curve: RenderPlan.Table, offset: Double)? {
@@ -689,7 +716,7 @@ extension RenderPlan {
     /// (`FittedModel.defaultExposure`), and its black and white is the fitted monochrome treatment.
     public init(
         state: EditingState, defaults: PhotoDefaults, aspect: Double, camera: String? = nil, lens: WarpRectilinear? = nil,
-        orientation: Int = 1, output: Output = Output(), rawFacts: RawFacts? = nil
+        orientation: Int = 1, output: Output = Output(), rawFacts: RawFacts? = nil, focalLength35mm: Double? = nil
     ) {
         let camera = rawFacts?.make ?? camera
         let orientation = rawFacts?.orientation ?? orientation
@@ -707,7 +734,11 @@ extension RenderPlan {
         }
         let d = state.develop
         let base = EditingState(defaults: defaults).develop
+        // A very blue neutral can be beyond the highest editable temperature.
+        // Opening it at the file's unbounded white would make a one-kelvin
+        // change jump between two different whites at the end of the range.
         let asShot = d["Temperature"] == base["Temperature"] && d["Tint"] == base["Tint"]
+            && defaults.temperature <= DevelopSpecs.spec(named: "Temperature")!.max
         var raw = RawDevelopment(whiteBalance: asShot ? .asShot : .temperature(kelvin: d["Temperature"], tint: d["Tint"]))
         // Preserve the independently fitted monochrome response. Files
         // with embedded colour data keep their own development path.
@@ -734,7 +765,8 @@ extension RenderPlan {
         self.output = output
         var stages: [Stage] = []
 
-        var geometry = RenderPlan.geometry(state.crop, aspect: aspect, develop: d)
+        var geometry = RenderPlan.geometry(
+            state.crop, aspect: aspect, develop: d, focalLength35mm: rawFacts?.capture.focalLength35mm ?? focalLength35mm, orientation: orientation)
         if raw.lensProfileEnable { geometry.lens = lens }
         if !geometry.isIdentity { stages.append(.geometry(geometry)) }
 
@@ -753,7 +785,9 @@ extension RenderPlan {
         // A DNG with its own tone response (notably ProRAW) has already had its baseline
         // exposure and gain map applied by the developer. Its profile and the fitted camera
         // response are alternatives. Stacking them lifts shadows by more than a stop.
-        let embedded = rawFacts?.profile.renderCurve
+        let supplied = rawFacts?.profile.renderCurve
+        let matrixOnly = rawFacts?.usesMatrixTone == true && !d.convertToGrayscale
+        let embedded = supplied ?? (matrixOnly ? (curve: EmbeddedProfile.matrixTone, offset: 0.0) : nil)
         let offset = embedded?.offset ?? (response == nil ? camera.map { FittedModel.defaultExposure(make: $0) } ?? 0 : 0)
         let exposure = d["Exposure2012"] + offset
         if exposure != 0 || !localGains.isEmpty { stages.append(.exposure(Exposure(gain: pow(2, exposure), local: localGains))) }
@@ -766,8 +800,8 @@ extension RenderPlan {
         let lowLight = rawFacts?.lowLightWeight
         let warm = FittedModel.tungstenWeight(
             make: camera ?? "", kelvin: Swift.max(defaults.temperature, d["Temperature"]), strength: lowLight ?? 1)
-        let fitted = embedded == nil && camera != nil
-        let look = fitted && response == nil ? FittedModel.colorLook(tungstenWeight: warm) : nil
+        let fitted = supplied == nil && camera != nil
+        let look = fitted && !matrixOnly && response == nil ? FittedModel.colorLook(tungstenWeight: warm) : nil
         let maps = look.map { [HueSatMap(FittedModelParameters.fitted.profile.standard), HueSatMap($0)] } ?? []
         if embedded != nil || fitted || d["ShadowTint"] != 0 {
             var profile = Profile(maps: maps, shadowTint: d["ShadowTint"] / 100)
@@ -910,15 +944,28 @@ extension RenderPlan {
         }
     }
 
-    static func geometry(_ crop: Crop, aspect: Double, develop d: Develop = .photo) -> Geometry {
-        var geometry = framing(crop, aspect: aspect)
+    static func geometry(_ crop: Crop, aspect: Double, develop d: Develop = .photo, focalLength35mm: Double? = nil, orientation: Int = 1) -> Geometry {
         let perspective = ["PerspectiveVertical", "PerspectiveHorizontal", "PerspectiveRotate", "PerspectiveAspect", "PerspectiveX", "PerspectiveY"].contains { d[$0] != 0 }
             || d["PerspectiveScale"] != 100
+        let manual = perspective || d["LensManualDistortionAmount"] != 0
+        var geometry = framing(crop, aspect: aspect, canvas: manual)
         if perspective {
+            // XMP transforms refer to the unrotated sensor. Conjugate the matrix once
+            // so that resampling and the rest of the plan stay in the upright frame.
+            let origin = sensorPoint(0, 0, orientation: orientation)
+            let x = sensorPoint(1, 0, orientation: orientation)
+            let y = sensorPoint(0, 1, orientation: orientation)
+            let sensor = Matrix3([
+                x.0 - origin.0, y.0 - origin.0, origin.0,
+                x.1 - origin.1, y.1 - origin.1, origin.1,
+                0, 0, 1,
+            ])
             let p = FittedModel.perspective(
                 vertical: d["PerspectiveVertical"], horizontal: d["PerspectiveHorizontal"], rotate: d["PerspectiveRotate"], scale: d["PerspectiveScale"],
-                aspect: d["PerspectiveAspect"], x: d["PerspectiveX"], y: d["PerspectiveY"], imageAspect: aspect)
-            geometry.homography = ProfileTables.multiply(p, geometry.homography).map { abs($0) < 1e-12 ? 0 : $0 }
+                aspect: d["PerspectiveAspect"], x: d["PerspectiveX"], y: d["PerspectiveY"],
+                imageAspect: (5...8).contains(orientation) ? 1 / aspect : aspect, focalLength35mm: focalLength35mm)
+            let upright = sensor.inverse * Matrix3(p) * sensor
+            geometry.homography = (upright * Matrix3(geometry.homography)).m.map { abs($0) < 1e-12 ? 0 : $0 }
         }
         if d["LensManualDistortionAmount"] != 0 {
             let k = FittedModel.manualDistortion(amount: d["LensManualDistortionAmount"])
@@ -943,7 +990,7 @@ extension RenderPlan {
     }
 
     /// The crop, straightening, quarter turns and flips alone.
-    static func framing(_ crop: Crop, aspect: Double) -> Geometry {
+    static func framing(_ crop: Crop, aspect: Double, canvas: Bool = false) -> Geometry {
         // Work in source pixels of a frame `aspect` wide and 1 high, then normalize.
         let turned = crop.rotation % 180 != 0
         let frameWidth = turned ? 1.0 : aspect
@@ -977,7 +1024,9 @@ extension RenderPlan {
             0, 0, 1,
         ]
         let rounded = h.map { abs($0) < 1e-12 ? 0 : $0 }
-        return Geometry(outputAspect: outWidth / outHeight, homography: rounded)
+        var geometry = Geometry(outputAspect: outWidth / outHeight, homography: rounded)
+        if canvas { geometry.canvasHeight = outHeight }
+        return geometry
     }
 
     /// Scene light to display light, paired with the selected RAW colour look.
