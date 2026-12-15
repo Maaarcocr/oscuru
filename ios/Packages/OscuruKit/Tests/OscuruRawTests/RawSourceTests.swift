@@ -369,6 +369,53 @@ import Testing
         try compare(planes, settings: settings, tolerance: 4e-3, "three planes")
     }
 
+    /// Kept developments serve black and white (no measured response) from the colour one by the
+    /// source's matrix, as a fresh development of it would be.
+    @Test func keptDevelopmentsRecolourForBlackAndWhite() throws {
+        let width = 160, height = 120
+        var writer = DNGWriter(width: width, height: height, colorMatrix: [
+            0.881, -0.340, -0.122, -0.410, 1.289, 0.097, -0.093, 0.188, 0.479,
+        ], asShotNeutral: [0.405, 1, 0.579])
+        writer.make = "Apple"
+        writer.model = "iPhone 18 Pro"
+        writer.uniqueCameraModel = "iPhone19,2 back camera"
+        writer.black = 64
+        writer.white = 65535
+        writer.cfa = [2, 1, 1, 0]
+        let samples = TestRaw.mosaic(width: width, height: height, neutral: writer.asShotNeutral, cfa: writer.cfa, black: writer.black, white: writer.white) { x, y in
+            SIMD3(0.05 + 0.5 * Double(x) / Double(width), 0.1 + 0.4 * Double(x * y) / Double(width * height), 0.6 - 0.5 * Double(y) / Double(height))
+        }
+        let data = writer.data(samples: samples)
+        let raw = try RawSource(data: data)
+        let facts = raw.facts
+        let defaults = facts.photoDefaults
+        func settings(_ changes: JSONValue) throws -> RenderPlan.RawDevelopment {
+            var state = EditingState(defaults: defaults)
+            try state.set(changes)
+            return RenderPlan(
+                state: state, defaults: defaults, aspect: Double(width) / Double(height), camera: facts.make, orientation: facts.orientation, rawFacts: facts
+            ).raw
+        }
+        let colour = try settings(.object([:])), mono = try settings(.object(["ConvertToGrayscale": true]))
+        #expect(try raw.recolouring(from: colour, to: mono) != nil)
+        let kept = KeptDevelopments(raw)
+        try kept.prepare(gpu: gpu)
+        for k in [1, 2] {
+            let size = try raw.developedSize(at: 1 / Double(k)).size
+            var made: Readback?
+            try gpu.run { commands in
+                _ = try kept.whole(scale: 1 / Double(k), settings: colour, gpu: gpu, commands: &commands)
+                let texture = try #require(try kept.whole(scale: 1 / Double(k), settings: mono, gpu: gpu, commands: &commands))
+                made = commands.read(texture)
+            }
+            let rgba = made!.floats
+            let recoloured = (0..<(size.width * size.height * 3)).map { rgba[($0 / 3) * 4 + $0 % 3] }
+            let own = try developOnGPU(try RawSource(data: data), size, k: k, mono)
+            let worst = zip(recoloured, own).map { abs($0 - $1) / max(1, abs($1)) }.max() ?? 0
+            #expect(worst < 4e-3, "at 1/\(k): \(worst)")
+        }
+    }
+
     @Test func noiseReductionAtAWorkingScaleInWorkAreasJoinsWithoutSeams() throws {
         var raw = Self.bayer(width: 900, height: 640, noise: 0.03)
         raw.orientation = 8

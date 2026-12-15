@@ -195,6 +195,56 @@ final class RawDeveloperTests: XCTestCase {
     /// (RawDeveloper.smallSettings) with the measured response chosen for it, as the photo opened
     /// as shot develops; low-light photos and exports make their own; tiles carry the whole
     /// reduction.
+    /// Black and white leaves out the measured camera response, and a calibration turns the
+    /// camera's primaries: at the same balance each development is the colour one times a matrix
+    /// (RawDeveloper.recolouring), so a kept colour development serves them.
+    func testBlackAndWhiteAndCalibrationRecolourTheColourDevelopment() throws {
+        let width = 64, height = 48
+        var writer = DNGWriter(width: width, height: height, colorMatrix: [
+            0.881, -0.340, -0.122, -0.410, 1.289, 0.097, -0.093, 0.188, 0.479,
+        ], asShotNeutral: [0.405, 1, 0.579])
+        writer.make = "Apple"
+        writer.model = "iPhone 18 Pro"
+        writer.uniqueCameraModel = "iPhone19,2 back camera"
+        writer.black = 64
+        writer.white = 65535
+        writer.cfa = [2, 1, 1, 0]
+        let samples = TestRaw.mosaic(width: width, height: height, neutral: writer.asShotNeutral, cfa: writer.cfa, black: writer.black, white: writer.white) { x, y in
+            SIMD3(0.05 + 0.5 * Double(x) / Double(width), 0.1 + 0.4 * Double(x * y) / Double(width * height), 0.6 - 0.5 * Double(y) / Double(height))
+        }
+        let developer = try RawDeveloper(data: writer.data(samples: samples))
+        let facts = developer.facts
+        let defaults = facts.photoDefaults
+        func raw(_ changes: JSONValue) throws -> RenderPlan.RawDevelopment {
+            var state = EditingState(defaults: defaults)
+            try state.set(changes)
+            return RenderPlan(
+                state: state, defaults: defaults, aspect: Double(width) / Double(height), camera: facts.make, orientation: facts.orientation, rawFacts: facts
+            ).raw
+        }
+        let colour = try raw(.object([:]))
+        XCTAssertNotNil(colour.response)
+        for (label, changes) in [("black and white", JSONValue.object(["ConvertToGrayscale": true])), ("calibration", .object(["RedHue": 30, "BlueSaturation": -20]))] {
+            let other = try raw(changes)
+            XCTAssertNotEqual(other, colour, label)
+            let m = try XCTUnwrap(developer.recolouring(from: colour, to: other), label)
+            for k in [1, 2] {
+                let base = try developer.develop(colour, k: k), own = try developer.develop(other, k: k)
+                var worst: Float = 0
+                for i in 0..<(own.width * own.height) {
+                    for r in 0..<3 {
+                        let made = (0..<3).reduce(Float(0)) { $0 + m[r * 3 + $1] * base.pixels[i * 3 + $1] }
+                        worst = max(worst, abs(made - own.pixels[i * 3 + r]))
+                    }
+                }
+                XCTAssertLessThan(worst, 1e-4, "\(label) at 1/\(k)")
+            }
+        }
+        // Another balance changes the picture itself.
+        XCTAssertNil(try developer.recolouring(from: colour, to: raw(.object(["Temperature": .number(defaults.temperature + 1500)]))))
+        XCTAssertNil(try developer.recolouring(from: colour, to: colour))
+    }
+
     func testPreviewsCarryNoiseReductionFromTheAsShotBalance() throws {
         let width = 64, height = 48
         var writer = DNGWriter(width: width, height: height, colorMatrix: [

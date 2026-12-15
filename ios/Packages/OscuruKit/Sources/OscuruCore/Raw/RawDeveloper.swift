@@ -162,6 +162,29 @@ public final class RawDeveloper: Sendable {
         return (levels, NoiseReduction.model(blocks.points, profile: n.noiseProfile), blocks.medianGreen)
     }
 
+    /// When the development for `settings` is the one for `other` but for its camera colours to
+    /// ProPhoto (the measured response, as black and white leaves it out, or the calibration),
+    /// with the same balance and so the same picture up to that last step: the 3 × 3 matrix (row
+    /// by row) taking the other's developed pixels to its own. Every step before is the same, and
+    /// after it only blocks are averaged, so the matrix is exact. nil otherwise.
+    package func recolouring(from other: RenderPlan.RawDevelopment, to settings: RenderPlan.RawDevelopment) throws -> [Float]? {
+        var same = settings
+        same.response = other.response
+        same.redHue = other.redHue
+        same.redSaturation = other.redSaturation
+        same.greenHue = other.greenHue
+        same.greenSaturation = other.greenSaturation
+        same.blueHue = other.blueHue
+        same.blueSaturation = other.blueSaturation
+        guard same == other, settings != other else { return nil }
+        let from = try values(other), to = try values(settings)
+        guard from.balance == to.balance, from.knee == to.knee, from.greenBlend == to.greenBlend, from.warpIndex == to.warpIndex else { return nil }
+        let source = RawMatrix(rows: 3, columns: 3, values: from.output.map(Double.init))
+        guard let inverse = source.inverted() else { return nil }
+        let m = RawMatrix(rows: 3, columns: 3, values: to.output.map(Double.init)) * inverse
+        return m.values.map(Float.init)
+    }
+
     /// On a dark, noisy photo, averaging before reduction loses the fine levels that account
     /// for much of the correction. Keep them for large previews below a signal-to-noise ratio
     /// of eight in green. The decision belongs to the whole negative, including for tiles.
