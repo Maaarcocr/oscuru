@@ -21,8 +21,6 @@ extension FittedModel {
             var colour: Int
             var kind: HSLKind
             var amount: Double
-            /// The hue window's own start and span, and the previous one's (mod 360).
-            var start: Double, span: Double, previousStart: Double, previousSpan: Double
             var shift: Double
             var saturation: [Double], value: [Double]
         }
@@ -63,8 +61,6 @@ extension FittedModel {
                 }
             }
             let win = P.hsl.windows
-            let centres = win.centres.map { mod($0, 360) }
-            func span(_ i: Int) -> Double { mod(centres[(i + 1) % 8] - centres[i], 360) }
             func shift(_ i: Int) -> Double { max(win.shiftMinimum, win.shiftFraction * mod(win.centres[(i + 1) % 8] - win.centres[i], 360)) }
             hslSteps = steps.map { ci, kind, a in
                 let colour = P.hsl.colours[ci]
@@ -77,7 +73,7 @@ extension FittedModel {
                     pair = a > 0 ? (colour.luminancePositive.saturation, colour.luminancePositive.value) : (colour.luminanceNegative.saturation, colour.luminanceNegative.value)
                 }
                 return HSLStep(
-                    colour: ci, kind: kind, amount: a, start: centres[ci], span: span(ci), previousStart: centres[previous], previousSpan: span(previous),
+                    colour: ci, kind: kind, amount: a,
                     shift: a > 0 ? shift(ci) : shift(previous), saturation: pair.0, value: pair.1)
             }
             mixer = colourNames.enumerated().compactMap { ci, name in
@@ -183,7 +179,10 @@ extension FittedModel {
                 // pixel into a different range, and greys belong to none of them.
                 let original = hsv(lin)
                 if original.s > 0 {
-                    for step in hslSteps { lin = hsl(lin, step, inputHue: original.h) }
+                    let weights = windowWeights(original.h, P.hsl.windows)
+                    for step in hslSteps where weights[step.colour] > 0 {
+                        lin = hsl(lin, step, weight: weights[step.colour])
+                    }
                 }
             }
             if grey { lin = raw ? monochrome(lin) : blackAndWhite(lin) }
@@ -199,18 +198,8 @@ extension FittedModel {
         }
 
         /// `hslOne` for one prepared slider, without building arrays per colour.
-        func hsl(_ lin: RGB, _ step: HSLStep, inputHue: Double) -> RGB {
+        func hsl(_ lin: RGB, _ step: HSLStep, weight w: Double) -> RGB {
             let win = P.hsl.windows
-            func part(_ start: Double, _ span: Double, own: Bool) -> Double {
-                let t = mod(inputHue - start, 360) / span
-                guard t < 1 else { return 0 }
-                let tt = clip(t, 0, 1)
-                let a = pow(tt, win.power), b = pow(1 - tt, win.power)
-                let sb = a / (a + b)
-                return own ? 1 - sb : sb
-            }
-            let w = part(step.previousStart, step.previousSpan, own: false) + part(step.start, step.span, own: true)
-            guard w != 0 else { return lin }
             let (h, s, v) = hsv(lin)
             let a = step.amount
             let e = w * a / 100
@@ -259,7 +248,7 @@ extension FittedModel {
                 let s2 = 1 - pow(1 - clip(s, 0, 1), G)
                 return rgb(h, clip(s2, 0, 1), max(v * (1 + e * dotF(step.value, 1)), 0))
             case .luminance:
-                return rgb(h, clip(s * (1 + dotA(step.saturation)), 0, 1), max(v * (1 + dotA(step.value)), 0))
+                return rangeLuminance(h, s, v, e, saturation: step.saturation, value: step.value)
             }
         }
 
