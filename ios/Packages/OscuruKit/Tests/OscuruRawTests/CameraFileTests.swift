@@ -8,6 +8,176 @@ import Testing
 @testable import OscuruRaw
 
 extension RawSourceTests {
+    // Entirely synthetic, including the RAF container. Big-endian sensor ramp
+    // and tile directory, little-endian TIFF fields, no preview or real photo.
+    private func testRAF() -> Data {
+        var data = Data(repeating: 0, count: 1536)
+        func put(_ at: Int, _ bytes: [UInt8]) {
+            data.replaceSubrange(at..<(at + bytes.count), with: bytes)
+        }
+        func be(_ v: Int) -> [UInt8] { [UInt8(v >> 8), UInt8(v & 255)] }
+        func le(_ v: Int) -> [UInt8] { withUnsafeBytes(of: Int32(v).littleEndian) { Array($0) } }
+        put(0, Array("FUJIFILMCCD-RAW ".utf8))
+        put(28, Array("X-T2".utf8))
+        for (i, v) in [128, 100, 256, 1280 + 144 * 96 * 2].enumerated() {
+            put(92 + i * 4, [0, 0] + be(v))
+        }
+        put(128, [0, 0, 0, 5])
+        var pos = 132
+        func field(_ tag: Int, _ value: [UInt8]) {
+            put(pos, be(tag) + be(value.count) + value)
+            pos += 4 + value.count
+        }
+        field(0x100, be(96) + be(144))
+        field(0x110, be(6) + be(6))
+        field(0x111, be(80) + be(128))
+        field(0x130, [0, 8, 0, 0])
+        field(0x131, withUnsafeBytes(of: xTransSensor().xtrans) { Array($0.reversed()) })
+        put(256, [73, 73, 42, 0, 8, 0, 0, 0])
+        let tags = [(271, 2, 9, 256), (274, 3, 1, 6), (0xf001, 4, 1, 144), (0xf002, 4, 1, 96),
+                    (0xf003, 4, 1, 14), (0xf006, 4, 1, 0), (0xf007, 4, 1, 1280),
+                    (0xf008, 4, 1, 144 * 96 * 2), (0xf00a, 4, 36, 320), (0xf00b, 10, 23, 512),
+                    (0xf00e, 4, 3, 272), (0xf010, 10, 23, 768)]
+        put(264, [UInt8(tags.count), 0])
+        for (i, tag) in tags.enumerated() {
+            let code = Array(be(tag.0).reversed()) + [UInt8(tag.1), 0]
+            put(266 + 12 * i, code + le(tag.2) + le(tag.3))
+        }
+        put(512, Array("FUJIFILM".utf8))
+        put(528, le(302) + le(604) + le(453))
+        for i in 0..<36 { put(576 + 4 * i, le(1024)) }
+        for start in [768, 1024] {
+            put(start, le(75) + le(11))
+            for i in 0...10 {
+                put(start + (1 + i) * 8, le(i) + le(10))
+                let value = start == 768 ? -5 * i * i : 10000 - 20 * i * i
+                put(start + (12 + i) * 8, le(value) + le(100))
+            }
+        }
+        for i in 0..<(144 * 96) { data.append(contentsOf: be(i)) }
+        return data
+    }
+
+    @Test func syntheticRAFUsesNativeCodesProfileAndOptics() throws {
+        let data = testRAF()
+        let file = try CameraFile.open(data)
+        let n = file.negative
+        #expect(n.isXTrans && n.planes == 3 && n.orientation == 6)
+        #expect(n.width == 128 && n.height == 80)
+        #expect(n.black.levels == [1024, 1024, 1024])
+        #expect(n.baselineExposure == 0.15)
+        #expect(CameraResponse.Capture(n)?.name == "Fujifilm X-T2")
+        #expect(n.opcodes3.map(\.id) == [3, 1])
+        let rgb = try file.stored().integers
+        #expect(rgb[1] == 870 && rgb[6] == 872 && rgb[17] == 875)
+        let source = try RawSource(data: data)
+        #expect(source.width == 80 && source.height == 128 && source.facts.lens != nil)
+        let region = PixelRect(x: 0, y: 0, width: 80, height: 128)
+        let settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        let a = try developOnGPU(source, region, k: 1, settings)
+        let b = try RawDeveloper(file: file).develop(settings, k: 1).pixels
+        #expect(worst(a, b, floor: 0.1, width: 80).difference < 0.003)
+    }
+
+    @Test func rafRejectsInvalidSignaturePhaseAndNonUniformBlack() throws {
+        for (index, value) in [(12, 0), (168, 0), (576, 128)] {
+            var data = testRAF()
+            data[index] = UInt8(value)
+            #expect(throws: RawNegative.Failure.self) { _ = try CameraFile.open(data) }
+        }
+        var invalid = testRAF()
+        invalid.replaceSubrange(772..<776, with: [0, 0, 0, 0])
+        let badLens = try CameraFile.open(invalid)
+        #expect(badLens.negative.opcodes3.map(\.id) == [3])
+    }
+
+    @Test func rafMetadataIsIsolatedFromBayerAndLinearDNGs() throws {
+        var bayer = cameraSensor(make: "Fujifilm", model: "X-T2")
+        bayer.fujiDynamicRange = 400
+        bayer.white = 16383
+        bayer.black = (1024, 1024, 1024, 1024)
+        let n = try CameraFile.describe(bayer)
+        #expect(!n.isXTrans && n.cfa?.isBayer == true && n.baselineExposure == 0)
+        #expect(CameraFile.expansion(bayer) == nil)
+        let light = Self.scene(width: 64, height: 48)
+        let samples = TestRaw.planes(width: 64, height: 48, light: light)
+        let data = TestRaw(width: 64, height: 48, samples: samples, planes: 3, white: 65535).data()
+        #expect(throws: RawNegative.Failure.self) { _ = try CameraFile.open(data) }
+        let linear = try RawFile(data: data)
+        #expect(!linear.negative.isMosaic && !linear.negative.isXTrans)
+        let stored = try linear.stored()
+        #expect(stored.integers == samples)
+    }
+
+
+    private func xTransSensor(phase: Int = 0) -> OscuruSensor {
+        var sensor = cameraSensor(make: "Fujifilm", model: "X-S10")
+        sensor.isXTrans = true
+        sensor.width = 37
+        sensor.height = 41
+        let tile = [1,1,0,1,1,2, 1,1,2,1,1,0, 2,0,1,0,2,1,
+                    1,1,2,1,1,0, 1,1,0,1,1,2, 0,2,1,2,0,1]
+        withUnsafeMutableBytes(of: &sensor.xtrans) { pattern in
+            for i in 0..<36 {
+                let x = (i + phase) % 6
+                let y = (i / 6 + phase / 6) % 6
+                pattern[i] = UInt8(tile[6 * y + x])
+            }
+        }
+        return sensor
+    }
+
+    @Test func xTransKeepsEveryMeasuredCodeAndEveryFlatEdge() {
+        for phase in 0..<36 {
+            var sensor = xTransSensor(phase: phase)
+            let colors = withUnsafeBytes(of: sensor.xtrans) { Array($0) }
+            let width = Int(sensor.width), count = width * Int(sensor.height)
+            let channels = (0..<count).map { i in Int(colors[6 * (i / width % 6) + (i % width) % 6]) }
+            let flat: [UInt16] = [64, 1300, 5500]
+            var samples = channels.map { flat[$0] }
+            var rgb = [UInt16](repeating: 0, count: count * 3)
+            #expect(oscuru_demosaic_xtrans(&sensor, samples, count, &rgb, count * 3))
+            #expect(rgb.indices.allSatisfy { rgb[$0] == flat[$0 % 3] })
+            samples = (0..<count).map { UInt16(truncatingIfNeeded: $0 * 107) }
+            #expect(oscuru_demosaic_xtrans(&sensor, samples, count, &rgb, count * 3))
+            #expect(samples.indices.allSatisfy { rgb[3 * $0 + channels[$0]] == samples[$0] })
+        }
+    }
+
+    @Test func xTransRejectsUnknownTilesAndTruncatedBuffers() {
+        var sensor = xTransSensor()
+        let n = Int(sensor.width * sensor.height)
+        let samples = [UInt16](repeating: 128, count: n)
+        var rgb = [UInt16](repeating: 0, count: 3 * n)
+        #expect(!oscuru_demosaic_xtrans(&sensor, samples, n - 1, &rgb, 3 * n))
+        #expect(!oscuru_demosaic_xtrans(&sensor, samples, n, &rgb, 3 * n - 1))
+        sensor.xtrans.0 = 0
+        #expect(!oscuru_demosaic_xtrans(&sensor, samples, n, &rgb, 3 * n))
+    }
+
+    @Test func xTransRestoresCaptureHeadroomAndReopensAfterEviction() throws {
+        var sensor = xTransSensor()
+        for (range, stops) in [(100, 0), (200, 1), (400, 2), (65535, 0)] {
+            sensor.fujiDynamicRange = UInt16(range)
+            let n = try CameraFile.describe(sensor)
+            #expect(n.isMosaic && n.cfa == nil && n.planes == 3)
+            #expect(n.baselineExposure == Double(stops))
+        }
+        sensor.orientation = 6
+        let n = try CameraFile.describe(sensor)
+        let samples = [UInt16](repeating: 1200, count: n.width * n.height)
+        let file = try RawFile(negative: n, sites: samples, expand: CameraFile.expansion(sensor)) { samples }
+        let source = try RawSource(file: file)
+        #expect(source.width == n.height && source.height == n.width)
+        let region = PixelRect(x: 0, y: 0, width: source.width, height: source.height)
+        let settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        let first = try developOnGPU(source, region, k: 1, settings)
+        source.letGo()
+        let again = try developOnGPU(source, region, k: 1, settings)
+        #expect(first == again)
+    }
+
+
     @Test func lossyNEFUsesInclusiveKnotSpacingAndPreservesTheClippingBoundary() {
         for count in [4096, 16384] {
             let top = count / 4
@@ -359,7 +529,7 @@ extension RawSourceTests {
         dng.orientation = 6
         let sites = dng.samples
         let negative = try RawNegative(
-            bayerWidth: dng.width, height: dng.height, orientation: 6, pattern: dng.cfa.map(Int.init),
+            sensorWidth: dng.width, height: dng.height, orientation: 6, bayer: dng.cfa.map(Int.init),
             black: Array(repeating: Double(dng.black), count: 4), white: Double(dng.white),
             gains: dng.asShotNeutral.map { 1 / $0 }, xyzToCamera: dng.colorMatrix)
         let file = try RawFile(negative: negative, sites: sites) { sites }
@@ -384,7 +554,7 @@ extension RawSourceTests {
         #expect(throws: RawNegative.Failure.self) { _ = try CameraFile.open(dng) }
         #expect(throws: RawNegative.Failure.self) { _ = try CameraFile.open(Data(repeating: 0, count: 256)) }
         #expect(throws: RawNegative.Failure.self) {
-            _ = try RawNegative(bayerWidth: 64, height: 48, orientation: 1, pattern: [0, 1, 1, 2],
+            _ = try RawNegative(sensorWidth: 64, height: 48, orientation: 1, bayer: [0, 1, 1, 2],
                 black: [0, 0, 0, 0], white: 4095, gains: [1, 1, 1], xyzToCamera: Array(repeating: 0, count: 9))
         }
     }

@@ -16,23 +16,29 @@ public final class RawFile: Sendable {
         camera = nil
     }
 
-    /// Camera codecs expose active Bayer sites, before any black subtraction or colour work.
+    /// Camera codecs expose active sensor sites, before any black subtraction or colour work.
     /// They learn the black levels while unpacking. Use those same sites for the first render.
-    package init(negative: RawNegative, sites: [UInt16], unpack: @escaping @Sendable () throws -> [UInt16]) throws {
-        guard negative.cfa?.isBayer == true, negative.width > 0, negative.height > 0,
+    package init(negative: RawNegative, sites: [UInt16],
+                 expand: (@Sendable ([UInt16]) throws -> [UInt16])? = nil,
+                 unpack: @escaping @Sendable () throws -> [UInt16]) throws {
+        guard (negative.cfa?.isBayer == true && expand == nil) || (negative.isXTrans && expand != nil),
+            negative.width > 0, negative.height > 0,
             negative.width <= Int.max / negative.height, negative.width * negative.height == sites.count
-        else { throw RawNegative.Failure.damaged("the Bayer samples do not fill the sensor") }
+        else { throw RawNegative.Failure.damaged("the samples do not fill the sensor") }
         self.negative = negative
         bytes = []
-        camera = CameraMosaic(sites, unpack: unpack)
+        camera = CameraMosaic(sites, expand: expand, unpack: unpack)
     }
 
     private final class CameraMosaic: @unchecked Sendable {
         private let lock = NSLock()
         private var first: [UInt16]?
+        let expand: (@Sendable ([UInt16]) throws -> [UInt16])?
         private let unpack: @Sendable () throws -> [UInt16]
 
-        init(_ sites: [UInt16], unpack: @escaping @Sendable () throws -> [UInt16]) {
+        init(_ sites: [UInt16], expand: (@Sendable ([UInt16]) throws -> [UInt16])?,
+             unpack: @escaping @Sendable () throws -> [UInt16]) {
+            self.expand = expand
             first = sites
             self.unpack = unpack
         }
@@ -56,7 +62,9 @@ public final class RawFile: Sendable {
         if let camera {
             let sites = try camera.read()
             guard sites.count == negative.width * negative.height else { throw RawNegative.Failure.damaged("the sensor size changed") }
-            return StoredPicture(width: negative.width, height: negative.height, planes: 1, integers: sites, floats: [])
+            let channels = try camera.expand?(sites) ?? sites
+            guard channels.count == sites.count * negative.planes else { throw RawNegative.Failure.damaged("incomplete camera image") }
+            return StoredPicture(width: negative.width, height: negative.height, planes: negative.planes, integers: channels, floats: [])
         }
         var picture = try RawDecoder(file: self, codecs: codecs).decode()
         if !negative.opcodes1.isEmpty { picture.apply(negative.opcodes1, negative: negative) }

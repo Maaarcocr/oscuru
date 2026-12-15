@@ -133,8 +133,9 @@ public struct RawNegative: Sendable {
     /// The camera's number of colours.
     public var colorPlanes: Int { color?.planes ?? (cfa.map { Set($0.colors).count } ?? planes) }
 
-    /// Whether the stored picture is a mosaic behind colour filters (so it needs demosaicing).
-    public var isMosaic: Bool { cfa != nil }
+    /// The sensor was a mosaic even if the native unpacker expands it to camera planes.
+    public var isMosaic: Bool { cfa != nil || isXTrans }
+    package private(set) var isXTrans = false
 }
 
 // MARK: - Parts
@@ -348,24 +349,29 @@ extension RawNegative {
     /// A camera unpacker supplies the active area in sensor order, with the original CFA
     /// and one XYZ-to-camera calibration under daylight. The shared developer does the rest.
     package init(
-        bayerWidth width: Int, height: Int, orientation: Int, pattern: [Int], black: [Double],
+        sensorWidth width: Int, height: Int, orientation: Int, bayer: [Int]?, black: [Double],
         white: Double, gains: [Double], xyzToCamera: [Double]
     ) throws {
-        let cfa = ColorFilterArray(rows: 2, columns: 2, colors: pattern)
+        let cfa = bayer.map { ColorFilterArray(rows: 2, columns: 2, colors: $0) }
         guard (16...65535).contains(width), (16...65535).contains(height), (1...8).contains(orientation),
-            cfa.isBayer, white > 0, white <= 65535, black.count == 4, black.allSatisfy({ $0 >= 0 && $0 < white }),
+            cfa?.isBayer != false, white > 0, white <= 65535, black.count == (bayer == nil ? 3 : 4), black.allSatisfy({ $0 >= 0 && $0 < white }),
             gains.count == 3, gains.allSatisfy({ $0.isFinite && $0 > 0 }), let minimum = gains.min(),
             xyzToCamera.count == 9, xyzToCamera.allSatisfy(\.isFinite),
             let matrix = RawMatrix(rows: 3, values: xyzToCamera), matrix.inverted() != nil
-        else { throw Failure.unsupported("incomplete Bayer calibration") }
+        else { throw Failure.unsupported("incomplete camera calibration") }
         self.width = width
         self.height = height
         self.orientation = orientation
         self.cfa = cfa
-        self.black.repeatRows = 2
-        self.black.repeatColumns = 2
+        if bayer == nil {
+            isXTrans = true
+            planes = 3
+        } else {
+            self.black.repeatRows = 2
+            self.black.repeatColumns = 2
+        }
         self.black.levels = black
-        whiteLevels = [white]
+        whiteLevels = Array(repeating: white, count: planes)
         activeArea = RawRect(x: 0, y: 0, width: width, height: height)
         defaultCrop = (0, 0, Double(width), Double(height))
         asShotNeutral = gains.map { minimum / $0 }

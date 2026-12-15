@@ -9,7 +9,7 @@ import PackageDescription
 // OscuruRaw is pipeline stage 1 on the graphics processor: a raw file developed as OscuruCore's
 // RawDeveloper (the CPU reference) defines it, for the renderer. RawTestFiles builds the small DNG
 // files both are tested on.
-// CUnpack only unpacks Bayer samples from supported non-DNG cameras. OscuruRaw develops them.
+// LibRaw unpacks native sensor sites. Oscuru handles demosaic, including the X-Trans tile.
 // OscuruScripting uses the same QuickJS-ng interpreter on every platform.
 // OscuruEngine (ImageIO, Vision, Core ML and the remaining camera fallback) is Apple-only.
 let vendor = Context.packageDirectory + "/Vendor"
