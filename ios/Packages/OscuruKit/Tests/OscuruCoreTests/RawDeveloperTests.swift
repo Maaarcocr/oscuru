@@ -227,7 +227,8 @@ final class RawDeveloperTests: XCTestCase {
         for (label, changes) in [("black and white", JSONValue.object(["ConvertToGrayscale": true])), ("calibration", .object(["RedHue": 30, "BlueSaturation": -20]))] {
             let other = try raw(changes)
             XCTAssertNotEqual(other, colour, label)
-            let m = try XCTUnwrap(developer.recolouring(from: colour, to: other), label)
+            let (baseSettings, m) = try XCTUnwrap(developer.recolouring(for: other), label)
+            XCTAssertEqual(baseSettings, colour, label)
             for k in [1, 2] {
                 let base = try developer.develop(colour, k: k), own = try developer.develop(other, k: k)
                 var worst: Float = 0
@@ -241,8 +242,8 @@ final class RawDeveloperTests: XCTestCase {
             }
         }
         // Another balance changes the picture itself.
-        XCTAssertNil(try developer.recolouring(from: colour, to: raw(.object(["Temperature": .number(defaults.temperature + 1500)]))))
-        XCTAssertNil(try developer.recolouring(from: colour, to: colour))
+        XCTAssertNil(try developer.recolouring(for: raw(.object(["Temperature": .number(defaults.temperature + 1500)]))))
+        XCTAssertNil(try developer.recolouring(for: colour))
     }
 
     func testPreviewsCarryNoiseReductionFromTheAsShotBalance() throws {
