@@ -134,6 +134,18 @@ struct RendererTests {
         }
     }
 
+    @Test func rawSceneLevels() throws {
+        let response = CameraResponse(name: "iPhone19,2 back telephoto camera", x: 0.3457, y: 0.3585)
+        let camera = try #require(response.camera)
+        var tone = RenderPlan.ToneCurve(curve: camera.curve)
+        tone.response = response
+        let gray = tone.middleGray()
+        for (whites, blacks) in [(-100.0, 0.0), (0, 100), (-100, 100), (-0.01, 50)] {
+            tone.scene = .init(whites: whites, blacks: blacks, gray: gray, linear: false)
+            try perPixel([.exposure(.init(gain: 4)), .toneCurve(tone)])
+        }
+    }
+
     @Test func toneCurves() throws {
         let encodings: [RenderPlan.TableEncoding] = [.log2(minEV: -12, maxEV: 4), .linear(min: 0, max: 2), .gamma18, .sRGB]
         for encoding in encodings {
@@ -685,6 +697,12 @@ struct RendererTests {
             RenderPlan.Local(mask: 0, value: RenderPlan.LocalTone(channels: channels, tone: more)),
             RenderPlan.Local(mask: 1, value: RenderPlan.LocalTone(tone: less)),
         ]
+        // Exercise both scene gains and the local table offsets in one
+        // program, with display contrast still using the picture meter.
+        var scene = RenderPlan.ToneCurve(curve: curves[0], levels: .init(whites: 0, blacks: 0, contrast: 20), localTones: tones)
+        scene.scene = .init(whites: -66, blacks: 95, gray: scene.middleGray(), linear: false)
+        let combined = try compare(renderer, plan([.toneCurve(scene)], masks: [ring, corner]), developed: developed, width: 96, height: 64)
+        #expect(combined.meetsPerPixel, "\(combined)")
         for curve in curves {
             for levels in settings {
                 let stages: [RenderPlan.Stage] = [

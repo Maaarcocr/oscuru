@@ -264,6 +264,117 @@ final class RawOpeningTests: XCTestCase {
         XCTAssertNil(exposure())
     }
 
+    func testSceneLevelsRunOnceAndLeaveShadowMeteringIntact() throws {
+        var facts = try phone()
+        var state = EditingState()
+        func plan(_ facts: RawFacts?) -> RenderPlan {
+            RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
+        }
+        func tone(_ facts: RawFacts?) throws -> RenderPlan.ToneCurve {
+            try XCTUnwrap(plan(facts).stages.compactMap { stage in
+                if case .toneCurve(let t) = stage { return t }
+                return nil
+            }.first)
+        }
+        try state.set(["Whites2012": -66, "Blacks2012": 95, "Shadows2012": 35, "Contrast2012": 12])
+        let scene = try XCTUnwrap(tone(facts).scene)
+        XCTAssertLessThan(scene.whiteRate, 0)
+        XCTAssertGreaterThan(scene.blackLift, 0)
+        XCTAssertEqual(try tone(facts).levels, .init(whites: 0, blacks: 0, contrast: 12))
+        let adaptive = try XCTUnwrap(plan(facts).stages.compactMap { stage in
+            if case .adaptiveTone(let t) = stage { return t }
+            return nil
+        }.first)
+        XCTAssertEqual(adaptive.shadowLevels, .init(whites: -66, blacks: 95, contrast: 12))
+        try state.set(["Contrast2012": 0])
+        XCTAssertNil(try tone(facts).levels)
+        XCTAssertNil(try tone(nil).scene)
+        XCTAssertEqual(try tone(nil).levels, .init(whites: -66, blacks: 95, contrast: 0))
+        facts.isMosaic = false
+        XCTAssertNil(try tone(facts).scene)
+        facts.isMosaic = true
+        try state.set(["ConvertToGrayscale": true])
+        XCTAssertNil(try tone(facts).scene)
+        try state.set(["ConvertToGrayscale": false, "Whites2012": 20, "Blacks2012": -10])
+        XCTAssertNil(try tone(facts).scene)
+        XCTAssertEqual(try tone(facts).levels, .init(whites: 20, blacks: -10, contrast: 0))
+        try state.set(["Whites2012": -50])
+        XCTAssertEqual(try tone(facts).levels, .init(whites: 0, blacks: -10, contrast: 0))
+        try state.set(["Whites2012": 20, "Blacks2012": 50])
+        XCTAssertEqual(try tone(facts).levels, .init(whites: 20, blacks: 0, contrast: 0))
+    }
+
+    func testLinearProfilePreservesBlackAndDoesNotMoveTheLiftWhenWhitesStarts() throws {
+        var facts = try phone()
+        facts.profile.toneCurve = [0, 0, 1, 1]
+        var state = EditingState()
+        func tone() throws -> RenderPlan.ToneCurve {
+            let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
+            return try XCTUnwrap(plan.stages.compactMap { stage in
+                if case .toneCurve(let t) = stage { return t }
+                return nil
+            }.first)
+        }
+        try state.set(["Whites2012": 0, "Blacks2012": 100])
+        let first = try XCTUnwrap(tone().scene)
+        XCTAssertEqual(try tone().middleGray(), pow(66.0 / 116.0, 3.0), accuracy: 1e-5)
+        try state.set(["Whites2012": -0.01])
+        let both = try XCTUnwrap(tone().scene)
+        XCTAssertEqual(first.blackKnee, both.blackKnee)
+        XCTAssertEqual(first.blackLift, both.blackLift)
+        try state.set(["Whites2012": -100])
+        let combined = try tone()
+        var image = ReferenceImage(width: 1025, height: 1) { x, _ in
+            let y = Double(x) / 1024
+            return [y, 0.6 * y, 0.4 * y]
+        }
+        ReferenceRenderer.toneCurve(&image, combined) { _ in nil }
+        XCTAssertEqual(image[0, 0], [0, 0, 0])
+        for i in 1..<1025 {
+            let p = image[i, 0]
+            XCTAssertGreaterThan(p[0], image[i - 1, 0][0])
+            XCTAssertEqual(p[1], 0.6 * p[0], accuracy: 0.00001)
+            XCTAssertEqual(p[2], 0.4 * p[0], accuracy: 0.00001)
+        }
+    }
+
+    func testSceneLevelsMatchTheMeasuredLinearRawRamp() throws {
+        // Neutral 48 px squares on a generated RGGB DNG. The profile is
+        // linear, with unit white balance, no default black and no NR.
+        // Each reference is the mean of the three linear ProPhoto channels
+        // in the central 14 × 14 pixels of a full-size Lightroom export.
+        var facts = try phone()
+        facts.profile.toneCurve = [0, 0, 1, 1]
+        let input = [0.002, 0.008, 0.018, 0.032, 0.048, 0.072, 0.102, 0.140,
+                     0.188, 0.242, 0.304, 0.376, 0.468, 0.546, 0.660, 0.792]
+        func check(whites: Double, reference: [Double], peak: Double) throws {
+            var state = EditingState()
+            try state.set(["Whites2012": .number(whites), "Blacks2012": 50])
+            let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
+            let tone = try XCTUnwrap(plan.stages.compactMap { stage in
+                if case .toneCurve(let t) = stage { return t }
+                return nil
+            }.first)
+            var image = ReferenceImage(width: input.count, height: 1) { x, _ in
+                [input[x], input[x], input[x]]
+            }
+            ReferenceRenderer.toneCurve(&image, tone) { _ in nil }
+            XCTAssertEqual(reference.count, input.count)
+            let stops = reference.indices.map { abs(log2(image[$0, 0][1] / reference[$0])) }
+            XCTAssertLessThan(stops.reduce(0, +) / Double(stops.count), 0.036)
+            XCTAssertLessThan(try XCTUnwrap(stops.max()), peak)
+        }
+        try check(whites: 0, reference: [
+            0.002708, 0.010664, 0.023303, 0.040095, 0.058383, 0.084596, 0.116094, 0.154796,
+            0.202698, 0.255849, 0.316514, 0.386797, 0.476631, 0.552908, 0.664633, 0.794454
+        ], peak: 0.045)
+        // The largest remaining difference is in the brightest square.
+        try check(whites: -50, reference: [
+            0.002708, 0.010579, 0.022923, 0.038993, 0.056075, 0.079832, 0.107324, 0.139667,
+            0.177894, 0.218637, 0.263953, 0.316305, 0.385567, 0.448767, 0.552816, 0.697680
+        ], peak: 0.21)
+    }
+
     func testMeteredShadowCurveUsesOnlyFittedPositiveGlobalLift() throws {
         var facts = try phone()
         var state = EditingState()

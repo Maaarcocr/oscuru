@@ -405,7 +405,10 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// in warm colours for half the difference to follow its own curve.
         public var greenKnee: Double?
         package var response: CameraResponse?
-        /// The photo's Whites, Blacks and Contrast, which follow the picture's own levels; nil when all are 0.
+        /// Negative Whites and positive Blacks on colour mosaics act on
+        /// scene luminance before the curve compresses the highlights.
+        package var scene: SceneLevels?
+        /// The controls that remain on the display side of the curve.
         public var levels: Levels?
         /// Local adjustments' Whites, Blacks and Contrast: fixed curves (measured: the same on
         /// every picture), each blended by its mask after the curve and before `levels`.
@@ -419,6 +422,45 @@ public struct RenderPlan: Codable, Equatable, Sendable {
             self.levels = levels
             self.localTones = localTones
             self.balance = balance
+        }
+
+        /// Scene light that reaches neutral L* 50 through this camera's
+        /// curve and its finishing curve. Both are monotonic on the gray axis.
+        func middleGray() -> Double {
+            let goal = pow(66.0 / 116.0, 3.0)
+            let finish = response?.finish?.curve
+            func output(_ x: Double) -> Double {
+                let value = curve.evaluate(x)
+                guard let finish else { return value }
+                return FittedModel.srgbDecode(finish.evaluate(FittedModel.srgbEncode(value)))
+            }
+            // An embedded curve need not span middle gray. Use the
+            // daylight fit in that case, keeping the anchor above zero.
+            guard output(0) < goal, output(1) > goal else { return 0.088684 }
+            var lo = 0.0, hi = 1.0
+            for _ in 0..<24 {
+                let mid = 0.5 * (lo + hi)
+                if output(mid) < goal { lo = mid } else { hi = mid }
+            }
+            return 0.5 * (lo + hi)
+        }
+    }
+
+    /// Parameters fitted on pairs of Lightroom RAW ramps. The curve sets
+    /// the scale once per plan, leaving one luminance gain for each pixel.
+    package struct SceneLevels: Codable, Equatable, Sendable {
+        package let whiteScale, whiteRate, whiteSpan: Double
+        package let blackLift, blackKnee: Double
+
+        package init(whites: Double, blacks: Double, gray: Double, linear: Bool) {
+            // With a linear profile Whites still turns at the lower scene
+            // level measured on the ramps. Blacks keeps its own anchor.
+            whiteScale = (linear ? exp2(1.03) : 1) / gray
+            let amount = Swift.max(0, -whites / 100)
+            whiteRate = -0.208351 * pow(amount, 0.096567)
+            whiteSpan = 7.248642 * pow(amount, 1.348774)
+            blackLift = gray * 0.38245 * pow(Swift.max(0, blacks / 100), 1.45998)
+            blackKnee = gray * 0.34383
         }
     }
 
@@ -461,8 +503,7 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         }
     }
 
-    /// Whites2012, Blacks2012 and Contrast2012 (−100…100), applied after the curve relative to the
-    /// levels of the picture the curve makes (`FittedModel.imageLevels`, `toneLevel`).
+    /// Whites2012, Blacks2012 and Contrast2012 in the user's units (−100…100).
     public struct Levels: Codable, Equatable, Sendable {
         public var whites: Double
         public var blacks: Double
@@ -831,15 +872,22 @@ extension RenderPlan {
             let values = amounts(adjustment.develop, prefix: "Local")
             return values.isZero ? nil : Local(mask: index, value: values)
         }
-        let levels = ["Whites2012", "Blacks2012", "Contrast2012"].contains { d[$0] != 0 }
-            ? Levels(whites: d["Whites2012"], blacks: d["Blacks2012"], contrast: d["Contrast2012"]) : nil
+        let requested = Levels(whites: d["Whites2012"], blacks: d["Blacks2012"], contrast: d["Contrast2012"])
+        let sceneLevels = rawFacts?.isMosaic == true && !d.convertToGrayscale
+            && (requested.whites < 0 || requested.blacks > 0)
+        var display = requested
+        if sceneLevels {
+            display.whites = Swift.max(0, display.whites)
+            display.blacks = Swift.min(0, display.blacks)
+        }
+        let levels = display.whites != 0 || display.blacks != 0 || display.contrast != 0 ? display : nil
         let global = amounts(d, prefix: "")
         if !global.isZero || !localTone.isEmpty {
             var tone = AdaptiveTone(amounts: global, local: localTone)
             if fitted, rawFacts?.isMosaic == true, global.shadows > 0 || global.highlights < 0 {
                 tone.shadowExposureEV = d["Exposure2012"]
                 if global.shadows > 0 {
-                    tone.shadowLevels = levels ?? Levels(whites: 0, blacks: 0, contrast: 0)
+                    tone.shadowLevels = requested
                     tone.shadowCorrectionWeight = ShadowResponse.weight(baselineEV: rawFacts?.baselineExposure ?? 0)
                 }
             }
@@ -888,11 +936,15 @@ extension RenderPlan {
                 tone: contrast == 0 ? nil : encoded { FittedModel.localTone($0, .contrast, contrast) }))
         }
         let baseCurve = embedded?.curve ?? response?.camera?.curve ?? look.map(RenderPlan.baseToneCurve)
-        if baseCurve != nil || levels != nil || !localLevels.isEmpty || !localBalance.isEmpty {
+        if sceneLevels || baseCurve != nil || levels != nil || !localLevels.isEmpty || !localBalance.isEmpty {
             var tone = ToneCurve(
                 curve: baseCurve ?? RenderPlan.table(.sRGB) { $0 }, levels: levels, localTones: localLevels,
                 balance: localBalance.isEmpty ? nil : Balance.fitted(localBalance))
             tone.response = response
+            if sceneLevels {
+                tone.scene = SceneLevels(whites: requested.whites, blacks: requested.blacks, gray: tone.middleGray(),
+                                         linear: rawFacts?.profile.toneCurve == [0, 0, 1, 1])
+            }
             if look != nil {
                 if warm > 0 { tone.shoulder = 0.8 * warm }
                 tone.greenKnee = 0.035

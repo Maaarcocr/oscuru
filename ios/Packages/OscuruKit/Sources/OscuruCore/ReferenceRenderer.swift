@@ -1018,7 +1018,21 @@ public enum ReferenceRenderer {
         for index in 0..<(image.width * image.height) {
             let x = index % image.width
             let y = index / image.width
-            var p = rgbTone(image[x, y], tone.curve.evaluate, shoulder: tone.shoulder ?? 0, greenKnee: tone.greenKnee ?? 0)
+            var scene = image[x, y]
+            if let range = tone.scene {
+                if range.whiteRate < 0 {
+                    let y = Swift.min(256, Swift.max(0x1p-12, prophotoLuminance(scene) * range.whiteScale))
+                    let z = pow(y, 1.133333)
+                    let gain = exp2(range.whiteRate * z / (1 + z / range.whiteSpan))
+                    scene = scene.map { $0 * gain }
+                }
+                if range.blackLift > 0 {
+                    let y = Swift.max(0, prophotoLuminance(scene))
+                    let gain = 1 + range.blackLift / (y + range.blackKnee)
+                    scene = scene.map { $0 * gain }
+                }
+            }
+            var p = rgbTone(scene, tone.curve.evaluate, shoulder: tone.shoulder ?? 0, greenKnee: tone.greenKnee ?? 0)
             if let finish { p = finish.apply(p) }
             if let balance = tone.balance {
                 for local in balance.local {
