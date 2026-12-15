@@ -5,7 +5,7 @@
 // worked out from the segment's input (`coarse*`, `fine*`).
 
 //! include "common"
-//! include "color"
+//! include "tone"
 //! include "program"
 //! include "place"
 
@@ -230,8 +230,6 @@ fn profile(p: vec3f, o: u32) -> vec3f {
     return c;
 }
 
-const MIDDLE = -2.4739311883324122; // log₂ 0.18
-
 // [highlights, shadows, clarity, texture, dehaze, fields, count, shadow protection,
 // shadow exposure EV, (mask, five amounts)…]. 1 clarity (coarse1), 2 texture's blur
 // (fine0), 4 guided veil (coarse2) and airlight (fine1[2]), 8 highlights and shadows (fine1[0]).
@@ -258,72 +256,31 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
         let base = ab.x * l + ab.y;
         if ((fields & 8u) != 0u) {
             let mid = textureLoad(fine1, vec2i(0), 0);
-            // Invert the two midpoints from middles.select_byte.
-            let p90 = (mid.x - 0.25 * MIDDLE) / 0.75 + 1.5;
-            let key = 2.0 * mid.y - MIDDLE;
-            let p99 = mid.w;
-            let recovery = mid.z;
-            var response = 1.5 * smooth01(mid.x - 2.0, mid.x + 5.0, base);
-            if (real(o) < 0.0) {
-                // A few very bright sources can move the response far past
-                // the ordinary shoulder. Use the same guided base for both.
-                let x = base - key - 1.3217;
-                let rise = max(x, 0.0) + 0.458 * log(1.0 + exp(-abs(x) / 0.458));
-                let spread = p99 - key;
-                let bright = smoothstep(0.0, 7.25, spread) * smoothstep(-1.75, 0.0, p99);
-                // On a very dark frame even p99 can be well below white.
-                // Keep the sloping shoulder for sparse, widely separated lights.
-                let sparse = smoothstep(5.25, 7.0, -key) * smoothstep(3.25, 4.5, spread);
-                let weight = max(bright, sparse);
-                if (highlights < 0.0) { response = mix(response, 0.0888 + 0.8017 * rise, weight); }
+            let settings = vec4f(real(o + 8u), real(o), real(o + 1u), real(o + 7u));
+            var spread = -1.0;
+            if ((fields & 16u) != 0u) { spread = textureLoad(fine1, vec2i(1, 0), 0).x; }
+            var fitted = vec3f(0.0);
+            let use_curve = textureDimensions(fine1).x > 3u && settings.z > 0.0;
+            if (use_curve) {
+                let u = clamp((base + 20.0) * 8.0, 0.0, 255.0);
+                let i = min(254, i32(u));
+                let a = textureLoad(fine1, vec2i(3 + i, 0), 0).xyz;
+                let b = textureLoad(fine1, vec2i(4 + i, 0), 0).xyz;
+                fitted = mix(a, b, u - f32(i));
             }
-            let protect = min(real(o + 7u), max(-recovery, 0.0)) * smoothstep(2.0, 3.0, p90 - key);
-            delta = recovery + protect * (1.0 - smoothstep(mid.x - 1.5, mid.x + 0.75, base));
-            delta += highlights * response;
-            let ordinary = 1.0 - smooth01(mid.y - 3.0, mid.y + 0.375, base);
-            if (shadows < 0.0) {
-                let anchor = key - 0.8108 + 0.634 * (p90 - key);
-                let x = anchor - base;
-                let extent = smoothstep(2.0, 4.0, p90 - key) * (1.0 - smoothstep(-0.15, 0.6, p90));
-                let width = mix(0.691, 0.875, extent);
-                let depth = max(x, 0.0) + width * log(1.0 + exp(-abs(x) / width));
-                delta += shadows * (0.0277 + 0.4772 * depth);
+            if (use_curve && local[0] == 0.0 && local[1] == 0.0) {
+                delta = fitted.x;
+                if (fitted.z > 0.0) {
+                    let actual = shadow_detail(mid, spread, base, shadow_peak(p));
+                    delta += fitted.z * (actual - shadow_detail(mid, spread, base, base));
+                }
             } else {
-                delta += 1.5 * shadows * ordinary;
-            }
-            if ((fields & 16u) != 0u) {
-                let exposure = real(o + 8u);
-                let backlit = smoothstep(-1.5, 0.5, p90 - exposure);
-                let lift = 2.25 * (1.0 + 0.33 * min(real(o), 0.0)) * (1.0 - smoothstep(-6.0, -0.1, base - exposure));
-                let amount = max(0.0, min(real(o + 1u), shadows));
-                delta += amount * backlit * (lift - 1.5 * ordinary);
-                let spread = textureLoad(fine1, vec2i(1, 0), 0).x;
-                // In low contrast, keep the shadow knee relative to the
-                // scene as negative exposure darkens the midtones.
-                if (exposure < 0.0 && amount > 0.0 && spread < 1.5) {
-                    let anchor = p90 - 1.75 - 0.25 * (key - exposure + 3.5);
-                    let x = anchor - base;
-                    let depth = max(x, 0.0) + 0.5 * log(1.0 + exp(-2.0 * abs(x)));
-                    let narrow = min(2.25, 0.125 + 0.5 * depth);
-                    let weight = smoothstep(0.0, 1.5, -exposure) * (1.0 - smoothstep(0.5, 1.5, spread));
-                    delta += amount * (1.0 - backlit) * weight * (narrow - 1.5 * ordinary);
+                let stock = tone_gain(mid, spread, base, settings, highlights, shadows);
+                delta = stock.x;
+                if (stock.y > 0.0) {
+                    delta += stock.y * shadow_detail(mid, spread, base, shadow_peak(p));
                 }
-                // A local adjustment can cancel the extra lift, but cannot
-                // apply the whole frame's metering to a purely local edit.
-                let balance = max(0.0, min(real(o), 0.0) + amount);
-                if (balance > 0.0) {
-                    let dim = smoothstep(4.25, 5.75, exposure - key);
-                    let sparse = 1.0 - smoothstep(-1.75, -0.75, p90 - exposure);
-                    if (dim > 0.0 && spread > 1.5 && sparse > 0.0) {
-                        let x = -0.60 + 0.76 * spread + 0.58 * (key - base);
-                        let toe = 0.025 + 0.085 * spread + max(x, 0.0) + 0.175 * log(1.0 + exp(-abs(x) / 0.175));
-                        let peak = max(max(p.r, p.g), max(p.b, 9.5367431640625e-7));
-                        let log_peak = log2(peak);
-                        let lift = min(toe, 0.625 * max(0.0, -2.5 - log_peak));
-                        let weight = balance * dim * sparse * smoothstep(1.5, 2.25, spread);
-                        delta += weight * smoothstep(-14.0, -10.0, log_peak) * clamp(lift - 1.5 * ordinary, 0.0, 3.0);
-                    }
-                }
+                if (use_curve) { delta += fitted.y * clamp(shadows / settings.z, 0.0, 1.0); }
             }
         }
         if (clarity < 0.0) {

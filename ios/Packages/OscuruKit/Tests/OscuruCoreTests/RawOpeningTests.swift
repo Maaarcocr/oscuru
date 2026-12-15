@@ -192,6 +192,99 @@ final class RawOpeningTests: XCTestCase {
         XCTAssertNil(exposure())
     }
 
+    func testMeteredShadowCurveUsesOnlyFittedPositiveGlobalLift() throws {
+        var facts = try phone()
+        var state = EditingState()
+        func adaptive() throws -> RenderPlan.AdaptiveTone {
+            let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
+            return try XCTUnwrap(plan.stages.compactMap { stage in
+                if case .adaptiveTone(let tone) = stage { return tone }
+                return nil
+            }.first)
+        }
+        try state.set(["Exposure2012": 1.25, "Highlights2012": -68])
+        XCTAssertNil(ShadowResponse(try adaptive()))
+        try state.set(["Shadows2012": -12])
+        XCTAssertNil(ShadowResponse(try adaptive()))
+        try state.set(["Shadows2012": 35, "Contrast2012": 17, "Whites2012": -8, "Blacks2012": -10])
+        let tone = try adaptive()
+        let response = try XCTUnwrap(ShadowResponse(tone))
+        let weights = response.coefficients(key: -4.5, p90: -2.25, p99: -0.75, bright: 1.2, dark: 1, saturation: 0.35)
+        // Fixed row from the independent double-precision fit. All six adjustments
+        // are nonzero to catch swapped columns and signs in the interaction terms.
+        let expected = [-0.00797289, -0.00654486, -0.16286846, 0.01495030, 0.12467776, 0.02606624, -0.02599258]
+        for i in expected.indices { XCTAssertEqual(weights[i], expected[i], accuracy: 1e-7) }
+        let middle = log2(0.18)
+        let curve = response.curve(weights, key: -4.5, p90: -2.25, midH: middle + 0.75 * (-2.25 - middle - 1.5),
+                                   midS: (middle - 4.5) * 0.5) { _ in 0 }
+        XCTAssertEqual(curve.sample(-8).x, 0.02706554, accuracy: 1e-7)
+        XCTAssertEqual(curve.sample(-4).y, 0.01049561, accuracy: 1e-7)
+        XCTAssertEqual(curve.sample(-32), curve.sample(-20))
+        XCTAssertEqual(curve.sample(20), curve.sample(11.875))
+        // Only the camera's baseline controls the taper. Keep the 1.25 stop
+        // exposure edit fixed as the baseline crosses both boundaries.
+        for (ev, scale) in [(1.5, 1.0), (2, 0.5), (2.5, 0), (4, 0)] {
+            facts.baselineExposure = ev
+            let faded = try XCTUnwrap(ShadowResponse(try adaptive()))
+            XCTAssertEqual(faded.rows, response.rows.map { $0 * scale })
+        }
+        facts.isMosaic = false
+        XCTAssertNil(ShadowResponse(try adaptive()))
+        facts.isMosaic = true
+        facts.profile.toneCurve = [0, 0, 1, 1]
+        XCTAssertNil(ShadowResponse(try adaptive()))
+    }
+
+    func testOverlappingShadowAndHighlightKneesKeepTheCombinedResponseIncreasing() throws {
+        var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -1, shadows: 1))
+        tone.shadowLevels = .init(whites: -8, blacks: -10, contrast: 0)
+        tone.shadowExposureEV = 0
+        let fit = try XCTUnwrap(ShadowResponse(tone))
+        let middle = log2(0.18)
+        for key in [-12.0, -8, -4, -2, 0] {
+            for span in [0.0, 0.5, 1.5, 4, 8] {
+                let p90 = key + span
+                let h = middle + 0.75 * (p90 - middle - 1.5), s = (middle + key) * 0.5
+                let coefficients = fit.coefficients(key: key, p90: p90, p99: p90 + 2, bright: 1.5, dark: 2, saturation: 0.4)
+                let curve = fit.curve(coefficients, key: key, p90: p90, midH: h, midS: s) { base in
+                    let x = base - key - 1.3217
+                    let rise = max(x, 0) + 0.458 * log1p(exp(-abs(x) / 0.458))
+                    let shadows = 1.5 * (1 - ColorPipeline.smoothstep(s - 3, s + 0.375, base))
+                    return shadows - (0.0888 + 0.8017 * rise)
+                }
+                var minimum = Double.infinity
+                var previous = -20 + curve.sample(-20).x
+                for i in 1...2048 {
+                    let light = Double(i) / 64 - 20
+                    let value = light + curve.sample(light).x
+                    minimum = min(minimum, (value - previous) * 64)
+                    previous = value
+                }
+                XCTAssertGreaterThanOrEqual(minimum, 0.03 - 1e-10)
+            }
+        }
+    }
+
+    func testOpposingMaskCancelsTheMeteredShadowCorrection() {
+        let scene = ReferenceImage(width: 64, height: 32) { x, _ in
+            let light = exp2(Double(x) * 0.125 - 8)
+            return [light, 0.8 * light, 0.4 * light]
+        }
+        var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.65, shadows: 0.5),
+                                          local: [.init(mask: 0, value: .init(shadows: -0.5))])
+        tone.shadowExposureEV = -0.25
+        func render(_ weight: Float) -> [Float] {
+            var output = scene
+            let weights = [Float](repeating: weight, count: scene.width * scene.height)
+            ReferenceRenderer.adaptiveTone(&output, tone, weight: { _ in weights }, coarse: scene)
+            return output.pixels
+        }
+        let cancelled = render(1), active = render(0)
+        tone.shadowLevels = .init(whites: 0, blacks: 0, contrast: 0)
+        XCTAssertEqual(render(1), cancelled)
+        XCTAssertNotEqual(render(0), active)
+    }
+
     func testDimSubjectWithADarkTailUsesOneFrameWideCorrection() {
         func adjustment(_ highlights: Double, _ shadows: Double, exposure: Double = 0,
                         level: Double = -2.5, warm: Double? = nil, raw: Bool = true) -> Double {

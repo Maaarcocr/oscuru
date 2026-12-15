@@ -658,12 +658,26 @@ final class RenderPass {
         let soften = needs.contains(.soften) ? try blur(
             proxy, sigma: tone.clarityRadius * edge, format: .r32Float, field: .logLuminance, commands: &commands) : nil
         let contrast = needs.contains(.clarity) ? try clarityField(proxy, blur: soften, commands: &commands) : soften
-        let middles = needs.contains(.middles) ? try adaptiveMiddles(proxy, tone: tone, commands: &commands) : nil
+        var middles = needs.contains(.middles) ? try adaptiveMiddles(proxy, tone: tone, commands: &commands) : nil
+        var veil: Texture?
         if needs.contains(.dehaze) {
-            let (veil, state) = try atmosphere(proxy, tone: tone, middles: middles, commands: &commands)
-            return .adaptiveTone(base: base, clarity: contrast, veil: veil, middles: state)
+            (veil, middles) = try atmosphere(proxy, tone: tone, middles: middles, commands: &commands)
         }
-        return .adaptiveTone(base: base, clarity: contrast, veil: nil, middles: middles)
+        if let source = middles, let response = ShadowResponse(tone) {
+            // The first three texels carry the original meter and optional airlight.
+            let table = try transients.texture(width: 3 + 256, height: 1, format: .rgba32Float, label: "shadow gain")
+            var params = Params()
+            params.vec4([tone.shadowExposureEV ?? 0, tone.amounts.highlights, tone.amounts.shadows, tone.shadowProtection ?? 0])
+            for row in response.rows {
+                for j in 0..<8 { params.float(row[j]) }
+            }
+            commands.dispatch(try renderer.kernel("shadow", "fit"), width: 256, [
+                .params(params), .texture(source), .storage(table),
+            ])
+            transients.release(source)
+            middles = table
+        }
+        return .adaptiveTone(base: base, clarity: contrast, veil: veil, middles: middles)
     }
 
     /// One airlight colour for every tile. Reduce the top 0.1% of the dark
@@ -713,7 +727,8 @@ final class RenderPass {
     /// With no tone, return the airlight cutoff and its tie weight.
     func adaptiveMiddles(_ proxy: Texture, tone: RenderPlan.AdaptiveTone?, commands: inout Commands) throws -> Texture {
         let darkChannel = tone == nil
-        let brightTail = (tone?.amounts.highlights ?? 0) < 0
+        let highlights = (tone?.amounts.highlights ?? 0) < 0
+        let brightTail = highlights || tone?.shadowLevels != nil
         let pixels = proxy.width * proxy.height
         let bands = (pixels + 8191) / 8192
         let counts = try transients.texture(width: 256, height: bands, format: .rgba32Float, label: "tone histogram")
@@ -734,6 +749,7 @@ final class RenderPass {
             params.float(tone?.shadowExposureEV ?? 0)
             params.float(tone?.shadowBalance ?? 0)
             params.uint(tone?.shadowExposureEV == nil ? 0 : 1)
+            params.uint(highlights ? 1 : 0)
             commands.dispatch(try renderer.kernel("middles", "histogram"), width: 256 * bands,
                               [.params(params), .texture(proxy), .texture(state), .storage(counts)])
             commands.dispatch(try renderer.kernel("middles", "select_byte"), width: 256,

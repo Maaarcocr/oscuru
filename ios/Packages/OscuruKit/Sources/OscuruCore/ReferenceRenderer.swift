@@ -1054,16 +1054,20 @@ public enum ReferenceRenderer {
         return (middle + 0.75 * (p90 - middle - 1.5), middle + 0.5 * (key - middle), p90, p99, key)
     }
 
-    /// Mean saturation and headroom modulate the frame-wide part of negative
-    /// Highlights. Suppress colour ratios near black and back off in bright scenes.
-    static func recoveryWeight(_ coarse: ReferenceImage, p90: Double, key: Double) -> Double {
+    /// Suppress colour ratios near black.
+    static func meanSaturation(_ coarse: ReferenceImage) -> Double {
         var sum = 0.0
         for i in stride(from: 0, to: coarse.pixels.count, by: 3) {
             let r = coarse.pixels[i], g = coarse.pixels[i + 1], b = coarse.pixels[i + 2]
             let peak = Swift.max(r, g, b)
             sum += Double(Swift.min(1, (peak - Swift.min(r, g, b)) / Swift.max(peak, 0.005)))
         }
-        let saturation = sum / Double(coarse.width * coarse.height)
+        return sum / Double(coarse.width * coarse.height)
+    }
+
+    /// Mean saturation and headroom modulate the frame-wide part of negative Highlights.
+    static func recoveryWeight(_ coarse: ReferenceImage, p90: Double, key: Double) -> Double {
+        let saturation = meanSaturation(coarse)
         // Dark surroundings dilute a small bright subject's contribution to mean
         // saturation. Allow for up to two stops of separation from the scene key.
         // A neutral scene still receives no extra correction at any contrast.
@@ -1076,12 +1080,16 @@ public enum ReferenceRenderer {
     /// increases when a small, very dark area lies below a dim subject.
     /// Cap each contribution six stops below the key so a dead pixel cannot
     /// set exposure for the whole image.
-    static func shadowTail(_ logLight: [Float], key: Double, p90: Double) -> Double {
+    static func darkSpread(_ logLight: [Float], key: Double) -> Double {
         let sum = logLight.reduce(0.0) { $0 + exp2(Swift.min(6, key - Double($1))) }
+        return log2(sum / Double(logLight.count))
+    }
+
+    static func shadowTail(_ logLight: [Float], key: Double, p90: Double) -> Double {
         let gap = Swift.max(1, p90 - key)
         // A log-normal distribution predicts ln(2)/2 × (gap/1.28155)²
         // stops. Require twice that spread before treating the tail as unusual.
-        let excess = log2(sum / Double(logLight.count)) - 0.422 * gap * gap
+        let excess = darkSpread(logLight, key: key) - 0.422 * gap * gap
         return ColorPipeline.smoothstep(1.0 / 3.0, 0.5, excess)
     }
 
@@ -1363,28 +1371,26 @@ public enum ReferenceRenderer {
             narrow = (1 - backlit) * ColorPipeline.smoothstep(0, 1.5, -exposure) * (1 - ColorPipeline.smoothstep(0.5, 1.5, range))
             anchor = p90 - 1.75 - 0.25 * (key - exposure + 3.5)
         }
-        for index in 0..<count {
-            let l = Double(logL[index])
-            let base = Double(fullA[index]) * l + Double(fullB[index])
+        func gain(_ base: Double, peak logPeak: Double, highlights h: Double, shadows s: Double) -> Double {
             let protected = protection * (1 - ColorPipeline.smoothstep(midH - 1.5, midH + 0.75, base))
             var response = 1.5 * ColorPipeline.smoothstep(midH - 2, midH + 5, base)
-            if tone.amounts.highlights < 0, highlights[index] < 0 {
+            if tone.amounts.highlights < 0, h < 0 {
                 let x = base - key - 1.3217
                 let rise = Swift.max(x, 0) + 0.458 * log1p(exp(-abs(x) / 0.458))
                 response += tail * (0.0888 + 0.8017 * rise - response)
             }
-            var delta = recovery + protected + highlights[index] * response
+            var delta = recovery + protected + h * response
             let ordinary = 1 - ColorPipeline.smoothstep(midS - 3, midS + 0.375, base)
-            if shadows[index] < 0 {
+            if s < 0 {
                 // Softplus in stops. Keep the exponent nonpositive even at a black edge.
                 let x = shadowAnchor - base
                 let depth = Swift.max(x, 0) + shadowWidth * log1p(exp(-abs(x) / shadowWidth))
-                delta += shadows[index] * (0.0277 + 0.4772 * depth)
+                delta += s * (0.0277 + 0.4772 * depth)
             } else {
-                delta += 1.5 * shadows[index] * ordinary
+                delta += 1.5 * s * ordinary
             }
             if (backlit > 0 || dim > 0 || narrow > 0), let ev = tone.shadowExposureEV {
-                let amount = Swift.max(0, Swift.min(tone.amounts.shadows, shadows[index]))
+                let amount = Swift.max(0, Swift.min(tone.amounts.shadows, s))
                 let balance = Swift.max(0, Swift.min(tone.amounts.highlights, 0) + amount)
                 if backlit > 0 {
                     let lift = backlitShadows(base - ev, highlights: tone.amounts.highlights)
@@ -1397,12 +1403,46 @@ public enum ReferenceRenderer {
                     delta += amount * narrow * (lift - 1.5 * ordinary)
                 }
                 if balance * dim > 0 {
-                    let i = index * 3
-                    let peak = Swift.max(image.pixels[i], image.pixels[i + 1], image.pixels[i + 2])
-                    let logPeak = log2(Swift.max(Double(peak), 0x1p-20))
                     let extra = extraShadowLift(depth: key - base, spread: range, logPeak: logPeak, ordinary: 1.5 * ordinary)
                     delta += balance * dim * extra
                 }
+            }
+            return delta
+        }
+
+        let global = tone.amounts
+        let curve = ShadowResponse(tone).map { response in
+            let weights = response.coefficients(key: key, p90: p90, p99: p99, bright: range,
+                                               dark: darkSpread(coarseL, key: key), saturation: meanSaturation(coarse))
+            return response.curve(weights, key: key, p90: p90, midH: midH, midS: midS) {
+                gain($0, peak: $0, highlights: global.highlights, shadows: global.shadows)
+            }
+        }
+        let toe = Swift.max(0, tone.shadowBalance) * dim
+        for index in 0..<count {
+            let l = Double(logL[index])
+            let base = Double(fullA[index]) * l + Double(fullB[index])
+            let h = highlights[index], s = shadows[index]
+            var logPeak = base
+            if dim > 0 {
+                let i = 3 * index
+                let peak = Swift.max(image.pixels[i], image.pixels[i + 1], image.pixels[i + 2])
+                logPeak = log2(Swift.max(Double(peak), 0x1p-20))
+            }
+            var delta: Double
+            if let curve, h == global.highlights, s == global.shadows {
+                delta = curve.sample(base).x
+                if toe > 0 {
+                    let ordinary = 1.5 * (1 - ColorPipeline.smoothstep(midS - 3, midS + 0.375, base))
+                    func detail(_ peak: Double) -> Double {
+                        extraShadowLift(depth: key - base, spread: range, logPeak: peak, ordinary: ordinary)
+                    }
+                    delta += toe * (detail(logPeak) - detail(base))
+                }
+            } else {
+                delta = gain(base, peak: logPeak, highlights: h, shadows: s)
+                // A local adjustment can cancel the correction, never amplify it.
+                if let curve { delta += curve.sample(base).y * Swift.max(0, Swift.min(1, s / global.shadows)) }
             }
             if clarity[index] > 0 {
                 let difference = l - Double(guide[index])

@@ -290,6 +290,10 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// On a fitted Bayer negative, meter the shadow distribution and
         /// backlighting before the user's exposure edit.
         public var shadowExposureEV: Double?
+        /// Levels modulate the measured shadow curve on fitted Bayer images.
+        package var shadowLevels: Levels?
+        /// The weight of the measured correction, independent of the exposure edit.
+        package var shadowCorrectionWeight: Double = 1
 
         /// Opposing global adjustments cancel the shared part of the response.
         /// A mask must never change the metering of the rest of the picture.
@@ -819,11 +823,17 @@ extension RenderPlan {
             let values = amounts(adjustment.develop, prefix: "Local")
             return values.isZero ? nil : Local(mask: index, value: values)
         }
+        let levels = ["Whites2012", "Blacks2012", "Contrast2012"].contains { d[$0] != 0 }
+            ? Levels(whites: d["Whites2012"], blacks: d["Blacks2012"], contrast: d["Contrast2012"]) : nil
         let global = amounts(d, prefix: "")
         if !global.isZero || !localTone.isEmpty {
             var tone = AdaptiveTone(amounts: global, local: localTone)
             if fitted, rawFacts?.isMosaic == true, global.shadows > 0 || global.highlights < 0 {
                 tone.shadowExposureEV = d["Exposure2012"]
+                if global.shadows > 0 {
+                    tone.shadowLevels = levels ?? Levels(whites: 0, blacks: 0, contrast: 0)
+                    tone.shadowCorrectionWeight = ShadowResponse.weight(baselineEV: rawFacts?.baselineExposure ?? 0)
+                }
             }
             // The wider response was measured under the same conditions as
             // the tungsten profile. Noise tags alone can be wildly overstated.
@@ -857,8 +867,6 @@ extension RenderPlan {
                 tone: contrast == 0 ? nil : encoded { FittedModel.localTone($0, .contrast, contrast) }))
         }
         let baseCurve = embedded?.curve ?? response?.camera?.curve ?? look.map(RenderPlan.baseToneCurve)
-        let levels = ["Whites2012", "Blacks2012", "Contrast2012"].contains { d[$0] != 0 }
-            ? Levels(whites: d["Whites2012"], blacks: d["Blacks2012"], contrast: d["Contrast2012"]) : nil
         if baseCurve != nil || levels != nil || !localLevels.isEmpty || !localBalance.isEmpty {
             var tone = ToneCurve(
                 curve: baseCurve ?? RenderPlan.table(.sRGB) { $0 }, levels: levels, localTones: localLevels,

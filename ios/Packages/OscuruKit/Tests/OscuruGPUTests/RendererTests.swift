@@ -36,7 +36,7 @@ struct RendererTests {
             ("levels_blocks", "levels_blocks", nil), ("levels_rank", "levels_rank", nil), ("levels_finish", "levels_finish", nil),
             ("box_terms", "box_rows_shared", .rg32Float), ("box_terms", "box_rows", .rg32Float), ("box_terms", "box_rows_tiled", .rg32Float),
             ("box", "box_columns", .rg32Float), ("box", "box_columns_tiled", .rg32Float),
-            ("middles", "histogram", nil), ("middles", "select_byte", nil),
+            ("middles", "histogram", nil), ("middles", "select_byte", nil), ("shadow", "fit", nil),
         ]
         for (file, entry, format) in kernels {
             do { _ = try renderer.kernel(file, entry, format: format) } catch { Issue.record("\(file).\(entry): \(error)") }
@@ -352,6 +352,70 @@ struct RendererTests {
             tone.shadowExposureEV = 1.25
             let stages: [RenderPlan.Stage] = [.exposure(.init(gain: exp2(1.25))), .adaptiveTone(tone)]
             let result = try compare(renderer, plan(stages, proxyEdge: 160), developed: scene, width: 160, height: 120)
+            #expect(result.meetsSpatial, "\(result)")
+        }
+    }
+
+    @Test func combinedToneGainKeepsItsOrderOnTheGPU() throws {
+        // A small group of lights in a very dark frame puts the steep part
+        // of both knees on the same interval. Read the actual table before
+        // filtering or a display transform can hide a reversal.
+        let picture = ReferenceImage(width: 128, height: 48) { x, _ in
+            let light = x < 124 ? exp2(-11.0) : 0.125
+            return [light, light, light]
+        }
+        let texture = try gpu.texture(width: picture.width, height: picture.height, format: .rgba32Float, label: "meter")
+        var rgba = [Float]()
+        for i in stride(from: 0, to: picture.pixels.count, by: 3) {
+            rgba += [picture.pixels[i], picture.pixels[i + 1], picture.pixels[i + 2], 1]
+        }
+        try rgba.withUnsafeBytes { try gpu.write($0, rowBytes: picture.width * 16, to: texture) }
+        var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -1, shadows: 1))
+        tone.shadowExposureEV = 0
+        tone.shadowLevels = .init(whites: 0, blacks: 0, contrast: 0)
+        let pass = try RenderPass(renderer: renderer, plan: plan([.adaptiveTone(tone)]), source: ImageSource(picture),
+                                  width: picture.width, height: picture.height, mattes: MaskMattes(), output: .linear,
+                                  transients: Transients(gpu: gpu))
+        var commands = Commands()
+        let fields = try pass.adaptiveToneFields(texture, tone, needs: [.middles], commands: &commands)
+        guard case .adaptiveTone(_, _, _, let table?) = fields else {
+            Issue.record("Missing global shadow curve")
+            return
+        }
+        let read = commands.read(table)
+        try gpu.run(commands, label: "combined tone curve")
+        let values = read.floats
+        try #require(table.width == 259)
+        let light = (0..<256).map { i in Float(i) / 8 + values[4 * (3 + i)] }
+        let slopes = (1..<256).map { (light[$0] - light[$0 - 1]) * 8 }
+        #expect(slopes.allSatisfy { $0 >= 0.0299 })
+        #expect(slopes.contains { $0 < 0.031 })
+    }
+
+    @Test func measuredShadowCurveSharesItsMeterWithMasksAndAirlight() throws {
+        var split = Mask(area: MaskArea(type: "linear"))
+        split.area.from = [0.1, 0.5]
+        split.area.to = [0.9, 0.5]
+        for h in [-1.0, 0, 0.4] {
+            var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: h, shadows: 1, clarity: 0.45, dehaze: 0.12),
+                                               local: [.init(mask: 0, value: .init(highlights: 0.2, shadows: -1.25))])
+            tone.shadowExposureEV = -1.25
+            tone.shadowLevels = .init(whites: 8, blacks: -10, contrast: 17)
+            try spatial([.adaptiveTone(tone)], masks: [split], proxyEdges: [160, 101, 63])
+        }
+    }
+
+    @Test func measuredShadowCurveHandlesSparseLightsAndCollapsedRanks() throws {
+        for (w, h) in [(1, 1), (2, 1), (1, 15), (3, 5), (127, 95)] {
+            let scene = ReferenceImage(width: w, height: h) { x, y in
+                if x < w / 20 { return [1.25, 0.4, 0.7] }
+                let light = exp2(-12.0 + 7 * Double(x) / Double(w))
+                return y.isMultiple(of: 3) ? [light, light, light] : [1.3 * light, light, 0.3 * light]
+            }
+            var tone = RenderPlan.AdaptiveTone(amounts: .init(shadows: 0.75))
+            tone.shadowExposureEV = 1
+            tone.shadowLevels = .init(whites: 0, blacks: 0, contrast: 0)
+            let result = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 128), developed: scene, width: w, height: h)
             #expect(result.meetsSpatial, "\(result)")
         }
     }
