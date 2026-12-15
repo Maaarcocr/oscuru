@@ -441,18 +441,23 @@ public enum ReferenceRenderer {
     /// two so that a raw development's noise reduction, made at 1/2 or 1/4 inside the blocks, nests
     /// in them (docs/pipeline.md, stage 1).
     public static func blockSize(_ g: RenderPlan.Geometry, sourceWidth: Int, sourceHeight: Int, width: Int, height: Int) -> Int {
+        let span = span(g, sourceWidth: sourceWidth, sourceHeight: sourceHeight, width: width, height: height)
+        let limit = Swift.max(sourceWidth, sourceHeight)
+        let half = span.isFinite ? Swift.max(1, Int(Swift.min(Double(limit), (span / 2).rounded(.up)))) : limit
+        var k = 1
+        while k < half { k *= 2 }
+        return k
+    }
+
+    /// The source pixels one output pixel spans at the frame's middle: the larger of its two steps.
+    public static func span(_ g: RenderPlan.Geometry, sourceWidth: Int, sourceHeight: Int, width: Int, height: Int) -> Double {
         func at(_ u: Double, _ v: Double) -> (Double, Double) { place(g, u, v, sourceWidth: sourceWidth, sourceHeight: sourceHeight) }
         let (cx, cy) = at(0.5, 0.5)
         let (ax, ay) = at(0.5 + 1 / Double(width), 0.5)
         let (bx, by) = at(0.5, 0.5 + 1 / Double(height))
         let sw = Double(sourceWidth)
         let sh = Double(sourceHeight)
-        let span = Swift.max(hypot((ax - cx) * sw, (ay - cy) * sh), hypot((bx - cx) * sw, (by - cy) * sh))
-        let limit = Swift.max(sourceWidth, sourceHeight)
-        let half = span.isFinite ? Swift.max(1, Int(Swift.min(Double(limit), (span / 2).rounded(.up)))) : limit
-        var k = 1
-        while k < half { k *= 2 }
-        return k
+        return Swift.max(hypot((ax - cx) * sw, (ay - cy) * sh), hypot((bx - cx) * sw, (by - cy) * sh))
     }
 
     static func blockAverage(_ image: ReferenceImage, _ k: Int) -> ReferenceImage {

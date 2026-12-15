@@ -120,6 +120,14 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         public var lensProfileEnable = true
         /// How a shot's kept frames are merged; nil for the file's own single picture.
         public var frames: FrameMerge?
+        /// Set by the renderer, not the edit: the development at scale 1 is shown at about half its
+        /// size or smaller (an output pixel spans at least `RawDevelopment.halfSizeSpan` of its
+        /// pixels, as the full-screen view of a 12 MP photo does), so its noise reduction works on
+        /// 2 × 2 blocks, each pixel keeping its own detail, and carries the as-shot coarse levels
+        /// like a preview's (docs/pipeline.md, stage 1).
+        public var shownAtHalfSize = false
+        /// The least span (developed pixels per output pixel) for `shownAtHalfSize`.
+        public static let halfSizeSpan = 1.75
 
         public init(whiteBalance: WhiteBalance) { self.whiteBalance = whiteBalance }
     }

@@ -20,6 +20,9 @@ final class RenderPass {
     /// The developed image is averaged in blocks of k × k before it is resampled: the block image.
     let k: Int
     let sampling: ReferenceRenderer.PreviewSampling?
+    /// The plan's stage 1, told whether the development is shown at about half size
+    /// (`RenderPlan.RawDevelopment.shownAtHalfSize`).
+    let raw: RenderPlan.RawDevelopment
     let blocks: PixelRect
     let geometry: UInt32
     let main: RenderRun
@@ -127,6 +130,11 @@ final class RenderPass {
         frame = (width, height)
         geometryStage = plan.geometryStage ?? RenderPlan.Geometry(outputAspect: Double(width) / Double(height), homography: [1, 0, 0, 0, 1, 0, 0, 0, 1])
         k = ReferenceRenderer.blockSize(geometryStage, sourceWidth: source.width, sourceHeight: source.height, width: width, height: height)
+        var raw = plan.raw
+        raw.shownAtHalfSize = k == 1
+            && ReferenceRenderer.span(geometryStage, sourceWidth: source.width, sourceHeight: source.height, width: width, height: height)
+                >= RenderPlan.RawDevelopment.halfSizeSpan
+        self.raw = raw
         blocks = PixelRect(x: 0, y: 0, width: (source.width + k - 1) / k, height: (source.height + k - 1) / k)
         sampling = keepsFields ? nil : ReferenceRenderer.PreviewSampling(
             plan, geometry: geometryStage, sourceWidth: source.width, sourceHeight: source.height, width: width, height: height, k: k)
@@ -448,7 +456,7 @@ final class RenderPass {
     /// developed over the same region), otherwise their `footprint` developed into a texture of its
     /// own (a source may upload into it, ahead of the recorded work).
     func develop(_ fetched: PixelRect, commands: inout Commands) throws -> Developed {
-        if plan.areas.isEmpty, let whole = try source.whole(scale: 1 / Double(k), settings: plan.raw, gpu: gpu, commands: &commands) {
+        if plan.areas.isEmpty, let whole = try source.whole(scale: 1 / Double(k), settings: raw, gpu: gpu, commands: &commands) {
             guard whole.width == blocks.width, whole.height == blocks.height else {
                 throw GPUError.invalid("a development of \(whole.width) × \(whole.height), not \(blocks.width) × \(blocks.height)")
             }
@@ -456,7 +464,7 @@ final class RenderPass {
         }
         let region = footprint(fetched)
         let texture = try transients.fresh(width: region.width, height: region.height, format: .rgba16Float, label: "developed")
-        try source.develop(region, scale: 1 / Double(k), settings: plan.raw, gpu: gpu, into: texture, at: (0, 0), commands: &commands)
+        try source.develop(region, scale: 1 / Double(k), settings: raw, gpu: gpu, into: texture, at: (0, 0), commands: &commands)
         return (texture, region)
     }
 
@@ -467,7 +475,7 @@ final class RenderPass {
         let array = try transients.textureArray(
             width: region.width, height: region.height, layers: plan.areas.count, format: .rgba16Float, label: "frame areas")
         for (layer, area) in plan.areas.enumerated() {
-            var settings = plan.raw
+            var settings = raw
             settings.frames = FrameMerge(way: area.way)
             let texture = try transients.fresh(width: region.width, height: region.height, format: .rgba16Float, label: "frame area")
             try source.develop(region, scale: 1 / Double(k), settings: settings, gpu: gpu, into: texture, at: (0, 0), commands: &commands)

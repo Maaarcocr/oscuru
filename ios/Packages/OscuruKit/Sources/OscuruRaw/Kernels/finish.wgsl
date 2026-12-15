@@ -49,7 +49,9 @@ struct Params {
     // its pixels, x and y). How 1: each pixel takes its block's mean as the reduction left it
     // (noise_end.wgsl, `spread`). How 2: each pixel keeps its own value plus its block's change in
     // a reduction carried from another development (`carried`, the whole picture's blocks), each
-    // colour multiplied by `ratio`.
+    // colour multiplied by `ratio`. How 3 (blocks larger than the development's own): each pixel
+    // keeps its own value plus its block's change, the reduced mean (`blocks`) less the mean it
+    // started from (`carried`, noise_start.wgsl).
     spread: vec4i,
     // Where the work area's first block starts in its pixels, in the whole picture's blocks (how 2).
     carried: vec4i,
@@ -76,6 +78,12 @@ fn source(q: vec2i) -> vec3f {
         case 2: {
             let change = textureLoad(carried, (q - params.carried.xy) / w, 0).rgb;
             return textureLoad(picture, q, 0).rgb + change * params.ratio.rgb;
+        }
+        case 3: {
+            let b = (q - params.spread.zw) / w;
+            let s = textureLoad(carried, b, 0).xyz;
+            let g = s.x - (s.y + s.z) / 4.0;
+            return textureLoad(picture, q, 0).rgb + textureLoad(blocks, b, 0).rgb - vec3f(s.y + g, g, s.z + g);
         }
         default: { return textureLoad(picture, q, 0).rgb; }
     }

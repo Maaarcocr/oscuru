@@ -32,10 +32,18 @@ public protocol SceneSource: AnyObject, Sendable {
     /// one writes again, made (into `commands`) the first time. Nil when the source keeps none
     /// (the default), or this one would not fit.
     func whole(scale: Double, settings: RenderPlan.RawDevelopment, gpu: GPU, commands: inout Commands) throws -> Texture?
+
+    /// When the development for `settings` is the one for `other` with only its camera colours
+    /// taken to ProPhoto differently (a measured camera response, as black and white leaves out,
+    /// or a calibration), the 3 × 3 matrix (row by row) that takes the other's developed pixels to
+    /// its own; nil otherwise (the default).
+    func recolouring(from other: RenderPlan.RawDevelopment, to settings: RenderPlan.RawDevelopment) throws -> [Float]?
 }
 
 extension SceneSource {
     public func whole(scale: Double, settings: RenderPlan.RawDevelopment, gpu: GPU, commands: inout Commands) throws -> Texture? { nil }
+
+    public func recolouring(from other: RenderPlan.RawDevelopment, to settings: RenderPlan.RawDevelopment) throws -> [Float]? { nil }
 
     /// k of a development at `scale` = 1 / k (a whole k, the only scales a photo develops at) and
     /// the developed image's size there, ⌈width / k⌉ × ⌈height / k⌉. Throws at any other scale.
