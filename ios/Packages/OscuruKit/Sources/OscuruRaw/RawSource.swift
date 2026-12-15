@@ -98,6 +98,10 @@ public final class RawSource: SceneSource, @unchecked Sendable {
         return made
     }
 
+    public func recolouring(from other: RenderPlan.RawDevelopment, to settings: RenderPlan.RawDevelopment) throws -> [Float]? {
+        try developer().recolouring(from: other, to: settings)
+    }
+
     public func develop(
         _ region: PixelRect, scale: Double, settings: RenderPlan.RawDevelopment, gpu: GPU, into texture: Texture, at origin: (x: Int, y: Int),
         commands: inout Commands

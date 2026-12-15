@@ -5,7 +5,10 @@ import OscuruCore
 /// one set of raw settings) is made the first time any part of it is asked for, while it is small
 /// enough, and the renders that follow read it in place (`whole`) or copy from it. Changing
 /// anything but the raw development (white balance, noise reduction, calibration, frames) never
-/// develops the photo again. A development larger than `roomForOne` is developed region by region each time instead,
+/// develops the photo again. Nor does a change that only takes the camera's colours to ProPhoto
+/// differently (black and white leaving out the measured camera response, a calibration): a kept
+/// development with the same picture is turned by the source's matrix (`SceneSource.recolouring`).
+/// A development larger than `roomForOne` is developed region by region each time instead,
 /// as its source does it.
 public final class KeptDevelopments: SceneSource, @unchecked Sendable {
     public let source: SceneSource
@@ -50,9 +53,26 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
         if let found = development(k, settings, device) { return found }
         guard size.width * size.height * PixelFormat.rgba16Float.bytesPerPixel <= roomForOne else { return nil }
         let made = try gpu.texture(width: size.width, height: size.height, format: .rgba16Float, label: "kept development")
-        try source.develop(size, scale: scale, settings: settings, gpu: gpu, into: made, at: (0, 0), commands: &commands)
+        if let (base, m) = try recolourable(k, settings, device) {
+            var params = Params()
+            params.ivec2(size.width, size.height)
+            for r in 0..<3 { params.vec4(m[r * 3], m[r * 3 + 1], m[r * 3 + 2], 0) }
+            commands.dispatch(
+                try gpu.kernel(file: "recolour", constants: ["FORMAT": made.format.wgsl]), over: size, [.params(params), .texture(base), .storage(made)])
+        } else {
+            try source.develop(size, scale: scale, settings: settings, gpu: gpu, into: made, at: (0, 0), commands: &commands)
+        }
         keep(k, settings, device, made)
         return made
+    }
+
+    /// A kept development at k that the source turns into the one for `settings` by a matrix.
+    private func recolourable(_ k: Int, _ settings: RenderPlan.RawDevelopment, _ device: ObjectIdentifier) throws -> (Texture, [Float])? {
+        let candidates = lock.withLock { kept.filter { $0.k == k && $0.gpu == device }.reversed() }
+        for candidate in candidates {
+            if let m = try source.recolouring(from: candidate.settings, to: settings) { return (candidate.texture, m) }
+        }
+        return nil
     }
 
     /// Lets go of every kept development (work already recorded that copies from one still can).

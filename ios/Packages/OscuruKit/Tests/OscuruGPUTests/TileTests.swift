@@ -246,6 +246,23 @@ struct TileTests {
     }
 
     /// A frame small enough to take its coarse tier from itself renders whole only.
+    /// A frame at about half the developed size or smaller, still developed at scale 1, tells
+    /// stage 1 so (RenderPlan.RawDevelopment.shownAtHalfSize); larger frames and those developed
+    /// in blocks don't.
+    @Test func halfSizeFramesTellTheDevelopment() throws {
+        let source = ImageSource(chart(width: 400, height: 300))
+        func told(_ width: Int, _ height: Int) throws -> (Int, Bool) {
+            let pass = try RenderPass(
+                renderer: renderer, plan: OscuruGPUTests.plan([]), source: source, width: width, height: height, mattes: MaskMattes(), output: .linear,
+                transients: Transients(gpu: gpu))
+            return (pass.k, pass.raw.shownAtHalfSize)
+        }
+        #expect(try told(400, 300) == (1, false))
+        #expect(try told(300, 225) == (1, false))
+        #expect(try told(203, 152) == (1, true))
+        #expect(try told(110, 83) == (2, false))
+    }
+
     @Test func smallFramesRenderWhole() throws {
         let frame = try FrameRender(renderer: renderer, plan: plan(proxyEdge: 1024), source: ImageSource(chart(width: 64, height: 48)), width: 64, height: 48)
         #expect(!frame.rendersRegions)
