@@ -321,6 +321,7 @@ public enum ReferenceRenderer {
         levels: FittedModel.ImageLevels? = nil, meter: ReferenceImage? = nil
     ) -> ReferenceImage {
         var image = framed
+        var gains: [Float]?
         func weight(_ mask: Int) -> [Float]? { mask < weights.count ? weights[mask] : nil }
         func coarseInput(_ index: Int) -> ReferenceImage {
             let input = coarse?[index] ?? proxy(image, edge: proxyEdge)
@@ -334,7 +335,11 @@ public enum ReferenceRenderer {
             case .profile(let profile): self.profile(&image, profile)
             case .adaptiveTone(let tone):
                 let input = coarseInput(index)
-                adaptiveTone(&image, tone, weight: weight, coarse: input, meter: meter)
+                var keepGain = false
+                if index + 1 < stages.count, case .vignette(let vignette) = stages[index + 1] {
+                    keepGain = vignette.light != nil
+                }
+                gains = adaptiveTone(&image, tone, weight: weight, coarse: input, meter: meter, keepGain: keepGain)
             case .toneCurve(let curve): toneCurve(&image, curve, levels: levels, weight: weight)
             case .creativeProfile(let cube): apply(cube, to: &image)
             case .pointColor(let colour):
@@ -346,7 +351,7 @@ public enum ReferenceRenderer {
                     mix(&image, adjusted, by: w)
                 }
             case .detail(let detail): self.detail(&image, detail, weight: weight)
-            case .vignette(let vignette): self.vignette(&image, vignette)
+            case .vignette(let vignette): self.vignette(&image, vignette, gains: gains)
             case .halation(let halation):
                 let input = coarseInput(index)
                 self.halation(&image, halation, coarse: input)
@@ -1339,9 +1344,14 @@ public enum ReferenceRenderer {
     /// - texture: ΔL += 0.5 · amount · (L − G(L)), G a blur of σ = `textureRadius` of the full long edge;
     /// - remove haze in incoming light, before multiplying by 2^ΔL.
     ///   Negative Dehaze adds haze after the gain.
-    static func adaptiveTone(_ image: inout ReferenceImage, _ tone: RenderPlan.AdaptiveTone, weight: (Int) -> [Float]?, coarse: ReferenceImage, meter: ReferenceImage? = nil) {
+    @discardableResult
+    static func adaptiveTone(
+        _ image: inout ReferenceImage, _ tone: RenderPlan.AdaptiveTone, weight: (Int) -> [Float]?,
+        coarse: ReferenceImage, meter: ReferenceImage? = nil, keepGain: Bool = false
+    ) -> [Float]? {
         let (width, height) = (image.width, image.height)
         let count = width * height
+        var gains = keepGain ? [Float](repeating: 1, count: count) : nil
         func total(_ value: (RenderPlan.AdaptiveTone.Amounts) -> Double) -> [Double] {
             let global = value(tone.amounts)
             return localSum(tone.local, count: count, weight: weight, value).map { $0 + global }
@@ -1483,6 +1493,7 @@ public enum ReferenceRenderer {
             }
             delta += 0.5 * texture[index] * (l - Double(textureBase[index]))
             let gain = exp2(delta)
+            gains?[index] = Float(gain)
             let at = index * 3
             if let haze, dehaze[index] != 0 {
                 let rgb = SIMD3<Double>(Double(image.pixels[at]), Double(image.pixels[at + 1]), Double(image.pixels[at + 2]))
@@ -1496,6 +1507,7 @@ public enum ReferenceRenderer {
                 for c in 0..<3 { image.pixels[at + c] *= Float(gain) }
             }
         }
+        return gains
     }
 
     /// Integral of smoothstep(0, 0.35, x). Paired Lightroom exports show a
@@ -1554,17 +1566,22 @@ public enum ReferenceRenderer {
         }
     }
 
-    /// r is the distance from the frame's middle in a space stretched from the frame's own shape
-    /// (roundness −1) to a circle (1), normalized so the corners are 1: with ρ = (roundness + 1) / 2
-    /// and frame aspect a, (u − ½) · a^(ρ/2) across and (v − ½) · a^(−ρ/2) down. The weight is
-    /// |amount| · smoothstep(inner, outer, r), inner = midpoint · (1 − feather), outer = midpoint +
-    /// feather · (1.42 − midpoint), at least inner + 0.01. Below 0 the picture darkens toward black
-    /// by the weight; above, it lightens toward white.
-    static func vignette(_ image: inout ReferenceImage, _ vignette: RenderPlan.Vignette) {
+    /// Light before the camera curve uses the preceding adaptive gain at each pixel.
+    static func vignette(_ image: inout ReferenceImage, _ vignette: RenderPlan.Vignette, gains: [Float]? = nil) {
+        let axes = vignette.light?.axes(width: image.width, height: image.height)
         for y in 0..<image.height {
             for x in 0..<image.width {
                 let u = (Double(x) + 0.5) / Double(image.width) - 0.5
                 let v = (Double(y) + 0.5) / Double(image.height) - 0.5
+                if let axes, let light = vignette.light {
+                    let dx = max(0, 1 - (1 - abs(2 * u)) * axes.x)
+                    let dy = max(0, 1 - (1 - abs(2 * v)) * axes.y)
+                    let d = axes.z * dx * dx + (1 - axes.z) * dy * dy
+                    let weight = vignette.byRadius.evaluate(d)
+                    let white = light.white * Double(gains?[y * image.width + x] ?? 1)
+                    image[x, y] = image[x, y].map { $0 + (white - $0) * weight }
+                    continue
+                }
                 let value = vignette.byRadius.evaluate(hypot(2 * u, 2 * v) / 2.0.squareRoot())
                 if vignette.lighten {
                     image[x, y] = image[x, y].map { $0 + (1 - $0) * value }

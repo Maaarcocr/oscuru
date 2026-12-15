@@ -372,7 +372,7 @@ public struct CameraColorProfile: Equatable, Sendable {
 
 /// The DNG SDK's dng_color_spec: the camera's matrices for any white, found by interpolating
 /// between the lights they were measured under.
-struct CameraColorSpec: Sendable {
+struct CameraColorSpec: Equatable, Sendable {
     let planes: Int
     private(set) var temperature1 = 0.0
     private(set) var temperature2 = 0.0

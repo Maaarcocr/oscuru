@@ -202,6 +202,17 @@ struct RendererTests {
         }
     }
 
+    @Test func brightRawVignetteKeepsTheSpatialToneGain() throws {
+        let tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.68, shadows: 0.35))
+        let curve = RenderPlan.ToneCurve(curve: .init(encoding: .sRGB, values: [0, 0.35, 1]))
+        for r in [-0.85, 0.0, 1.0] {
+            let v = RenderPlan.Vignette(amount: 0.75, midpoint: 0.45, roundness: r, feather: 0.55,
+                                        light: .init(white: 1.75, roundness: r))
+            try spatial([.vignette(v), .toneCurve(curve)], proxyEdges: [96])
+            try spatial([.adaptiveTone(tone), .vignette(v), .toneCurve(curve)], proxyEdges: [160, 96])
+        }
+    }
+
     @Test func grain() throws {
         try perPixel([.exposure(RenderPlan.Exposure(gain: 0.4)), .grain(RenderPlan.Grain(strength: 0.4, size: 0.02, roughness: 0.5))])
         try perPixel([.exposure(RenderPlan.Exposure(gain: 0.4)), .grain(RenderPlan.Grain(strength: 0.6, size: 0.002, roughness: 0, seed: 42))])

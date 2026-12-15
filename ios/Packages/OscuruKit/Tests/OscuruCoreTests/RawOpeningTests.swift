@@ -108,6 +108,78 @@ final class RawOpeningTests: XCTestCase {
         XCTAssertTrue(RenderPlan(state: state, defaults: defaults, aspect: 1).stages.isEmpty)
     }
 
+    func testBrightRawVignetteFollowsWhiteBalanceAndExposureBeforeTheCurve() throws {
+        var facts = try phone()
+        let defaults = facts.photoDefaults
+        var state = EditingState(defaults: defaults)
+        try state.set(["PostCropVignetteAmount": 75, "Shadows2012": 30, "Exposure2012": 0])
+        func plan(_ f: RawFacts?) -> RenderPlan {
+            RenderPlan(state: state, defaults: defaults, aspect: 1, rawFacts: f)
+        }
+        func light() throws -> Double {
+            let p = plan(facts)
+            let i = try XCTUnwrap(p.stages.firstIndex { if case .vignette = $0 { return true }; return false })
+            XCTAssertGreaterThan(i, 0)
+            XCTAssertLessThan(i + 1, p.stages.count)
+            guard case .vignette(let v) = p.stages[i],
+                  case .adaptiveTone = p.stages[i - 1], case .toneCurve = p.stages[i + 1] else {
+                XCTFail("The vignette must follow metering and precede the camera curve")
+                return -1
+            }
+            return try XCTUnwrap(v.light).white
+        }
+        let base = try light()
+        XCTAssertGreaterThan(base, 0)
+        try state.set(["Exposure2012": 1])
+        XCTAssertEqual(try light(), base * 2, accuracy: 1e-10)
+        try state.set(["Temperature": 3200, "Tint": 15])
+        let p = plan(facts)
+        let transform = try XCTUnwrap(facts.cameraColor).transform(p.raw)
+        let weakest = try XCTUnwrap(transform.cameraWhite.min())
+        let gain = try XCTUnwrap(p.stages.compactMap { stage -> Double? in
+            if case .exposure(let e) = stage { return e.gain }
+            return nil
+        }.first)
+        XCTAssertEqual(try light(), gain * exp2(facts.baselineExposure) / weakest, accuracy: 1e-10)
+
+        func checkDisplay(_ f: RawFacts?) throws {
+            let stages = plan(f).stages
+            let i = try XCTUnwrap(stages.firstIndex { if case .vignette = $0 { return true }; return false })
+            if case .vignette(let v) = stages[i] { XCTAssertNil(v.light) }
+            XCTAssertFalse(stages.dropFirst(i).contains { if case .toneCurve = $0 { return true }; return false })
+        }
+        try checkDisplay(nil)
+        var embedded = facts
+        embedded.profile.toneCurve = [0, 0, 1, 1]
+        try checkDisplay(embedded)
+        try state.set(["PostCropVignetteAmount": -60])
+        try checkDisplay(facts)
+        facts.cameraColor = nil
+        try state.set(["PostCropVignetteAmount": 75])
+        try checkDisplay(facts)
+    }
+
+    func testVignetteDistanceAndFeatherAreInTheOutputFrame() {
+        typealias Light = RenderPlan.Vignette.Light
+        let circle = Light(white: 1, roundness: 1)
+        XCTAssertEqual(circle.axes(width: 200, height: 100).z, 0.8, accuracy: 1e-12)
+        XCTAssertEqual(circle.axes(width: 100, height: 200).z, 0.2, accuracy: 1e-12)
+        let rectangle = Light(white: 1, roundness: -1).axes(width: 200, height: 100)
+        XCTAssertEqual(rectangle.x, 10, accuracy: 1e-12)
+        XCTAssertEqual(rectangle.y, 5, accuracy: 1e-12)
+        XCTAssertEqual(rectangle.z, 0.5)
+        let soft = Light.falloff(amount: 1, midpoint: 0.5, feather: 1)
+        XCTAssertEqual(soft.evaluate(0), 0)
+        XCTAssertEqual(soft.evaluate(0.25), 0.0508760882, accuracy: 1e-7)
+        XCTAssertEqual(soft.evaluate(0.5), 0.2140411405, accuracy: 1e-7)
+        XCTAssertEqual(soft.evaluate(1), 1)
+        let hard = Light.falloff(amount: 0.5, midpoint: 0.5, feather: 0)
+        XCTAssertEqual(hard.evaluate(0.25), 0, accuracy: 1e-10)
+        XCTAssertEqual(hard.evaluate(0.5), 0.2140411405 * 0.2140411405, accuracy: 1e-7)
+        XCTAssertEqual(hard.evaluate(0.75), 0.2140411405, accuracy: 1e-7)
+        XCTAssertTrue(zip(hard.values, hard.values.dropFirst()).allSatisfy { $0 <= $1 })
+    }
+
     func testEmbeddedToneReplacesCameraResponseAndKeepsUserExposure() throws {
         var profile = EmbeddedProfile()
         profile.toneCurve = [0, 0, 0.25, 0.5, 1, 1]

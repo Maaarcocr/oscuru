@@ -138,7 +138,19 @@ From stage 1's output to the tone curve, colours are linear ProPhoto RGB (ROMM p
 9. **Detail** uses the difference between encoded luminance and its Gaussian blur. `FittedModel.sharpening` maps `Sharpness`, `SharpenRadius`, `SharpenDetail` and `SharpenEdgeMasking` to width, gain, rolloff and threshold. Masking measures variance in the same neighbourhood using the first two moments. The gain falls as edges get stronger. `LocalSharpness` adds its own gain through the mask. Sharpening scales all three channels by the ratio of new to old linear luminance to preserve colour. Softening and local smoothing can still lift pure black.
 
    At native resolution higher Detail favours narrower features. The full-size fit comes from paired Lightroom exports with and without sharpening. Neutral lines in a linear DNG show that the effect tapers near black and white. For the unweighted change d at encoded luminance e, average the shadow response over the attempted change. With F the integral from zero of smoothstep(0, 0.35, x), use (F(e + 1.5d) − F(e)) / 1.5, then multiply by clamp((1 − e) / 0.15, 0, 1). A falling edge has less room than a rising edge at the same luminance. Global sharpening alone at full response leaves positive shadow samples above black. The renderer interpolates from the preview response at 1024 pixels to the full response at 4096 in stops of resolution. The luminance taper is complete at 4000 so native 4032-pixel captures receive it in full. Local sharpening and smoothing still have their own gains.
-10. **Effects**: the post-crop vignette (`PostCropVignetteAmount`, `Midpoint`, `Feather`, `Roundness`), Camera Raw's highlight priority style (the only one; its own presets all use it), fitted (`FittedModel.postCropVignette`): over the output frame, each pixel's radius d = hypot(2u, 2v) / √2 (an ellipse that follows the frame, 1 at the corners) picks a value from `Vignette.byRadius`; darkening is a change of rendered exposure (measured), T(2^value · U(x)) through `toScene` and `toDisplay` hue-preserving like local white balance; lightening moves each channel that share of the way to white; Oscuru's halation; `GrainAmount`, `GrainSize` and `GrainFrequency` as deterministic grain. Its spread and cell size follow the output resolution. Both renderers use the same seed, frame coordinates and highlight taper.
+10. **Effects** use the output frame after the crop. A positive `PostCropVignetteAmount`
+    on a RAW with a camera transform and no supplied profile curve acts between steps 5 and 6.
+    The frame meter sees the original light. The vignette blends toward a neutral set by the
+    weakest white-balanced camera channel, baseline exposure, the exposure edit and the
+    per-pixel tone gain. Its weight is the product of the separately sRGB-decoded amount and
+    mask. `Vignette.Light` maps `Roundness` to the two axes and tabulates `Midpoint` and
+    `Feather` against squared distance, with the corners at one.
+    Darkening and the remaining lightening cases still use `FittedModel.postCropVignette`
+    after detail. The radius is hypot(2u, 2v) / √2. Darkening changes rendered exposure
+    through the hue-preserving `toScene` and `toDisplay` tables. Lightening blends toward
+    display white. Halation and deterministic grain (`GrainAmount`, `GrainSize` and
+    `GrainFrequency`) follow. Spread and cell size follow the output resolution. Both
+    renderers use the same seed, frame coordinates and highlight taper.
 11. **Output** converts ProPhoto to the destination primaries (Display P3 for screen and HEIC, sRGB for JPEG when asked), clips each channel independently and encodes. The same conversion to Display P3 serves the range masks. This follows paired Lightroom TIFFs of the same pixels exported in all three spaces.
 
 ## Masks

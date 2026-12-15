@@ -579,10 +579,17 @@ extension RenderProgram {
                 let scene = vignette.lighten ? Self.none : table(vignette.toScene)
                 let display = vignette.lighten ? Self.none : table(vignette.toDisplay)
                 let at = offset
-                flag(vignette.lighten)
-                uint(radius)
-                uint(scene)
-                uint(display)
+                if let light = vignette.light {
+                    let axes = light.axes(width: frame.width, height: frame.height)
+                    uint(2)
+                    uint(radius)
+                    floats([light.white, axes.x, axes.y, axes.z])
+                } else {
+                    flag(vignette.lighten)
+                    uint(radius)
+                    uint(scene)
+                    uint(display)
+                }
                 ops.append((Op.vignette, at))
             case .halation(let halation):
                 start(.halation(index: index, halation))

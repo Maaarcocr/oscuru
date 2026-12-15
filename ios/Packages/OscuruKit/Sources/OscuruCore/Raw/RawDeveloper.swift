@@ -29,6 +29,7 @@ public struct RawFacts: Equatable, Sendable {
     public var model: String
     public var isMosaic: Bool
     var unlistedDNG = false
+    var cameraColor: RawColor? = nil
     var measuredCapture: CameraResponse.Capture?
     var framing: Crop?
 
@@ -259,7 +260,7 @@ public final class RawDeveloper: Sendable {
             lens: identity ? nil : lens?.shared.upright(crop: crop, orientation: n.orientation),
             noise: n.noiseProfile, profile: n.profile, shadowScale: n.shadowScale, capture: n.capture, make: n.make, model: n.model,
             isMosaic: n.isMosaic, unlistedDNG: CameraResponse.unlistedDNG(n),
-            measuredCapture: CameraResponse.Capture(n), framing: framing(n))
+            cameraColor: color, measuredCapture: CameraResponse.Capture(n), framing: framing(n))
         return Layout(color: color, crop: crop, lens: lens, facts: facts)
     }
 

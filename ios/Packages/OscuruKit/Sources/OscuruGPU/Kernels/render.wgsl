@@ -282,7 +282,7 @@ fn profile(p: vec3f, o: u32) -> vec3f {
 // shadow exposure EV, (mask, five amounts)…]. 1 clarity (coarse1), 2 texture's blur
 // (fine0), 4 guided veil (coarse2) and airlight (fine1[2]), 8 highlights and shadows (fine1[0]).
 // 16 adjusts global Bayer shadow lift using the frame's spread of light (fine1[1]).
-fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
+fn adaptive_tone(p: vec3f, o: u32, position: vec2i, light: ptr<function, f32>) -> vec3f {
     var local = array<f32, 5>(0.0, 0.0, 0.0, 0.0, 0.0);
     let count = data[o + 6u];
     for (var l = 0u; l < count; l++) {
@@ -346,6 +346,7 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i) -> vec3f {
         delta += 0.5 * texture * (l - fine_at(fine0, position).x);
     }
     let gain = exp2(delta);
+    *light = gain;
     var c = p * gain;
     if ((fields & 4u) != 0u && dehaze != 0.0) {
         let ab = field_at(coarse2, position, params.frame);
@@ -594,9 +595,17 @@ fn detail(p: vec3f, o: u32, position: vec2i) -> vec3f {
 
 // [lighten, by radius, to scene, to display]: the value at the pixel's radius over the frame
 // (1 at the corners), as a share of the way to white or as a change of rendered exposure.
-fn vignette(p: vec3f, o: u32, position: vec2i) -> vec3f {
+// [2, by squared radius, scene white, x scale, y scale, x weight] before the camera curve.
+fn vignette(p: vec3f, o: u32, position: vec2i, light: f32) -> vec3f {
     let u = (f32(position.x) + 0.5) / f32(params.frame.x) - 0.5;
     let v = (f32(position.y) + 0.5) / f32(params.frame.y) - 0.5;
+    if (data[o] == 2u) {
+        let scale = vec2f(real(o + 3u), real(o + 4u));
+        let axis = max(vec2f(0.0), 1.0 - (1.0 - abs(2.0 * vec2f(u, v))) * scale);
+        let d = mix(axis.y * axis.y, axis.x * axis.x, real(o + 5u));
+        let weight = table_eval(data[o + 1u], d);
+        return mix(p, vec3f(real(o + 2u) * light), weight);
+    }
     let value = table_eval(data[o + 1u], length(vec2f(2.0 * u, 2.0 * v)) / sqrt(2.0));
     if (data[o] != 0u) { return p + (1.0 - p) * value; }
     if (value == 0.0) { return p; }
@@ -722,18 +731,19 @@ fn run(@builtin(global_invocation_id) id: vec3u) {
         p = sample.rgb;
         if (params.fetch == 5u) { fourth = sample.w; }
     }
+    var light = 1.0;
     for (var i = 0u; i < params.op_count; i++) {
         let at = params.op_start + 2u * i;
         let o = data[at + 1u];
         switch data[at] {
             case OP_EXPOSURE: { p = exposure(p, o, position); }
             case OP_PROFILE: { p = profile(p, o); }
-            case OP_ADAPTIVE_TONE: { p = adaptive_tone(p, o, position); }
+            case OP_ADAPTIVE_TONE: { p = adaptive_tone(p, o, position, &light); }
             case OP_TONE_CURVE: { p = tone_curve(p, o, position); }
             case OP_CUBE: { p = cube_lookup(data[o], p); }
             case OP_LOCAL_CUBES: { p = local_cubes(p, o, position); }
             case OP_DETAIL: { p = detail(p, o, position); }
-            case OP_VIGNETTE: { p = vignette(p, o, position); }
+            case OP_VIGNETTE: { p = vignette(p, o, position, light); }
             case OP_HALATION: { p = halation(p, o, position); }
             case OP_GRAIN: { p = grain(p, o, position); }
             case OP_CANVAS: {

@@ -10,7 +10,7 @@ import Foundation
 ///
 /// A neutral at the sensor's clip point (the camera white, largest channel 1) lands on ProPhoto
 /// white, Y = 1.
-public struct RawColor: Sendable {
+public struct RawColor: Equatable, Sendable {
     /// For one white: the camera's response to a neutral under it (largest channel 1), and
     /// camera colours to linear ProPhoto, 3 rows of `planes` (row-major).
     public struct Transform: Equatable, Sendable {

@@ -549,16 +549,13 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         }
     }
 
-    /// Post-crop vignette, Camera Raw's highlight priority style, on display light over the output
-    /// frame. Each pixel's radius d = hypot(2u, 2v) / √2 (u, v its place from the centre as
-    /// fractions of the frame: an ellipse that follows the frame, 1 at the corners) picks a value
-    /// from `byRadius`. Darkening (measured: a change of rendered exposure) takes the pixel to scene
-    /// light through `toScene` (as `rgbTone`), times 2^value, and back through `toDisplay`
-    /// (`FittedModel.exposure`'s form); lightening (`lighten`) moves each channel the value's
-    /// share of the way to white.
+    /// Post-crop vignette in the output frame. A RAW lightening vignette
+    /// carries its scene white and takes squared distance as the table argument.
+    /// A rendered vignette takes radius and acts after detail.
     public struct Vignette: Codable, Equatable, Sendable {
         public var lighten: Bool
-        /// Over d, 0…1: EV when darkening, the share to white when lightening.
+        package var light: Light?
+        /// EV when darkening, the share to white when lightening.
         public var byRadius: Table
         public var toScene: Table
         public var toDisplay: Table
@@ -566,17 +563,26 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// The fitted vignette (`FittedModel.postCropVignette`): `amount` −1…1, `midpoint` and
         /// `feather` 0…1, `roundness` −1…1, as Camera Raw's sliders over 100.
         public init(amount: Double, midpoint: Double = 0.5, roundness: Double = 0, feather: Double = 0.5) {
-            let (a, m, f, r) = (amount * 100, midpoint * 100, feather * 100, roundness * 100)
+            self.init(amount: amount, midpoint: midpoint, roundness: roundness, feather: feather, light: nil)
+        }
+
+        init(amount: Double, midpoint: Double, roundness: Double, feather: Double, light: Light?) {
+            self.light = light
             lighten = amount > 0
+            let balance = Balance.fitted([])
+            toScene = balance.toScene
+            toDisplay = balance.toDisplay
+            if light != nil {
+                byRadius = Light.falloff(amount: amount, midpoint: midpoint, feather: feather)
+                return
+            }
+            let (a, m, f, r) = (amount * 100, midpoint * 100, feather * 100, roundness * 100)
             // Along the diagonal u = v = d / 2, where the radius is d.
             byRadius = RenderPlan.table(.linear(min: 0, max: 1), count: 1024) { d in
                 amount > 0
                     ? FittedModel.postCropVignetteWhiteBlend(u: d / 2, v: d / 2, amount: a, midpoint: m, feather: f, roundness: r)
                     : FittedModel.postCropVignette(u: d / 2, v: d / 2, amount: a, midpoint: m, feather: f, roundness: r)
             }
-            let balance = Balance.fitted([])
-            toScene = balance.toScene
-            toDisplay = balance.toDisplay
         }
     }
 
@@ -857,6 +863,19 @@ extension RenderPlan {
             stages.append(.adaptiveTone(tone))
         }
 
+        // Keep the vignette out of the whole-frame meter. A bright RAW vignette
+        // shares adaptive tone's local gain before the camera curve compresses it.
+        let vignette: Vignette? = {
+            let amount = d["PostCropVignetteAmount"] / 100
+            guard amount != 0 else { return nil }
+            let roundness = d["PostCropVignetteRoundness"] / 100
+            let light = amount > 0 && supplied == nil
+                ? Vignette.Light.resolve(facts: rawFacts, raw: raw, exposure: exposure, roundness: roundness) : nil
+            return Vignette(amount: amount, midpoint: d["PostCropVignetteMidpoint"] / 100,
+                            roundness: roundness, feather: d["PostCropVignetteFeather"] / 100, light: light)
+        }()
+        if let vignette, vignette.light != nil { stages.append(.vignette(vignette)) }
+
         let localLevels = state.local.enumerated().compactMap { index, adjustment -> Local<LocalTone>? in
             let a = adjustment.develop
             let (whites, blacks, contrast) = (a["LocalWhites2012"] / 100, a["LocalBlacks2012"] / 100, a["LocalContrast2012"] / 100)
@@ -908,11 +927,7 @@ extension RenderPlan {
             stages.append(.detail(detail))
         }
 
-        if d["PostCropVignetteAmount"] != 0 {
-            stages.append(.vignette(Vignette(
-                amount: d["PostCropVignetteAmount"] / 100, midpoint: d["PostCropVignetteMidpoint"] / 100,
-                roundness: d["PostCropVignetteRoundness"] / 100, feather: d["PostCropVignetteFeather"] / 100)))
-        }
+        if let vignette, vignette.light == nil { stages.append(.vignette(vignette)) }
         if d["HalationAmount"] > 0 {
             stages.append(
                 .halation(
