@@ -282,6 +282,7 @@ fn profile(p: vec3f, o: u32) -> vec3f {
 // shadow exposure EV, (mask, five amounts)…]. 1 clarity (coarse1), 2 texture's blur
 // (fine0), 4 guided veil (coarse2) and airlight (fine1[2]), 8 highlights and shadows (fine1[0]).
 // 16 adjusts global Bayer shadow lift using the frame's spread of light (fine1[1]).
+// 64 scales positive global Dehaze by the frame's 90th percentile (fine1[0]).
 fn adaptive_tone(p: vec3f, o: u32, position: vec2i, light: ptr<function, f32>) -> vec3f {
     var local = array<f32, 5>(0.0, 0.0, 0.0, 0.0, 0.0);
     let count = data[o + 6u];
@@ -294,8 +295,15 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i, light: ptr<function, f32>) -
     let shadows = local[1] + real(o + 1u);
     let clarity = local[2] + real(o + 2u);
     let texture = local[3] + real(o + 3u);
-    let dehaze = local[4] + real(o + 4u);
     let fields = data[o + 5u];
+    var global_dehaze = real(o + 4u);
+    if ((fields & 64u) != 0u && global_dehaze > 0.0) {
+        // RenderPlan.AdaptiveTone.globalDehaze: brighter frames take more.
+        let p90 = (textureLoad(fine1, vec2i(0), 0).x - MIDDLE) / 0.75 + MIDDLE + 1.5;
+        let strength = clamp(exp(0.0142 + 0.0882 * (p90 + 1.3061) / 1.7384), 0.25, 1.5);
+        global_dehaze = min(1.1, global_dehaze * strength);
+    }
+    let dehaze = local[4] + global_dehaze;
     let l = log_luminance(p);
     var delta = 0.0;
     // Only the percentile controls (8) and softening (32) need the guided base.

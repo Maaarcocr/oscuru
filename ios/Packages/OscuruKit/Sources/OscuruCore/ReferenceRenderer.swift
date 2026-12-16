@@ -1473,7 +1473,8 @@ public enum ReferenceRenderer {
     /// - negative clarity adds 0.6 · amount · (L − C↑) · (1 − smoothstep(1.5, 4, |B − m|)),
     ///   where C is the coarse log luminance blurred at `clarityRadius` of the long edge.
     /// - texture: ΔL += 0.5 · amount · (L − G(L)), G a blur of σ = `textureRadius` of the full long edge;
-    /// - remove haze in incoming light, before multiplying by 2^ΔL.
+    /// - remove haze in incoming light, before multiplying by 2^ΔL. Positive global
+    ///   Dehaze is scaled by `AdaptiveTone.dehazeStrength` of the metered 90th percentile.
     ///   Negative Dehaze adds haze after the gain.
     @discardableResult
     static func adaptiveTone(
@@ -1491,7 +1492,7 @@ public enum ReferenceRenderer {
         let shadows = total(\.shadows)
         let clarity = total(\.clarity)
         let texture = total(\.texture)
-        let dehaze = total(\.dehaze)
+        var dehaze = total(\.dehaze)
         func logLuminance(_ r: Double, _ g: Double, _ b: Double) -> Double { log2(Swift.max(luminance(r, g, b), 0x1p-20)) }
         let coarseEdge = Double(coarse.longEdge)
         func up(_ values: [Float]) -> [Float] { upsample(values, width: coarse.width, height: coarse.height, to: width, height) }
@@ -1524,6 +1525,11 @@ public enum ReferenceRenderer {
         let middle = log2(0.18)
         let light = meter.map { channel($0, logLuminance) } ?? coarseL
         let (midH, midS, p90, p99, key) = adaptiveMiddles(light)
+        if tone.amounts.dehaze > 0 {
+            // Positive global Dehaze follows the frame's brightness; masks keep their amounts.
+            let global = RenderPlan.AdaptiveTone.globalDehaze(tone.amounts.dehaze, p90: p90)
+            dehaze = localSum(tone.local, count: count, weight: weight, \.dehaze).map { $0 + global }
+        }
         let shadowAnchor = key - 0.8108 + 0.634 * (p90 - key)
         // A broad bright area above white can inflate the measured range.
         let extent = ColorPipeline.smoothstep(2, 4, p90 - key) * (1 - ColorPipeline.smoothstep(-0.15, 0.6, p90))

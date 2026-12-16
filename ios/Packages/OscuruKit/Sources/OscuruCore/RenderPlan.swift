@@ -342,6 +342,17 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// Effective sample count after sharing the last rank across ties.
         package static func airlightCount(pixels: Int) -> Int { Swift.max(1, pixels / 1000) }
 
+        /// Positive global Dehaze is stronger in a bright frame and gentler in a dim one.
+        /// `p90` is the 90th percentile of the frame's log₂ luminance before the tone gain.
+        package static func dehazeStrength(p90: Double) -> Double {
+            Swift.min(1.5, Swift.max(0.25, exp(0.0142 + 0.0882 * (p90 + 1.3061) / 1.7384)))
+        }
+
+        /// The global amount of positive Dehaze for a frame. Masks keep their own amounts.
+        package static func globalDehaze(_ amount: Double, p90: Double) -> Double {
+            amount > 0 ? Swift.min(1.1, amount * dehazeStrength(p90: p90)) : amount
+        }
+
         /// Preserve the fractional radius when sampling the colour around a light.
         package static func airlightRadius(edge: Int) -> Float { Swift.max(1, 0.008 * Float(edge)) }
 
