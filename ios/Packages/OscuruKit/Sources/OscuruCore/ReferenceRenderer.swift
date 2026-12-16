@@ -239,7 +239,7 @@ public enum ReferenceRenderer {
     static func pass(_ plan: RenderPlan, framed: ReferenceImage, areas: [ReferenceImage] = [], inputs: MaskInputs, coarse: Coarse?, meter: ReferenceImage? = nil) -> (ReferenceImage, Coarse) {
         var used = Coarse()
         var levels: FittedModel.ImageLevels?
-        if plan.stages.contains(where: { if case .toneCurve(let tone) = $0 { return tone.levels != nil } else { return false } }) {
+        if plan.stages.contains(where: { if case .toneCurve(let tone) = $0 { return tone.measuresLevels } else { return false } }) {
             let picture = coarse?.framed ?? proxy(framed, edge: plan.proxyEdge)
             used.framed = picture
             levels = pictureLevels(plan, picture)
@@ -1027,6 +1027,7 @@ public enum ReferenceRenderer {
 
     static func toneCurve(_ image: inout ReferenceImage, _ tone: RenderPlan.ToneCurve, levels: FittedModel.ImageLevels? = nil, weight: (Int) -> [Float]?) {
         let finish = tone.response?.finish
+        let toe = tone.toe?.amplitude(p1: levels?.p1) ?? 0
         for index in 0..<(image.width * image.height) {
             let x = index % image.width
             let y = index / image.width
@@ -1046,6 +1047,7 @@ public enum ReferenceRenderer {
             }
             var p = rgbTone(scene, tone.curve.evaluate, shoulder: tone.shoulder ?? 0, greenKnee: tone.greenKnee ?? 0)
             if let finish { p = finish.apply(p) }
+            if toe > 0, let shape = tone.toe { p = shape.apply(p, amplitude: toe) }
             if let balance = tone.balance {
                 for local in balance.local {
                     guard let w = weight(local.mask)?[index], w > 0 else { continue }

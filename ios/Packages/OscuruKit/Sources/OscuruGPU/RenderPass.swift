@@ -215,7 +215,7 @@ final class RenderPass {
             default: break
             }
         }
-        if let baseCurve, plan.stages.contains(where: { if case .toneCurve(let tone) = $0 { tone.levels != nil } else { false } }) {
+        if let baseCurve, plan.stages.contains(where: { if case .toneCurve(let tone) = $0 { tone.measuresLevels } else { false } }) {
             levelsMeasure = (gain, rendered, program.table(baseCurve), program.levelsModel())
         } else {
             levelsMeasure = nil

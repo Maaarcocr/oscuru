@@ -439,6 +439,11 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// Local adjustments' Temperature and Tint, right after the curve and before `localTones`;
         /// nil when none has any.
         public var balance: Balance?
+        /// The darkest tones of other cameras' RAW, lowered right after the curve.
+        package var toe: Toe?
+
+        /// The picture's levels are measured for the display controls and the toe.
+        package var measuresLevels: Bool { levels != nil || toe != nil }
 
         public init(curve: Table, levels: Levels? = nil, localTones: [Local<LocalTone>] = [], balance: Balance? = nil) {
             self.curve = curve
@@ -466,6 +471,81 @@ public struct RenderPlan: Codable, Equatable, Sendable {
                 if output(mid) < goal { lo = mid } else { hi = mid }
             }
             return 0.5 * (lo + hi)
+        }
+    }
+
+    /// Mosaic RAW from other cameras (the camera library's measured responses and
+    /// DNGs with only colour matrices) opens with its darkest tones too bright. Lower
+    /// them by an L* offset after the curve. Frames whose darkest percent is bright
+    /// (fog, snow) need more; a frame that already reaches black needs none.
+    package struct Toe: Codable, Equatable, Sendable {
+        /// L* where the offsets apply. Both ends stay fixed.
+        package static let knots: [Double] = [0, 2, 5, 10, 15, 20, 30, 40, 50, 60, 80, 100]
+        /// The offsets at amplitude 1 after the colour matrices' curve, in display light.
+        package static let matrixOffsets: [Double] = [0, -0.278, -0.513, -0.725, -0.787, -0.744, -0.613, -0.457, -0.323, -0.197, -0.024, 0]
+        /// The offsets at amplitude 1 after a measured camera's finishing curve, on encoded values.
+        package static let libraryOffsets: [Double] = [0, -0.14, -0.18, -0.295, -0.321, -0.279, -0.236, -0.186, -0.136, -0.08, -0.031, 0]
+
+        /// Applied to sRGB-encoded channels after the finishing curve, not to display light.
+        package var encoded: Bool
+        /// The amplitude is alpha + beta · (log₂ of the picture's 1st percentile + 8), at most 5.
+        package var alpha: Double
+        package var beta: Double
+        /// An amplitude that does not depend on the picture.
+        package var fixed: Double?
+        /// Positive Dehaze already darkens these tones.
+        package var weight: Double
+
+        package static func matrix(dehaze: Double) -> Toe {
+            Toe(encoded: false, alpha: 1.5, beta: 0.3, fixed: nil, weight: fade(dehaze: dehaze))
+        }
+
+        package static func library(dehaze: Double) -> Toe {
+            Toe(encoded: true, alpha: 3.5, beta: 1.1, fixed: dehaze < 0 ? 1 : nil, weight: fade(dehaze: dehaze))
+        }
+
+        static func fade(dehaze: Double) -> Double { Swift.max(0, 1 - Swift.max(0, dehaze) / 50) }
+
+        /// `p1` is the picture's 1st percentile of encoded luminance (`FittedModel.ImageLevels`).
+        package func amplitude(p1: Double?) -> Double {
+            if let fixed { return fixed * weight }
+            guard let p1, p1 > 0 else { return 0 }
+            let q = log2(FittedModel.srgbDecode(p1))
+            return Swift.min(5, Swift.max(0, alpha + beta * (q + 8))) * weight
+        }
+
+        /// The offset in L* at `lightness`, for amplitude 1.
+        package func offset(_ lightness: Double) -> Double {
+            let k = Self.knots, d = encoded ? Self.libraryOffsets : Self.matrixOffsets
+            guard lightness > 0, lightness < 100 else { return 0 }
+            var i = 1
+            while lightness > k[i] { i += 1 }
+            let t = (lightness - k[i - 1]) / (k[i] - k[i - 1])
+            return d[i - 1] + (d[i] - d[i - 1]) * t
+        }
+
+        /// One display-light value (luminance or channel) lowered at `amplitude`.
+        package func level(_ y: Double, amplitude: Double) -> Double {
+            let y = Swift.max(0, y)
+            let lightness = y > 216.0 / 24389 ? 116 * cbrt(y) - 16 : y * 24389 / 27
+            let moved = Swift.max(0, lightness + amplitude * offset(lightness))
+            return moved > 8 ? pow((moved + 16) / 116, 3) : moved * 27 / 24389
+        }
+
+        /// The largest and smallest channels follow `level`; the middle one keeps its place.
+        package func apply(_ p: [Double], amplitude: Double) -> [Double] {
+            guard amplitude > 0 else { return p }
+            func curve(_ x: Double) -> Double {
+                guard encoded else { return level(x, amplitude: amplitude) }
+                return FittedModel.srgbEncode(level(FittedModel.srgbDecode(x), amplitude: amplitude))
+            }
+            var c = p.map { Swift.max(0, $0) }
+            if encoded { c = c.map { FittedModel.srgbEncode(Swift.min(1, $0)) } }
+            let hi = c.max()!, lo = c.min()!
+            let top = curve(hi), bottom = curve(lo)
+            var out = c.map { hi > lo ? bottom + (top - bottom) * ($0 - lo) / (hi - lo) : bottom }
+            if encoded { out = out.map(FittedModel.srgbDecode) }
+            return out
         }
     }
 
@@ -857,6 +937,9 @@ extension RenderPlan {
         // response are alternatives. Stacking them lifts shadows by more than a stop.
         let supplied = rawFacts?.profile.renderCurve
         let matrixOnly = rawFacts?.usesMatrixTone == true && !d.convertToGrayscale
+        // Another maker's camera measured in the camera library, rather than an iPhone.
+        let libraryMeasured = response != nil && camera?.trimmingCharacters(in: .whitespaces).lowercased() != "apple"
+        let otherCamera = supplied == nil && (matrixOnly || libraryMeasured)
         let embedded = supplied ?? (matrixOnly ? (curve: EmbeddedProfile.matrixTone, offset: 0.0) : nil)
         let offset = embedded?.offset ?? (response == nil ? camera.map { FittedModel.defaultExposure(make: $0) } ?? 0 : 0)
         let exposure = d["Exposure2012"] + offset
@@ -924,9 +1007,10 @@ extension RenderPlan {
                         // sensor had to amplify the recorded light.
                         tone.shadowAmplification = (lowLight ?? 0) * ColorPipeline.smoothstep(2.5, 3.5, baseline)
                     }
-                    // The phone calibration already accounts for the falloff in
-                    // the upper midtones. Opposing controls share their gain.
-                    if camera?.trimmingCharacters(in: .whitespaces).lowercased() != "apple" {
+                    // The phone calibration already accounts for the falloff in the upper
+                    // midtones; the generic response and embedded profiles keep the full lift.
+                    // Opposing controls share their gain.
+                    if otherCamera {
                         tone.shadowTaper = ShadowResponse.taper(highlights: global.highlights, shadows: global.shadows,
                                                               exposure: d["Exposure2012"])
                     }
@@ -988,11 +1072,14 @@ extension RenderPlan {
                 tone: contrast == 0 ? nil : encoded { FittedModel.localTone($0, .contrast, contrast) }))
         }
         let baseCurve = embedded?.curve ?? response?.camera?.curve ?? look.map(RenderPlan.baseToneCurve)
-        if sceneLevels || baseCurve != nil || levels != nil || !localLevels.isEmpty || !localBalance.isEmpty {
+        if sceneLevels || baseCurve != nil || levels != nil || !localLevels.isEmpty || !localBalance.isEmpty || otherCamera {
             var tone = ToneCurve(
                 curve: baseCurve ?? RenderPlan.table(.sRGB) { $0 }, levels: levels, localTones: localLevels,
                 balance: localBalance.isEmpty ? nil : Balance.fitted(localBalance))
             tone.response = response
+            if otherCamera, rawFacts?.isMosaic == true {
+                tone.toe = matrixOnly ? .matrix(dehaze: d["Dehaze"]) : .library(dehaze: d["Dehaze"])
+            }
             if sceneLevels {
                 tone.scene = SceneLevels(whites: requested.whites, blacks: requested.blacks, gray: tone.middleGray(),
                                          linear: rawFacts?.profile.toneCurve == [0, 0, 1, 1])
