@@ -367,13 +367,19 @@ package struct CameraResponse: Codable, Equatable, Sendable {
         }
     }
 
-    static let library = Resources.url(module: "OscuruCore", name: "CameraLibrary.bin") { Bundle.module.url(forResource: "CameraLibrary", withExtension: "bin") }
+    /// This module's own files, as SwiftPM packs them.
+    static let bundle = Bundle.module
+
+    /// Where the file `name.ext` is read from: the host's loader when it has one, else the bundle.
+    static func url(_ name: String, _ ext: String) -> URL? {
+        Resources.url(module: "OscuruCore", name: "\(name).\(ext)") { bundle.url(forResource: name, withExtension: ext) }
+    }
+
+    static let library = url("CameraLibrary", "bin")
         .flatMap { try? Library(Data(contentsOf: $0, options: .alwaysMapped)) }
 
     // A missing or unreadable bundle leaves the camera on the ordinary fitted path.
-    private static let archive = Resources.url(module: "OscuruCore", name: "CameraResponses.plist") {
-        Bundle.module.url(forResource: "CameraResponses", withExtension: "plist")
-    }
+    private static let archive = url("CameraResponses", "plist")
         .flatMap { try? Archive($0) }
     static var iPhones: [String: Camera] { archive?.cameras ?? [:] }
 }

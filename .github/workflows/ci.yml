@@ -96,6 +96,8 @@ jobs:
     env:
       SWIFT: "6.4.4"
       ANDROID_NDK_HOME: /opt/android-ndk-r28c
+      # Inside the container SwiftPM's home is not $HOME, so the SDK lives at a path both steps name.
+      SDKS: /opt/swift-sdks
     steps:
       - uses: actions/checkout@v4
       - name: Swift's Android SDK and the Android NDK
@@ -106,15 +108,15 @@ jobs:
           import json, sys
           release = next(r for r in json.load(sys.stdin) if r["name"] == sys.argv[1])
           print(next(p["checksum"] for p in release["platforms"] if p["platform"] == "android-sdk"))' "$SWIFT")
-          swift sdk install "https://download.swift.org/swift-$SWIFT-release/android-sdk/swift-$SWIFT-RELEASE/swift-$SWIFT-RELEASE_android.artifactbundle.tar.gz" --checksum "$checksum"
+          swift sdk install "https://download.swift.org/swift-$SWIFT-release/android-sdk/swift-$SWIFT-RELEASE/swift-$SWIFT-RELEASE_android.artifactbundle.tar.gz" --checksum "$checksum" --swift-sdks-path "$SDKS"
           curl -fsSL -o /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r28c-linux.zip
           echo "dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa552f  /tmp/ndk.zip" | sha256sum -c
           unzip -q /tmp/ndk.zip -d /opt
-          bash "$(find "$HOME/.swiftpm/swift-sdks" -path '*swift-android/scripts/setup-android-sdk.sh' | head -1)"
+          bash "$(find "$SDKS" -path '*swift-android/scripts/setup-android-sdk.sh' | head -1)"
       - name: WebGPU for Android, LibRaw and QuickJS-ng
         run: WEBGPU_PLATFORMS=android ./scripts/fetch-webgpu.sh
       - name: Build for arm64 Android phones, with every test
-        run: swift build --package-path ios/Packages/OscuruKit --swift-sdk aarch64-unknown-linux-android28 --build-tests
+        run: swift build --package-path ios/Packages/OscuruKit --swift-sdks-path "$SDKS" --swift-sdk aarch64-unknown-linux-android28 --build-tests
 
   kit:
     name: Engine and scripting tests (macOS)

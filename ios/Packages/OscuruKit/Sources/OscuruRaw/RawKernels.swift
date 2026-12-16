@@ -9,6 +9,16 @@ enum RawKernels {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var sources: [String: String] = [:]
 
+    /// This module's own files, as SwiftPM packs them.
+    static let bundle = Bundle.module
+
+    /// Where `Kernels/<name>.wgsl` is read from: the host's loader when it has one, else the bundle.
+    static func url(_ name: String) -> URL? {
+        Resources.url(module: "OscuruRaw", name: "\(name).wgsl", subdirectory: "Kernels") {
+            bundle.url(forResource: name, withExtension: "wgsl", subdirectory: "Kernels")
+        }
+    }
+
     /// The kernel `entry` of `Kernels/<name>.wgsl`, compiled once per graphics processor (it keeps
     /// what it compiled).
     static func kernel(_ gpu: GPU, _ name: String, entry: String = "main", format: PixelFormat? = nil, second: PixelFormat? = nil) throws -> Kernel {
@@ -37,7 +47,7 @@ enum RawKernels {
     }
 
     private static func resolve(_ name: String, included: inout Set<String>) throws -> String {
-        guard let url = Resources.url(module: "OscuruRaw", name: "\(name).wgsl", subdirectory: "Kernels", bundled: { Bundle.module.url(forResource: name, withExtension: "wgsl", subdirectory: "Kernels") }),
+        guard let url = url(name),
             let text = try? String(contentsOf: url, encoding: .utf8)
         else { throw GPUError.invalid("there is no RAW kernel file \(name).wgsl") }
         included.insert(name)
