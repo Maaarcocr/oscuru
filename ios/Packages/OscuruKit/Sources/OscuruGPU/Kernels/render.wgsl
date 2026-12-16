@@ -283,7 +283,7 @@ fn profile(p: vec3f, o: u32) -> vec3f {
 // (fine0), 4 guided veil (coarse2) and airlight (fine1[2]), 8 highlights and shadows (fine1[0]).
 // 16 adjusts global Bayer shadow lift using the frame's spread of light (fine1[1]).
 // 64 scales positive global Dehaze by the frame's 90th percentile (fine1[0]).
-fn adaptive_tone(p: vec3f, o: u32, position: vec2i, light: ptr<function, f32>) -> vec3f {
+fn adaptive_tone(p: vec3f, o: u32, position: vec2i, light: ptr<function, f32>, white_shift: ptr<function, f32>) -> vec3f {
     var local = array<f32, 5>(0.0, 0.0, 0.0, 0.0, 0.0);
     let count = data[o + 6u];
     for (var l = 0u; l < count; l++) {
@@ -323,6 +323,21 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i, light: ptr<function, f32>) -
                 let a = textureLoad(fine1, vec2i(3 + i, 0), 0);
                 let b = textureLoad(fine1, vec2i(4 + i, 0), 0);
                 fitted = mix(a, b, u - f32(i));
+            }
+            // Raised Whites' stretch follows the frame's white after this gain (`raised_whites`): with
+            // negative Highlights, the global change at the white measured before it (levels texel 13).
+            if (settings.y < 0.0) {
+                let white = textureLoad(levels, vec2i(13, 0), 0).x;
+                var at_white = 0.0;
+                if (use_curve) {
+                    let u = clamp((white + 20.0) * 8.0, 0.0, 255.0);
+                    let i = min(254, i32(u));
+                    at_white = mix(textureLoad(fine1, vec2i(3 + i, 0), 0), textureLoad(fine1, vec2i(4 + i, 0), 0), u - f32(i)).x;
+                } else {
+                    let stock = tone_gain(mid, spread, white, settings, settings.y, settings.z);
+                    at_white = stock.x + stock.y * shadow_detail(mid, spread, white, white);
+                }
+                *white_shift = min(0.0, at_white);
             }
             if (use_curve && local[0] == 0.0 && local[1] == 0.0) {
                 delta = fitted.x;
@@ -581,8 +596,10 @@ fn raised_scene(p: vec3f, gain: f32, o: u32) -> vec3f {
 
 // ReferenceRenderer.toneCurve's scene response for raised Whites: half the picture through the
 // luminance gain, half each channel from the picture through that channel's own gain.
-fn raised_whites(p: vec3f, o: u32, white: f32, position: vec2i) -> vec3f {
-    let stretch = real(o + 15u) * max(0.0, real(o + 16u) - (white + log2(real(o + 7u))));
+// The stretch follows the frame's white after negative Highlights: `white` plus `shift` (at most 0,
+// from `adaptive_tone`).
+fn raised_whites(p: vec3f, o: u32, white: f32, shift: f32, position: vec2i) -> vec3f {
+    let stretch = real(o + 15u) * max(0.0, real(o + 16u) - (white + shift + log2(real(o + 7u))));
     let rest = data[o + 17u];
     let whole = tone_display(raised_scene(p, raised_gain(luminance(p), o, white, stretch), o), o, rest, position);
     let own = select(vec3f(1.0), vec3f(raised_gain(p.r, o, white, stretch), raised_gain(p.g, o, white, stretch),
@@ -629,7 +646,7 @@ fn tone_display(scene: vec3f, o: u32, global: u32, position: vec2i) -> vec3f {
 // Blacks and Contrast, which follow the picture's levels. Raised Whites' scene response, with the
 // frame's white from the picture levels (texel 13), goes the same way without Whites and is
 // blended in.
-fn tone_curve(p: vec3f, o: u32, position: vec2i) -> vec3f {
+fn tone_curve(p: vec3f, o: u32, position: vec2i, white_shift: f32) -> vec3f {
     var scene = p;
     let rate = real(o + 8u);
     let lift = real(o + 10u);
@@ -640,7 +657,7 @@ fn tone_curve(p: vec3f, o: u32, position: vec2i) -> vec3f {
         scene *= exp2(rate * z / (1.0 + z / real(o + 9u)));
     }
     var raised = vec3f(0.0);
-    if (blend > 0.0) { raised = raised_whites(scene, o, textureLoad(levels, vec2i(13, 0), 0).x, position); }
+    if (blend > 0.0) { raised = raised_whites(scene, o, textureLoad(levels, vec2i(13, 0), 0).x, white_shift, position); }
     if (lift > 0.0) {
         scene *= 1.0 + lift / (max(0.0, luminance(scene)) + real(o + 11u));
     }
@@ -851,14 +868,15 @@ fn run(@builtin(global_invocation_id) id: vec3u) {
         if (params.fetch == 5u) { fourth = sample.w; }
     }
     var light = 1.0;
+    var white_shift = 0.0;
     for (var i = 0u; i < params.op_count; i++) {
         let at = params.op_start + 2u * i;
         let o = data[at + 1u];
         switch data[at] {
             case OP_EXPOSURE: { p = exposure(p, o, position); }
             case OP_PROFILE: { p = profile(p, o); }
-            case OP_ADAPTIVE_TONE: { p = adaptive_tone(p, o, position, &light); }
-            case OP_TONE_CURVE: { p = tone_curve(p, o, position); }
+            case OP_ADAPTIVE_TONE: { p = adaptive_tone(p, o, position, &light, &white_shift); }
+            case OP_TONE_CURVE: { p = tone_curve(p, o, position, white_shift); }
             case OP_CUBE: { p = cube_lookup(data[o], p); }
             case OP_LOCAL_CUBES: { p = local_cubes(p, o, position); }
             case OP_DETAIL: { p = detail(p, o, position); }

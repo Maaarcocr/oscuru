@@ -352,6 +352,51 @@ final class RawOpeningTests: XCTestCase {
         XCTAssertGreaterThan(full[128, 0][1], start[128, 0][1])
     }
 
+    func testRaisedWhitesFollowsTheFramesWhiteAfterNegativeHighlights() throws {
+        let facts = try phone()
+        var state = EditingState()
+        try state.set(["Whites2012": 100])
+        let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 4.0 / 3, rawFacts: facts)
+        let curve = try XCTUnwrap(plan.stages.compactMap { stage in
+            if case .toneCurve(let t) = stage { return t }
+            return nil
+        }.first)
+        XCTAssertEqual(try XCTUnwrap(curve.scene).whiteBlend, 1)
+        // A dim frame with one small bright light, which sets the frame's white.
+        let scene = ReferenceImage(width: 64, height: 48) { x, y in
+            let v = hypot(Double(x - 20), Double(y - 14)) < 5 ? 0.25 : 0.002 + 0.01 * Double(x) / 63
+            return [v, 0.9 * v, 0.8 * v]
+        }
+        let coarse = ReferenceRenderer.proxy(scene, edge: 64)
+        let levels = ReferenceRenderer.imageLevels(scene, curve: curve.curve)
+        let white = try XCTUnwrap(levels.white)
+        func shift(_ highlights: Double) -> Double? {
+            var image = scene
+            var moved: Double?
+            ReferenceRenderer.adaptiveTone(&image, .init(amounts: .init(highlights: highlights, shadows: 0.4)), weight: { _ in nil },
+                                           coarse: coarse, white: white) { moved = $0 }
+            return moved
+        }
+        // Negative Highlights lowers the white raised Whites follows, more as it goes further.
+        let lowered = try XCTUnwrap(shift(-1))
+        XCTAssertLessThan(lowered, -0.25)
+        XCTAssertLessThan(lowered, try XCTUnwrap(shift(-0.3)))
+        XCTAssertNil(shift(0))
+        XCTAssertNil(shift(0.6))
+        // In a run the stretch takes the white after the gain, which brightens the dim frame.
+        let tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -1, shadows: 0.4))
+        let run = ReferenceRenderer.run([.adaptiveTone(tone), .toneCurve(curve)], on: scene, weights: [], proxyEdge: 64, levels: levels)
+        var toned = scene
+        ReferenceRenderer.adaptiveTone(&toned, tone, weight: { _ in nil }, coarse: coarse)
+        var before = toned
+        ReferenceRenderer.toneCurve(&before, curve, levels: levels) { _ in nil }
+        var after = toned
+        ReferenceRenderer.toneCurve(&after, curve, levels: levels, whiteShift: lowered) { _ in nil }
+        XCTAssertEqual(run, after)
+        func mean(_ image: ReferenceImage) -> Float { image.pixels.reduce(0, +) / Float(image.pixels.count) }
+        XCTAssertGreaterThan(mean(after), 1.5 * mean(before))
+    }
+
     func testLinearProfilePreservesBlackAndDoesNotMoveTheLiftWhenWhitesStarts() throws {
         var facts = try phone()
         facts.profile.toneCurve = [0, 0, 1, 1]
