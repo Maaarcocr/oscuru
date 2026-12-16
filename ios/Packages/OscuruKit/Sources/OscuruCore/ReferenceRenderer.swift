@@ -1068,16 +1068,15 @@ public enum ReferenceRenderer {
         return p.map { grey + ($0 - grey) * s }
     }
 
-    /// Raised Whites' scene response (`RenderPlan.SceneLevels`) on scene light `p`, for the frame's
-    /// white `white` (log2, `FittedModel.ImageLevels.white`): half of it one gain on luminance,
-    /// half each channel's own gain (channels at or below 0 keep that half unchanged).
-    static func raisedWhites(_ p: [Double], _ range: RenderPlan.SceneLevels, white: Double) -> [Double] {
+    /// Raised Whites' scene gains (`RenderPlan.SceneLevels`) on scene light `p`, for the frame's
+    /// white `white` (log2, `FittedModel.ImageLevels.white`): one for luminance, and each
+    /// channel's own (1 for a channel at or below 0).
+    static func raisedGains(_ p: [Double], _ range: RenderPlan.SceneLevels, white: Double) -> (whole: Double, own: [Double]) {
         let stretch = range.whiteStretch * Swift.max(0, range.whiteCeiling - (white + log2(range.whiteScale)))
         func gain(_ level: Double) -> Double {
             exp2(range.whiteGain * exp2(range.whiteFall * Swift.min(0, log2(Swift.max(1e-12, level)) - white)) + stretch)
         }
-        let shared = gain(prophotoLuminance(p))
-        return p.map { 0.5 * $0 * shared + 0.5 * ($0 > 0 ? $0 * gain($0) : $0) }
+        return (gain(prophotoLuminance(p)), p.map { $0 > 0 ? gain($0) : 1 })
     }
 
     /// The curve's output for scene light `scene` at pixel `index`: the camera finish, local
@@ -1109,8 +1108,9 @@ public enum ReferenceRenderer {
     }
 
     /// Raised Whites on a colour mosaic (`SceneLevels.whiteBlend` > 0) blends two pictures: the
-    /// ordinary one, with Whites on the display side, and the scene response's
-    /// (`raisedWhites`) through the same curve with the display controls but Whites.
+    /// ordinary one, with Whites on the display side, and the scene response's, rendered with
+    /// the display controls but Whites: half the picture through the luminance gain
+    /// (`raisedGains`), half each channel taken from the picture through that channel's gain.
     static func toneCurve(_ image: inout ReferenceImage, _ tone: RenderPlan.ToneCurve, levels: FittedModel.ImageLevels? = nil, weight: (Int) -> [Float]?) {
         let finish = tone.response?.finish
         var raised: (range: RenderPlan.SceneLevels, white: Double, settings: RenderPlan.Levels?)?
@@ -1121,7 +1121,7 @@ public enum ReferenceRenderer {
             let x = index % image.width
             let y = index / image.width
             var scene = image[x, y]
-            var raisedScene: [Double]?
+            var raisedScenes: [[Double]] = []
             if let range = tone.scene {
                 if range.whiteRate < 0 {
                     let y = Swift.min(256, Swift.max(0x1p-12, prophotoLuminance(scene) * range.whiteScale))
@@ -1129,7 +1129,10 @@ public enum ReferenceRenderer {
                     let gain = exp2(range.whiteRate * z / (1 + z / range.whiteSpan))
                     scene = scene.map { $0 * gain }
                 }
-                if let raised { raisedScene = raisedWhites(scene, raised.range, white: raised.white) }
+                if let raised {
+                    let gains = raisedGains(scene, raised.range, white: raised.white)
+                    raisedScenes = ([gains.whole] + gains.own).map { g in scene.map { $0 * g } }
+                }
                 if range.blackLift > 0 {
                     func lift(_ p: [Double]) -> [Double] {
                         let y = Swift.max(0, prophotoLuminance(p))
@@ -1137,14 +1140,20 @@ public enum ReferenceRenderer {
                         return p.map { $0 * gain }
                     }
                     scene = lift(scene)
-                    raisedScene = raisedScene.map(lift)
+                    raisedScenes = raisedScenes.map(lift)
                 }
             }
             var p = toneDisplay(scene, tone, finish: finish, settings: tone.levels, levels: levels, index: index, weight: weight)
-            if let raised, let raisedScene {
-                let q = toneDisplay(raisedScene, tone, finish: finish, settings: raised.settings, levels: levels, index: index, weight: weight)
+            if let raised, !raisedScenes.isEmpty {
+                func display(_ s: [Double]) -> [Double] {
+                    toneDisplay(s, tone, finish: finish, settings: raised.settings, levels: levels, index: index, weight: weight)
+                }
+                let whole = display(raisedScenes[0])
                 let b = raised.range.whiteBlend
-                p = (0..<3).map { (1 - b) * p[$0] + b * q[$0] }
+                p = (0..<3).map { c in
+                    let own = display(raisedScenes[1 + c])[c]
+                    return (1 - b) * p[c] + b * (0.5 * whole[c] + 0.5 * own)
+                }
             }
             image[x, y] = p
         }

@@ -516,12 +516,26 @@ fn raised_gain(level: f32, o: u32, white: f32, stretch: f32) -> f32 {
     return exp2(real(o + 13u) * exp2(real(o + 14u) * min(0.0, log2(max(1e-12, level)) - white)) + stretch);
 }
 
-// ReferenceRenderer.raisedWhites: half one gain on luminance, half each channel's own.
-fn raised_whites(p: vec3f, o: u32, white: f32) -> vec3f {
+// Scene light through one of raised Whites' gains, then positive Blacks' scene lift.
+fn raised_scene(p: vec3f, gain: f32, o: u32) -> vec3f {
+    var s = p * gain;
+    let lift = real(o + 10u);
+    if (lift > 0.0) { s *= 1.0 + lift / (max(0.0, luminance(s)) + real(o + 11u)); }
+    return s;
+}
+
+// ReferenceRenderer.toneCurve's scene response for raised Whites: half the picture through the
+// luminance gain, half each channel from the picture through that channel's own gain.
+fn raised_whites(p: vec3f, o: u32, white: f32, position: vec2i) -> vec3f {
     let stretch = real(o + 15u) * max(0.0, real(o + 16u) - (white + log2(real(o + 7u))));
-    let whole = raised_gain(luminance(p), o, white, stretch);
-    let own = vec3f(raised_gain(p.r, o, white, stretch), raised_gain(p.g, o, white, stretch), raised_gain(p.b, o, white, stretch));
-    return 0.5 * p * whole + 0.5 * select(p, p * own, p > vec3f(0.0));
+    let rest = data[o + 17u];
+    let whole = tone_display(raised_scene(p, raised_gain(luminance(p), o, white, stretch), o), o, rest, position);
+    let own = select(vec3f(1.0), vec3f(raised_gain(p.r, o, white, stretch), raised_gain(p.g, o, white, stretch),
+                                       raised_gain(p.b, o, white, stretch)), p > vec3f(0.0));
+    let r = tone_display(raised_scene(p, own.r, o), o, rest, position).r;
+    let g = tone_display(raised_scene(p, own.g, o), o, rest, position).g;
+    let b = tone_display(raised_scene(p, own.b, o), o, rest, position).b;
+    return 0.5 * whole + 0.5 * vec3f(r, g, b);
 }
 
 // ReferenceRenderer.toneDisplay: the curve's output for scene light `scene`, then `global` levels (or NONE).
@@ -568,15 +582,14 @@ fn tone_curve(p: vec3f, o: u32, position: vec2i) -> vec3f {
         let z = pow(y, 1.133333);
         scene *= exp2(rate * z / (1.0 + z / real(o + 9u)));
     }
-    var raised = scene;
-    if (blend > 0.0) { raised = raised_whites(scene, o, textureLoad(levels, vec2i(13, 0), 0).x); }
+    var raised = vec3f(0.0);
+    if (blend > 0.0) { raised = raised_whites(scene, o, textureLoad(levels, vec2i(13, 0), 0).x, position); }
     if (lift > 0.0) {
         scene *= 1.0 + lift / (max(0.0, luminance(scene)) + real(o + 11u));
-        raised *= 1.0 + lift / (max(0.0, luminance(raised)) + real(o + 11u));
     }
     let c = tone_display(scene, o, data[o + 1u], position);
     if (blend <= 0.0) { return c; }
-    return (1.0 - blend) * c + blend * tone_display(raised, o, data[o + 17u], position);
+    return (1.0 - blend) * c + blend * raised;
 }
 
 // [count, (mask, cube)…]
