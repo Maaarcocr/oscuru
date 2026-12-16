@@ -49,6 +49,15 @@ public final class ONNXFinder: Finder, @unchecked Sendable {
         File.allCases.allSatisfy { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0.rawValue).path) }
     }
 
+    /// Unloads every model (hundreds of megabytes each) and forgets the kept readings.
+    public func letGo() {
+        lock.withLock {
+            loaded = [:]
+            reading = nil
+            lastDepth = nil
+        }
+    }
+
     private func model(_ file: File) -> ONNXModel? {
         lock.withLock {
             if let model = loaded[file] { return model }

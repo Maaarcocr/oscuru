@@ -55,9 +55,14 @@ public protocol Finder: AnyObject, Sendable {
     func depth(in picture: FinderPicture) -> DepthMap?
     /// The sky.
     func sky(in picture: FinderPicture) -> ReferenceMatte?
+    /// Lets go of loaded models and kept readings, all loaded again when next wanted: for when
+    /// memory runs short.
+    func letGo()
 }
 
 extension Finder {
+    public func letGo() {}
+
     /// The sky from the depth estimate (`SkyMatte`): what is farthest and reaches the top of the
     /// frame, its edge snapped to the picture's.
     public func sky(in picture: FinderPicture) -> ReferenceMatte? {

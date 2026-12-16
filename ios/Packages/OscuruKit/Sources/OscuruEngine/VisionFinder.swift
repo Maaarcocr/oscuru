@@ -56,6 +56,15 @@ public final class VisionFinder: Finder, @unchecked Sendable {
     }
   }
 
+  /// Forgets the kept object reading and depth, and unloads the depth model.
+  public func letGo() {
+    lock.withLock {
+      reading = nil
+      lastDepth = nil
+      estimator = nil
+    }
+  }
+
   /// Vision's iterative segmentation (`ObjectSelection`), which reads a picture once for every
   /// selection in it.
   public func object(in picture: FinderPicture, points: [[Double]], exclude: [[Double]]) -> ReferenceMatte? {

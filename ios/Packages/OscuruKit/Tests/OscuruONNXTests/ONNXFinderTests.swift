@@ -46,6 +46,14 @@ final class ONNXFinderTests: XCTestCase {
         .subject: (0.883, 0.788, 0), .people: (0.830, 0.880, 0), .sky: (0.859, 0.826, 9), .object: (0.808, 0.823, 0),
     ]
 
+    func testModelsLoadAgainAfterLettingGo() throws {
+        let finder = try finder()
+        let photo = try XCTUnwrap(FinderReference.load().first { $0.people.contains(true) })
+        let before = try XCTUnwrap(finder.people(in: photo.picture))
+        finder.letGo()
+        XCTAssertEqual(finder.people(in: photo.picture)?.values, before.values)
+    }
+
     func testAPictureIsResampledAsPillowResamplesIt() {
         // Two columns, black and white, halved: the mean; doubled: a ramp from the centres.
         let picture = FinderPicture(width: 2, height: 1, rgb: [0, 0, 0, 255, 255, 255])

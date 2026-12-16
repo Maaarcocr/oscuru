@@ -195,8 +195,8 @@ public final class Engine: @unchecked Sendable {
 
   /// Lets go of what is kept only to draw faster, all of which is made again when needed: every
   /// photo's developed pictures and merged pictures (a photo drawing now keeps its own), the
-  /// textures the renderer keeps for later renders, and the fallback decoder's caches. For when memory runs
-  /// short: iOS warning, or work that needs the room.
+  /// textures the renderer keeps for later renders, the finder's models and readings, and the fallback
+  /// decoder's caches. For when memory runs short: iOS warning, or work that needs the room.
   public func letGo() {
     let open = lock.withLock { Array(sessions.values) }
     for session in open where session.lock.try() {
@@ -204,6 +204,7 @@ public final class Engine: @unchecked Sendable {
       session.lock.unlock()
     }
     rendererLock.withLock { shared }?.letGo()
+    finder.letGo()
     CoreImageSource.clearCaches()
   }
 
