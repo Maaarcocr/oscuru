@@ -50,7 +50,7 @@ struct OscuruApp: App {
             host: .current,
             photoLibrary: PhotoLibrary(),
             purchases: AppStorePurchases(),
-            camera: { standIn ? StandInCamera() : PhoneCamera() },
+            camera: { () -> any CaptureDevice in standIn ? StandInCamera() as any CaptureDevice : PhoneCamera() as any CaptureDevice },
             model: testing ? ScriptedModel(italian: Bundle.main.preferredLocalizations.first == "it") : nil
         )
     }

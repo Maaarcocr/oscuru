@@ -19,7 +19,7 @@ struct DiagnosticsView: View {
                 lines(.diagnosticsEngine, diagnostics.engine(model: model), empty: .diagnosticsEngineIdle)
                 lines(.diagnosticsSlow, diagnostics.slow(model: model), empty: .diagnosticsNothingSlow)
                 Section {
-                    ForEach(diagnostics.events.suffix(80).reversed()) { event in
+                    ForEach(Self.latest(diagnostics.events)) { (event: EventLog.Event) in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(event.date.formatted(date: .omitted, time: .standard))
                                 .font(.caption2.monospacedDigit())
@@ -57,6 +57,11 @@ struct DiagnosticsView: View {
         } message: {
             Text(problem ?? "")
         }
+    }
+
+    /// The latest events, newest first.
+    private static func latest(_ events: [EventLog.Event]) -> [EventLog.Event] {
+        Array(events.suffix(80).reversed())
     }
 
     private func lines(_ title: LocalizedStringResource, _ lines: [Diagnostics.Line], empty: LocalizedStringResource?) -> some View {

@@ -587,8 +587,10 @@ struct CameraView: View {
     /// no stops, only its nearest and its farthest.
     private func marks(_ value: CameraValue) -> [DialMark] {
         if value == .focus {
-            return (0...20).map { step in
-                DialMark(position: Double(step) * 3 / 20, symbol: step == 0 ? "camera.macro" : step == 20 ? "mountain.2.fill" : nil)
+            return (0...20).map { (step: Int) -> DialMark in
+                let symbol: String? = step == 0 ? "camera.macro" : step == 20 ? "mountain.2.fill" : nil
+                let position: Double = Double(step) * 3 / 20
+                return DialMark(position: position, symbol: symbol)
             }
         }
         let stops = camera.stops(value)
