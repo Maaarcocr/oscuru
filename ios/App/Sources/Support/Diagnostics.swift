@@ -163,7 +163,7 @@ final class Diagnostics {
         return [
             Line(id: "network", title: "Network", detail: network),
             Line(id: "app", title: "App", detail: app == .active ? "on screen" : app == .background ? "in the background" : "leaving or returning"),
-            Line(id: "drawing", title: "Drawing", detail: drawing?.isInBackground ?? false ? "waits until the app is back on screen" : "on the graphics processor"),
+            Line(id: "drawing", title: "Drawing", detail: (drawing?.isInBackground ?? false) ? "waits until the app is back on screen" : "on the graphics processor"),
             Line(id: "cpu", title: "Processor", detail: String(format: "%.1f of %d cores busy", cores.busy, cores.of)),
             Line(id: "memory", title: "Memory", detail: String(format: "%.0f MB used, %.0f MB more allowed", memory.used, memory.left)),
             Line(id: "heat", title: "Heat", detail: Diagnostics.heat),
