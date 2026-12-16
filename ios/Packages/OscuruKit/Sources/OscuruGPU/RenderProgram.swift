@@ -419,6 +419,8 @@ struct RenderRun {
         static let middles = Self(rawValue: 8)
         static let backlitShadows = Self(rawValue: 16)
         static let soften = Self(rawValue: 32)
+        /// Positive Clarity past `Clarity.frameStart` also needs the frame-scale response.
+        static let clarityFrame = Self(rawValue: 128)
 
         var needsBase: Bool { !isDisjoint(with: [.soften, .middles]) }
         var needsProxy: Bool { needsBase || contains(.clarity) || contains(.dehaze) }
@@ -426,6 +428,7 @@ struct RenderRun {
         mutating func include(_ amounts: RenderPlan.AdaptiveTone.Amounts) {
             if amounts.clarity < 0 { insert(.soften) }
             if amounts.clarity > 0 { insert(.clarity) }
+            if amounts.clarity > Clarity.frameStart { insert(.clarityFrame) }
             if amounts.texture != 0 { insert(.texture) }
             if amounts.dehaze != 0 { insert(.dehaze) }
             if amounts.highlights != 0 || amounts.shadows != 0 { insert(.middles) }

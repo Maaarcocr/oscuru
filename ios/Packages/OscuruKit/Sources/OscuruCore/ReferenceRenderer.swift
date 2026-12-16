@@ -1468,7 +1468,8 @@ public enum ReferenceRenderer {
     ///   toward `backlitShadows` as the original 90th percentile approaches white.
     ///   Negative amounts darken progressively below a scene-dependent anchor.
     /// - positive clarity enhances local Laplacian detail on the coarse tier and
-    ///   the difference from the full-size image within a narrow range of stops.
+    ///   the difference from the full-size image within a narrow range of stops. Past
+    ///   `Clarity.frameStart` it also adds the frame-scale response (`Clarity.analyse`).
     /// - negative clarity adds 0.6 · amount · (L − C↑) · (1 − smoothstep(1.5, 4, |B − m|)),
     ///   where C is the coarse log luminance blurred at `clarityRadius` of the long edge.
     /// - texture: ΔL += 0.5 · amount · (L − G(L)), G a blur of σ = `textureRadius` of the full long edge;
@@ -1500,7 +1501,10 @@ public enum ReferenceRenderer {
                                         radius: Swift.max(1, Int((tone.baseRadius * coarseEdge).rounded())), epsilon: 0.25)
         let (fullA, fullB) = (up(a), up(b))
         let clarityBase = clarity.contains { $0 < 0 } ? up(blur(coarseL, width: coarse.width, height: coarse.height, sigma: tone.clarityRadius * coarseEdge)) : logL
-        let detail = clarity.contains { $0 > 0 } ? up(Clarity.detail(coarseL, width: coarse.width, height: coarse.height)) : []
+        let framed = clarity.contains { $0 > Clarity.frameStart }
+        let analysed = clarity.contains { $0 > 0 } ? Clarity.analyse(coarseL, width: coarse.width, height: coarse.height, frame: framed) : nil
+        let detail = analysed.map { up($0.detail) } ?? []
+        let frameResponse = framed ? up(analysed?.frame ?? []) : []
         let guide = detail.isEmpty ? [] : up(coarseL)
         let textureBase = texture.contains { $0 != 0 } ? blur(logL, width: width, height: height, sigma: tone.textureRadius * Double(image.longEdge)) : logL
         func atmosphere() -> (air: Airlight, a: [Float], b: [Float])? {
@@ -1633,6 +1637,9 @@ public enum ReferenceRenderer {
                 let difference = l - Double(guide[index])
                 let fine = difference * exp(-difference * difference / 4.5)
                 delta += clarity[index] * (Double(detail[index]) + 1.0028 * fine)
+                if !frameResponse.isEmpty {
+                    delta += Swift.max(0, clarity[index] - Clarity.frameStart) * Double(frameResponse[index])
+                }
             } else {
                 delta += 0.6 * clarity[index] * (l - Double(clarityBase[index])) * (1 - ColorPipeline.smoothstep(1.5, 4, abs(base - middle)))
             }

@@ -686,6 +686,18 @@ struct RendererTests {
         try perPixel(warm.stages)
     }
 
+    /// Clarity past `Clarity.frameStart` adds its frame-scale response, globally and in a mask.
+    @Test func clarityFrameResponse() throws {
+        let mask = Mask(area: MaskArea(type: "radial"))
+        for (global, local) in [(1.0, 0.0), (0.3, 0.0), (0.08, 0.5), (0.5, -0.4)] {
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(clarity: global),
+                                               local: local == 0 ? [] : [.init(mask: 0, value: .init(clarity: local))])
+            let edit = plan([.exposure(.init(gain: 1.2)), .adaptiveTone(tone)], masks: local == 0 ? [] : [mask], proxyEdge: 300)
+            let difference = try compare(renderer, edit, developed: chart(width: 400, height: 260, seed: 9), width: 400, height: 260)
+            #expect(difference.meetsSpatial, "Clarity \(global) local \(local): \(difference)")
+        }
+    }
+
     @Test func adaptiveTone() throws {
         try spatial([.adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(highlights: -0.7, shadows: 0.6)))])
         try spatial([.adaptiveTone(RenderPlan.AdaptiveTone(amounts: .init(clarity: 0.6, texture: 0.7)))])
