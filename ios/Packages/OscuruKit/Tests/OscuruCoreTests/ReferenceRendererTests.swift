@@ -564,6 +564,43 @@ final class ReferenceRendererTests: XCTestCase {
         XCTAssertLessThan(result[64, 16][0] / result[63, 16][0], 95)
     }
 
+    func testPositiveClarityAddsAFrameScaleResponsePastItsStart() {
+        XCTAssertEqual(Clarity.percentiles((0...100).map(Float.init)).0, 1)
+        XCTAssertEqual(Clarity.percentiles((0...100).map(Float.init)).1, 50)
+        XCTAssertEqual(Clarity.percentiles([4, 0, 2]).2, 3.96, accuracy: 1e-6)
+        XCTAssertEqual(Clarity.statisticLevel(1024, 683), 3)
+        XCTAssertEqual(Clarity.statisticLevel(100, 60), 0)
+        // A bright window in a dim room: light changes at the scale of the frame.
+        let room = ReferenceImage(width: 160, height: 120) { x, y in
+            let window = (40..<90).contains(x) && (20..<70).contains(y)
+            let level = window ? 0.7 : 0.03 + 0.02 * Double(y) / 120
+            let grain = (x * 7 + y * 3) % 5 == 0 ? 1.05 : 1.0
+            return Array(repeating: level * grain, count: 3)
+        }
+        let light = ReferenceRenderer.channel(room) { r, g, b in log2(Swift.max(ReferenceRenderer.luminance(r, g, b), 0x1p-20)) }
+        let plain = Clarity.analyse(light, width: room.width, height: room.height, frame: false)
+        let full = Clarity.analyse(light, width: room.width, height: room.height, frame: true)
+        XCTAssertEqual(plain.detail, full.detail)
+        XCTAssertTrue(plain.frame.isEmpty)
+        XCTAssertEqual(full.frame.count, room.width * room.height)
+        XCTAssertTrue(full.frame.allSatisfy(\.isFinite))
+        XCTAssertGreaterThan(full.frame.max()! - full.frame.min()!, 0.05)
+        // Only the part past `frameStart` adds it, so Clarity 8 renders as before.
+        func render(_ clarity: Double) -> ReferenceImage {
+            var image = room
+            ReferenceRenderer.adaptiveTone(&image, RenderPlan.AdaptiveTone(amounts: .init(clarity: clarity)), weight: { _ in nil }, coarse: room)
+            return image
+        }
+        let at = render(Clarity.frameStart), past = render(0.6)
+        for (x, y) in [(10, 100), (60, 40), (150, 10)] {
+            let i = y * room.width + x
+            // Past the start, the frame response adds (c − start) · F stops on top of the ordinary detail.
+            let ordinary = log2(Double(at[x, y][0]) / room[x, y][0]) / Clarity.frameStart * 0.6
+            let added = log2(Double(past[x, y][0]) / room[x, y][0]) - ordinary
+            XCTAssertEqual(added, (0.6 - Clarity.frameStart) * Double(full.frame[i]), accuracy: 1e-4, "\(x), \(y)")
+        }
+    }
+
     func testClarityAndTextureLeaveAFlatPictureAlone() {
         var image = grey(0.3, width: 30, height: 20)
         let imageCoarse = ReferenceRenderer.proxy(image, edge: 1024)

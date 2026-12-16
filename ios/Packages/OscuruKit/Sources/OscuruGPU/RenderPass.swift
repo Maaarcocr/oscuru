@@ -613,11 +613,11 @@ final class RenderPass {
 
     /// Evaluate only two frequencies at a time. The frame keeps just the
     /// packed field, so the pyramid is shared across all export tiles.
-    private func clarityField(_ source: Texture, blur: Texture?, commands: inout Commands) throws -> Texture {
-        enum Step: Int { case guide, phase, reduce, accumulate, expand, pack }
+    private func clarityField(_ source: Texture, blur: Texture?, frame: Bool, commands: inout Commands) throws -> Texture {
+        enum Step: Int { case guide, phase, reduce, accumulate, expand, pack, lift, frame, difference }
         let kernel = try renderer.kernel("clarity", "clarity")
         func apply(_ step: Step, _ image: Texture, low: Texture? = nil, guide: Texture? = nil,
-                   previous: Texture? = nil, level: Int = 0, first: Int = 0) throws -> Texture {
+                   previous: Texture? = nil, level: Int = 0, first: Int = 0, fractions: [Float] = []) throws -> Texture {
             let w = step == .reduce ? (image.width + 1) / 2 : image.width
             let h = step == .reduce ? (image.height + 1) / 2 : image.height
             let out = try transients.texture(width: w, height: h, format: .rgba32Float, label: "clarity")
@@ -625,9 +625,14 @@ final class RenderPass {
             params.int(step.rawValue)
             params.int(level)
             params.int(first)
-            params.int(0)
-            for i in first...first + 1 { params.float(Clarity.frequency(i)) }
-            for i in first...first + 1 { params.float(Clarity.coefficient(Clarity.frequency(i))) }
+            params.int(step == .pack && previous != nil ? 1 : 0)
+            if step == .frame {
+                for f in fractions { params.float(Double(f)) }
+                params.float(0.0)
+            } else {
+                for i in first...first + 1 { params.float(Clarity.frequency(i)) }
+                for i in first...first + 1 { params.float(Clarity.coefficient(Clarity.frequency(i))) }
+            }
             commands.dispatch(kernel, over: out.bounds, [
                 .params(params), .texture(image), .texture(low ?? image), .texture(guide ?? image),
                 .texture(previous ?? image), .storage(out),
@@ -636,12 +641,14 @@ final class RenderPass {
         }
 
         let count = Clarity.levels(source.width, source.height)
+        // Clarity.analyse: with the frame response, two more levels.
+        let total = frame ? count + 2 : count
         var guide = [try apply(.guide, source)]
-        for level in 0..<count { guide.append(try apply(.reduce, guide[level])) }
+        for level in 0..<total { guide.append(try apply(.reduce, guide[level])) }
         var bands = [Texture]()
         for first in stride(from: 1, through: Clarity.harmonics, by: 2) {
             var signal = try apply(.phase, guide[0], first: first)
-            for level in 0..<count {
+            for level in 0..<total {
                 let next = try apply(.reduce, signal)
                 let prior = first == 1 ? guide[level + 1] : bands[level]
                 let detail = try apply(.accumulate, signal, low: next, guide: guide[level],
@@ -657,6 +664,47 @@ final class RenderPass {
             }
             transients.release(signal)
         }
+        var response: Texture?
+        if frame {
+            // Expanded from `level` to the full size, each level's band taken as zero.
+            func lifted(_ texture: Texture, from level: Int) throws -> Texture {
+                var result = texture
+                for target in stride(from: level - 1, through: 0, by: -1) {
+                    let next = try apply(.lift, guide[target], low: result)
+                    if result !== texture { transients.release(result) }
+                    result = next
+                }
+                return result
+            }
+            let top = bands.removeLast(), next = bands.removeLast()
+            let pair = try apply(.expand, next, low: top)
+            transients.release([top, next])
+            let extra = try lifted(pair, from: count)
+            transients.release(pair)
+            let fine = try lifted(guide[2], from: 2), broad = try lifted(guide[count + 2], from: count + 2)
+            let ordinary = try apply(.difference, fine, low: broad)
+            transients.release([fine, broad])
+            // The frame's 1st, 50th and 99th percentiles (Clarity.percentiles) with levels_rank.
+            let values = guide[Clarity.statisticLevel(source.width, source.height)]
+            let n = values.width * values.height
+            var wanted: [Int] = []
+            var fractions: [Float] = []
+            for q in [0.01, 0.5, 0.99] {
+                let r = q * Double(n - 1)
+                let i = Int(r.rounded(.down))
+                wanted += [i, Swift.min(i + 1, n - 1)]
+                fractions.append(Float(r - Double(i)))
+            }
+            let kept = try transients.texture(width: 6, height: 1, format: .r32Float, label: "clarity percentiles")
+            var rank = Params()
+            rank.int(values.width)
+            rank.int(n)
+            rank.ivec4(wanted[0], wanted[1], wanted[2], wanted[3])
+            rank.ivec4(wanted[4], wanted[5], -1, -1)
+            commands.dispatch(try renderer.kernel("levels_rank", "levels_rank"), width: n, [.params(rank), .texture(values), .storage(kept)])
+            response = try apply(.frame, extra, low: ordinary, previous: kept, fractions: fractions)
+            transients.release([extra, ordinary, kept])
+        }
         let light = guide.removeFirst()
         transients.release(guide)
         var result = bands.removeLast()
@@ -665,9 +713,10 @@ final class RenderPass {
             transients.release([result, band])
             result = combined
         }
-        let packed = try apply(.pack, result, low: light, guide: blur)
+        let packed = try apply(.pack, result, low: light, guide: blur, previous: response)
         transients.release([result, light])
         if let blur { transients.release(blur) }
+        if let response { transients.release(response) }
         return packed
     }
 
@@ -680,7 +729,7 @@ final class RenderPass {
             epsilon: 0.25, commands: &commands) : nil
         let soften = needs.contains(.soften) ? try blur(
             proxy, sigma: tone.clarityRadius * edge, format: .r32Float, field: .logLuminance, commands: &commands) : nil
-        let contrast = needs.contains(.clarity) ? try clarityField(proxy, blur: soften, commands: &commands) : soften
+        let contrast = needs.contains(.clarity) ? try clarityField(proxy, blur: soften, frame: needs.contains(.clarityFrame), commands: &commands) : soften
         var middles = needs.contains(.middles) ? try adaptiveMiddles(proxy, tone: tone, commands: &commands) : nil
         var veil: Texture?
         if needs.contains(.dehaze) {

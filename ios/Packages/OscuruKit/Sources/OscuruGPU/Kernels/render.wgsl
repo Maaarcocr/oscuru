@@ -346,7 +346,7 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i, light: ptr<function, f32>) -
         let guide = field_at(coarse1, position, params.frame);
         let d = l - guide.z;
         let fine = d * exp((-1.0 / 4.5) * d * d);
-        delta += clarity * (guide.y + 1.0028 * fine);
+        delta += clarity * (guide.y + 1.0028 * fine) + max(0.0, clarity - 0.08) * guide.w;
     }
     if ((fields & 2u) != 0u) {
         delta += 0.5 * texture * (l - fine_at(fine0, position).x);
