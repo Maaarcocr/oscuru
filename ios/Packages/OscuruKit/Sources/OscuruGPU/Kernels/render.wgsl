@@ -307,13 +307,13 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i, light: ptr<function, f32>) -
             let settings = vec4f(real(o + 8u), real(o), real(o + 1u), real(o + 7u));
             var spread = -1.0;
             if ((fields & 16u) != 0u) { spread = textureLoad(fine1, vec2i(1, 0), 0).x; }
-            var fitted = vec3f(0.0);
+            var fitted = vec4f(0.0);
             let use_curve = textureDimensions(fine1).x > 3u && settings.z > 0.0;
             if (use_curve) {
                 let u = clamp((base + 20.0) * 8.0, 0.0, 255.0);
                 let i = min(254, i32(u));
-                let a = textureLoad(fine1, vec2i(3 + i, 0), 0).xyz;
-                let b = textureLoad(fine1, vec2i(4 + i, 0), 0).xyz;
+                let a = textureLoad(fine1, vec2i(3 + i, 0), 0);
+                let b = textureLoad(fine1, vec2i(4 + i, 0), 0);
                 fitted = mix(a, b, u - f32(i));
             }
             if (use_curve && local[0] == 0.0 && local[1] == 0.0) {
@@ -328,7 +328,13 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i, light: ptr<function, f32>) -
                 if (stock.y > 0.0) {
                     delta += stock.y * shadow_detail(mid, spread, base, shadow_peak(p));
                 }
-                if (use_curve) { delta += fitted.y * clamp(shadows / settings.z, 0.0, 1.0); }
+                if (use_curve) {
+                    let lift = clamp(shadows / settings.z, 0.0, 1.0);
+                    delta += fitted.y * lift;
+                    if (settings.y > 0.0) {
+                        delta += fitted.w * clamp(highlights / settings.y, 0.0, lift);
+                    }
+                }
             }
         }
         if (clarity < 0.0) {

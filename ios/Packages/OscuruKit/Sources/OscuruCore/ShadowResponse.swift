@@ -5,6 +5,9 @@ import Foundation
 /// coefficients, once per frame. The GPU does the second step next to the histogram.
 package struct ShadowResponse {
     package let rows: [SIMD8<Double>]
+    package let taper: Double
+    package let sharedScale: Double
+    package let amplification: Double
     let exposure: Double
     let amount: Double
 
@@ -12,8 +15,11 @@ package struct ShadowResponse {
         guard let levels = tone.shadowLevels, let e = tone.shadowExposureEV, tone.amounts.shadows > 0 else { return nil }
         exposure = e
         amount = tone.amounts.shadows
+        taper = tone.shadowTaper
         let h = tone.amounts.highlights, s = tone.amounts.shadows
         let x = min(0, h)
+        sharedScale = Self.sharedScale(highlights: h, shadows: s)
+        amplification = tone.shadowAmplification
         let whites = levels.whites / 100, blacks = levels.blacks / 100
         var rows = [SIMD8<Double>](repeating: .zero, count: 22)
         var start = 0
@@ -70,13 +76,123 @@ package struct ShadowResponse {
         return response
     }
 
+    /// The upper part of the lift falls away in low-contrast colour photos.
+    /// Lowering Exposure already narrows this part of the shadow curve.
+    static func taper(highlights: Double, shadows: Double, exposure: Double) -> Double {
+        0.3 * ColorPipeline.smoothstep(0, 1, shadows - abs(highlights)) * ColorPipeline.smoothstep(-1, 0, exposure)
+    }
+
+    /// Each positive control also lifts the global part of the other's
+    /// response. Interpolate the two halves in proportion to their amounts.
+    /// The measured shared gain is in stops at 35 on both controls.
+    static func sharedScale(highlights: Double, shadows: Double) -> Double {
+        let smaller = min(highlights, shadows)
+        guard smaller > 0 else { return 0 }
+        return smaller * (1 + smaller / max(highlights, shadows)) / 0.7
+    }
+
+    /// The shared part is nearly uniform across the unclipped range. Estimate it
+    /// once from the same meter as the rest of the curve. A compact midtone
+    /// distribution with a dark tail and a dim scene with a bright tail can
+    /// both have a large response. Saturated points alone are poor evidence.
+    func sharedGain(key: Double, p90: Double, bright: Double, dark: Double, saturation: Double,
+                    recovery: Double) -> Double {
+        guard sharedScale > 0 else { return 0 }
+        let ramp = ColorPipeline.smoothstep
+        let depth = exposure - key
+        let dim = ramp(2.5, 5.5, depth)
+        let compact = (1 - ramp(0, 0.875, bright)) * ramp(0.1, 0.3, dark - 0.85 * bright)
+        let flat = compact * ramp(1, 1.5, exposure - p90)
+        let broad = dim * (1 - ramp(0.5, 0.82, saturation)) * ramp(1.5, 2.25, p90 - key) * ramp(0.5, 0.8, bright)
+        let skew = min(0.75, 0.35 * max(0, bright - dark))
+        let tail = 0.1875 * min(4, max(0, depth - 6.5))
+        let base = 0.022 * dim + max(0.375 * flat, broad * (skew + tail))
+        let lift = amount * (1 + 0.55 * amount * amount)
+        let noisy = min(1, max(0, recovery) / max(0.001, lift))
+        let under = ramp(0, 5, -exposure)
+        let weight = max(noisy, compact * ramp(0, 1.5, exposure - p90))
+        let normal = base + 0.12 * under * (1 + weight)
+        let amplified = 0.8125 + 0.375 * under
+        return sharedScale * (normal + (amplified - normal) * amplification)
+    }
+
+    /// Test the upper tenth of the scene before camera gain and Exposure.
+    /// If even that is near the noise floor, the warm colour of the noise
+    /// should not trigger a second drop across the whole picture.
+    static func recordedLight(p90: Double, exposure: Double, baselineEV: Double) -> Double {
+        ColorPipeline.smoothstep(-7, -6, p90 - exposure - baselineEV)
+    }
+
+    /// Both directions lose strength on an almost uniform, dark subject.
+    static func flatWeight(spread: Double, headroom: Double) -> Double {
+        ColorPipeline.smoothstep(3.75, 4.75, headroom) * (1 - ColorPipeline.smoothstep(0.25, 0.6, spread))
+    }
+
+    /// The positive response can reach the midtones when a dim scene has a
+    /// fine dark tail. Count samples at least three stops below the key in all
+    /// channels, then measure how much they differ from adjacent light. A solid
+    /// dark area contributes to the count but gives little evidence of noise.
+    static func darkResponse(_ image: ReferenceImage, key: Double, p90: Double, p99: Double,
+                             spread: Double, exposure: Double, balance: Double) -> Double {
+        guard balance > 0, image.width * image.height > 2 else { return 0 }
+        let ramp = ColorPipeline.smoothstep
+        // Reducing Exposure already moves a flat scene onto a narrower
+        // knee. Do not remove the same lift from that response a second time.
+        let flat = flatWeight(spread: spread, headroom: exposure - p90)
+            * ramp(-1, 0, exposure) * ramp(0.375, 0.875, balance)
+        let dim = ramp(0.40, 0.65, spread) * (1 - ramp(1.125, 1.625, spread))
+        let quiet = ramp(0.5, 1.75, exposure - p90)
+        guard dim * quiet > 0 else { return -0.875 * flat * balance }
+        func peak(_ index: Int) -> Double {
+            let at = 3 * index
+            let value = max(image.pixels[at], image.pixels[at + 1], image.pixels[at + 2])
+            return log2(max(0x1p-20, Double(value)))
+        }
+        let count = image.width * image.height
+        var area = 0.0, difference = 0.0
+        for i in 0..<count {
+            let light = peak(i)
+            let weight = min(1, key - 3 - light)
+            guard weight > 0 else { continue }
+            let x = i % image.width, y = i / image.width
+            let left = max(0, x - 1), right = min(image.width - 1, x + 1)
+            let top = max(0, y - 1) * image.width, bottom = min(image.height - 1, y + 1) * image.width
+            func contrast(_ index: Int) -> Double {
+                min(3.5, max(0, abs(light - peak(index)) - 0.5))
+            }
+            // Pair opposite corners so the response is unchanged by a quarter turn.
+            let diagonal = contrast(top + left) + contrast(bottom + right)
+            let opposite = contrast(top + right) + contrast(bottom + left)
+            area += weight
+            difference += 0.25 * weight * (diagonal + opposite)
+        }
+        area /= Double(count)
+        difference /= Double(count)
+        let noise = ramp(0.25, 0.75, difference / max(0.001, area))
+        let sparse = ramp(1, 2.5, p99 - p90)
+        let tail = ramp(0.004, 0.030 - 0.012 * sparse, area) * ramp(0.004, 0.022, difference)
+        let amount = 0.875 + 0.75 * ramp(-4, -2.5, p90 - exposure)
+        return (amount * tail * noise * dim * quiet - 0.875 * flat) * balance
+    }
+
     /// Sample every eighth of a stop, starting at the log-light floor. Constrain
     /// the *combined* neutral curve. Constraining the correction alone can still
     /// reverse gradients when Highlights and Shadows overlap.
     func curve(_ response: SIMD8<Double>, key: Double, p90: Double, midH: Double, midS: Double,
-               neutral: (Double) -> Double) -> Curve {
+               extra: Double = 0, recovery: Double = 0, p99: Double = 0,
+               spread: Double = 0, dark: Double = 0, saturation: Double = 0,
+               neutral: (Double, Double) -> Double) -> Curve {
         let ramp = ColorPipeline.smoothstep
         let weight = ramp(0, 0.5, amount)
+        let shared = sharedGain(key: key, p90: p90, bright: spread, dark: dark,
+                                saturation: saturation, recovery: recovery)
+        // A bright upper tenth signals a backlit scene, where the normal
+        // response must carry further up the scale to reach the subject.
+        let falloff = taper * ramp(0.18, 0.32, saturation) * (1 - ramp(0.875, 1.5, spread))
+            * ramp(1.25, 2.75, exposure - p90)
+        // The frame recovery and the dark samples measure overlapping light.
+        // Count only the part of the lift that recovery has not already supplied.
+        let residual = max(0, extra - max(0, recovery))
         var original = [Double](), upper = [Double]()
         for i in 0...256 {
             let g = Double(i) * 0.125 - 20
@@ -87,9 +203,21 @@ package struct ShadowResponse {
             delta += response[2] * (1 - ramp(midS - 3, midS + 0.375, g))
             delta += 0.4 * (response[3] * min(7, rise) + response[4] * min(7, fall))
             delta += response[5] * ramp(-8, -3, g) + response[6] * ramp(-2, 0.5, g)
-            let value = neutral(g)
-            original.append(value)
-            upper.append(0.97 * g + value + weight * delta)
+            let stock = neutral(g, amount)
+            original.append(stock)
+            let keep = 1 - falloff * ramp(p99 - 6.5, p99 - 3.5, g)
+            let value = keep == 1 ? stock : neutral(g, amount * keep)
+            var corrected = weight * delta * keep
+            if extra < 0 {
+                let ordinary = 1.5 * (1 - ramp(midS - 3, midS + 0.375, g))
+                corrected += extra * (ordinary + max(0, recovery))
+            } else if residual > 0 {
+                let white = max(key + 2.5, p99 + 0.5)
+                let scale = min(1, max(0, (white - g) / (white - key - 0.5)))
+                let lift = residual * (scale + 0.18 * min(4, max(0, -x)))
+                corrected += lift * ramp(-16, -12, g)
+            }
+            upper.append(0.97 * g + value + corrected)
         }
         // Keep 0.03 stops per stop even in the steepest parts. Average the
         // least nondecreasing upper bound and the greatest lower bound.
@@ -100,14 +228,17 @@ package struct ShadowResponse {
         }
         return Curve(knots: (0..<256).map { i in
             let gain = 0.5 * (upper[i] + lower[i]) - 0.97 * (Double(i) * 0.125 - 20)
-            return SIMD2(gain, gain - original[i])
-        })
+            return SIMD2(gain + shared, gain - original[i])
+        }, shared: shared)
     }
 
     struct Curve {
         let knots: [SIMD2<Double>]
 
-        /// X is the gain in stops, Y just the change to the original gain.
+        let shared: Double
+
+        /// X is the full gain in stops. Y excludes the shared lift so that a
+        /// mask cancelling either control can also cancel the shared part.
         func sample(_ light: Double) -> SIMD2<Double> {
             let u = min(255, max(0, (light + 20) * 8))
             let i = min(254, Int(u))
