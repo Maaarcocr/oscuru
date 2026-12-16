@@ -342,6 +342,17 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// Effective sample count after sharing the last rank across ties.
         package static func airlightCount(pixels: Int) -> Int { Swift.max(1, pixels / 1000) }
 
+        /// Positive global Dehaze is stronger in a bright frame and gentler in a dim one.
+        /// `p90` is the 90th percentile of the frame's log₂ luminance before the tone gain.
+        package static func dehazeStrength(p90: Double) -> Double {
+            Swift.min(1.5, Swift.max(0.25, exp(0.0142 + 0.0882 * (p90 + 1.3061) / 1.7384)))
+        }
+
+        /// The global amount of positive Dehaze for a frame. Masks keep their own amounts.
+        package static func globalDehaze(_ amount: Double, p90: Double) -> Double {
+            amount > 0 ? Swift.min(1.1, amount * dehazeStrength(p90: p90)) : amount
+        }
+
         /// Preserve the fractional radius when sampling the colour around a light.
         package static func airlightRadius(edge: Int) -> Float { Swift.max(1, 0.008 * Float(edge)) }
 
@@ -430,6 +441,7 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         package var response: CameraResponse?
         /// Negative Whites and positive Blacks on colour mosaics act on
         /// scene luminance before the curve compresses the highlights.
+        /// Whites above +15 there blends in a scene response as well.
         package var scene: SceneLevels?
         /// The controls that remain on the display side of the curve.
         public var levels: Levels?
@@ -439,12 +451,27 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// Local adjustments' Temperature and Tint, right after the curve and before `localTones`;
         /// nil when none has any.
         public var balance: Balance?
+        /// The darkest tones of other cameras' RAW, lowered right after the curve.
+        package var toe: Toe?
+
 
         public init(curve: Table, levels: Levels? = nil, localTones: [Local<LocalTone>] = [], balance: Balance? = nil) {
             self.curve = curve
             self.levels = levels
             self.localTones = localTones
             self.balance = balance
+        }
+
+        /// Whether it follows the picture's levels: display Whites, Blacks or Contrast, raised
+        /// Whites' scene response (the frame's white) or the toe (the darkest percent).
+        package var measuresLevels: Bool { levels != nil || toe != nil || (scene?.whiteBlend ?? 0) > 0 }
+
+        /// The display controls raised Whites' scene response takes: `levels` without Whites,
+        /// nil when nothing remains.
+        package var levelsWithoutWhites: Levels? {
+            guard var rest = levels else { return nil }
+            rest.whites = 0
+            return rest.blacks != 0 || rest.contrast != 0 ? rest : nil
         }
 
         /// Scene light that reaches neutral L* 50 through this camera's
@@ -469,11 +496,97 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         }
     }
 
+    /// Mosaic RAW from other cameras (the camera library's measured responses and
+    /// DNGs with only colour matrices) opens with its darkest tones too bright. Lower
+    /// them by an L* offset after the curve. Frames whose darkest percent is bright
+    /// (fog, snow) need more; a frame that already reaches black needs none.
+    package struct Toe: Codable, Equatable, Sendable {
+        /// L* where the offsets apply. Both ends stay fixed.
+        package static let knots: [Double] = [0, 2, 5, 10, 15, 20, 30, 40, 50, 60, 80, 100]
+        /// The offsets at amplitude 1 after the colour matrices' curve, in display light.
+        package static let matrixOffsets: [Double] = [0, -0.278, -0.513, -0.725, -0.787, -0.744, -0.613, -0.457, -0.323, -0.197, -0.024, 0]
+        /// The offsets at amplitude 1 after a measured camera's finishing curve, on encoded values.
+        package static let libraryOffsets: [Double] = [0, -0.14, -0.18, -0.295, -0.321, -0.279, -0.236, -0.186, -0.136, -0.08, -0.031, 0]
+
+        /// Applied to sRGB-encoded channels after the finishing curve, not to display light.
+        package var encoded: Bool
+        /// The amplitude is alpha + beta · (log₂ of the picture's 1st percentile + 8), at most 5.
+        package var alpha: Double
+        package var beta: Double
+        /// An amplitude that does not depend on the picture.
+        package var fixed: Double?
+        /// Positive Dehaze already darkens these tones.
+        package var weight: Double
+
+        package static func matrix(dehaze: Double) -> Toe {
+            Toe(encoded: false, alpha: 1.5, beta: 0.3, fixed: nil, weight: fade(dehaze: dehaze))
+        }
+
+        package static func library(dehaze: Double) -> Toe {
+            Toe(encoded: true, alpha: 3.5, beta: 1.1, fixed: dehaze < 0 ? 1 : nil, weight: fade(dehaze: dehaze))
+        }
+
+        static func fade(dehaze: Double) -> Double { Swift.max(0, 1 - Swift.max(0, dehaze) / 50) }
+
+        /// `p1` is the picture's 1st percentile of encoded luminance (`FittedModel.ImageLevels`).
+        package func amplitude(p1: Double?) -> Double {
+            if let fixed { return fixed * weight }
+            guard let p1, p1 > 0 else { return 0 }
+            let q = log2(FittedModel.srgbDecode(p1))
+            return Swift.min(5, Swift.max(0, alpha + beta * (q + 8))) * weight
+        }
+
+        /// The offset in L* at `lightness`, for amplitude 1.
+        package func offset(_ lightness: Double) -> Double {
+            let k = Self.knots, d = encoded ? Self.libraryOffsets : Self.matrixOffsets
+            guard lightness > 0, lightness < 100 else { return 0 }
+            var i = 1
+            while lightness > k[i] { i += 1 }
+            let t = (lightness - k[i - 1]) / (k[i] - k[i - 1])
+            return d[i - 1] + (d[i] - d[i - 1]) * t
+        }
+
+        /// One display-light value (luminance or channel) lowered at `amplitude`.
+        package func level(_ y: Double, amplitude: Double) -> Double {
+            let y = Swift.max(0, y)
+            let lightness = y > 216.0 / 24389 ? 116 * cbrt(y) - 16 : y * 24389 / 27
+            let moved = Swift.max(0, lightness + amplitude * offset(lightness))
+            return moved > 8 ? pow((moved + 16) / 116, 3) : moved * 27 / 24389
+        }
+
+        /// The largest and smallest channels follow `level`; the middle one keeps its place.
+        package func apply(_ p: [Double], amplitude: Double) -> [Double] {
+            guard amplitude > 0 else { return p }
+            func curve(_ x: Double) -> Double {
+                guard encoded else { return level(x, amplitude: amplitude) }
+                return FittedModel.srgbEncode(level(FittedModel.srgbDecode(x), amplitude: amplitude))
+            }
+            var c = p.map { Swift.max(0, $0) }
+            if encoded { c = c.map { FittedModel.srgbEncode(Swift.min(1, $0)) } }
+            let hi = c.max()!, lo = c.min()!
+            let top = curve(hi), bottom = curve(lo)
+            var out = c.map { hi > lo ? bottom + (top - bottom) * ($0 - lo) / (hi - lo) : bottom }
+            if encoded { out = out.map(FittedModel.srgbDecode) }
+            return out
+        }
+    }
+
     /// Parameters fitted on pairs of Lightroom RAW ramps. The curve sets
     /// the scale once per plan, leaving one luminance gain for each pixel.
     package struct SceneLevels: Codable, Equatable, Sendable {
         package let whiteScale, whiteRate, whiteSpan: Double
         package let blackLift, blackKnee: Double
+        /// Raised Whites, fitted on Lightroom's own edits of RAW photos: how far the picture
+        /// follows the scene response (none up to +15, all of it from +65), and that response's
+        /// log2 gain for a level Y, `whiteGain` · 2^(`whiteFall` · min(0, log2(Y / W))) +
+        /// `whiteStretch` · max(0, `whiteCeiling` − log2(W · `whiteScale`)), where W is the
+        /// frame's white (`FittedModel.ImageLevels.white` holds log2 W): a lift relative to the
+        /// frame's white, plus, at large amounts, a stretch of a dim frame's white towards clipping.
+        /// Half of it is one gain on luminance, half each channel's own gain.
+        package let whiteBlend, whiteGain, whiteFall, whiteStretch, whiteCeiling: Double
+
+        /// Whites at or below this stays on the display side alone.
+        package static let raisedWhitesStart = 15.0
 
         package init(whites: Double, blacks: Double, gray: Double, linear: Bool) {
             // With a linear profile Whites still turns at the lower scene
@@ -484,6 +597,12 @@ public struct RenderPlan: Codable, Equatable, Sendable {
             whiteSpan = 7.248642 * pow(amount, 1.348774)
             blackLift = gray * 0.38245 * pow(Swift.max(0, blacks / 100), 1.45998)
             blackKnee = gray * 0.34383
+            let raised = Swift.max(0, whites / 100)
+            whiteBlend = Swift.min(1, Swift.max(0, (whites - Self.raisedWhitesStart) / 50))
+            whiteGain = 4.680093 * pow(raised, 2.619743)
+            whiteFall = 0.854059
+            whiteStretch = pow(raised, 3.526487)
+            whiteCeiling = 2.306924
         }
     }
 
@@ -857,6 +976,9 @@ extension RenderPlan {
         // response are alternatives. Stacking them lifts shadows by more than a stop.
         let supplied = rawFacts?.profile.renderCurve
         let matrixOnly = rawFacts?.usesMatrixTone == true && !d.convertToGrayscale
+        // Another maker's camera measured in the camera library, rather than an iPhone.
+        let libraryMeasured = response != nil && camera?.trimmingCharacters(in: .whitespaces).lowercased() != "apple"
+        let otherCamera = supplied == nil && (matrixOnly || libraryMeasured)
         let embedded = supplied ?? (matrixOnly ? (curve: EmbeddedProfile.matrixTone, offset: 0.0) : nil)
         let offset = embedded?.offset ?? (response == nil ? camera.map { FittedModel.defaultExposure(make: $0) } ?? 0 : 0)
         let exposure = d["Exposure2012"] + offset
@@ -903,8 +1025,10 @@ extension RenderPlan {
             return values.isZero ? nil : Local(mask: index, value: values)
         }
         let requested = Levels(whites: d["Whites2012"], blacks: d["Blacks2012"], contrast: d["Contrast2012"])
+        // Whites above +15 keeps its display curve and blends in its scene response
+        // (`SceneLevels.whiteBlend`), so up to +15 nothing changes.
         let sceneLevels = rawFacts?.isMosaic == true && !d.convertToGrayscale
-            && (requested.whites < 0 || requested.blacks > 0)
+            && (requested.whites < 0 || requested.blacks > 0 || requested.whites > SceneLevels.raisedWhitesStart)
         var display = requested
         if sceneLevels {
             display.whites = Swift.max(0, display.whites)
@@ -924,9 +1048,10 @@ extension RenderPlan {
                         // sensor had to amplify the recorded light.
                         tone.shadowAmplification = (lowLight ?? 0) * ColorPipeline.smoothstep(2.5, 3.5, baseline)
                     }
-                    // The phone calibration already accounts for the falloff in
-                    // the upper midtones. Opposing controls share their gain.
-                    if camera?.trimmingCharacters(in: .whitespaces).lowercased() != "apple" {
+                    // The phone calibration already accounts for the falloff in the upper
+                    // midtones; the generic response and embedded profiles keep the full lift.
+                    // Opposing controls share their gain.
+                    if otherCamera {
                         tone.shadowTaper = ShadowResponse.taper(highlights: global.highlights, shadows: global.shadows,
                                                               exposure: d["Exposure2012"])
                     }
@@ -988,11 +1113,14 @@ extension RenderPlan {
                 tone: contrast == 0 ? nil : encoded { FittedModel.localTone($0, .contrast, contrast) }))
         }
         let baseCurve = embedded?.curve ?? response?.camera?.curve ?? look.map(RenderPlan.baseToneCurve)
-        if sceneLevels || baseCurve != nil || levels != nil || !localLevels.isEmpty || !localBalance.isEmpty {
+        if sceneLevels || baseCurve != nil || levels != nil || !localLevels.isEmpty || !localBalance.isEmpty || otherCamera {
             var tone = ToneCurve(
                 curve: baseCurve ?? RenderPlan.table(.sRGB) { $0 }, levels: levels, localTones: localLevels,
                 balance: localBalance.isEmpty ? nil : Balance.fitted(localBalance))
             tone.response = response
+            if otherCamera, rawFacts?.isMosaic == true {
+                tone.toe = matrixOnly ? .matrix(dehaze: d["Dehaze"]) : .library(dehaze: d["Dehaze"])
+            }
             if sceneLevels {
                 tone.scene = SceneLevels(whites: requested.whites, blacks: requested.blacks, gray: tone.middleGray(),
                                          linear: rawFacts?.profile.toneCurve == [0, 0, 1, 1])

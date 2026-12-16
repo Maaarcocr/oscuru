@@ -75,8 +75,20 @@ final class CameraResponseTests: XCTestCase {
         ], meanTolerance: 0.002)
     }
 
+    /// The synthetic charts check the colour matrices and base curves. The toe follows the darkest
+    /// percent of real photos (`RenderPlan.Toe`), which a handful of flat patches does not resemble.
+    private func withoutToe(_ plan: RenderPlan) -> RenderPlan {
+        var plan = plan
+        plan.stages = plan.stages.map { stage in
+            guard case .toneCurve(var tone) = stage else { return stage }
+            tone.toe = nil
+            return .toneCurve(tone)
+        }
+        return plan
+    }
+
     private func checkPatches(_ n: RawNegative, _ patches: [([Double], [Double])], meanTolerance: Double) throws {
-        let plan = try plan(n)
+        let plan = withoutToe(try plan(n))
         XCTAssertEqual(plan.raw.response?.name, n.uniqueCameraModel)
         let transform = try RawColor(n).transform(plan.raw)
         let matrix = RawMatrix(rows: 3, columns: 3, values: transform.cameraToProPhoto)
@@ -142,6 +154,85 @@ final class CameraResponseTests: XCTestCase {
         XCTAssertNil(CameraResponse.Capture(n))
     }
 
+    func testOtherCamerasLowerTheirDarkestTonesAndTaperTheirShadowLift() throws {
+        func tone(_ plan: RenderPlan) -> RenderPlan.ToneCurve? {
+            plan.stages.lazy.compactMap { if case .toneCurve(let tone) = $0 { tone } else { nil } }.first
+        }
+        func adaptive(_ plan: RenderPlan) -> RenderPlan.AdaptiveTone? {
+            plan.stages.lazy.compactMap { if case .adaptiveTone(let tone) = $0 { tone } else { nil } }.first
+        }
+        let phone = try negative()
+        var library = phone
+        library.make = "Canon"
+        library.uniqueCameraModel = "Canon EOS 5D Mark IV"
+        library.asShotNeutral = [0.45772410, 1, 0.81032237]
+        var matrix = phone
+        matrix.make = "Other"
+        matrix.uniqueCameraModel = "Unlisted phone"
+
+        XCTAssertNil(tone(try plan(phone))?.toe)
+        let measured = try XCTUnwrap(tone(try plan(library))?.toe)
+        XCTAssertTrue(measured.encoded)
+        XCTAssertNil(measured.fixed)
+        XCTAssertEqual(measured.weight, 1)
+        let unprofiled = try XCTUnwrap(tone(try plan(matrix))?.toe)
+        XCTAssertFalse(unprofiled.encoded)
+        XCTAssertTrue(tone(try plan(matrix))?.measuresLevels == true)
+        // Positive Dehaze already darkens these tones; negative Dehaze keeps a fixed toe on measured cameras.
+        XCTAssertEqual(tone(try plan(library, settings: ["Dehaze": 25]))?.toe?.weight ?? -1, 0.5, accuracy: 1e-12)
+        XCTAssertEqual(tone(try plan(matrix, settings: ["Dehaze": 60]))?.toe?.weight, 0)
+        XCTAssertEqual(tone(try plan(library, settings: ["Dehaze": -40]))?.toe?.fixed, 1)
+        XCTAssertNil(tone(try plan(matrix, settings: ["Dehaze": -40]))?.toe?.fixed)
+        XCTAssertNil(tone(try plan(library, settings: ["ConvertToGrayscale": true]))?.toe)
+
+        // Only these two paths taper the upper part of a shadow lift.
+        XCTAssertEqual(adaptive(try plan(phone, settings: ["Shadows2012": 100]))?.shadowTaper, 0)
+        XCTAssertEqual(adaptive(try plan(library, settings: ["Shadows2012": 100]))?.shadowTaper ?? 0, 0.3, accuracy: 1e-12)
+        XCTAssertEqual(adaptive(try plan(matrix, settings: ["Shadows2012": 100]))?.shadowTaper ?? 0, 0.3, accuracy: 1e-12)
+    }
+
+    func testToeLowersDarkTonesByTheFramesDarkestPercent() {
+        let matrix = RenderPlan.Toe.matrix(dehaze: 0)
+        let library = RenderPlan.Toe.library(dehaze: 0)
+        func p1(_ q: Double) -> Double { FittedModel.srgbEncode(exp2(q)) }
+        XCTAssertEqual(matrix.amplitude(p1: p1(-8)), 1.5, accuracy: 1e-9)
+        XCTAssertEqual(matrix.amplitude(p1: p1(-4)), 2.7, accuracy: 1e-9)
+        XCTAssertEqual(library.amplitude(p1: p1(-8)), 3.5, accuracy: 1e-9)
+        XCTAssertEqual(library.amplitude(p1: p1(-12)), 0)
+        XCTAssertEqual(library.amplitude(p1: p1(0)), 5)
+        XCTAssertEqual(matrix.amplitude(p1: nil), 0)
+        XCTAssertEqual(matrix.amplitude(p1: 0), 0)
+        XCTAssertEqual(RenderPlan.Toe.library(dehaze: -30).amplitude(p1: nil), 1)
+
+        func lightness(_ y: Double) -> Double { y > 216.0 / 24389 ? 116 * cbrt(y) - 16 : y * 24389 / 27 }
+        func y(_ l: Double) -> Double { l > 8 ? pow((l + 16) / 116, 3) : l * 27 / 24389 }
+        // Black and white stay where they are; L* 15 moves by the offset there.
+        for toe in [matrix, library] {
+            XCTAssertEqual(toe.level(0, amplitude: 2), 0)
+            XCTAssertEqual(toe.level(1, amplitude: 2), 1, accuracy: 1e-12)
+            XCTAssertEqual(toe.level(1.5, amplitude: 2), 1.5, accuracy: 1e-12)
+        }
+        XCTAssertEqual(lightness(matrix.level(y(15), amplitude: 2)), 15 - 2 * 0.787, accuracy: 1e-9)
+        XCTAssertEqual(lightness(matrix.level(y(35), amplitude: 1)), 35 - 0.535, accuracy: 1e-9)
+        var previous = -1.0
+        for i in 0...400 {
+            let value = matrix.level(Double(i) / 400, amplitude: 5)
+            XCTAssertGreaterThanOrEqual(value, previous)
+            previous = value
+        }
+        // Neutrals stay neutral, the channel order holds, and amplitude 0 changes nothing.
+        for toe in [matrix, library] {
+            let grey = toe.apply([0.02, 0.02, 0.02], amplitude: 2)
+            XCTAssertEqual(grey[0], grey[1])
+            XCTAssertEqual(grey[1], grey[2])
+            XCTAssertLessThan(grey[0], 0.02)
+            let colour = toe.apply([0.04, 0.02, 0.01], amplitude: 2)
+            XCTAssertGreaterThan(colour[0], colour[1])
+            XCTAssertGreaterThan(colour[1], colour[2])
+            XCTAssertEqual(toe.apply([0.04, 0.02, 0.01], amplitude: 0), [0.04, 0.02, 0.01])
+        }
+    }
+
     func testMatrixToneRequiresAnUnprofiledMosaicDNG() throws {
         var n = try negative()
         n.make = "Other"
@@ -199,7 +290,7 @@ final class CameraResponseTests: XCTestCase {
             ([0.726074, 0.726562, 0.726074], [0.877455, 0.877273, 0.877507]),
         ]
         let chart = ReferenceImage(width: samples.count, height: 1) { x, _ in samples[x].0 }
-        let output = ReferenceRenderer.renderLinear(render, developed: chart, width: chart.width, height: 1)
+        let output = ReferenceRenderer.renderLinear(withoutToe(render), developed: chart, width: chart.width, height: 1)
         for (x, sample) in samples.enumerated() {
             for c in 0..<3 {
                 let expected = sample.1[c]

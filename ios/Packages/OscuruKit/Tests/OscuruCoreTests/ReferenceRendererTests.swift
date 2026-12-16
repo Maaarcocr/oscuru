@@ -145,6 +145,44 @@ final class ReferenceRendererTests: XCTestCase {
         }
     }
 
+    func testPositiveGlobalDehazeFollowsTheFramesBrightness() {
+        let strength = RenderPlan.AdaptiveTone.dehazeStrength
+        XCTAssertEqual(strength(-1.3061), exp(0.0142), accuracy: 1e-12)
+        XCTAssertLessThan(strength(-2.34), strength(-0.1))
+        XCTAssertEqual(strength(-30), 0.25)
+        XCTAssertEqual(strength(30), 1.5)
+        let global = RenderPlan.AdaptiveTone.globalDehaze
+        XCTAssertEqual(global(-0.6, -3), -0.6)
+        XCTAssertEqual(global(0, -3), 0)
+        XCTAssertEqual(global(1, 6), 1.1)
+        XCTAssertEqual(global(0.5, -2), 0.5 * strength(-2), accuracy: 1e-12)
+
+        // A dim, hazy frame: global Dehaze removes what a whole-frame
+        // mask removes at the scaled amount. Masks keep their own amounts.
+        let scene = ReferenceImage(width: 48, height: 32) { x, y in
+            let level = 0.02 + 0.03 * Double(x) / 48
+            return y < 8 ? [0.09, 0.1, 0.11] : [level, 0.8 * level, 0.6 * level]
+        }
+        let light = ReferenceRenderer.channel(scene) { r, g, b in log2(Swift.max(ReferenceRenderer.luminance(r, g, b), 0x1p-20)) }
+        let p90 = ReferenceRenderer.adaptiveMiddles(light).p90
+        XCTAssertLessThan(strength(p90), 0.95)
+        let full = [Float](repeating: 1, count: scene.width * scene.height)
+        func render(_ tone: RenderPlan.AdaptiveTone) -> ReferenceImage {
+            var result = scene
+            ReferenceRenderer.adaptiveTone(&result, tone, weight: { _ in full }, coarse: scene)
+            return result
+        }
+        let global60 = render(RenderPlan.AdaptiveTone(amounts: .init(dehaze: 0.6)))
+        let masked = render(RenderPlan.AdaptiveTone(amounts: .init(), local: [.init(mask: 0, value: .init(dehaze: 0.6 * strength(p90)))]))
+        let unscaled = render(RenderPlan.AdaptiveTone(amounts: .init(), local: [.init(mask: 0, value: .init(dehaze: 0.6))]))
+        var moved = 0.0
+        for i in 0..<global60.pixels.count {
+            XCTAssertEqual(global60.pixels[i], masked.pixels[i], accuracy: 1e-6)
+            moved = Swift.max(moved, Double(abs(unscaled.pixels[i] - global60.pixels[i])))
+        }
+        XCTAssertGreaterThan(moved, 1e-4)
+    }
+
     func testEvenAnOverestimatedVeilLeavesSomeOfTheStrongestChannel() {
         let light = ReferenceRenderer.Airlight(color: SIMD3(1.0, 0.9, 0.8), confidence: 1)
         for level in [1e-7, 0.002, 0.06, 0.25, 0.48, 0.6, 1, 4] {
@@ -562,6 +600,43 @@ final class ReferenceRendererTests: XCTestCase {
         }
         XCTAssertTrue(result.pixels.allSatisfy { $0.isFinite && $0 > 0 })
         XCTAssertLessThan(result[64, 16][0] / result[63, 16][0], 95)
+    }
+
+    func testPositiveClarityAddsAFrameScaleResponsePastItsStart() {
+        XCTAssertEqual(Clarity.percentiles((0...100).map(Float.init)).0, 1)
+        XCTAssertEqual(Clarity.percentiles((0...100).map(Float.init)).1, 50)
+        XCTAssertEqual(Clarity.percentiles([4, 0, 2]).2, 3.96, accuracy: 1e-6)
+        XCTAssertEqual(Clarity.statisticLevel(1024, 683), 3)
+        XCTAssertEqual(Clarity.statisticLevel(100, 60), 0)
+        // A bright window in a dim room: light changes at the scale of the frame.
+        let room = ReferenceImage(width: 160, height: 120) { x, y in
+            let window = (40..<90).contains(x) && (20..<70).contains(y)
+            let level = window ? 0.7 : 0.03 + 0.02 * Double(y) / 120
+            let grain = (x * 7 + y * 3) % 5 == 0 ? 1.05 : 1.0
+            return Array(repeating: level * grain, count: 3)
+        }
+        let light = ReferenceRenderer.channel(room) { r, g, b in log2(Swift.max(ReferenceRenderer.luminance(r, g, b), 0x1p-20)) }
+        let plain = Clarity.analyse(light, width: room.width, height: room.height, frame: false)
+        let full = Clarity.analyse(light, width: room.width, height: room.height, frame: true)
+        XCTAssertEqual(plain.detail, full.detail)
+        XCTAssertTrue(plain.frame.isEmpty)
+        XCTAssertEqual(full.frame.count, room.width * room.height)
+        XCTAssertTrue(full.frame.allSatisfy(\.isFinite))
+        XCTAssertGreaterThan(full.frame.max()! - full.frame.min()!, 0.05)
+        // Only the part past `frameStart` adds it, so Clarity 8 renders as before.
+        func render(_ clarity: Double) -> ReferenceImage {
+            var image = room
+            ReferenceRenderer.adaptiveTone(&image, RenderPlan.AdaptiveTone(amounts: .init(clarity: clarity)), weight: { _ in nil }, coarse: room)
+            return image
+        }
+        let at = render(Clarity.frameStart), past = render(0.6)
+        for (x, y) in [(10, 100), (60, 40), (150, 10)] {
+            let i = y * room.width + x
+            // Past the start, the frame response adds (c − start) · F stops on top of the ordinary detail.
+            let ordinary = log2(Double(at[x, y][0]) / room[x, y][0]) / Clarity.frameStart * 0.6
+            let added = log2(Double(past[x, y][0]) / room[x, y][0]) - ordinary
+            XCTAssertEqual(added, (0.6 - Clarity.frameStart) * Double(full.frame[i]), accuracy: 1e-4, "\(x), \(y)")
+        }
     }
 
     func testClarityAndTextureLeaveAFlatPictureAlone() {

@@ -167,6 +167,24 @@ struct RendererTests {
         }
     }
 
+    /// Other cameras' toe, metered by the picture's darkest percent: on encoded values after a
+    /// measured camera's finishing curve, and in display light after the matrices' curve.
+    @Test func otherCamerasToe() throws {
+        let response = CameraResponse(name: "Canon EOS 5D Mark IV", x: 0.3457, y: 0.3585)
+        let camera = try #require(response.camera)
+        var measured = RenderPlan.ToneCurve(curve: camera.curve)
+        measured.response = response
+        for toe in [RenderPlan.Toe.library(dehaze: 0), .library(dehaze: -20), .library(dehaze: 30)] {
+            measured.toe = toe
+            try perPixel([.exposure(.init(gain: 2)), .toneCurve(measured)])
+        }
+        var matrix = RenderPlan.ToneCurve(curve: curves[0], levels: .init(whites: 20, blacks: -10, contrast: 0))
+        matrix.toe = .matrix(dehaze: 0)
+        try perPixel([.exposure(.init(gain: 0.6)), .toneCurve(matrix)])
+        matrix.levels = nil
+        try perPixel([.exposure(.init(gain: 3)), .toneCurve(matrix)])
+    }
+
     @Test func rawSceneLevels() throws {
         let response = CameraResponse(name: "iPhone19,2 back telephoto camera", x: 0.3457, y: 0.3585)
         let camera = try #require(response.camera)
@@ -175,6 +193,15 @@ struct RendererTests {
         let gray = tone.middleGray()
         for (whites, blacks) in [(-100.0, 0.0), (0, 100), (-100, 100), (-0.01, 50)] {
             tone.scene = .init(whites: whites, blacks: blacks, gray: gray, linear: false)
+            try perPixel([.exposure(.init(gain: 4)), .toneCurve(tone)])
+        }
+        // Raised Whites: the scene response (with the frame's white from the levels pass) through
+        // the display controls but Whites, blended with the display Whites and its white map.
+        for (whites, blacks) in [(15.0, 30.0), (40, 0), (100, 30)] {
+            tone.scene = .init(whites: whites, blacks: blacks, gray: gray, linear: false)
+            tone.levels = .init(whites: whites, blacks: -20, contrast: 15)
+            try perPixel([.exposure(.init(gain: 4)), .toneCurve(tone)])
+            tone.levels = nil
             try perPixel([.exposure(.init(gain: 4)), .toneCurve(tone)])
         }
     }
@@ -639,6 +666,23 @@ struct RendererTests {
         }
     }
 
+    @Test func positiveDehazeFollowsADimFramesBrightness() throws {
+        // A dim frame takes less of the global amount. A mask keeps its own.
+        let scene = ReferenceImage(width: 160, height: 120) { x, y in
+            if x < 36 && y < 36 { return [0.05, 0.0625, 0.075] }
+            let level = 0.01 + 0.06 * Double(y) / 120
+            return [level, level * 0.75, level * 0.25]
+        }
+        for (amount, local) in [(0.5, 0.0), (1.0, 0.0), (0.6, 0.3)] {
+            let mask = Mask(area: MaskArea(type: "radial"))
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(dehaze: amount),
+                                               local: local == 0 ? [] : [.init(mask: 0, value: .init(dehaze: local))])
+            let edit = plan([.adaptiveTone(tone)], masks: local == 0 ? [] : [mask], proxyEdge: 96)
+            let difference = try compare(renderer, edit, developed: scene, width: 160, height: 120)
+            #expect(difference.meetsSpatial, "Dehaze \(amount) local \(local): \(difference)")
+        }
+    }
+
     @Test func dehazeWithBrightWhiteCoreAndColouredSurround() throws {
         let scene = ReferenceImage(width: 313, height: 160) { x, y in
             if (80..<84).contains(x), (80..<84).contains(y) { return [2, 2, 2] }
@@ -657,6 +701,18 @@ struct RendererTests {
         let defaults = PhotoDefaults(temperature: 2366, tint: -9)
         let warm = RenderPlan(state: EditingState(defaults: defaults), defaults: defaults, aspect: 1.5, camera: "Apple")
         try perPixel(warm.stages)
+    }
+
+    /// Clarity past `Clarity.frameStart` adds its frame-scale response, globally and in a mask.
+    @Test func clarityFrameResponse() throws {
+        let mask = Mask(area: MaskArea(type: "radial"))
+        for (global, local) in [(1.0, 0.0), (0.3, 0.0), (0.08, 0.5), (0.5, -0.4)] {
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(clarity: global),
+                                               local: local == 0 ? [] : [.init(mask: 0, value: .init(clarity: local))])
+            let edit = plan([.exposure(.init(gain: 1.2)), .adaptiveTone(tone)], masks: local == 0 ? [] : [mask], proxyEdge: 300)
+            let difference = try compare(renderer, edit, developed: chart(width: 400, height: 260, seed: 9), width: 400, height: 260)
+            #expect(difference.meetsSpatial, "Clarity \(global) local \(local): \(difference)")
+        }
     }
 
     @Test func adaptiveTone() throws {
@@ -887,7 +943,7 @@ struct RendererTests {
                 for index in stride(from: 0, to: picture.pixels.count, by: 3) { rgba += [picture.pixels[index], picture.pixels[index + 1], picture.pixels[index + 2], 1] }
                 try rgba.withUnsafeBytes { try gpu.write($0, rowBytes: picture.width * 16, to: texture) }
                 var commands = Commands()
-                let found = try pass.levels(texture, gain: measure.gain, curve: measure.curve, model: measure.model, commands: &commands)
+                let found = try pass.levels(texture, gain: measure.gain, curve: measure.curve, model: measure.model, white: true, commands: &commands)
                 let readback = commands.read(found)
                 try gpu.run(commands, label: "levels")
                 let measured = readback.floats
@@ -896,6 +952,10 @@ struct RendererTests {
                 for (name, value, wanted) in [("p1", got.0, expected.p1), ("p50", got.1, expected.p50), ("p99.9", got.2, expected.p999), ("mean", got.3, expected.mean)] {
                     #expect(abs(value - wanted) <= 2e-6, "\(picture.width) × \(picture.height): \(name) \(value), expected \(wanted)")
                 }
+                // The frame's white (texel 13), in stops.
+                let white = Double(measured[13 * 4])
+                let wanted = try #require(expected.white)
+                #expect(abs(white - wanted) <= 1e-4, "\(picture.width) × \(picture.height): white \(white), expected \(wanted)")
             }
         }
     }
