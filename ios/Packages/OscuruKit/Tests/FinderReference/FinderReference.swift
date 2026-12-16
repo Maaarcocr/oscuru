@@ -9,6 +9,14 @@ public enum FinderReference {
         case subject, people, sky, object
     }
 
+    /// What the phone's own finder (`VisionFinder`, Vision and the depth model's sky) scored on CI's
+    /// Macs (Xcode 27, 16 December 2026): what another finder is measured against. Its objects score
+    /// low because Vision's selection falls apart when a point to leave out is given (IoU 0.15 on
+    /// those 42 taps, 0.68 on the 22 without).
+    public static let vision: [Kind: (iou: Double, edges: Double)] = [
+        .subject: (0.900, 0.835), .people: (0.671, 0.678), .sky: (0.797, 0.717), .object: (0.331, 0.322),
+    ]
+
     /// One thing to tap, and its true mask.
     public struct Tap: Sendable {
         public let category: String

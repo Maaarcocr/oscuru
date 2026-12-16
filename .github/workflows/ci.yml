@@ -64,7 +64,7 @@ jobs:
     name: Core, scripting and GPU renderer tests (Linux)
     runs-on: ubuntu-latest
     container: swift:6.2
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Mesa's software Vulkan (lavapipe), which runs the GPU renderer without a graphics card
@@ -74,11 +74,21 @@ jobs:
       - name: WebGPU, LibRaw and QuickJS-ng
         run: ./scripts/fetch-webgpu.sh
       - name: Editing state, colour pipeline, styles, transcript, agent loop, server client, GPU renderer and stage 1 against the reference
-        run: swift test --package-path ios/Packages/OscuruKit
+        run: swift test --package-path ios/Packages/OscuruKit --skip OscuruONNXTests
+      - name: Mask models (ONNX), cached by the script that pins them
+        uses: actions/cache@v4
+        with:
+          path: ios/ModelSources
+          key: models-linux-${{ hashFiles('scripts/fetch-models.sh') }}
+      - name: Fetch the mask models
+        run: ./scripts/fetch-models.sh
       # What ships is optimised, and code that leans on undefined behaviour can work in a debug
-      # build and fail in an optimised one (a shader's source once went missing that way).
-      - name: Scripting, GPU renderer and RAW development in an optimised build
-        run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter "OscuruScriptingTests|OscuruGPUTests|OscuruRawTests"
+      # build and fail in an optimised one (a shader's source once went missing that way). The mask
+      # models run here too: every reference photo through each, scored against its true mask.
+      - name: Scripting, GPU renderer, RAW development and mask models in an optimised build
+        env:
+          OSCURU_MASK_REPORT: "1"
+        run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter "OscuruScriptingTests|OscuruGPUTests|OscuruRawTests|OscuruONNXTests"
 
   kit:
     name: Engine and scripting tests (macOS)
@@ -97,9 +107,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: ./scripts/fetch-webgpu.sh
       - name: Core, GPU renderer on Metal, engine (sizes, colour, geometry, masks, segmentation, depth, exports, RAW decoding) and QuickJS-ng runtime
-        env:
-          # Every reference photo's mask scores, for Vision (VisionFinderTests).
-          OSCURU_MASK_REPORT: "1"
         run: swift test --package-path ios/Packages/OscuruKit
 
   ios:

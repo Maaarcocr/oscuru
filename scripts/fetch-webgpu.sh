@@ -53,9 +53,9 @@ download() {
   mv "$target.part" "$target"
 }
 
-# The URL of a file of the pinned wheel on PyPI.
+# wheel_url <file name> [package] [version]: the URL of a file of a pinned wheel on PyPI.
 wheel_url() {
-  curl -fsSL "https://pypi.org/pypi/wgpu/$WHEEL_VERSION/json" | python3 -I -c '
+  curl -fsSL "https://pypi.org/pypi/${2:-wgpu}/${3:-$WHEEL_VERSION}/json" | python3 -I -c '
 import json, sys
 name = sys.argv[1]
 print(next(f["url"] for f in json.load(sys.stdin)["urls"] if f["filename"] == name))' "$1"
@@ -79,6 +79,32 @@ with zipfile.ZipFile(sys.argv[1]) as wheel, open(sys.argv[2], "wb") as out:
     out.write(wheel.read("wgpu/resources/libwgpu_native-release.so"))' "$CACHE/$name" "$out/libwgpu_native.so"
   echo "$expected" > "$out/.source"
   echo "wgpu-native $VERSION for Linux: $out"
+}
+
+# ONNX Runtime for Linux, which runs the mask models' tests (OscuruONNX). The library from
+# Microsoft's onnxruntime wheel on PyPI (MIT); it needs only the C and C++ runtimes. OscuruONNX
+# opens it at run time, so builds don't need it.
+ORT_VERSION="1.29.0"
+ORT_X86_64="e2128f31f449e922c62dbe5d8b6b7b079f0bcaf2d56a102fa203cb6e5bb5ab19 onnxruntime-$ORT_VERSION-cp313-cp313-manylinux_2_28_x86_64.whl"
+ORT_AARCH64="d67673c5367727860922c5262d724472f1b5539fb7ccf4c81a638f9b71719803 onnxruntime-$ORT_VERSION-cp313-cp313-manylinux_2_28_aarch64.whl"
+
+onnxruntime() {
+  local entry
+  case "$(uname -m)" in
+    x86_64) entry="$ORT_X86_64" ;;
+    aarch64 | arm64) entry="$ORT_AARCH64" ;;
+    *) echo "No ONNX Runtime library for Linux on $(uname -m)" >&2; exit 1 ;;
+  esac
+  local expected="${entry%% *}" name="${entry#* }" out="$VENDOR/onnxruntime"
+  if [[ -f "$out/libonnxruntime.so" && -f "$out/.source" && "$(cat "$out/.source")" == "$expected" ]]; then return; fi
+  download "$expected" "$name" "$(wheel_url "$name" onnxruntime "$ORT_VERSION")"
+  rm -rf "$out" && mkdir -p "$out"
+  python3 -I -c '
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as wheel, open(sys.argv[2], "wb") as out:
+    out.write(wheel.read("onnxruntime/capi/libonnxruntime.so." + sys.argv[3]))' "$CACHE/$name" "$out/libonnxruntime.so" "$ORT_VERSION"
+  echo "$expected" > "$out/.source"
+  echo "ONNX Runtime $ORT_VERSION for Linux: $out"
 }
 
 # The sha256 GitHub lists for an asset of the pinned release, to check a new pin against.
@@ -202,7 +228,7 @@ platforms="${WEBGPU_PLATFORMS:-$([[ "$(uname -s)" == "Darwin" ]] && echo apple |
 for platform in $platforms; do
   case "$platform" in
     apple) apple ;;
-    linux) linux ;;
+    linux) linux; onnxruntime ;;
     *) echo "Unknown platform $platform (apple or linux)" >&2; exit 1 ;;
   esac
 done

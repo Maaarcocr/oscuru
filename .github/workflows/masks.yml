@@ -1,0 +1,51 @@
+name: Masks
+# Scores the phone's own mask finder (Vision, and the depth model's sky) on the reference photos
+# (ios/Tests/MaskReference), against the numbers in FinderReference.vision. It takes minutes on a
+# Mac, so it runs only when what it measures changes: our Vision code or the reference photos, a
+# week of new macOS and Xcode images (Apple ships its models with the OS), or by hand. The models
+# Oscuru carries (ONNX) are scored on every push, in Verify's Linux job.
+on:
+  push:
+    branches: [main, "claude/**"]
+    paths:
+      - ios/Packages/OscuruKit/Sources/OscuruEngine/VisionFinder.swift
+      - ios/Packages/OscuruKit/Sources/OscuruEngine/ObjectSelection.swift
+      - ios/Packages/OscuruKit/Sources/OscuruEngine/DepthEstimator.swift
+      - ios/Packages/OscuruKit/Sources/OscuruCore/Finder.swift
+      - ios/Packages/OscuruKit/Sources/OscuruCore/MaskScore.swift
+      - ios/Packages/OscuruKit/Sources/OscuruCore/SkyMatte.swift
+      - ios/Packages/OscuruKit/Tests/FinderReference/**
+      - ios/Packages/OscuruKit/Tests/OscuruEngineTests/VisionFinderTests.swift
+      - ios/Tests/MaskReference/**
+      - scripts/fetch-models.sh
+      - .github/workflows/masks.yml
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: masks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  vision:
+    name: Vision on the reference photos (macOS)
+    runs-on: xcode-27
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tool versions
+        run: |
+          xcodebuild -version
+          sw_vers
+      - name: On-device models
+        run: ./scripts/fetch-models.sh
+      - name: WebGPU, LibRaw and QuickJS-ng
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/fetch-webgpu.sh
+      - name: Every reference photo through Vision, scored
+        env:
+          OSCURU_VISION_REFERENCE: "1"
+          OSCURU_MASK_REPORT: "1"
+        run: swift test --package-path ios/Packages/OscuruKit --filter VisionFinderTests

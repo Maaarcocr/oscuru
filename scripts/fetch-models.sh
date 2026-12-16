@@ -6,6 +6,15 @@
 #     part of a photo is, for depth ranges.
 # (Selecting an object by tapping it is Vision's own, which iOS downloads when first wanted.)
 #
+# With ONNX (the default on Linux, or ONNX_MODELS=1), also the models Oscuru carries for masks
+# (`ONNXFinder`, chosen by their scores on ios/Tests/MaskReference), into ios/ModelSources/onnx:
+#   - BiRefNet-V2 lite (MIT, about 145 MB): the subject.
+#   - RF-DETR segmentation small (Apache-2.0, about 125 MB; an ONNX export checked against our own):
+#     people.
+#   - SAM 2.1 small (Apache-2.0, about 185 MB): a tapped object.
+#   - SkySeg (MIT, about 175 MB): the sky.
+#   - Depth Anything V2 small (Apache-2.0, about 100 MB): depth.
+#
 # The packages go to ios/ModelSources. On macOS they are also compiled into ios/Models, which the app
 # bundles. Both folders are ignored by git. Safe to run again: files that are already there and
 # correct are kept.
@@ -24,13 +33,15 @@ checksum() {
   if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
-fetch() {
-  local repository="$1" revision="$2"
-  shift 2
+# fetch_into <folder> <repository> <revision> <"sha256 path">...: each file of the repository at
+# that revision into the folder, checked.
+fetch_into() {
+  local folder="$1" repository="$2" revision="$3"
+  shift 3
   for entry in "$@"; do
     expected="${entry%% *}"
     path="${entry#* }"
-    target="$SOURCES/$path"
+    target="$folder/$path"
     if [[ -f "$target" && "$(checksum "$target")" == "$expected" ]]; then continue; fi
     mkdir -p "$(dirname "$target")"
     for attempt in 1 2 3 4; do
@@ -48,8 +59,30 @@ fetch() {
   done
 }
 
+fetch() {
+  fetch_into "$SOURCES" "$@"
+}
+
 fetch "apple/coreml-depth-anything-v2-small" "cfef6f6f2a70783dedc0bfae40cecbc2052285d3" "${DEPTH[@]}"
 echo "Model sources: $SOURCES"
+
+if [[ "${ONNX_MODELS:-$([[ "$(uname -s)" == "Linux" ]] && echo 1 || echo 0)}" == "1" ]]; then
+  ONNX="$SOURCES/onnx"
+  fetch_into "$ONNX/BiRefNet-V2_lite-DIS5K" "ZhengPeng7/BiRefNet-V2_lite-DIS5K" "467ee245366e9c8d7c3bc0cfb0e2b47ce7c4a0bd" \
+    "76ab71c2558d9cc77f53b63724edcd2bf7a42da8eeda48abc41b3332d42e8a52 onnx/model.onnx"
+  fetch_into "$ONNX/rf-detr-seg-small-ONNX" "Younicorn/rf-detr-seg-small-ONNX" "c28f5b0f1fd33bc7781bea7b00efc0d1b4e8d961" \
+    "b1eeb8087c84c0249befe815587bd0e08c51e2840839565a412bca8f2cd28066 onnx/model.onnx"
+  fetch_into "$ONNX/sam2.1-hiera-small-ONNX" "onnx-community/sam2.1-hiera-small-ONNX" "e0218acf80c8609ba2c7e53ef9666927653193fa" \
+    "aacf1f7137bb6fffcf6bf166abcfabe28f57a76059254f3fb611c4a64a208119 onnx/vision_encoder.onnx" \
+    "260fd1f0a34e72a3dc79a739e563b4facc0ba75504818b433a1f808e66637456 onnx/vision_encoder.onnx_data" \
+    "079c59b261f723ff5c6a125e69b0170a957b21c58738c28d2b0394ecd0587d7f onnx/prompt_encoder_mask_decoder.onnx" \
+    "f9e59a584ab8ced21fa812c211bc01084204db1c9e92a5ef4fb3a49972b4e864 onnx/prompt_encoder_mask_decoder.onnx_data"
+  fetch_into "$ONNX/skyseg" "JianyuanWang/skyseg" "3ba8c6df1d9ba9ff26f637c7ba9568ac11a9aa7f" \
+    "ab9c34c64c3d821220a2886a4a06da4642ffa14d5b30e8d5339056a089aa1d39 skyseg.onnx"
+  fetch_into "$ONNX/depth-anything-v2-small" "onnx-community/depth-anything-v2-small" "4472b7362082ad9968fee890ca0f1e5aca36b93d" \
+    "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c onnx/model.onnx"
+  echo "ONNX models: $ONNX"
+fi
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
   mkdir -p "$COMPILED"
