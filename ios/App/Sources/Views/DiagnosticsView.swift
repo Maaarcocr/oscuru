@@ -38,7 +38,7 @@ struct DiagnosticsView: View {
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     do {
-                        shared = SharedFiles([try diagnostics.reportFile(model: model)])
+                        shared = SharedFiles(urls: [try diagnostics.reportFile(model: model)])
                     } catch {
                         problem = error.localizedDescription
                     }
