@@ -347,7 +347,10 @@ public final class EditorScreen: Screen {
 /// which makes it the photo's current version.
 @MainActor
 @Observable
-public final class ViewerScreen: Screen, Identifiable {
+public final class ViewerScreen: Screen, Identifiable, Hashable {
+    public nonisolated static func == (lhs: ViewerScreen, rhs: ViewerScreen) -> Bool { lhs === rhs }
+    public nonisolated func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+
     public let editor: PhotoEditor
     public let version: EditingState
     public let before: EditingState?

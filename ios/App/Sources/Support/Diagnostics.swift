@@ -74,8 +74,7 @@ final class Diagnostics {
 
     /// Notes something that happened.
     func log(_ text: String) {
-        events.append(Event(date: Date(), text: text))
-        if events.count > Diagnostics.kept { events.removeFirst(events.count - Diagnostics.kept) }
+        EventLog.shared.log(text)
     }
 
     nonisolated private static func route(_ path: NWPath) -> String {

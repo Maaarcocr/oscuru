@@ -124,7 +124,10 @@ public final class SettingsScreen: Screen {
 /// (Verify) before any pack is shown; a pack bought goes to the server, which adds its credit.
 @MainActor
 @Observable
-public final class CreditsScreen: Screen, Identifiable {
+public final class CreditsScreen: Screen, Identifiable, Hashable {
+    public nonisolated static func == (lhs: CreditsScreen, rhs: CreditsScreen) -> Bool { lhs === rhs }
+    public nonisolated func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+
     @ObservationIgnored private unowned let app: AppModel
     @ObservationIgnored private let dismiss: () -> Void
     /// The pack being bought.
@@ -219,7 +222,10 @@ public final class CreditsScreen: Screen, Identifiable {
 /// The person's prompts, to send with a tap: their words, a title when they give one, in their order.
 @MainActor
 @Observable
-public final class PromptsScreen: Screen, Identifiable {
+public final class PromptsScreen: Screen, Identifiable, Hashable {
+    public nonisolated static func == (lhs: PromptsScreen, rhs: PromptsScreen) -> Bool { lhs === rhs }
+    public nonisolated func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+
     @ObservationIgnored private let store: PromptStore
     @ObservationIgnored private let dismiss: () -> Void
     /// The prompts as being changed; kept when the screen closes.
