@@ -1,5 +1,4 @@
 import Foundation
-import os
 
 /// Where the app's work with the engine runs: off Swift's few worker threads, in a lane per photo.
 /// A render waits for its photo (the engine draws a photo one thing at a time); on a worker thread
@@ -9,11 +8,11 @@ import os
 /// Work whose caller has stopped waiting (a card scrolled away, a picture already replaced) is
 /// dropped when its turn comes instead of being drawn for nobody. What is on screen goes before
 /// previews that can wait (`Priority`).
-enum Rendering {
+public enum Rendering {
     private static let lanes = Lanes()
 
     /// How soon work runs among the work waiting on its photo.
-    enum Priority: Sendable {
+    public enum Priority: Sendable {
         /// What is on screen now: a card, the photo filling the screen, a step of the assistant.
         case shown
         /// What can wait: a style's tile, a thumbnail, closing the photo. Runs when nothing shown
@@ -22,12 +21,12 @@ enum Rendering {
     }
 
     /// Runs `work` in its turn among the work on `photo` (any name that stands for one), and returns what it gives.
-    static func run<T: Sendable>(for photo: String, priority: Priority = .shown, _ work: @escaping @Sendable () throws -> T) async throws -> T {
-        let dropped = OSAllocatedUnfairLock(initialState: false)
+    public static func run<T: Sendable>(for photo: String, priority: Priority = .shown, _ work: @escaping @Sendable () throws -> T) async throws -> T {
+        let dropped = Flag()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 lanes.add(photo, priority) {
-                    if dropped.withLock({ $0 }) {
+                    if dropped.isSet {
                         continuation.resume(throwing: CancellationError())
                     } else {
                         continuation.resume(with: Result { try work() })
@@ -35,22 +34,30 @@ enum Rendering {
                 }
             }
         } onCancel: {
-            dropped.withLock { $0 = true }
+            dropped.set()
         }
     }
 
     /// The same, for work whose failure is nothing: nil when it failed or was dropped.
-    static func value<T: Sendable>(for photo: String, priority: Priority = .shown, _ work: @escaping @Sendable () throws -> T?) async -> T? {
+    public static func value<T: Sendable>(for photo: String, priority: Priority = .shown, _ work: @escaping @Sendable () throws -> T?) async -> T? {
         (try? await run(for: photo, priority: priority, work)) ?? nil
     }
 
     /// Work that nothing waits for (closing a photo), after everything already waiting on it.
-    static func later(for photo: String, _ work: @escaping @Sendable () -> Void) {
+    public static func later(for photo: String, _ work: @escaping @Sendable () -> Void) {
         lanes.add(photo, .preview, work)
     }
 
     /// How much work each photo has queued or under way, by the name it was queued under.
-    static var queued: [String: Int] { lanes.queued }
+    public static var queued: [String: Int] { lanes.queued }
+
+    /// Set once, from any thread.
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isSet: Bool { lock.withLock { value } }
+        func set() { lock.withLock { value = true } }
+    }
 
     /// For each photo with work waiting, its work in two lines (shown, then preview), each in
     /// order, run one at a time on a thread of its own.

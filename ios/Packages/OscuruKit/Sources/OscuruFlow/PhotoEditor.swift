@@ -1,8 +1,6 @@
-import CoreGraphics
 import Foundation
 import Observation
 import OscuruCore
-import OscuruEngine
 import OscuruScripting
 
 /// One photo and its conversation: the thread, the photo's settings now, and the assistant at
@@ -11,63 +9,68 @@ import OscuruScripting
 /// to it, so there is one editing path and nothing is kept beside it.
 @MainActor
 @Observable
-final class PhotoEditor {
+public final class PhotoEditor {
     /// The photo as it was opened: its id, name and file. Its settings now are `state`.
-    nonisolated let document: PhotoDocument
-    nonisolated let renderer: PhotoRenderer
+    public nonisolated let document: PhotoDocument
+    public nonisolated let renderer: PhotoRenderer
     /// The photo's settings now.
-    private(set) var state: EditingState
+    public private(set) var state: EditingState
     /// Goes up each time the settings change.
-    private(set) var stateVersion = 0
+    public private(set) var stateVersion = 0
     /// The thread, as the transcript says it is.
-    private(set) var turns: [Turn] = []
+    public private(set) var turns: [Turn] = []
     /// Messages sent while the assistant works, read between its steps.
-    private(set) var queued: [String] = []
+    public private(set) var queued: [String] = []
     /// An instruction on its way into the transcript, shown at once.
-    private(set) var sending: String?
+    public private(set) var sending: String?
     /// While a failed request waits to be sent again: what went wrong.
-    private(set) var retrying: String?
+    public private(set) var retrying: String?
     /// While older messages are being summarized to make room.
-    private(set) var summarizing = false
+    public private(set) var summarizing = false
     /// For diagnostics: what the assistant is doing now and since when, when its run started, and how many steps it has taken.
     @ObservationIgnored private var doing: (what: String, since: Date)?
     @ObservationIgnored private var runStarted: Date?
     @ObservationIgnored private var runSteps = 0
     /// Whether a run ended without its answer and Continue can pick it up: worked out each time,
     /// so it shows as soon as credits are bought.
-    var canContinue: Bool {
+    public var canContinue: Bool {
         !isWorking && account.canUseAssistant && account.assistantAllowed && (conversation.canContinue || conversation.wasInterrupted)
     }
     /// Why the thread could not be written, if it could not.
-    private(set) var storageProblem: String?
+    public private(set) var storageProblem: String?
     /// Goes up each time the assistant answers an instruction.
-    private(set) var completedRuns = 0
+    public private(set) var completedRuns = 0
     /// Goes up whenever the thread changes, so the screen can follow it.
-    private(set) var threadVersion = 0
+    public private(set) var threadVersion = 0
     /// Called when the assistant stops working, so a photo closed meanwhile can be let go.
-    var onIdle: (() -> Void)?
+    public var onIdle: (() -> Void)?
 
     fileprivate nonisolated let runtime: ScriptRuntime
     private let library: Library
     private let account: Account
     private let modelClient: @MainActor () -> ModelClient
+    private let phrasebook: any Phrasebook
+    private let pause: @Sendable (Double) async throws -> Void
     private let transcript: Transcript
     private var conversation: Conversation
     private var task: Task<Void, Never>?
     private var following: Task<Void, Never>?
     /// Pictures of versions shown in the thread, kept for a while.
-    private var pictures: [(state: EditingState, image: CGImage)] = []
+    private var pictures: [(state: EditingState, image: Picture)] = []
     /// Styles' tiles, by the version each shows: what a card shows while the version a tapped style
     /// makes is drawn at full size.
-    @ObservationIgnored private var stylePictures: [(state: EditingState, image: CGImage)] = []
+    @ObservationIgnored private var stylePictures: [(state: EditingState, image: Picture)] = []
     /// The settings the library's thumbnail shows.
     private var thumbnailState: EditingState
 
     /// `entries` and `updates` come from one `transcript.observe()`, so nothing falls between them.
-    init(
+    public init(
         document: PhotoDocument, renderer: PhotoRenderer, transcript: Transcript, entries: [TranscriptEntry], updates: AsyncStream<TranscriptEntry>,
-        library: Library, account: Account, modelClient: @escaping @MainActor () -> ModelClient
+        library: Library, account: Account, phrasebook: any Phrasebook, pause: @escaping @Sendable (Double) async throws -> Void,
+        modelClient: @escaping @MainActor () -> ModelClient
     ) {
+        self.phrasebook = phrasebook
+        self.pause = pause
         self.document = document
         self.renderer = renderer
         self.transcript = transcript
@@ -92,22 +95,22 @@ final class PhotoEditor {
     }
 
     /// Stops following the transcript, once the editor is no longer needed.
-    func detach() {
+    public func detach() {
         following?.cancel()
         following = nil
     }
 
-    nonisolated var info: PhotoInfo { renderer.info }
-    var original: EditingState { renderer.original }
-    var isWorking: Bool { task != nil }
+    public nonisolated var info: PhotoInfo { renderer.info }
+    public var original: EditingState { renderer.original }
+    public var isWorking: Bool { task != nil }
 
     /// The photo before this turn: the result of the latest earlier turn that had one.
-    func resultBefore(_ turn: Turn) -> EditingState? {
+    public func resultBefore(_ turn: Turn) -> EditingState? {
         guard let index = turns.firstIndex(where: { $0.id == turn.id }) else { return nil }
         return turns[..<index].last { $0.result != nil }?.result
     }
 
-    var hasInstructions: Bool {
+    public var hasInstructions: Bool {
         turns.contains { if case .instruction = $0.kind { return true } else { return false } }
     }
 
@@ -137,7 +140,7 @@ final class PhotoEditor {
 
     private func reproject() {
         // While new words are being written down, the previous turn is not the one at work.
-        turns = conversation.turns(working: isWorking && sending == nil, price: { usage, _ in usage.cost ?? 0 }, failure: { L10n.message(for: $0.error) })
+        turns = conversation.turns(working: isWorking && sending == nil, price: { usage, _ in usage.cost ?? 0 }, failure: { self.phrasebook.message(for: $0.error) })
         queued = conversation.queued.compactMap { entry in
             if case .user(let user) = entry.body { return user.text }
             return nil
@@ -174,7 +177,7 @@ final class PhotoEditor {
         write(.edit(.init(kind: kind, state: next)))
     }
 
-    func apply(_ style: Style) async {
+    public func apply(_ style: Style) async {
         guard !isWorking else { return }
         let current = state
         let renderer = renderer
@@ -184,12 +187,12 @@ final class PhotoEditor {
     }
 
     /// Makes an earlier version the current one again.
-    func restore(_ version: EditingState) {
+    public func restore(_ version: EditingState) {
         change(to: version, as: .restore)
     }
 
     /// Saves the photo's look as a style. False when the name is unusable.
-    func saveStyle(named name: String) async -> Bool {
+    public func saveStyle(named name: String) async -> Bool {
         let current = state
         let renderer = renderer
         return await Rendering.value(for: renderer.id) { renderer.saveStyle(name: name, state: current) } ?? false
@@ -198,17 +201,17 @@ final class PhotoEditor {
     // MARK: Pictures
 
     /// A picture of a version that is already at hand, so a card showing it need not start empty.
-    func keptPicture(of version: EditingState) -> CGImage? {
+    public func keptPicture(of version: EditingState) -> Picture? {
         pictures.first { $0.state == version }?.image
     }
 
     /// A small picture of a version to show until its own is drawn: the tile of the style that made it.
-    func standIn(for version: EditingState) -> CGImage? {
+    public func standIn(for version: EditingState) -> Picture? {
         stylePictures.last { $0.state == version }?.image
     }
 
     /// A version of the photo for the screen: sized for the thread, or `filling` the screen to zoom into.
-    func picture(of version: EditingState, filling: Bool = false) async -> CGImage? {
+    public func picture(of version: EditingState, filling: Bool = false) async -> Picture? {
         if !filling, let kept = keptPicture(of: version) { return kept }
         let renderer = renderer
         let edge = filling ? PhotoRenderer.screenEdge : PhotoRenderer.cardEdge
@@ -221,10 +224,10 @@ final class PhotoEditor {
     }
 
     /// The photo as it is now with a style tried on, small: what a style's tile shows.
-    func preview(of style: Style) async -> CGImage? {
+    public func preview(of style: Style) async -> Picture? {
         let current = state
         let renderer = renderer
-        let made = await Rendering.value(for: renderer.id, priority: .preview) { () -> (EditingState, CGImage)? in
+        let made = await Rendering.value(for: renderer.id, priority: .preview) { () -> (EditingState, Picture)? in
             let styled = renderer.apply(style, to: current)
             return (styled, try renderer.picture(of: styled, edge: PhotoRenderer.styleEdge))
         }
@@ -237,7 +240,7 @@ final class PhotoEditor {
     }
 
     /// Redraws the library thumbnail when the photo has changed since it was drawn.
-    func saveThumbnail() async {
+    public func saveThumbnail() async {
         let current = state
         guard current != thumbnailState else { return }
         let renderer = renderer
@@ -252,12 +255,12 @@ final class PhotoEditor {
 
     /// What the next instruction says to the model before its words, once: "[New style]" in a
     /// conversation that makes a style, or the Lightroom preset just put on the photo.
-    var intent: String?
+    public var intent: String?
 
     /// Gives the assistant an instruction, with any `references` (pictures the person attached,
     /// such as the ones a style is made from) before the photo. While it works, the words join its
     /// work between two of its steps instead: nothing has to wait for it to finish.
-    func send(_ instruction: String, references: [LabeledImage] = []) {
+    public func send(_ instruction: String, references: [LabeledImage] = []) {
         let text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, account.canUseAssistant, account.assistantAllowed else { return }
         guard !isWorking else {
@@ -280,16 +283,16 @@ final class PhotoEditor {
     }
 
     /// A picture the person attached, as it was kept; nil once it has been let go.
-    func attachment(_ picture: PictureRef) -> Data? {
+    public func attachment(_ picture: PictureRef) -> Data? {
         transcript.picture(picture)
     }
 
-    func stop() {
+    public func stop() {
         task?.cancel()
     }
 
     /// Picks up a run that ended without its answer: after Stop, or a request that kept failing.
-    func continueRun() {
+    public func continueRun() {
         guard canContinue else { return }
         let transcript = transcript
         start { _ in _ = try await transcript.append(.resume(automatic: false)) }
@@ -297,7 +300,7 @@ final class PhotoEditor {
 
     /// Carries on with work the app was closed during, as soon as the photo is open again. Work
     /// that keeps getting cut off is left for Continue instead of starting again forever.
-    func resumeIfInterrupted() {
+    public func resumeIfInterrupted() {
         guard !isWorking, account.canUseAssistant, account.assistantAllowed, conversation.wasInterrupted else { return }
         guard conversation.automaticResumes < 3 else {
             write(.stop)
@@ -316,15 +319,16 @@ final class PhotoEditor {
         let window = account.contextWindow
         let port = EditorPort(editor: self)
         let transcript = transcript
+        let pause = pause
         runStarted = Date()
         runSteps = 0
         doing = ("starting", Date())
-        Diagnostics.shared.log("\(document.fileName): assistant started (model \(model))")
+        EventLog.shared.log("\(document.fileName): assistant started (model \(model))")
         task = Task {
             do {
                 try await prepare(port)
                 try await Agent.run(
-                    transcript: transcript, client: client, model: model, contextWindow: window, port: port, sleep: Network.pause
+                    transcript: transcript, client: client, model: model, contextWindow: window, port: port, sleep: pause
                 ) { event in
                     await self.handle(event)
                 }
@@ -346,7 +350,7 @@ final class PhotoEditor {
     private func finish() {
         if let runStarted {
             let outcome = conversation.halt.map(PhotoEditor.describe) ?? "done"
-            Diagnostics.shared.log("\(document.fileName): assistant ended after \(Diagnostics.elapsed(since: runStarted)) and \(runSteps) steps (\(outcome))")
+            EventLog.shared.log("\(document.fileName): assistant ended after \(EventLog.elapsed(since: runStarted)) and \(runSteps) steps (\(outcome))")
         }
         doing = nil
         runStarted = nil
@@ -375,13 +379,13 @@ final class PhotoEditor {
     }
 
     /// One line for diagnostics: what the assistant is doing and for how long.
-    var diagnosis: String {
+    public var diagnosis: String {
         guard isWorking else {
             if let halt = conversation.halt { return "idle (last run \(PhotoEditor.describe(halt)))" }
             return "idle"
         }
-        let what = doing.map { "\($0.what) for \(Diagnostics.elapsed(since: $0.since))" } ?? "working"
-        let run = runStarted.map { ", run \(Diagnostics.elapsed(since: $0)) and \(runSteps) steps so far" } ?? ""
+        let what = doing.map { "\($0.what) for \(EventLog.elapsed(since: $0.since))" } ?? "working"
+        let run = runStarted.map { ", run \(EventLog.elapsed(since: $0)) and \(runSteps) steps so far" } ?? ""
         return what + run + (retrying.map { " — last error: \($0)" } ?? "")
     }
 
@@ -390,14 +394,14 @@ final class PhotoEditor {
         let now = Date()
         let name = document.fileName
         if let doing, doing.what != "starting" {
-            Diagnostics.shared.log("\(name): \(doing.what) took \(Diagnostics.elapsed(since: doing.since, now: now))")
+            EventLog.shared.log("\(name): \(doing.what) took \(EventLog.elapsed(since: doing.since, now: now))")
         }
         switch event {
         case .requesting: doing = ("waiting for the model", now)
         case .running: doing = ("running a script", now)
         case .retrying(let attempt, let delay, let message):
             doing = ("waiting to retry", now)
-            Diagnostics.shared.log("\(name): request failed (\(message)), retry \(attempt) in \(Int(delay))s")
+            EventLog.shared.log("\(name): request failed (\(message)), retry \(attempt) in \(Int(delay))s")
         case .summarizing: doing = ("summarizing the conversation", now)
         }
         runSteps += 1

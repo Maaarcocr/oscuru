@@ -3,14 +3,20 @@ import Observation
 
 /// An instruction kept to send again with a tap: its words, and a short title for its button when
 /// the words are too long or too plain to stand there themselves.
-struct SavedPrompt: Codable, Equatable, Identifiable, Sendable {
-    var id = UUID()
+public struct SavedPrompt: Codable, Equatable, Identifiable, Sendable {
+    public var id = UUID()
     /// Empty for none: the button then shows the words.
-    var title = ""
-    var text: String
+    public var title = ""
+    public var text: String
+
+    public init(id: UUID = UUID(), title: String = "", text: String) {
+        self.id = id
+        self.title = title
+        self.text = text
+    }
 
     /// What its button says.
-    var name: String { title.isEmpty ? text : title }
+    public var name: String { title.isEmpty ? text : title }
 }
 
 /// The person's prompts, above the composer of a photo that has not been given an instruction
@@ -18,27 +24,27 @@ struct SavedPrompt: Codable, Equatable, Identifiable, Sendable {
 /// whatever the person has made of them.
 @MainActor
 @Observable
-final class PromptStore {
-    private(set) var prompts: [SavedPrompt]
+public final class PromptStore {
+    public private(set) var prompts: [SavedPrompt]
     /// Where they are kept; nil keeps them only while the app runs (UI tests start from the ideas each time).
-    @ObservationIgnored private let defaults: UserDefaults?
-    static let key = "composer.prompts.titled"
+    @ObservationIgnored private let defaults: (any KeyValueStore)?
+    public static let key = "composer.prompts.titled"
     /// Where a version that knew no titles kept them, as their words alone.
-    static let untitledKey = "composer.prompts"
+    public static let untitledKey = "composer.prompts"
 
-    init(defaults: UserDefaults?) {
+    public init(defaults: (any KeyValueStore)?, ideas: [SavedPrompt]) {
         self.defaults = defaults
         if let data = defaults?.data(forKey: Self.key), let kept = try? JSONDecoder().decode([SavedPrompt].self, from: data) {
             prompts = kept
         } else if let words = defaults?.stringArray(forKey: Self.untitledKey) {
             prompts = words.map { SavedPrompt(text: $0) }
         } else {
-            prompts = L10n.promptIdeas
+            prompts = ideas
         }
     }
 
     /// Replaces them all, in this order: each trimmed, and none without words.
-    func set(_ wanted: [SavedPrompt]) {
+    public func set(_ wanted: [SavedPrompt]) {
         let kept = wanted.compactMap { prompt -> SavedPrompt? in
             let text = prompt.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }

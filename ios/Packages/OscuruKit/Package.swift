@@ -19,6 +19,9 @@ var products: [Product] = [
     .library(name: "OscuruScripting", targets: ["OscuruScripting"]),
     .library(name: "OscuruGPU", targets: ["OscuruGPU"]),
     .library(name: "OscuruRaw", targets: ["OscuruRaw"]),
+    .library(name: "OscuruFlow", targets: ["OscuruFlow"]),
+    .library(name: "OscuruFixtures", targets: ["OscuruFixtures"]),
+    .executable(name: "oscuru-cli", targets: ["OscuruCLI"]),
 ]
 var targets: [Target] = [
     .target(name: "OscuruCore", resources: [.copy("CameraResponses.plist"), .copy("CameraLibrary.bin")]),
@@ -32,6 +35,14 @@ var targets: [Target] = [
     .target(name: "CUnpack", cxxSettings: [.headerSearchPath("LibRaw")], linkerSettings: [.linkedLibrary("z")]),
     .target(name: "OscuruRaw", dependencies: ["OscuruCore", "OscuruGPU", "CUnpack"], resources: [.copy("Kernels")]),
     .testTarget(name: "OscuruRawTests", dependencies: ["OscuruRaw", "RawTestFiles", "CUnpack"]),
+    // The application without its screens: every screen's state and actions, the services the
+    // platform provides behind protocols, and the driver the command line and journeys use.
+    .target(name: "OscuruFlow", dependencies: ["OscuruCore", "OscuruScripting"], swiftSettings: [.swiftLanguageMode(.v5)]),
+    // Hosts that are not a phone: an engine that draws nothing, Oscuru's server, the App Store,
+    // the camera and a model all played back, for the command line, the journeys and UI tests.
+    .target(name: "OscuruFixtures", dependencies: ["OscuruFlow"], swiftSettings: [.swiftLanguageMode(.v5)]),
+    .executableTarget(name: "OscuruCLI", dependencies: ["OscuruFlow", "OscuruFixtures"], swiftSettings: [.swiftLanguageMode(.v5)]),
+    .testTarget(name: "OscuruFlowTests", dependencies: ["OscuruFlow", "OscuruFixtures"], swiftSettings: [.swiftLanguageMode(.v5)]),
 ]
 
 #if os(Linux)

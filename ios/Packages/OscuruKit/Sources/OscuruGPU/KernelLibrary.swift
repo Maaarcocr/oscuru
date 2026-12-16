@@ -1,4 +1,5 @@
 import Foundation
+import OscuruCore
 
 /// OscuruGPU's WGSL, kept as files in `Kernels/` and read once.
 enum KernelLibrary {
@@ -8,7 +9,7 @@ enum KernelLibrary {
     /// The text of `Kernels/<name>.wgsl`.
     static func source(_ name: String) throws -> String {
         if let cached = lock.withLock({ sources[name] }) { return cached }
-        guard let url = Bundle.module.url(forResource: name, withExtension: "wgsl", subdirectory: "Kernels"),
+        guard let url = Resources.url(module: "OscuruGPU", name: "\(name).wgsl", subdirectory: "Kernels", bundled: { Bundle.module.url(forResource: name, withExtension: "wgsl", subdirectory: "Kernels") }),
             let text = try? String(contentsOf: url, encoding: .utf8)
         else { throw GPUError.invalid("there is no kernel file \(name).wgsl") }
         lock.withLock { sources[name] = text }

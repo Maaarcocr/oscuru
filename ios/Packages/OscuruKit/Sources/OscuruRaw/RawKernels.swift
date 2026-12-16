@@ -1,4 +1,5 @@
 import Foundation
+import OscuruCore
 import OscuruGPU
 
 /// The RAW developer's WGSL, kept as files in `Kernels/` and read once. A `//! raw "name"` line
@@ -36,7 +37,7 @@ enum RawKernels {
     }
 
     private static func resolve(_ name: String, included: inout Set<String>) throws -> String {
-        guard let url = Bundle.module.url(forResource: name, withExtension: "wgsl", subdirectory: "Kernels"),
+        guard let url = Resources.url(module: "OscuruRaw", name: "\(name).wgsl", subdirectory: "Kernels", bundled: { Bundle.module.url(forResource: name, withExtension: "wgsl", subdirectory: "Kernels") }),
             let text = try? String(contentsOf: url, encoding: .utf8)
         else { throw GPUError.invalid("there is no RAW kernel file \(name).wgsl") }
         included.insert(name)

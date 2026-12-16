@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Android)
+import Android
+#endif
 
 /// Local Laplacian detail on the coarse log-luminance image. The Fourier
 /// coefficients approximate d * exp(-d² / 4.5) on a 36-stop period. Keeping

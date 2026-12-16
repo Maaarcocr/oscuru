@@ -367,11 +367,13 @@ package struct CameraResponse: Codable, Equatable, Sendable {
         }
     }
 
-    static let library = Bundle.module.url(forResource: "CameraLibrary", withExtension: "bin")
+    static let library = Resources.url(module: "OscuruCore", name: "CameraLibrary.bin") { Bundle.module.url(forResource: "CameraLibrary", withExtension: "bin") }
         .flatMap { try? Library(Data(contentsOf: $0, options: .alwaysMapped)) }
 
     // A missing or unreadable bundle leaves the camera on the ordinary fitted path.
-    private static let archive = Bundle.module.url(forResource: "CameraResponses", withExtension: "plist")
+    private static let archive = Resources.url(module: "OscuruCore", name: "CameraResponses.plist") {
+        Bundle.module.url(forResource: "CameraResponses", withExtension: "plist")
+    }
         .flatMap { try? Archive($0) }
     static var iPhones: [String: Camera] { archive?.cameras ?? [:] }
 }
