@@ -345,7 +345,7 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// Positive global Dehaze is stronger in a bright frame and gentler in a dim one.
         /// `p90` is the 90th percentile of the frame's log₂ luminance before the tone gain.
         package static func dehazeStrength(p90: Double) -> Double {
-            Swift.min(1.5, Swift.max(0.25, exp(0.0142 + 0.0882 * p90)))
+            Swift.min(1.5, Swift.max(0.25, exp(0.0142 + 0.0882 * (p90 + 1.3061) / 1.7384)))
         }
 
         /// The global amount of positive Dehaze for a frame. Masks keep their own amounts.

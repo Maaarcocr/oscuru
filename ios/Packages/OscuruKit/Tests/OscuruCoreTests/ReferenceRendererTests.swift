@@ -147,7 +147,7 @@ final class ReferenceRendererTests: XCTestCase {
 
     func testPositiveGlobalDehazeFollowsTheFramesBrightness() {
         let strength = RenderPlan.AdaptiveTone.dehazeStrength
-        XCTAssertEqual(strength(0), exp(0.0142), accuracy: 1e-12)
+        XCTAssertEqual(strength(-1.3061), exp(0.0142), accuracy: 1e-12)
         XCTAssertLessThan(strength(-2.34), strength(-0.1))
         XCTAssertEqual(strength(-30), 0.25)
         XCTAssertEqual(strength(30), 1.5)
@@ -165,7 +165,7 @@ final class ReferenceRendererTests: XCTestCase {
         }
         let light = ReferenceRenderer.channel(scene) { r, g, b in log2(Swift.max(ReferenceRenderer.luminance(r, g, b), 0x1p-20)) }
         let p90 = ReferenceRenderer.adaptiveMiddles(light).p90
-        XCTAssertLessThan(strength(p90), 0.85)
+        XCTAssertLessThan(strength(p90), 0.95)
         let full = [Float](repeating: 1, count: scene.width * scene.height)
         func render(_ tone: RenderPlan.AdaptiveTone) -> ReferenceImage {
             var result = scene

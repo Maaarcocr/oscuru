@@ -300,7 +300,7 @@ fn adaptive_tone(p: vec3f, o: u32, position: vec2i, light: ptr<function, f32>) -
     if ((fields & 64u) != 0u && global_dehaze > 0.0) {
         // RenderPlan.AdaptiveTone.globalDehaze: brighter frames take more.
         let p90 = (textureLoad(fine1, vec2i(0), 0).x - MIDDLE) / 0.75 + MIDDLE + 1.5;
-        let strength = clamp(exp(0.0142 + 0.0882 * p90), 0.25, 1.5);
+        let strength = clamp(exp(0.0142 + 0.0882 * (p90 + 1.3061) / 1.7384), 0.25, 1.5);
         global_dehaze = min(1.1, global_dehaze * strength);
     }
     let dehaze = local[4] + global_dehaze;
