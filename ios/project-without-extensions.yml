@@ -13,3 +13,7 @@ targets:
         product: OscuruEngine
       - package: OscuruKit
         product: OscuruScripting
+      - package: OscuruKit
+        product: OscuruFlow
+      - package: OscuruKit
+        product: OscuruFixtures

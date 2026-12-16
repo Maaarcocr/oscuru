@@ -46,6 +46,28 @@ public final class EditorScreen: Screen {
         self.attaching = attaching
     }
 
+    /// The version open full screen.
+    public var viewer: ViewerScreen? {
+        if case .viewer(let screen) = overlay { return screen }
+        return nil
+    }
+
+    public var credits: CreditsScreen? {
+        if case .credits(let screen) = overlay { return screen }
+        return nil
+    }
+
+    public var promptsScreen: PromptsScreen? {
+        if case .prompts(let screen) = overlay { return screen }
+        return nil
+    }
+
+    /// Asking, once, before anything goes to the AI model.
+    public var askingConsent: Bool {
+        if case .consent = overlay { return true }
+        return false
+    }
+
     /// The App Store has said who the person is and they have credit.
     public var canUse: Bool { app.account.canUseAssistant }
     /// The person's prompts show for a first instruction.
@@ -325,7 +347,7 @@ public final class EditorScreen: Screen {
 /// which makes it the photo's current version.
 @MainActor
 @Observable
-public final class ViewerScreen: Screen {
+public final class ViewerScreen: Screen, Identifiable {
     public let editor: PhotoEditor
     public let version: EditingState
     public let before: EditingState?

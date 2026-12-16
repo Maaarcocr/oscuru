@@ -240,9 +240,15 @@ final class SettingsAndCameraJourneys: Journey {
         XCTAssertEqual(focus.state["shots"], 1)
         XCTAssertNotNil(focus.state["lastPhoto"])
         XCTAssertEqual(fixtures.cameras.first?.captured, 1)
-        await act("closeCamera")
+        await act("openLastShot")
         XCTAssertEqual(focus.name, "conversation", "the photo taken last opens")
         XCTAssertEqual(app.library.photos.first?.info.isRaw, true)
         XCTAssertEqual(fixtures.cameras.first?.running, false)
+
+        // Closed without tapping the last shot, Home is back.
+        await act("back")
+        await act("openCamera")
+        await act("closeCamera")
+        XCTAssertEqual(focus.name, "home")
     }
 }

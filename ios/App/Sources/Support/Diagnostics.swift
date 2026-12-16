@@ -3,6 +3,7 @@ import Foundation
 import Network
 import Observation
 import OscuruEngine
+import OscuruFlow
 import UIKit
 import os
 
@@ -15,18 +16,14 @@ import os
 final class Diagnostics {
     static let shared = Diagnostics()
 
-    struct Event: Identifiable {
-        let id = UUID()
-        let date: Date
-        let text: String
-    }
+    /// The engine the app draws with, set at launch.
+    @ObservationIgnored var drawing: Engine?
 
     /// The latest events, newest last.
-    private(set) var events: [Event] = []
+    var events: [EventLog.Event] { EventLog.shared.events }
     /// How the phone is connected: "Wi-Fi", "cellular", "none", and whether the system calls it expensive or constrained.
     private(set) var network = "unknown"
 
-    private static let kept = 400
     @ObservationIgnored private let monitor = NWPathMonitor()
     /// The interfaces the phone reaches the internet through, to notice them changing.
     @ObservationIgnored private var route: String?
@@ -167,7 +164,7 @@ final class Diagnostics {
         return [
             Line(id: "network", title: "Network", detail: network),
             Line(id: "app", title: "App", detail: app == .active ? "on screen" : app == .background ? "in the background" : "leaving or returning"),
-            Line(id: "drawing", title: "Drawing", detail: model.engine.isInBackground ? "waits until the app is back on screen" : "on the graphics processor"),
+            Line(id: "drawing", title: "Drawing", detail: drawing?.isInBackground ?? false ? "waits until the app is back on screen" : "on the graphics processor"),
             Line(id: "cpu", title: "Processor", detail: String(format: "%.1f of %d cores busy", cores.busy, cores.of)),
             Line(id: "memory", title: "Memory", detail: String(format: "%.0f MB used, %.0f MB more allowed", memory.used, memory.left)),
             Line(id: "heat", title: "Heat", detail: Diagnostics.heat),
@@ -186,7 +183,7 @@ final class Diagnostics {
     /// What the engine is doing and waiting to do, and how much each photo has queued.
     func engine(model: AppModel) -> [Line] {
         let now = Date()
-        var lines = model.engine.activity.map { activity in
+        var lines = (drawing?.activity ?? []).map { activity in
             Line(
                 id: activity.id.uuidString, title: name(of: activity.photo, model: model),
                 detail: "\(activity.what) — \(describe(activity.state)) for \(Diagnostics.elapsed(since: activity.since, now: now))"
@@ -200,7 +197,7 @@ final class Diagnostics {
 
     /// Engine work that took a while lately, newest first.
     func slow(model: AppModel) -> [Line] {
-        model.engine.recentActivity.filter { ($0.seconds ?? 0) >= 1 }.prefix(20).map { activity in
+        (drawing?.recentActivity ?? []).filter { ($0.seconds ?? 0) >= 1 }.prefix(20).map { activity in
             Line(
                 id: activity.id.uuidString, title: name(of: activity.photo, model: model),
                 detail: String(format: "%@ took %.1fs%@ — %@", activity.what, activity.seconds ?? 0, activity.failed ? " and failed" : "",

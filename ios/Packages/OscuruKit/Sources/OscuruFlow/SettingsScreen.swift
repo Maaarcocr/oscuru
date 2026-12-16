@@ -29,6 +29,11 @@ public final class SettingsScreen: Screen {
 
     public var account: Account { app.account }
 
+    /// Back from the credits screen.
+    public func closeCredits() {
+        credits = nil
+    }
+
     private func measure() async {
         keptFrames = await app.library.keptFramesSize()
     }
@@ -56,7 +61,7 @@ public final class SettingsScreen: Screen {
             await measure()
         case .cancelDiscard: confirmingDiscard = false
         case .exportConversations: await exportConversations()
-        case .openCredits: credits = CreditsScreen(app: app) { [weak self] in self?.credits = nil }
+        case .openCredits: credits = CreditsScreen(app: app) { [weak self] in self?.closeCredits() }
         case .dismissProblem: exportProblem = nil
         case .done: app.dismissSheet()
         }
@@ -119,7 +124,7 @@ public final class SettingsScreen: Screen {
 /// (Verify) before any pack is shown; a pack bought goes to the server, which adds its credit.
 @MainActor
 @Observable
-public final class CreditsScreen: Screen {
+public final class CreditsScreen: Screen, Identifiable {
     @ObservationIgnored private unowned let app: AppModel
     @ObservationIgnored private let dismiss: () -> Void
     /// The pack being bought.
@@ -214,7 +219,7 @@ public final class CreditsScreen: Screen {
 /// The person's prompts, to send with a tap: their words, a title when they give one, in their order.
 @MainActor
 @Observable
-public final class PromptsScreen: Screen {
+public final class PromptsScreen: Screen, Identifiable {
     @ObservationIgnored private let store: PromptStore
     @ObservationIgnored private let dismiss: () -> Void
     /// The prompts as being changed; kept when the screen closes.

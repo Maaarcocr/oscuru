@@ -1,11 +1,10 @@
+import OscuruFlow
 import SwiftUI
 
 /// The person's prompts, to change: the title and words of each, more of their own, fewer, another
 /// order. What is here when the sheet closes is what the composer offers.
 struct PromptsView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    @State private var drafts: [SavedPrompt] = []
+    @Bindable var screen: PromptsScreen
     /// The prompt being written, when one is open.
     @State private var path: [UUID] = []
 
@@ -13,7 +12,7 @@ struct PromptsView: View {
         NavigationStack(path: $path) {
             List {
                 Section {
-                    ForEach(drafts) { prompt in
+                    ForEach(screen.drafts) { prompt in
                         NavigationLink(value: prompt.id) {
                             VStack(alignment: .leading, spacing: 2) {
                                 if !prompt.title.isEmpty {
@@ -26,11 +25,11 @@ struct PromptsView: View {
                         }
                         .accessibilityIdentifier("prompts.row")
                     }
-                    .onDelete { drafts.remove(atOffsets: $0) }
-                    .onMove { drafts.move(fromOffsets: $0, toOffset: $1) }
+                    .onDelete { screen.drafts.remove(atOffsets: $0) }
+                    .onMove { screen.drafts.move(fromOffsets: $0, toOffset: $1) }
                     Button(String(localized: .promptsAdd), systemImage: "plus") {
                         let new = SavedPrompt(text: "")
-                        drafts.append(new)
+                        screen.drafts.append(new)
                         path.append(new.id)
                     }
                     .accessibilityIdentifier("prompts.add")
@@ -39,8 +38,8 @@ struct PromptsView: View {
                 }
             }
             .navigationDestination(for: UUID.self) { id in
-                if let index = drafts.firstIndex(where: { $0.id == id }) {
-                    PromptEditor(prompt: $drafts[index])
+                if let index = screen.drafts.firstIndex(where: { $0.id == id }) {
+                    PromptEditor(prompt: $screen.drafts[index])
                 }
             }
             .navigationTitle(.promptsTitle)
@@ -48,18 +47,16 @@ struct PromptsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { EditButton() }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(.commonDone) { dismiss() }
+                    Button(.commonDone) { Task { await screen.send(.done) } }
                         .accessibilityIdentifier("prompts.done")
                 }
             }
             // A prompt left without words is not one: it goes as soon as the list is back.
             .onChange(of: path) { _, open in
-                if open.isEmpty { drafts.removeAll { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
+                if open.isEmpty { screen.drafts.removeAll { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
             }
         }
-        .onAppear { drafts = model.prompts.prompts }
-        // However the sheet is closed, what was written is kept.
-        .onDisappear { model.prompts.set(drafts) }
+        // However the sheet is closed, what was written is kept (`PromptsScreen.close`).
     }
 }
 

@@ -1,6 +1,7 @@
 import Foundation
 import OscuruCore
 import Synchronization
+import OscuruFlow
 
 /// The app's HTTP transport. Requests to the model are given no deadline: a long think is allowed
 /// to take as long as it takes, and only the person stopping it (or the connection dropping) ends it.

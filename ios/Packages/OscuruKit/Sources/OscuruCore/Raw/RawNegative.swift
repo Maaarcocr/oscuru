@@ -1,5 +1,9 @@
 import Foundation
 
+#if canImport(Android)
+    import Android
+#endif
+
 /// What a raw file says about its picture: everything developing it needs. Where the sensor's
 /// samples are and how they are stored, what their numbers mean (linearization, black and white
 /// levels), the colour filter pattern, the crop, the camera's colour (matrices, white), the

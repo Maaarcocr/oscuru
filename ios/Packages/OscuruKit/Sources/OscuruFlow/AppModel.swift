@@ -136,10 +136,10 @@ public final class AppModel {
         Task { await camera.start() }
     }
 
-    /// Closes the camera. The photo it took last opens once it has gone (`cameraDismissed`).
-    public func closeCamera() {
+    /// Closes the camera, and opens `photo` once it has gone (`cameraDismissed`): the last shot, tapped.
+    public func closeCamera(opening photo: String? = nil) {
         guard let camera else { return }
-        openAfterCamera = camera.lastPhotoID
+        openAfterCamera = photo
         camera.stop()
         self.camera = nil
     }

@@ -1,4 +1,5 @@
 import SwiftUI
+import OscuruFlow
 
 /// A mark on a dial: where it is, and what is written by it (a few words, or a symbol).
 struct DialMark {

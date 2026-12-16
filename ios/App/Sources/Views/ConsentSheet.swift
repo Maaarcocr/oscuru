@@ -1,4 +1,5 @@
 import SwiftUI
+import OscuruFlow
 
 /// Asked once, before the first instruction: what the assistant sends to the AI model, and to whom.
 /// Apple asks apps to say where personal data goes, an AI made by someone else included, and to have

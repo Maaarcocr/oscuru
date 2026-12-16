@@ -8,6 +8,8 @@ extension AppModel: Screen {
         case back
         case dismiss
         case closeCamera
+        /// The last shot, tapped beside the shutter: the camera closes and it opens.
+        case openLastShot
         /// A Lightroom preset opened in the app from outside it (Files, Mail, AirDrop): a file on this machine.
         case openPresetFile(path: String)
         case onScreen(shown: Bool)
@@ -19,6 +21,9 @@ extension AppModel: Screen {
         case .dismiss: dismissSheet()
         case .closeCamera:
             closeCamera()
+            cameraDismissed()
+        case .openLastShot:
+            closeCamera(opening: camera?.lastPhotoID)
             cameraDismissed()
         case .openPresetFile(let path):
             let url = URL(fileURLWithPath: path)
@@ -43,8 +48,9 @@ extension AppModel: Screen {
 
     public var actions: [ActionInfo] {
         var list = [ActionInfo("openPresetFile", ["path": "file path"]), ActionInfo("onScreen", ["shown": "bool"])]
-        if camera != nil {
+        if let camera {
             list.append(ActionInfo("closeCamera"))
+            if camera.lastPhotoID != nil { list.append(ActionInfo("openLastShot")) }
         } else if sheet != nil {
             list.append(ActionInfo("dismiss"))
         } else if !path.isEmpty {

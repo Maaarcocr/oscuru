@@ -1,19 +1,15 @@
 import OscuruCore
+import OscuruFlow
 import SwiftUI
 
 struct SettingsView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    /// Whether the camera offers frames: several RAW frames averaged into one shot.
-    @AppStorage(Camera.framesKey) private var frames = false
-    /// How much room the frames kept beside the photos take, once measured.
-    @State private var keptFrames: Int64?
-    @State private var confirmingDiscard = false
-    @State private var exportingConversations = false
-    @State private var exportedConversations: SharedFiles?
-    @State private var exportProblem: String?
+    let screen: SettingsScreen
 
-    private var account: Account { model.account }
+    private var account: Account { screen.account }
+
+    private func send(_ action: SettingsScreen.Action) {
+        Task { await screen.send(action) }
+    }
 
     /// The privacy policy, on Oscuru's site (`site/`).
     private static let privacyPolicy = URL(string: "https://oscuru.com/privacy")!
@@ -23,22 +19,17 @@ struct SettingsView: View {
             Form {
                 credits
                 Section {
-                    Toggle(.settingsFrames, isOn: $frames)
+                    Toggle(.settingsFrames, isOn: Binding(get: { screen.frames }, set: { send(.setFrames(on: $0)) }))
                         .accessibilityIdentifier("settings.frames")
                     // The frames of each shot are kept beside the photo, for the assistant to merge
                     // another way. This is where their room is given back.
-                    if let size = keptFrames, size > 0 {
+                    if let size = screen.keptFrames, size > 0 {
                         Button(.settingsDiscardFrames(size.formatted(.byteCount(style: .file))), role: .destructive) {
-                            confirmingDiscard = true
+                            send(.discardFrames)
                         }
                         .accessibilityIdentifier("settings.discardFrames")
-                        .alert(.settingsDiscardFramesTitle, isPresented: $confirmingDiscard) {
-                            Button(.settingsDiscardFramesConfirm, role: .destructive) {
-                                Task {
-                                    await model.library.discardKeptFrames()
-                                    keptFrames = await model.library.keptFramesSize()
-                                }
-                            }
+                        .alert(.settingsDiscardFramesTitle, isPresented: Binding(get: { screen.confirmingDiscard }, set: { if !$0 { send(.cancelDiscard) } })) {
+                            Button(.settingsDiscardFramesConfirm, role: .destructive) { send(.confirmDiscard) }
                             Button(.commonCancel, role: .cancel) {}
                         } message: {
                             Text(.settingsDiscardFramesMessage)
@@ -49,26 +40,22 @@ struct SettingsView: View {
                 } footer: {
                     Text(.settingsFramesFooter)
                 }
-                .task { keptFrames = await model.library.keptFramesSize() }
                 Section {
                     Button {
-                        exportConversations()
+                        send(.exportConversations)
                     } label: {
                         HStack {
                             Text(.settingsExportConversations)
                             Spacer()
-                            if exportingConversations { ProgressView() }
+                            if screen.exporting { ProgressView() }
                         }
                     }
-                    .disabled(exportingConversations)
+                    .disabled(screen.exporting)
                     .accessibilityIdentifier("settings.exportConversations")
-                    .sheet(item: $exportedConversations) { files in
-                        ShareSheet(urls: files.urls).presentationDetents([.medium, .large])
-                    }
-                    .alert(.shareFailed, isPresented: Binding(get: { exportProblem != nil }, set: { if !$0 { exportProblem = nil } })) {
+                    .alert(.shareFailed, isPresented: Binding(get: { screen.exportProblem != nil }, set: { if !$0 { send(.dismissProblem) } })) {
                         Button(.commonOk, role: .cancel) {}
                     } message: {
-                        Text(exportProblem ?? "")
+                        Text(screen.exportProblem ?? "")
                     }
                     NavigationLink {
                         DiagnosticsView()
@@ -104,36 +91,26 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(.commonDone) { dismiss() }
+                    Button(.commonDone) { send(.done) }
                         .accessibilityIdentifier("settings.done")
                 }
             }
-            .task { await account.refresh() }
-        }
-    }
-
-    /// Every conversation in one file, handed to the share sheet.
-    private func exportConversations() {
-        guard !exportingConversations else { return }
-        exportingConversations = true
-        Task {
-            defer { exportingConversations = false }
-            do {
-                exportedConversations = SharedFiles([try await model.exportConversations()])
-            } catch {
-                exportProblem = error.localizedDescription
+            .navigationDestination(item: Binding(get: { screen.credits }, set: { if $0 == nil { screen.closeCredits() } })) { credits in
+                CreditsView(screen: credits)
             }
         }
+        .asking(for: screen.screenName)
     }
 
     /// The credit left; the packs that buy more are a screen of their own.
     private var credits: some View {
         Section {
-            NavigationLink {
-                CreditsView()
+            Button {
+                send(.openCredits)
             } label: {
                 LabeledContent(String(localized: .creditsTitle), value: account.isVerified ? (account.balance.map(L10n.credits) ?? "–") : "–")
             }
+            .foregroundStyle(.primary)
             .accessibilityIdentifier("settings.credits")
         }
     }

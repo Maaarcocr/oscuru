@@ -1,4 +1,5 @@
 import SwiftUI
+import OscuruFlow
 
 /// What the app is doing right now, refreshed every second: the connection, the processor and
 /// memory, each photo's assistant, what the engine is drawing or waiting for, and

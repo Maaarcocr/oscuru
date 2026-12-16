@@ -45,13 +45,16 @@ var targets: [Target] = [
     .testTarget(name: "OscuruFlowTests", dependencies: ["OscuruFlow", "OscuruFixtures"], swiftSettings: [.swiftLanguageMode(.v5)]),
 ]
 
+// `#if` here is the machine building, not the one built for: a Linux machine also cross-builds
+// for Android (Swift's Android SDK), so the library is chosen per platform built for.
 #if os(Linux)
 targets.append(
     .target(
         name: "CWebGPU",
         linkerSettings: [
             .linkedLibrary("wgpu_native"),
-            .unsafeFlags(["-L\(vendor)/linux", "-Xlinker", "-rpath", "-Xlinker", "\(vendor)/linux"]),
+            .unsafeFlags(["-L\(vendor)/linux", "-Xlinker", "-rpath", "-Xlinker", "\(vendor)/linux"], .when(platforms: [.linux])),
+            .unsafeFlags(["-L\(vendor)/android-aarch64"], .when(platforms: [.android])),
         ]))
 #else
 targets.append(.binaryTarget(name: "WGPUNative", path: "Vendor/WGPUNative.xcframework"))
