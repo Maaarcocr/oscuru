@@ -97,6 +97,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: ./scripts/fetch-webgpu.sh
       - name: Core, GPU renderer on Metal, engine (sizes, colour, geometry, masks, segmentation, depth, exports, RAW decoding) and QuickJS-ng runtime
+        env:
+          # Every reference photo's mask scores, for Vision (VisionFinderTests).
+          OSCURU_MASK_REPORT: "1"
         run: swift test --package-path ios/Packages/OscuruKit
 
   ios:

@@ -64,17 +64,13 @@ public final class Engine: @unchecked Sendable {
   /// Renders up to this long edge are previews; larger ones are full-size work.
   static let previewEdge: Double = 2048
 
-  /// Where the on-device models are (see `DepthEstimator`); nil when this build has none.
-  private let models: URL?
-  /// Guards loading the models.
-  private let modelLock = NSLock()
-  private var loadedDepthEstimator: DepthEstimator?
-  /// When loading it last failed: tried again a little later, not on every render, and not never.
-  private var depthEstimatorFailed: Date?
+  /// What finds the subject, people, sky, tapped objects and depth in photos, for their masks.
+  private let finder: Finder
 
-  /// `models` is the folder holding the model depth ranges need.
-  public init(models: URL? = nil) {
-    self.models = models
+  /// `models` is the folder holding the model depth ranges need (see `DepthEstimator`), for the
+  /// phone's own finder (`VisionFinder`); `finder` is another to use instead.
+  public init(models: URL? = nil, finder: Finder? = nil) {
+    self.finder = finder ?? VisionFinder(models: models)
   }
 
   /// The renderer, on the device every renderer shares (`GPU.shared`).
@@ -181,21 +177,6 @@ public final class Engine: @unchecked Sendable {
   /// part of the frame (developed at whatever size the part needs).
   static func isLarge(_ options: RenderOptions) -> Bool {
     options.maxEdge <= 0 || options.maxEdge > previewEdge || options.region != nil
-  }
-
-  private var depthEstimator: DepthEstimator? {
-    modelLock.withLock {
-      if loadedDepthEstimator == nil, let models, Engine.mayRetry(depthEstimatorFailed) {
-        loadedDepthEstimator = try? DepthEstimator(folder: models)
-        depthEstimatorFailed = loadedDepthEstimator == nil ? Date() : nil
-      }
-      return loadedDepthEstimator
-    }
-  }
-
-  private static func mayRetry(_ failed: Date?) -> Bool {
-    guard let failed else { return true }
-    return Date().timeIntervalSince(failed) > 30
   }
 
   /// Whether frames merged onto a finer grid (scale 2) are drawn as such. Off in the app for now:
@@ -331,8 +312,7 @@ public final class Engine: @unchecked Sendable {
       else { throw EngineError.renderFailed("there is no room for a picture of \(size.width) × \(size.height)") }
       let rowBytes = canvas.bytesPerRow
       let mattes = session.mattes(
-        framing: state, defaults: defaults ?? session.info.defaults, fullFrame: false, renderer: renderer,
-        estimator: { [weak self] in self?.depthEstimator })
+        framing: state, defaults: defaults ?? session.info.defaults, fullFrame: false, renderer: renderer, finder: finder)
       try rendering {
         // Tile by tile, each into its rows of the picture (top row first).
         try renderer.renderTiles(plan, source: source, size: size, mattes: mattes, tile: Engine.exportTileEdge) { rect, pixels in
@@ -395,13 +375,12 @@ public final class Engine: @unchecked Sendable {
     var plan = session.plan(state, defaults: defaults, space: space, fullFrame: options.fullFrame)
     let source = session.developer()
     let region = options.region.map { FrameRegion(x: Double($0.minX), y: Double($0.minY), width: Double($0.width), height: Double($0.height)) }
-    let estimator = { [weak self] () -> DepthEstimator? in self?.depthEstimator }
     if options.depth {
       // Shown as greys whose encoded value is the distance: black nearest, white farthest.
-      guard let map = session.depth(renderer: renderer, estimator: estimator) else {
+      guard let map = session.depth(renderer: renderer, finder: finder) else {
         throw EngineError.renderFailed("this build cannot estimate depth")
       }
-      let depth = Finding.depth(map)
+      let depth = Matte(width: map.width, height: map.height, values: map.values)
       let size = plan.renderSize(sourceWidth: source.width, sourceHeight: source.height, maxEdge: options.maxEdge, region: region)
       let frame = plan.frameSize(sourceWidth: source.width, sourceHeight: source.height)
       let framed = Matte.framedSize(of: depth, frame: frame, sourceWidth: source.width, sourceHeight: source.height)
@@ -414,7 +393,7 @@ public final class Engine: @unchecked Sendable {
       plan.masks.append(RenderPlan.MaskPlan(mask: mask))
       shown = plan.masks.count - 1
     }
-    let mattes = session.mattes(framing: state, defaults: defaults, fullFrame: options.fullFrame, renderer: renderer, estimator: estimator)
+    let mattes = session.mattes(framing: state, defaults: defaults, fullFrame: options.fullFrame, renderer: renderer, finder: finder)
     return try rendering {
       try renderer.picture(plan, source: source, maxEdge: options.maxEdge, region: region, mattes: mattes, showing: shown)
     }

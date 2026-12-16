@@ -26,7 +26,8 @@ var targets: [Target] = [
     .target(name: "OscuruScripting", dependencies: ["OscuruCore", "CQuickJS"]),
     .testTarget(name: "OscuruScriptingTests", dependencies: ["OscuruScripting"], swiftSettings: [.swiftLanguageMode(.v5)]),
     .target(name: "RawTestFiles", dependencies: ["OscuruCore"], path: "Tests/RawTestFiles"),
-    .testTarget(name: "OscuruCoreTests", dependencies: ["OscuruCore", "RawTestFiles"]),
+    .target(name: "FinderReference", dependencies: ["OscuruCore"], path: "Tests/FinderReference"),
+    .testTarget(name: "OscuruCoreTests", dependencies: ["OscuruCore", "RawTestFiles", "FinderReference"]),
     .target(name: "OscuruGPU", dependencies: ["OscuruCore", "CWebGPU"], resources: [.copy("Kernels")]),
     .testTarget(name: "OscuruGPUTests", dependencies: ["OscuruGPU"], resources: [.copy("pattern.wgsl")]),
     .target(name: "CUnpack", cxxSettings: [.headerSearchPath("LibRaw")], linkerSettings: [.linkedLibrary("z")]),
@@ -53,7 +54,7 @@ targets.append(
         ]))
 products.append(.library(name: "OscuruEngine", targets: ["OscuruEngine"]))
 targets.append(.target(name: "OscuruEngine", dependencies: ["OscuruCore", "OscuruGPU", "OscuruRaw"], swiftSettings: [.swiftLanguageMode(.v5)]))
-targets.append(.testTarget(name: "OscuruEngineTests", dependencies: ["OscuruEngine", "RawTestFiles"], swiftSettings: [.swiftLanguageMode(.v5)]))
+targets.append(.testTarget(name: "OscuruEngineTests", dependencies: ["OscuruEngine", "RawTestFiles", "FinderReference"], swiftSettings: [.swiftLanguageMode(.v5)]))
 #endif
 
 let package = Package(
