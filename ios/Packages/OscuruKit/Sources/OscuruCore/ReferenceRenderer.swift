@@ -1156,7 +1156,7 @@ public enum ReferenceRenderer {
     static func frameRecovery(_ tone: RenderPlan.AdaptiveTone, coarse: ReferenceImage, logLight: [Float],
                               key: Double, p90: Double, p99: Double) -> Double {
         var recovery = 0.0
-        if let ev = tone.recoveryEV {
+        if let ev = tone.shadowDarkening ?? tone.recoveryEV {
             // The broad warm lift depends on both captured and edited headroom.
             // Use their midpoint in stops. Highlight recovery uses edited light.
             let shift = ev > 0 ? 0.5 * (tone.shadowExposureEV ?? 0) : 0
@@ -1181,7 +1181,16 @@ public enum ReferenceRenderer {
         let overlap = Swift.min(Swift.max(recovery, 0), Swift.max(Swift.min(recovery, 0), shared))
         recovery += shared - overlap
         // Near black a long tail can be sensor noise alone.
-        return recovery * (1 - 0.85 * tail * ColorPipeline.smoothstep(4, 5.25, dark))
+        recovery *= 1 - 0.85 * tail * ColorPipeline.smoothstep(4, 5.25, dark)
+        if tone.shadowDarkening != nil {
+            let spread = brightSpread(logLight, key: key, exposure: exposure)
+            let broad = ColorPipeline.smoothstep(0.625, 1.875, spread)
+            let dim = ColorPipeline.smoothstep(4, 6, exposure - key)
+            let flat = ShadowResponse.flatWeight(spread: spread, headroom: dark)
+            let signal = ShadowResponse.recordedLight(p90: p90, exposure: exposure, baselineEV: tone.shadowBaselineEV)
+            recovery *= signal * (1 - 0.8 * broad * (1 - dim)) * (1 - 0.875 * flat)
+        }
+        return recovery
     }
 
     /// Bright regions can be too small to move the 90th percentile. The
@@ -1424,7 +1433,9 @@ public enum ReferenceRenderer {
         let bright = ColorPipeline.smoothstep(0, 7.25, spread) * ColorPipeline.smoothstep(-1.75, 0, p99)
         let sparse = ColorPipeline.smoothstep(5.25, 7, -key) * ColorPipeline.smoothstep(3.25, 4.5, spread)
         let tail = Swift.max(bright, sparse)
-        let recovery = frameRecovery(tone, coarse: coarse, logLight: light, key: key, p90: p90, p99: p99)
+        let metered = frameRecovery(tone, coarse: coarse, logLight: light, key: key, p90: p90, p99: p99)
+        let lowering = tone.shadowDarkening == nil ? 0 : metered
+        let recovery = metered - lowering
         let protection = Swift.min(tone.shadowProtection ?? 0, Swift.max(-recovery, 0)) * ColorPipeline.smoothstep(2, 3, p90 - key)
         let backlit = tone.shadowExposureEV.map { ColorPipeline.smoothstep(-1.5, 0.5, p90 - $0) } ?? 0
         var range = 0.0, dim = 0.0, narrow = 0.0, anchor = 0.0
@@ -1452,6 +1463,8 @@ public enum ReferenceRenderer {
                 let x = shadowAnchor - base
                 let depth = Swift.max(x, 0) + shadowWidth * log1p(exp(-abs(x) / shadowWidth))
                 delta += s * (0.0277 + 0.4772 * depth)
+                let amount = Swift.max(tone.amounts.shadows, s)
+                delta += amount * lowering * (1 - ColorPipeline.smoothstep(key, key + 4, base))
             } else {
                 delta += 1.5 * s * ordinary
             }
@@ -1478,10 +1491,15 @@ public enum ReferenceRenderer {
 
         let global = tone.amounts
         let curve = ShadowResponse(tone).map { response in
+            let saturation = meanSaturation(coarse)
+            let dark = darkSpread(light, key: key)
             let weights = response.coefficients(key: key, p90: p90, p99: p99, bright: range,
-                                               dark: darkSpread(light, key: key), saturation: meanSaturation(coarse))
-            return response.curve(weights, key: key, p90: p90, midH: midH, midS: midS) {
-                gain($0, peak: $0, highlights: global.highlights, shadows: global.shadows)
+                                               dark: dark, saturation: saturation)
+            let extra = ShadowResponse.darkResponse(coarse, key: key, p90: p90, p99: p99, spread: range,
+                                                    exposure: response.exposure, balance: tone.unpairedShadows)
+            return response.curve(weights, key: key, p90: p90, midH: midH, midS: midS,
+                                  extra: extra, recovery: recovery, p99: p99, spread: range, dark: dark, saturation: saturation) {
+                gain($0, peak: $0, highlights: global.highlights, shadows: $1)
             }
         }
         let toe = Swift.max(0, tone.shadowBalance) * dim
@@ -1508,7 +1526,13 @@ public enum ReferenceRenderer {
             } else {
                 delta = gain(base, peak: logPeak, highlights: h, shadows: s)
                 // A local adjustment can cancel the correction, never amplify it.
-                if let curve { delta += curve.sample(base).y * Swift.max(0, Swift.min(1, s / global.shadows)) }
+                if let curve {
+                    let lift = Swift.max(0, Swift.min(1, s / global.shadows))
+                    delta += curve.sample(base).y * lift
+                    if global.highlights > 0 {
+                        delta += curve.shared * Swift.max(0, Swift.min(lift, h / global.highlights))
+                    }
+                }
             }
             if clarity[index] > 0 {
                 let difference = l - Double(guide[index])

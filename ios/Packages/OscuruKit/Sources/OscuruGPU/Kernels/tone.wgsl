@@ -6,6 +6,10 @@ fn shadow_peak(p: vec3f) -> f32 {
     return log2(max(max(p.r, p.g), max(p.b, 9.5367431640625e-7)));
 }
 
+fn shadow_flat_weight(spread: f32, headroom: f32) -> f32 {
+    return smoothstep(3.75, 4.75, headroom) * (1.0 - smoothstep(0.25, 0.6, spread));
+}
+
 fn shadow_detail(mid: vec4f, spread: f32, base: f32, log_peak: f32) -> f32 {
     let key = 2.0 * mid.y - MIDDLE;
     let ordinary = 1.0 - smooth01(mid.y - 3.0, mid.y + 0.375, base);
@@ -25,7 +29,10 @@ fn tone_gain(mid: vec4f, spread: f32, base: f32, settings: vec4f, highlights: f3
     let p90 = (mid.x - 0.25 * MIDDLE) / 0.75 + 1.5;
     let key = 2.0 * mid.y - MIDDLE;
     let p99 = mid.w;
-    let recovery = mid.z;
+    // During global darkening mid.z is the strength at full Shadows.
+    // A local edit can cancel it without changing the rest of the frame.
+    let lowering = select(0.0, mid.z, settings.z < 0.0 && settings.y >= 0.0);
+    let recovery = mid.z - lowering;
     var response = 1.5 * smooth01(mid.x - 2.0, mid.x + 5.0, base);
     if (settings.y < 0.0) {
         // A few very bright sources can move the response far past
@@ -51,6 +58,8 @@ fn tone_gain(mid: vec4f, spread: f32, base: f32, settings: vec4f, highlights: f3
         let width = mix(0.691, 0.875, extent);
         let depth = max(x, 0.0) + width * log(1.0 + exp(-abs(x) / width));
         delta += shadows * (0.0277 + 0.4772 * depth);
+        let amount = max(settings.z, shadows);
+        delta += amount * lowering * (1.0 - smoothstep(key, key + 4.0, base));
     } else {
         delta += 1.5 * shadows * ordinary;
     }

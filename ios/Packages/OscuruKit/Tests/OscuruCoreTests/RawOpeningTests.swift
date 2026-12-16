@@ -375,6 +375,57 @@ final class RawOpeningTests: XCTestCase {
         ], peak: 0.21)
     }
 
+    func testSharedPositiveGainFollowsTheSmallerControlAndScalesTogether() throws {
+        let scale = ShadowResponse.sharedScale
+        XCTAssertEqual(scale(0.35, 0.35), 1, accuracy: 1e-12)
+        XCTAssertEqual(scale(0.6, 0.6), 60.0 / 35, accuracy: 1e-12)
+        XCTAssertEqual(scale(0.3, 0.6), 0.375 * scale(0.6, 0.6), accuracy: 1e-12)
+        XCTAssertEqual(scale(0.3, 0.6), scale(0.6, 0.3))
+        XCTAssertEqual(scale(0, 0.6), 0)
+        XCTAssertEqual(scale(0.6, 0), 0)
+        XCTAssertEqual(scale(-0.2, 0.6), 0)
+        XCTAssertEqual(scale(0.6, -0.2), 0)
+        XCTAssertLessThan(scale(1e-10, 1), 2e-10)
+    }
+
+    func testMaskCanRemoveSharedGainWithoutChangingTheCurveShape() throws {
+        var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: 0.6, shadows: 0.6))
+        tone.shadowExposureEV = 0
+        tone.shadowLevels = .init(whites: 0, blacks: 0, contrast: 0)
+        let response = try XCTUnwrap(ShadowResponse(tone))
+        let curve = response.curve(.zero, key: -3.24, p90: -2.24, midH: -2.5, midS: -3, p99: -1.84,
+                                   spread: 0.27, dark: 0.54, saturation: 0.21) { _, _ in 0 }
+        XCTAssertGreaterThan(curve.shared, 0.4)
+        for g in [-16.0, -7, -4.25, -2, 0, 5] {
+            XCTAssertEqual(curve.sample(g).x, curve.shared, accuracy: 1e-10)
+            XCTAssertEqual(curve.sample(g).y, 0, accuracy: 1e-10)
+        }
+    }
+
+    func testUpperShadowTaperKeepsTheToeAndOnlyChangesTheUnopposedLift() throws {
+        var tone = RenderPlan.AdaptiveTone(amounts: .init(shadows: 1))
+        tone.shadowExposureEV = 0
+        tone.shadowLevels = .init(whites: 0, blacks: 0, contrast: 0)
+        tone.shadowTaper = ShadowResponse.taper(highlights: 0, shadows: 1, exposure: 0)
+        XCTAssertEqual(tone.shadowTaper, 0.3)
+        for h in [-1.0, 1.0] {
+            XCTAssertEqual(ShadowResponse.taper(highlights: h, shadows: 1, exposure: 0), 0)
+        }
+        XCTAssertEqual(ShadowResponse.taper(highlights: 0, shadows: 1, exposure: -1), 0)
+        let response = try XCTUnwrap(ShadowResponse(tone))
+        func curve(_ spread: Double, _ saturation: Double, p90: Double = -3) -> ShadowResponse.Curve {
+            response.curve(.zero, key: -4, p90: p90, midH: -2, midS: -3, p99: -1,
+                           spread: spread, saturation: saturation) { _, s in s }
+        }
+        let colour = curve(0.5, 0.5)
+        XCTAssertEqual(colour.sample(-8).x, 1, accuracy: 1e-10)
+        XCTAssertEqual(colour.sample(-4).x, 0.7, accuracy: 1e-10)
+        XCTAssertEqual(colour.sample(-4).y, -0.3, accuracy: 1e-10)
+        XCTAssertEqual(curve(2, 0.5).sample(-4).x, 1, accuracy: 1e-10)
+        XCTAssertEqual(curve(0.5, 0.5, p90: -1).sample(-4).x, 1, accuracy: 1e-10)
+        XCTAssertEqual(curve(0.5, 0).sample(-4).x, 1, accuracy: 1e-10)
+    }
+
     func testMeteredShadowCurveUsesOnlyFittedPositiveGlobalLift() throws {
         var facts = try phone()
         var state = EditingState()
@@ -399,7 +450,7 @@ final class RawOpeningTests: XCTestCase {
         for i in expected.indices { XCTAssertEqual(weights[i], expected[i], accuracy: 1e-7) }
         let middle = log2(0.18)
         let curve = response.curve(weights, key: -4.5, p90: -2.25, midH: middle + 0.75 * (-2.25 - middle - 1.5),
-                                   midS: (middle - 4.5) * 0.5) { _ in 0 }
+                                   midS: (middle - 4.5) * 0.5) { _, _ in 0 }
         XCTAssertEqual(curve.sample(-8).x, 0.02706554, accuracy: 1e-7)
         XCTAssertEqual(curve.sample(-4).y, 0.01049561, accuracy: 1e-7)
         XCTAssertEqual(curve.sample(-32), curve.sample(-20))
@@ -418,6 +469,59 @@ final class RawOpeningTests: XCTestCase {
         XCTAssertNil(ShadowResponse(try adaptive()))
     }
 
+    func testShadowRecoveryOnlySuppliesMissingLightOnce() throws {
+        var tone = RenderPlan.AdaptiveTone(amounts: .init(shadows: 1))
+        tone.shadowExposureEV = 0
+        tone.shadowLevels = .init(whites: 0, blacks: 0, contrast: 0)
+        let response = try XCTUnwrap(ShadowResponse(tone))
+        func gain(_ measured: Double, _ recovery: Double) -> Double {
+            response.curve(.zero, key: -4, p90: -3, midH: -2, midS: -3, extra: measured,
+                           recovery: recovery, p99: -1) { _, _ in 0 }.sample(-4).x
+        }
+        XCTAssertEqual(gain(0.8, 1), gain(0, 1), accuracy: 1e-10)
+        XCTAssertEqual(gain(1.5, 1), gain(0.5, 0), accuracy: 1e-10)
+        XCTAssertGreaterThan(gain(1.5, 1), gain(0, 1))
+        XCTAssertEqual(gain(0.75, -1), gain(0.75, 0), accuracy: 1e-10)
+    }
+
+    func testDarkShadowResponseSeparatesScatteredSamplesFromSolidBlack() {
+        func response(_ banded: Bool, blue: Bool = false, offset: Double = 0, balance: Double = 1) -> Double {
+            let scene = ReferenceImage(width: 128, height: 256) { x, y in
+                let low = banded ? y < 16 : x % 4 == 0 && y % 4 == 0
+                let value = exp2((low ? -10.0 : -4.0) + offset)
+                return [value, value, low && blue ? exp2(-4 + offset) : value]
+            }
+            return ShadowResponse.darkResponse(scene, key: -4 + offset, p90: -2 + offset, p99: -1 + offset,
+                                               spread: 0.8, exposure: offset, balance: balance)
+        }
+        let noisy = response(false)
+        XCTAssertGreaterThan(noisy, 1)
+        XCTAssertEqual(noisy, response(false, offset: -2))
+        XCTAssertEqual(0.5 * noisy, response(false, balance: 0.5), accuracy: 1e-10)
+        XCTAssertEqual(response(false, balance: -0.5), 0)
+        XCTAssertEqual(response(false, blue: true), 0)
+        XCTAssertEqual(response(true), 0)
+    }
+
+    func testQuarterTurnsPreserveDarkSampleContrast() {
+        let w = 135, h = 98
+        var gains = [Double]()
+        for rotation in 0..<4 {
+            let swap = rotation % 2 == 1
+            let scene = ReferenceImage(width: swap ? h : w, height: swap ? w : h) { x, y in
+                let u = [x, y, w - 1 - x, w - 1 - y][rotation]
+                let v = [y, h - 1 - x, h - 1 - y, x][rotation]
+                let light = (u - v) % 16 == 0 ? 0.0007 : 0.08
+                return [light, light, light]
+            }
+            let gain = ShadowResponse.darkResponse(scene, key: -4, p90: -2, p99: -1,
+                                                    spread: 0.8, exposure: 0, balance: 1)
+            gains.append(gain)
+        }
+        XCTAssertGreaterThan(gains[0], 1)
+        for gain in gains { XCTAssertEqual(gain, gains[0], accuracy: 1e-10) }
+    }
+
     func testOverlappingShadowAndHighlightKneesKeepTheCombinedResponseIncreasing() throws {
         var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -1, shadows: 1))
         tone.shadowLevels = .init(whites: -8, blacks: -10, contrast: 0)
@@ -429,10 +533,10 @@ final class RawOpeningTests: XCTestCase {
                 let p90 = key + span
                 let h = middle + 0.75 * (p90 - middle - 1.5), s = (middle + key) * 0.5
                 let coefficients = fit.coefficients(key: key, p90: p90, p99: p90 + 2, bright: 1.5, dark: 2, saturation: 0.4)
-                let curve = fit.curve(coefficients, key: key, p90: p90, midH: h, midS: s) { base in
+                let curve = fit.curve(coefficients, key: key, p90: p90, midH: h, midS: s) { base, amount in
                     let x = base - key - 1.3217
                     let rise = max(x, 0) + 0.458 * log1p(exp(-abs(x) / 0.458))
-                    let shadows = 1.5 * (1 - ColorPipeline.smoothstep(s - 3, s + 0.375, base))
+                    let shadows = 1.5 * amount * (1 - ColorPipeline.smoothstep(s - 3, s + 0.375, base))
                     return shadows - (0.0888 + 0.8017 * rise)
                 }
                 var minimum = Double.infinity
@@ -554,6 +658,61 @@ final class RawOpeningTests: XCTestCase {
         }
     }
 
+    func testLoweringShadowsMetersTheCaptureSeparatelyFromHighlightRecovery() throws {
+        var facts = try phone()
+        facts.noise = [NoiseModel(scale: 0.001, offset: 0.000003)]
+        facts.baselineExposure = 1
+        let defaults = PhotoDefaults(temperature: 2500, tint: 0)
+        var state = EditingState(defaults: defaults)
+        func tone() throws -> RenderPlan.AdaptiveTone {
+            let plan = RenderPlan(state: state, defaults: defaults, aspect: 1, rawFacts: facts)
+            return try XCTUnwrap(plan.stages.compactMap { stage in
+                if case .adaptiveTone(let value) = stage { return value }
+                return nil
+            }.first)
+        }
+        try state.set(["Shadows2012": -100])
+        let negative = try tone()
+        XCTAssertNil(negative.recoveryEV)
+        XCTAssertEqual(negative.shadowBaselineEV, 1)
+        XCTAssertNil(ShadowResponse(negative))
+        XCTAssertEqual(try XCTUnwrap(negative.shadowDarkening), 1.5, accuracy: 1e-10)
+        try state.set(["Temperature": 8000, "Exposure2012": -2, "Shadows2012": -35])
+        XCTAssertEqual(try tone().shadowDarkening, negative.shadowDarkening)
+        try state.set(["Highlights2012": -25])
+        XCTAssertNil(try tone().shadowDarkening)
+        try state.set(["Highlights2012": 10])
+        facts.noise = []
+        XCTAssertNil(try tone().shadowDarkening)
+        facts.noise = [NoiseModel(scale: 0.001, offset: 0.000003)]
+        facts.isMosaic = false
+        XCTAssertNil(try tone().shadowDarkening)
+    }
+
+    func testShadowSignalIsMeasuredBeforeCameraAndUserGain() {
+        let signal = ShadowResponse.recordedLight
+        XCTAssertEqual(signal(-5, 0, 2), 0)
+        XCTAssertEqual(signal(-4, 0, 2), 1)
+        XCTAssertEqual(signal(-4.5, 0, 2), 0.5)
+        for exposure in [-3.0, 0.0, 2.0] {
+            for gain in [0.0, 1.0, 3.5] {
+                XCTAssertEqual(signal(-6.5 + exposure + gain, exposure, gain), 0.5)
+            }
+        }
+    }
+
+    func testFlatDarkSubjectsDoNotTakeTwoExposureCorrections() {
+        let scene = ReferenceImage(width: 8, height: 8) { _, _ in [0.01, 0.01, 0.01] }
+        func lift(_ ev: Double, _ amount: Double) -> Double {
+            ShadowResponse.darkResponse(scene, key: -6 + ev, p90: -5 + ev, p99: -4 + ev,
+                                        spread: 0.2, exposure: ev, balance: amount)
+        }
+        XCTAssertEqual(lift(0, 1), -0.875, accuracy: 1e-9)
+        XCTAssertEqual(lift(0, 0.25), 0)
+        XCTAssertEqual(lift(-1, 1), 0)
+        XCTAssertEqual(lift(-0.5, 1), 0.5 * lift(0, 1), accuracy: 1e-9)
+    }
+
     func testWiderHighlightRecoveryNeedsNoiseColourAndHeadroom() throws {
         var facts = try phone()
         let defaults = PhotoDefaults(temperature: 2500, tint: 0)
@@ -653,6 +812,28 @@ final class RawOpeningTests: XCTestCase {
         let ordinary = plan()
         facts.noise = [NoiseModel(scale: 0.0132341, offset: 0.00197563)]
         XCTAssertEqual(plan(), ordinary)
+    }
+
+    func testHighGainPairUsesCaptureNoiseAcrossWhiteBalanceEdits() throws {
+        var facts = try phone()
+        facts.baselineExposure = 3.8
+        facts.noise = [NoiseModel(scale: 0.001, offset: 0.000003)]
+        let defaults = PhotoDefaults(temperature: 2500, tint: 0)
+        var state = EditingState(defaults: defaults)
+        func pair(_ kelvin: Double) throws -> RenderPlan.AdaptiveTone {
+            try state.set(["Temperature": .number(kelvin), "Highlights2012": 60, "Shadows2012": 60])
+            let plan = RenderPlan(state: state, defaults: defaults, aspect: 1, rawFacts: facts)
+            return try XCTUnwrap(plan.stages.compactMap { stage in
+                if case .adaptiveTone(let tone) = stage { return tone }
+                return nil
+            }.first)
+        }
+        let warm = try pair(2500)
+        XCTAssertEqual(warm.unpairedShadows, 0)
+        XCTAssertEqual(warm.shadowAmplification, 1)
+        XCTAssertEqual(try pair(8000).shadowAmplification, warm.shadowAmplification)
+        facts.noise = []
+        XCTAssertEqual(try pair(2500).shadowAmplification, 0)
     }
 
     func testWhiteBalanceDoesNotTurnDaylightIntoALowLightCapture() throws {

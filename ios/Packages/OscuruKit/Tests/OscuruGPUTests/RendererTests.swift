@@ -461,6 +461,20 @@ struct RendererTests {
         }
     }
 
+    @Test func uniformLiftCancelsWhenEitherPositiveControlIsMasked() throws {
+        var split = Mask(area: MaskArea(type: "linear"))
+        split.area.from = [0.2, 0.5]
+        split.area.to = [0.8, 0.5]
+        for (h, s) in [(-0.6, 0.0), (0, -0.75), (0.25, 0.25)] {
+            var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: 0.6, shadows: 0.75),
+                                               local: [.init(mask: 0, value: .init(highlights: h, shadows: s))])
+            tone.shadowLevels = .init(whites: 15, blacks: -5, contrast: 0)
+            tone.shadowAmplification = 0.6
+            tone.shadowExposureEV = -2
+            try spatial([.adaptiveTone(tone)], masks: [split], proxyEdges: [160, 63])
+        }
+    }
+
     @Test func measuredShadowCurveHandlesSparseLightsAndCollapsedRanks() throws {
         for (w, h) in [(1, 1), (2, 1), (1, 15), (3, 5), (127, 95)] {
             let scene = ReferenceImage(width: w, height: h) { x, y in
@@ -472,6 +486,54 @@ struct RendererTests {
             tone.shadowExposureEV = 1
             tone.shadowLevels = .init(whites: 0, blacks: 0, contrast: 0)
             let result = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 128), developed: scene, width: w, height: h)
+            #expect(result.meetsSpatial, "\(result)")
+        }
+    }
+
+    @Test func loweringShadowsInDimAndBacklitScenes() throws {
+        for span in [0.1, 3.0, 8.0] {
+            let scene = ReferenceImage(width: 128, height: 96) { x, _ in
+                let value = exp2(-6.0 + span * Double(x) / 128)
+                return [value * 1.75, value, value * 0.25]
+            }
+            for amount in [-0.25, -1.0] {
+                var tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: 0.2, shadows: amount))
+                tone.shadowExposureEV = 0
+                tone.shadowDarkening = 1.5
+                tone.shadowBaselineEV = 1.25
+                let result = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 128),
+                                         developed: scene, width: 128, height: 96)
+                #expect(result.meetsSpatial, "\(result)")
+            }
+        }
+    }
+
+    @Test func upperShadowsAreConstrainedTogetherWithTheRestOfTheCurve() throws {
+        let scene = ReferenceImage(width: 128, height: 96) { x, _ in
+            let v = exp2(-5.0 + 2.0 * Double(x) / 128)
+            return [1.5 * v, v, 0.5 * v]
+        }
+        var tone = RenderPlan.AdaptiveTone(amounts: .init(shadows: 1))
+        tone.shadowExposureEV = 0
+        tone.shadowLevels = .init(whites: 0, blacks: 0, contrast: 0)
+        tone.shadowTaper = 0.3
+        let result = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 128),
+                                 developed: scene, width: scene.width, height: scene.height)
+        #expect(result.meetsSpatial, "\(result)")
+    }
+
+    @Test func positiveShadowsMeterDarkNoiseAcrossTheFrame() throws {
+        for flat in [false, true] {
+            let scene = ReferenceImage(width: 128, height: 96) { x, y in
+                let dark = (x - y) % 16 == 0
+                let v = flat ? (x < 64 ? 0.009 : 0.021) : (dark ? 0.0004 : x < 64 ? 0.031 : 0.14)
+                return [v, v, v]
+            }
+            var tone = RenderPlan.AdaptiveTone(amounts: .init(shadows: 0.85))
+            tone.shadowExposureEV = 0
+            tone.shadowLevels = .init(whites: 0, blacks: 0, contrast: 0)
+            let result = try compare(renderer, plan([.adaptiveTone(tone)], proxyEdge: 128),
+                                     developed: scene, width: scene.width, height: scene.height)
             #expect(result.meetsSpatial, "\(result)")
         }
     }

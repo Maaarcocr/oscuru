@@ -691,6 +691,7 @@ final class RenderPass {
             let table = try transients.texture(width: 3 + 256, height: 1, format: .rgba32Float, label: "shadow gain")
             var params = Params()
             params.vec4([tone.shadowExposureEV ?? 0, tone.amounts.highlights, tone.amounts.shadows, tone.shadowProtection ?? 0])
+            params.vec4([response.taper, response.sharedScale, response.amplification, 0])
             for row in response.rows {
                 for j in 0..<8 { params.float(row[j]) }
             }
@@ -768,12 +769,14 @@ final class RenderPass {
             params.uint(darkChannel ? pixels - RenderPlan.AdaptiveTone.airlightCount(pixels: pixels) : 9 * (pixels - 1) / 10)
             params.uint(darkChannel ? 1 : 0)
             params.uint(brightTail ? 99 * (pixels - 1) / 100 : 0)
-            params.float(tone?.recoveryEV ?? 0)
+            params.float(tone?.shadowDarkening ?? tone?.recoveryEV ?? 0)
             params.float(tone?.shadowExposureEV ?? 0)
             params.float(tone?.shadowBalance ?? 0)
             params.uint(!darkChannel && sampling?.meter == true ? 1 : 0)
-            params.uint(tone?.shadowExposureEV == nil ? 0 : 1)
+            params.uint(tone?.shadowExposureEV == nil ? 0 : (tone?.shadowDarkening == nil ? 1 : 2))
             params.uint(highlights ? 1 : 0)
+            params.float(tone?.shadowBaselineEV ?? 0)
+            params.float(tone?.unpairedShadows ?? 0)
             commands.dispatch(try renderer.kernel("middles", "histogram"), width: 256 * bands,
                               [.params(params), .texture(proxy), .texture(state), .storage(counts)])
             commands.dispatch(try renderer.kernel("middles", "select_byte"), width: 256,

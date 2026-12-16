@@ -295,6 +295,9 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// Global highlight recovery and shadow lift extend into the midtones on noisy negatives.
         /// Its final weight depends on the frame's colours and highlight headroom.
         public var recoveryEV: Double?
+        /// Maximum drop in stops at Shadows −100, before the frame and mask weights.
+        /// This is separate from the uniform exposure used for highlight recovery.
+        package var shadowDarkening: Double?
         /// Maximum EV restored in deep shadows when unfiltered chroma can
         /// dominate the frame's saturation.
         public var shadowProtection: Double?
@@ -305,11 +308,22 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         package var shadowLevels: Levels?
         /// The weight of the measured correction, independent of the exposure edit.
         package var shadowCorrectionWeight: Double = 1
+        /// Gain to remove when checking the recorded signal before darkening.
+        package var shadowBaselineEV: Double = 0
+        /// Amount by which the upper part of a low-contrast shadow lift can fade.
+        package var shadowTaper: Double = 0
+        /// Weight of the high-gain response when both ends of the scale rise.
+        package var shadowAmplification: Double = 0
 
         /// Opposing global adjustments cancel the shared part of the response.
         /// A mask must never change the metering of the rest of the picture.
         package var shadowBalance: Double {
             Swift.min(0, amounts.highlights) + Swift.max(0, amounts.shadows)
+        }
+
+        /// The paired portion of two positive controls already has its own gain.
+        package var unpairedShadows: Double {
+            Swift.max(0, amounts.shadows - abs(amounts.highlights))
         }
 
         /// A smoothstep's steepest slope is 1.5 / width. After the ordinary
@@ -905,6 +919,17 @@ extension RenderPlan {
                 if global.shadows > 0 {
                     tone.shadowLevels = requested
                     tone.shadowCorrectionWeight = ShadowResponse.weight(baselineEV: rawFacts?.baselineExposure ?? 0)
+                    if global.highlights > 0, let baseline = rawFacts?.baselineExposure, baseline.isFinite {
+                        // Changing the white balance does not change how much the
+                        // sensor had to amplify the recorded light.
+                        tone.shadowAmplification = (lowLight ?? 0) * ColorPipeline.smoothstep(2.5, 3.5, baseline)
+                    }
+                    // The phone calibration already accounts for the falloff in
+                    // the upper midtones. Opposing controls share their gain.
+                    if camera?.trimmingCharacters(in: .whitespaces).lowercased() != "apple" {
+                        tone.shadowTaper = ShadowResponse.taper(highlights: global.highlights, shadows: global.shadows,
+                                                              exposure: d["Exposure2012"])
+                    }
                 }
             }
             // The wider response was measured under the same conditions as
@@ -922,6 +947,17 @@ extension RenderPlan {
                     // between Colour Noise Reduction 0 and 1. Keep fractional edits continuous.
                     let unfiltered = 1 - ColorPipeline.smoothstep(0, 1, raw.colorNoiseReduction)
                     tone.shadowProtection = unfiltered * AdaptiveTone.protectionLimit(highlights: h, shadows: s)
+                }
+            }
+            // Lowering Shadows reaches beyond the ordinary knee on noisy
+            // tungsten captures. Meter the shot once, before a white balance
+            // edit. Negative Highlights already have their own recovery.
+            if fitted, global.shadows < 0, global.highlights >= 0, let lowLight, lowLight > 0 {
+                let ambient = FittedModel.tungstenWeight(make: camera ?? "", kelvin: defaults.temperature, strength: lowLight)
+                if ambient > 0 {
+                    tone.shadowExposureEV = d["Exposure2012"]
+                    tone.shadowDarkening = 1.5 * lowLight * ambient
+                    tone.shadowBaselineEV = rawFacts?.baselineExposure ?? 0
                 }
             }
             stages.append(.adaptiveTone(tone))
