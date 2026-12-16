@@ -177,6 +177,15 @@ struct RendererTests {
             tone.scene = .init(whites: whites, blacks: blacks, gray: gray, linear: false)
             try perPixel([.exposure(.init(gain: 4)), .toneCurve(tone)])
         }
+        // Raised Whites: the scene response (with the frame's white from the levels pass) through
+        // the display controls but Whites, blended with the display Whites and its white map.
+        for (whites, blacks) in [(15.0, 30.0), (40, 0), (100, 30)] {
+            tone.scene = .init(whites: whites, blacks: blacks, gray: gray, linear: false)
+            tone.levels = .init(whites: whites, blacks: -20, contrast: 15)
+            try perPixel([.exposure(.init(gain: 4)), .toneCurve(tone)])
+            tone.levels = nil
+            try perPixel([.exposure(.init(gain: 4)), .toneCurve(tone)])
+        }
     }
 
     @Test func toneCurves() throws {
@@ -887,7 +896,7 @@ struct RendererTests {
                 for index in stride(from: 0, to: picture.pixels.count, by: 3) { rgba += [picture.pixels[index], picture.pixels[index + 1], picture.pixels[index + 2], 1] }
                 try rgba.withUnsafeBytes { try gpu.write($0, rowBytes: picture.width * 16, to: texture) }
                 var commands = Commands()
-                let found = try pass.levels(texture, gain: measure.gain, curve: measure.curve, model: measure.model, commands: &commands)
+                let found = try pass.levels(texture, gain: measure.gain, curve: measure.curve, model: measure.model, white: true, commands: &commands)
                 let readback = commands.read(found)
                 try gpu.run(commands, label: "levels")
                 let measured = readback.floats
@@ -896,6 +905,10 @@ struct RendererTests {
                 for (name, value, wanted) in [("p1", got.0, expected.p1), ("p50", got.1, expected.p50), ("p99.9", got.2, expected.p999), ("mean", got.3, expected.mean)] {
                     #expect(abs(value - wanted) <= 2e-6, "\(picture.width) × \(picture.height): \(name) \(value), expected \(wanted)")
                 }
+                // The frame's white (texel 13), in stops.
+                let white = Double(measured[13 * 4])
+                let wanted = try #require(expected.white)
+                #expect(abs(white - wanted) <= 1e-4, "\(picture.width) × \(picture.height): white \(white), expected \(wanted)")
             }
         }
     }

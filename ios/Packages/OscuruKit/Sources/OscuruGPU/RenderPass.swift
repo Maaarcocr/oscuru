@@ -35,9 +35,9 @@ final class RenderPass {
     /// The frame areas' masks: [count, mask…], or `RenderProgram.none` when the plan has none.
     let areaList: UInt32
     /// What the picture's levels are measured through (`pictureLevels`): exposure's global gain,
-    /// the base curve's table and the fitted model's offset; nil when no tone curve has Whites,
-    /// Blacks or Contrast.
-    let levelsMeasure: (gain: Double, rendered: UInt32, curve: UInt32, model: UInt32)?
+    /// the base curve's table and the fitted model's offset, and whether raised Whites needs the
+    /// frame's white; nil when no tone curve has Whites, Blacks or Contrast or raised Whites.
+    let levelsMeasure: (gain: Double, rendered: UInt32, curve: UInt32, model: UInt32, white: Bool)?
     let data: Buffer
     let mattes: Buffer
     /// The textures this render needs only for a while, shared with the frame's other pass.
@@ -215,8 +215,9 @@ final class RenderPass {
             default: break
             }
         }
-        if let baseCurve, plan.stages.contains(where: { if case .toneCurve(let tone) = $0 { tone.levels != nil } else { false } }) {
-            levelsMeasure = (gain, rendered, program.table(baseCurve), program.levelsModel())
+        if let baseCurve, plan.stages.contains(where: { if case .toneCurve(let tone) = $0 { tone.measuresLevels } else { false } }) {
+            let white = plan.stages.contains { if case .toneCurve(let tone) = $0 { (tone.scene?.whiteBlend ?? 0) > 0 } else { false } }
+            levelsMeasure = (gain, rendered, program.table(baseCurve), program.levelsModel(), white)
         } else {
             levelsMeasure = nil
         }
@@ -928,7 +929,7 @@ final class RenderPass {
             if framed !== shared?.texture && framed !== proxy { transients.release(framed) }
         }
         let found = try levels(proxy, gain: measure.gain, rendered: measure.rendered,
-                               curve: measure.curve, model: measure.model, commands: &commands)
+                               curve: measure.curve, model: measure.model, white: measure.white, commands: &commands)
         if coarse?.framed == nil {
             if keepsFields { record.framed = proxy } else if proxy !== shared?.texture { transients.release(proxy) }
         }
@@ -983,9 +984,10 @@ final class RenderPass {
     }
 
     /// `ReferenceRenderer.imageLevels` of a coarse picture through `gain` and the `curve` table, and
-    /// the terms of each row of the fitted `model` for them: a 13 × 1 texture (`levels_finish.wgsl`).
+    /// the terms of each row of the fitted `model` for them, then with `white` the frame's white
+    /// (`ReferenceRenderer.frameWhite`): a 14 × 1 texture (`levels_finish.wgsl`).
     func levels(_ proxy: Texture, gain: Double, rendered: UInt32 = RenderProgram.none,
-                curve: UInt32, model: UInt32, commands: inout Commands) throws -> Texture {
+                curve: UInt32, model: UInt32, white: Bool = false, commands: inout Commands) throws -> Texture {
         let side = Self.levelsBlock(width: proxy.width, height: proxy.height)
         let (across, down) = (proxy.width / side, proxy.height / side)
         let values = try transients.texture(width: across, height: down, format: .r32Float, label: "level blocks")
@@ -995,6 +997,7 @@ final class RenderPass {
         blocks.uint(Int(curve))
         blocks.float(gain)
         blocks.uint(Int(rendered))
+        blocks.uint(0)
         commands.dispatch(
             try renderer.kernel("levels_blocks", "levels_blocks"), width: across, height: down, [.params(blocks), .buffer(data), .texture(proxy), .storage(values)])
         // The ranks each percentile lies between (linear between them, as FittedModel.imageLevels).
@@ -1007,23 +1010,52 @@ final class RenderPass {
             wanted += [i, Swift.min(i + 1, count - 1)]
             fractions.append(r - Double(i))
         }
-        let kept = try transients.texture(width: 6, height: 1, format: .r32Float, label: "level ranks")
+        let kept = try transients.texture(width: 8, height: 1, format: .r32Float, label: "level ranks")
         var rank = Params()
         rank.int(across)
         rank.int(count)
         rank.ivec4(wanted[0], wanted[1], wanted[2], wanted[3])
-        rank.ivec4(wanted[4], wanted[5], 0, 0)
+        rank.ivec4(wanted[4], wanted[5], -1, -1)
         commands.dispatch(try renderer.kernel("levels_rank", "levels_rank"), width: count, [.params(rank), .texture(values), .storage(kept)])
-        let levels = try transients.texture(width: 13, height: 1, format: .rgba32Float, label: "levels")
+        // The frame's white: its own blocks, their 99th percentile into `kept` texels 6 and 7.
+        var whiteFraction = 0.0
+        var whiteValues: Texture?
+        if white {
+            let side = ReferenceRenderer.whiteBlock(width: proxy.width, height: proxy.height)
+            let (across, down) = (proxy.width / side, proxy.height / side)
+            let logs = try transients.texture(width: across, height: down, format: .r32Float, label: "white blocks")
+            var blocks = Params()
+            blocks.ivec2(across, down)
+            blocks.int(side)
+            blocks.uint(Int(curve))
+            blocks.float(gain)
+            blocks.uint(Int(rendered))
+            blocks.uint(1)
+            commands.dispatch(
+                try renderer.kernel("levels_blocks", "levels_blocks"), width: across, height: down, [.params(blocks), .buffer(data), .texture(proxy), .storage(logs)])
+            let count = across * down
+            let r = 0.99 * Double(count - 1)
+            let i = Int(r.rounded(.down))
+            whiteFraction = r - Double(i)
+            var rank = Params()
+            rank.int(across)
+            rank.int(count)
+            rank.ivec4(-1, -1, -1, -1)
+            rank.ivec4(-1, -1, i, Swift.min(i + 1, count - 1))
+            commands.dispatch(try renderer.kernel("levels_rank", "levels_rank"), width: count, [.params(rank), .texture(logs), .storage(kept)])
+            whiteValues = logs
+        }
+        let levels = try transients.texture(width: 14, height: 1, format: .rgba32Float, label: "levels")
         var finish = Params()
         finish.int(across)
         finish.int(count)
         finish.uint(Int(model))
-        finish.vec4(fractions)
+        finish.vec4(fractions + [whiteFraction])
+        finish.uint(white ? 1 : 0)
         commands.dispatch(
             try renderer.kernel("levels_finish", "levels_finish"), width: 256,
             [.params(finish), .buffer(data), .texture(values), .texture(kept), .storage(levels)])
-        transients.release(values, kept)
+        transients.release(values, kept, whiteValues)
         return levels
     }
 

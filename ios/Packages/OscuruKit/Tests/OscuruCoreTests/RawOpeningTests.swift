@@ -295,13 +295,61 @@ final class RawOpeningTests: XCTestCase {
         facts.isMosaic = true
         try state.set(["ConvertToGrayscale": true])
         XCTAssertNil(try tone(facts).scene)
-        try state.set(["ConvertToGrayscale": false, "Whites2012": 20, "Blacks2012": -10])
+        try state.set(["ConvertToGrayscale": false, "Whites2012": 15, "Blacks2012": -10])
         XCTAssertNil(try tone(facts).scene)
+        XCTAssertEqual(try tone(facts).levels, .init(whites: 15, blacks: -10, contrast: 0))
+        // Above +15 raised Whites blends in its scene response and keeps its display curve.
+        try state.set(["Whites2012": 20])
+        XCTAssertEqual(try XCTUnwrap(tone(facts).scene).whiteBlend, 0.1, accuracy: 1e-12)
         XCTAssertEqual(try tone(facts).levels, .init(whites: 20, blacks: -10, contrast: 0))
         try state.set(["Whites2012": -50])
         XCTAssertEqual(try tone(facts).levels, .init(whites: 0, blacks: -10, contrast: 0))
         try state.set(["Whites2012": 20, "Blacks2012": 50])
         XCTAssertEqual(try tone(facts).levels, .init(whites: 20, blacks: 0, contrast: 0))
+    }
+
+    func testRaisedWhitesBlendsItsSceneResponseAboveFifteen() throws {
+        let facts = try phone()
+        var state = EditingState()
+        func tone() throws -> RenderPlan.ToneCurve {
+            let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
+            return try XCTUnwrap(plan.stages.compactMap { stage in
+                if case .toneCurve(let t) = stage { return t }
+                return nil
+            }.first)
+        }
+        for (whites, blend) in [(16.0, 0.02), (40, 0.5), (65, 1), (100, 1)] {
+            try state.set(["Whites2012": .number(whites)])
+            let t = try tone()
+            XCTAssertEqual(try XCTUnwrap(t.scene).whiteBlend, blend, accuracy: 1e-12)
+            XCTAssertEqual(t.levels, .init(whites: whites, blacks: 0, contrast: 0))
+            XCTAssertNil(t.levelsWithoutWhites)
+            XCTAssertTrue(t.measuresLevels)
+        }
+        // A grey ramp through the curve, with its own levels and frame white.
+        let ramp = ReferenceImage(width: 257, height: 1) { x, _ in
+            let y = 0.8 * Double(x) / 256
+            return [y, y, y]
+        }
+        func render(_ whites: Double, white: Bool = true) throws -> ReferenceImage {
+            try state.set(["Whites2012": .number(whites), "Blacks2012": 50])
+            let t = try tone()
+            var levels = ReferenceRenderer.imageLevels(ramp, curve: t.curve)
+            if !white { levels.white = nil }
+            var image = ramp
+            ReferenceRenderer.toneCurve(&image, t, levels: levels) { _ in nil }
+            return image
+        }
+        // Up to +15 the scene response is never worked out (here the scene gains come from Blacks).
+        let start = try render(15)
+        XCTAssertEqual(start, try render(15, white: false))
+        // It starts from nothing, and at +100 it brightens the ramp, which stays in order.
+        let next = try render(15.01)
+        for x in 0..<257 { XCTAssertEqual(next[x, 0][1], start[x, 0][1], accuracy: 1e-3) }
+        let full = try render(100)
+        XCTAssertNotEqual(full, try render(100, white: false))
+        for x in 1..<257 { XCTAssertGreaterThanOrEqual(full[x, 0][1], full[x - 1, 0][1]) }
+        XCTAssertGreaterThan(full[128, 0][1], start[128, 0][1])
     }
 
     func testLinearProfilePreservesBlackAndDoesNotMoveTheLiftWhenWhitesStarts() throws {

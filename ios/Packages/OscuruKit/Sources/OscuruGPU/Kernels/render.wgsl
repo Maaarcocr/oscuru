@@ -443,6 +443,16 @@ fn lower_black(v: f32, setting: u32) -> f32 {
     return srgb_decode(level_adjust(srgb_encode(max(0.0, v)), 0u, setting));
 }
 
+// ReferenceRenderer.whiteMap: a colour whose largest channel passes 1 moves towards the grey of
+// its luminance `y` (at most 1) until that channel is 1.
+fn white_map(p: vec3f, y: f32) -> vec3f {
+    let high = max(p.r, max(p.g, p.b));
+    if (high <= 1.0) { return p; }
+    let grey = min(y, 1.0);
+    let s = clamp((1.0 - grey) / (high - grey), 0.0, 1.0);
+    return vec3f(grey) + (p - vec3f(grey)) * s;
+}
+
 // ReferenceRenderer.toneLevels. RenderProgram.levels packs the lower row
 // of Blacks at setting + 2. Only negative amounts have row 0 or 1 there.
 fn tone_levels(c: vec3f, setting: u32) -> vec3f {
@@ -467,6 +477,9 @@ fn tone_levels(c: vec3f, setting: u32) -> vec3f {
         } else {
             p = vec3f(0.0);
         }
+        // Raised Whites (its upper row is 2 or 3, at 50 or 100): ReferenceRenderer.whiteMap.
+        let raised = data[setting + 6u];
+        if (raised == 2u || raised == 3u) { p = white_map(p, toned); }
     }
     if (!level_active(setting, 2u)) { return p; }
     let low = min(p.r, min(p.g, p.b));
@@ -497,31 +510,43 @@ fn tone_balance(p: vec3f, b: u32, position: vec2i) -> vec3f {
     return c;
 }
 
-// ReferenceRenderer.toneCurve: [curve table, the photo's Whites, Blacks and Contrast (or NONE),
-// local Temperature and Tint (or NONE), count, shoulder, green knee, camera finish, white scale, rate, span, black lift and knee, (mask, Whites and Blacks table or NONE, Contrast
-// table or NONE)…]. After the curve, each local adjustment's Temperature and Tint
-// (`tone_balance`); then each one's Whites and Blacks (one table on each channel alike) and then
-// its Contrast (hue-preserving), blended in by its mask in turn; then the photo's own Whites,
-// Blacks and Contrast, which follow the picture's levels.
-fn tone_curve(p: vec3f, o: u32, position: vec2i) -> vec3f {
-    var scene = p;
-    let rate = real(o + 8u);
+// ReferenceRenderer.raisedWhites' gain for `level`, with the frame's white `white` (log2) and the
+// stretch term worked out once.
+fn raised_gain(level: f32, o: u32, white: f32, stretch: f32) -> f32 {
+    return exp2(real(o + 13u) * exp2(real(o + 14u) * min(0.0, log2(max(1e-12, level)) - white)) + stretch);
+}
+
+// Scene light through one of raised Whites' gains, then positive Blacks' scene lift.
+fn raised_scene(p: vec3f, gain: f32, o: u32) -> vec3f {
+    var s = p * gain;
     let lift = real(o + 10u);
-    if (rate < 0.0) {
-        let y = clamp(luminance(scene) * real(o + 7u), 0.000244140625, 256.0);
-        let z = pow(y, 1.133333);
-        scene *= exp2(rate * z / (1.0 + z / real(o + 9u)));
-    }
-    if (lift > 0.0) {
-        scene *= 1.0 + lift / (max(0.0, luminance(scene)) + real(o + 11u));
-    }
+    if (lift > 0.0) { s *= 1.0 + lift / (max(0.0, luminance(s)) + real(o + 11u)); }
+    return s;
+}
+
+// ReferenceRenderer.toneCurve's scene response for raised Whites: half the picture through the
+// luminance gain, half each channel from the picture through that channel's own gain.
+fn raised_whites(p: vec3f, o: u32, white: f32, position: vec2i) -> vec3f {
+    let stretch = real(o + 15u) * max(0.0, real(o + 16u) - (white + log2(real(o + 7u))));
+    let rest = data[o + 17u];
+    let whole = tone_display(raised_scene(p, raised_gain(luminance(p), o, white, stretch), o), o, rest, position);
+    let own = select(vec3f(1.0), vec3f(raised_gain(p.r, o, white, stretch), raised_gain(p.g, o, white, stretch),
+                                       raised_gain(p.b, o, white, stretch)), p > vec3f(0.0));
+    let r = tone_display(raised_scene(p, own.r, o), o, rest, position).r;
+    let g = tone_display(raised_scene(p, own.g, o), o, rest, position).g;
+    let b = tone_display(raised_scene(p, own.b, o), o, rest, position).b;
+    return 0.5 * whole + 0.5 * vec3f(r, g, b);
+}
+
+// ReferenceRenderer.toneDisplay: the curve's output for scene light `scene`, then `global` levels (or NONE).
+fn tone_display(scene: vec3f, o: u32, global: u32, position: vec2i) -> vec3f {
     var c = base_tone(scene, data[o], real(o + 4u), real(o + 5u));
     if (data[o + 6u] != NONE) { c = camera_finish(c, data[o + 6u]); }
     let balance = data[o + 2u];
     if (balance != NONE) { c = tone_balance(c, balance, position); }
     let count = data[o + 3u];
     for (var l = 0u; l < count; l++) {
-        let at = o + 12u + 3u * l;
+        let at = o + 18u + 3u * l;
         let w = mask_weight(data[at], position);
         if (w > 0.0) {
             var adjusted = c;
@@ -534,9 +559,37 @@ fn tone_curve(p: vec3f, o: u32, position: vec2i) -> vec3f {
             c += (adjusted - c) * w;
         }
     }
-    let global = data[o + 1u];
     if (global != NONE) { c = tone_levels(c, global); }
     return c;
+}
+
+// ReferenceRenderer.toneCurve: [curve table, the photo's Whites, Blacks and Contrast (or NONE),
+// local Temperature and Tint (or NONE), count, shoulder, green knee, camera finish, white scale, rate, span, black lift and knee,
+// raised Whites' blend, gain, fall, stretch and ceiling, the photo's Blacks and Contrast without Whites (or NONE), (mask, Whites and Blacks table or NONE, Contrast
+// table or NONE)…]. After the curve, each local adjustment's Temperature and Tint
+// (`tone_balance`); then each one's Whites and Blacks (one table on each channel alike) and then
+// its Contrast (hue-preserving), blended in by its mask in turn; then the photo's own Whites,
+// Blacks and Contrast, which follow the picture's levels. Raised Whites' scene response, with the
+// frame's white from the picture levels (texel 13), goes the same way without Whites and is
+// blended in.
+fn tone_curve(p: vec3f, o: u32, position: vec2i) -> vec3f {
+    var scene = p;
+    let rate = real(o + 8u);
+    let lift = real(o + 10u);
+    let blend = real(o + 12u);
+    if (rate < 0.0) {
+        let y = clamp(luminance(scene) * real(o + 7u), 0.000244140625, 256.0);
+        let z = pow(y, 1.133333);
+        scene *= exp2(rate * z / (1.0 + z / real(o + 9u)));
+    }
+    var raised = vec3f(0.0);
+    if (blend > 0.0) { raised = raised_whites(scene, o, textureLoad(levels, vec2i(13, 0), 0).x, position); }
+    if (lift > 0.0) {
+        scene *= 1.0 + lift / (max(0.0, luminance(scene)) + real(o + 11u));
+    }
+    let c = tone_display(scene, o, data[o + 1u], position);
+    if (blend <= 0.0) { return c; }
+    return (1.0 - blend) * c + blend * raised;
 }
 
 // [count, (mask, cube)…]

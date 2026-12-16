@@ -239,7 +239,7 @@ public enum ReferenceRenderer {
     static func pass(_ plan: RenderPlan, framed: ReferenceImage, areas: [ReferenceImage] = [], inputs: MaskInputs, coarse: Coarse?, meter: ReferenceImage? = nil) -> (ReferenceImage, Coarse) {
         var used = Coarse()
         var levels: FittedModel.ImageLevels?
-        if plan.stages.contains(where: { if case .toneCurve(let tone) = $0 { return tone.levels != nil } else { return false } }) {
+        if plan.stages.contains(where: { if case .toneCurve(let tone) = $0 { return tone.measuresLevels } else { return false } }) {
             let picture = coarse?.framed ?? proxy(framed, edge: plan.proxyEdge)
             used.framed = picture
             levels = pictureLevels(plan, picture)
@@ -272,7 +272,8 @@ public enum ReferenceRenderer {
 
     /// The levels Whites, Blacks and Contrast follow (measured: Camera Raw's are of the picture
     /// before any slider): of the framed picture on the coarse tier through exposure's global gain
-    /// and the base curve (the "original" measurement's stages).
+    /// and the base curve (the "original" measurement's stages); the frame's white raised Whites
+    /// follows (`frameWhite`) of the same picture through the gain alone.
     static func pictureLevels(_ plan: RenderPlan, _ picture: ReferenceImage) -> FittedModel.ImageLevels {
         var image = picture
         var curve = RenderPlan.table(.sRGB) { $0 }
@@ -980,13 +981,42 @@ public enum ReferenceRenderer {
     /// The curve as `rgbTone`, then each local curve the same way, blended in by its mask.
     /// `FittedModel.imageLevels` of `coarse` through `curve` (hue-preserving), from the sRGB
     /// encoding of its ProPhoto luminance, clipped to 0…1.
+    /// With the frame's white (`frameWhite`) of `coarse` itself, before the curve.
     static func imageLevels(_ coarse: ReferenceImage, curve: RenderPlan.Table) -> FittedModel.ImageLevels {
         var encoded = [Double](repeating: 0, count: coarse.width * coarse.height)
         for index in encoded.indices {
             let p = rgbTone(coarse[index % coarse.width, index / coarse.width], curve.evaluate)
             encoded[index] = Swift.min(1, FittedModel.srgbEncode(Swift.max(0, prophotoLuminance(p))))
         }
-        return FittedModel.imageLevels(encodedLuminance: encoded, width: coarse.width, height: coarse.height)
+        var levels = FittedModel.imageLevels(encodedLuminance: encoded, width: coarse.width, height: coarse.height)
+        levels.white = frameWhite(coarse)
+        return levels
+    }
+
+    /// The frame's white that raised Whites follows (`RenderPlan.SceneLevels`): ProPhoto
+    /// luminance in scene light (each pixel's at least 10⁻¹²) averaged in whole square blocks,
+    /// about 128 to the long edge (`whiteBlock`), and the 99th percentile of the blocks' log2
+    /// (linear between ranks).
+    static func frameWhite(_ picture: ReferenceImage) -> Double {
+        let f = whiteBlock(width: picture.width, height: picture.height)
+        let w = picture.width / f, h = picture.height / f
+        var s = [Double](repeating: 0, count: w * h)
+        for y in 0..<(h * f) {
+            for x in 0..<(w * f) { s[(y / f) * w + x / f] += Swift.max(1e-12, prophotoLuminance(picture[x, y])) }
+        }
+        let n = Double(f * f)
+        var l = s.map { log2(Swift.max(1e-12, $0 / n)) }
+        l.sort()
+        let r = 0.99 * Double(l.count - 1)
+        let i = Int(r.rounded(.down)), j = Swift.min(i + 1, l.count - 1)
+        return l[i] + (r - Double(i)) * (l[j] - l[i])
+    }
+
+    /// The side of `frameWhite`'s blocks: about 128 to the long edge, whole blocks only, and at
+    /// least one block across and down.
+    public static func whiteBlock(width: Int, height: Int) -> Int {
+        let side = Swift.max(1, Int((Double(Swift.max(width, height)) / 128).rounded()))
+        return Swift.min(side, Swift.min(width, height))
     }
 
     static func prophotoLuminance(_ p: [Double]) -> Double { 0.2880402 * p[0] + 0.7118741 * p[1] + 0.0000857 * p[2] }
@@ -1020,17 +1050,78 @@ public enum ReferenceRenderer {
                 let scale = luminance > 0 ? target / luminance : 0
                 rgb = rgb.map { $0 * scale }
             }
+            if levels.whites > 0 { rgb = whiteMap(rgb, luminance: target) }
         }
         guard levels.contrast != 0 else { return rgb }
         return rgbTone(rgb) { adjust($0, .contrast, levels.contrast) }
     }
 
+    /// Raised Whites can take a colour's largest channel past 1, where an export would clip each
+    /// channel on its own and shift the hue. Such a colour moves straight towards the grey of its
+    /// luminance `luminance` (at most 1) until its largest channel is 1; its luminance is kept.
+    /// Colours within 1 are unchanged.
+    static func whiteMap(_ p: [Double], luminance: Double) -> [Double] {
+        let high = Swift.max(p[0], p[1], p[2])
+        guard high > 1 else { return p }
+        let grey = Swift.min(luminance, 1)
+        let s = Swift.min(1, Swift.max(0, (1 - grey) / (high - grey)))
+        return p.map { grey + ($0 - grey) * s }
+    }
+
+    /// Raised Whites' scene gains (`RenderPlan.SceneLevels`) on scene light `p`, for the frame's
+    /// white `white` (log2, `FittedModel.ImageLevels.white`): one for luminance, and each
+    /// channel's own (1 for a channel at or below 0).
+    static func raisedGains(_ p: [Double], _ range: RenderPlan.SceneLevels, white: Double) -> (whole: Double, own: [Double]) {
+        let stretch = range.whiteStretch * Swift.max(0, range.whiteCeiling - (white + log2(range.whiteScale)))
+        func gain(_ level: Double) -> Double {
+            exp2(range.whiteGain * exp2(range.whiteFall * Swift.min(0, log2(Swift.max(1e-12, level)) - white)) + stretch)
+        }
+        return (gain(prophotoLuminance(p)), p.map { $0 > 0 ? gain($0) : 1 })
+    }
+
+    /// The curve's output for scene light `scene` at pixel `index`: the camera finish, local
+    /// Temperature and Tint, local Whites, Blacks and Contrast, then `settings` (the picture's levels).
+    static func toneDisplay(
+        _ scene: [Double], _ tone: RenderPlan.ToneCurve, finish: CameraResponse.Finish?, settings: RenderPlan.Levels?,
+        levels: FittedModel.ImageLevels?, index: Int, weight: (Int) -> [Float]?
+    ) -> [Double] {
+        var p = rgbTone(scene, tone.curve.evaluate, shoulder: tone.shoulder ?? 0, greenKnee: tone.greenKnee ?? 0)
+        if let finish { p = finish.apply(p) }
+        if let balance = tone.balance {
+            for local in balance.local {
+                guard let w = weight(local.mask)?[index], w > 0 else { continue }
+                var scene = rgbTone(p, balance.toScene.evaluate)
+                for c in 0..<3 { scene[c] = Swift.max(0, scene[c] * local.value[c]) }
+                let adjusted = rgbTone(scene, balance.toDisplay.evaluate)
+                for c in 0..<3 { p[c] += (adjusted[c] - p[c]) * Double(w) }
+            }
+        }
+        for local in tone.localTones {
+            guard let w = weight(local.mask)?[index], w > 0 else { continue }
+            var adjusted = p
+            if let channels = local.value.channels { adjusted = adjusted.map(channels.evaluate) }
+            if let curve = local.value.tone { adjusted = rgbTone(adjusted, curve.evaluate) }
+            for c in 0..<3 { p[c] += (adjusted[c] - p[c]) * Double(w) }
+        }
+        if let settings, let levels { p = toneLevels(p, settings, levels) }
+        return p
+    }
+
+    /// Raised Whites on a colour mosaic (`SceneLevels.whiteBlend` > 0) blends two pictures: the
+    /// ordinary one, with Whites on the display side, and the scene response's, rendered with
+    /// the display controls but Whites: half the picture through the luminance gain
+    /// (`raisedGains`), half each channel taken from the picture through that channel's gain.
     static func toneCurve(_ image: inout ReferenceImage, _ tone: RenderPlan.ToneCurve, levels: FittedModel.ImageLevels? = nil, weight: (Int) -> [Float]?) {
         let finish = tone.response?.finish
+        var raised: (range: RenderPlan.SceneLevels, white: Double, settings: RenderPlan.Levels?)?
+        if let range = tone.scene, range.whiteBlend > 0, let white = levels?.white {
+            raised = (range, white, tone.levelsWithoutWhites)
+        }
         for index in 0..<(image.width * image.height) {
             let x = index % image.width
             let y = index / image.width
             var scene = image[x, y]
+            var raisedScenes: [[Double]] = []
             if let range = tone.scene {
                 if range.whiteRate < 0 {
                     let y = Swift.min(256, Swift.max(0x1p-12, prophotoLuminance(scene) * range.whiteScale))
@@ -1038,31 +1129,32 @@ public enum ReferenceRenderer {
                     let gain = exp2(range.whiteRate * z / (1 + z / range.whiteSpan))
                     scene = scene.map { $0 * gain }
                 }
+                if let raised {
+                    let gains = raisedGains(scene, raised.range, white: raised.white)
+                    raisedScenes = ([gains.whole] + gains.own).map { g in scene.map { $0 * g } }
+                }
                 if range.blackLift > 0 {
-                    let y = Swift.max(0, prophotoLuminance(scene))
-                    let gain = 1 + range.blackLift / (y + range.blackKnee)
-                    scene = scene.map { $0 * gain }
+                    func lift(_ p: [Double]) -> [Double] {
+                        let y = Swift.max(0, prophotoLuminance(p))
+                        let gain = 1 + range.blackLift / (y + range.blackKnee)
+                        return p.map { $0 * gain }
+                    }
+                    scene = lift(scene)
+                    raisedScenes = raisedScenes.map(lift)
                 }
             }
-            var p = rgbTone(scene, tone.curve.evaluate, shoulder: tone.shoulder ?? 0, greenKnee: tone.greenKnee ?? 0)
-            if let finish { p = finish.apply(p) }
-            if let balance = tone.balance {
-                for local in balance.local {
-                    guard let w = weight(local.mask)?[index], w > 0 else { continue }
-                    var scene = rgbTone(p, balance.toScene.evaluate)
-                    for c in 0..<3 { scene[c] = Swift.max(0, scene[c] * local.value[c]) }
-                    let adjusted = rgbTone(scene, balance.toDisplay.evaluate)
-                    for c in 0..<3 { p[c] += (adjusted[c] - p[c]) * Double(w) }
+            var p = toneDisplay(scene, tone, finish: finish, settings: tone.levels, levels: levels, index: index, weight: weight)
+            if let raised, !raisedScenes.isEmpty {
+                func display(_ s: [Double]) -> [Double] {
+                    toneDisplay(s, tone, finish: finish, settings: raised.settings, levels: levels, index: index, weight: weight)
+                }
+                let whole = display(raisedScenes[0])
+                let b = raised.range.whiteBlend
+                p = (0..<3).map { c in
+                    let own = display(raisedScenes[1 + c])[c]
+                    return (1 - b) * p[c] + b * (0.5 * whole[c] + 0.5 * own)
                 }
             }
-            for local in tone.localTones {
-                guard let w = weight(local.mask)?[index], w > 0 else { continue }
-                var adjusted = p
-                if let channels = local.value.channels { adjusted = adjusted.map(channels.evaluate) }
-                if let curve = local.value.tone { adjusted = rgbTone(adjusted, curve.evaluate) }
-                for c in 0..<3 { p[c] += (adjusted[c] - p[c]) * Double(w) }
-            }
-            if let settings = tone.levels, let levels { p = toneLevels(p, settings, levels) }
             image[x, y] = p
         }
     }

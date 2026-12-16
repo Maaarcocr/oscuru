@@ -535,6 +535,10 @@ extension RenderProgram {
                 let finish = cameraFinish(tone)
                 let curve = table(tone.curve)
                 let global = tone.levels.map { levels($0) } ?? Self.none
+                // Raised Whites' scene response takes the display controls but Whites. Its
+                // frame white comes with the picture levels (`levels_finish`, texel 13).
+                let raised = (tone.scene?.whiteBlend ?? 0) > 0
+                let rest = raised ? tone.levelsWithoutWhites.map { levels($0) } ?? Self.none : Self.none
                 let balanced = tone.balance.map { balance(kept($0.local), toScene: $0.toScene, toDisplay: $0.toDisplay) } ?? Self.none
                 let list = kept(tone.localTones).map { local in
                     (local.mask, local.value.channels.map { table($0) } ?? Self.none, local.value.tone.map { table($0) } ?? Self.none)
@@ -552,6 +556,12 @@ extension RenderProgram {
                 float(tone.scene?.whiteSpan ?? 0)
                 float(tone.scene?.blackLift ?? 0)
                 float(tone.scene?.blackKnee ?? 1)
+                float(tone.scene?.whiteBlend ?? 0)
+                float(tone.scene?.whiteGain ?? 0)
+                float(tone.scene?.whiteFall ?? 0)
+                float(tone.scene?.whiteStretch ?? 0)
+                float(tone.scene?.whiteCeiling ?? 0)
+                uint(rest)
                 for (mask, channels, toned) in list {
                     uint(mask)
                     uint(channels)

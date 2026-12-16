@@ -430,6 +430,7 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         package var response: CameraResponse?
         /// Negative Whites and positive Blacks on colour mosaics act on
         /// scene luminance before the curve compresses the highlights.
+        /// Whites above +15 there blends in a scene response as well.
         package var scene: SceneLevels?
         /// The controls that remain on the display side of the curve.
         public var levels: Levels?
@@ -445,6 +446,18 @@ public struct RenderPlan: Codable, Equatable, Sendable {
             self.levels = levels
             self.localTones = localTones
             self.balance = balance
+        }
+
+        /// Whether it follows the picture's levels: display Whites, Blacks or Contrast, or raised
+        /// Whites' scene response (the frame's white).
+        package var measuresLevels: Bool { levels != nil || (scene?.whiteBlend ?? 0) > 0 }
+
+        /// The display controls raised Whites' scene response takes: `levels` without Whites,
+        /// nil when nothing remains.
+        package var levelsWithoutWhites: Levels? {
+            guard var rest = levels else { return nil }
+            rest.whites = 0
+            return rest.blacks != 0 || rest.contrast != 0 ? rest : nil
         }
 
         /// Scene light that reaches neutral L* 50 through this camera's
@@ -474,6 +487,17 @@ public struct RenderPlan: Codable, Equatable, Sendable {
     package struct SceneLevels: Codable, Equatable, Sendable {
         package let whiteScale, whiteRate, whiteSpan: Double
         package let blackLift, blackKnee: Double
+        /// Raised Whites, fitted on Lightroom's own edits of RAW photos: how far the picture
+        /// follows the scene response (none up to +15, all of it from +65), and that response's
+        /// log2 gain for a level Y, `whiteGain` · 2^(`whiteFall` · min(0, log2(Y / W))) +
+        /// `whiteStretch` · max(0, `whiteCeiling` − log2(W · `whiteScale`)), where W is the
+        /// frame's white (`FittedModel.ImageLevels.white` holds log2 W): a lift relative to the
+        /// frame's white, plus, at large amounts, a stretch of a dim frame's white towards clipping.
+        /// Half of it is one gain on luminance, half each channel's own gain.
+        package let whiteBlend, whiteGain, whiteFall, whiteStretch, whiteCeiling: Double
+
+        /// Whites at or below this stays on the display side alone.
+        package static let raisedWhitesStart = 15.0
 
         package init(whites: Double, blacks: Double, gray: Double, linear: Bool) {
             // With a linear profile Whites still turns at the lower scene
@@ -484,6 +508,12 @@ public struct RenderPlan: Codable, Equatable, Sendable {
             whiteSpan = 7.248642 * pow(amount, 1.348774)
             blackLift = gray * 0.38245 * pow(Swift.max(0, blacks / 100), 1.45998)
             blackKnee = gray * 0.34383
+            let raised = Swift.max(0, whites / 100)
+            whiteBlend = Swift.min(1, Swift.max(0, (whites - Self.raisedWhitesStart) / 50))
+            whiteGain = 4.680093 * pow(raised, 2.619743)
+            whiteFall = 0.854059
+            whiteStretch = pow(raised, 3.526487)
+            whiteCeiling = 2.306924
         }
     }
 
@@ -903,8 +933,10 @@ extension RenderPlan {
             return values.isZero ? nil : Local(mask: index, value: values)
         }
         let requested = Levels(whites: d["Whites2012"], blacks: d["Blacks2012"], contrast: d["Contrast2012"])
+        // Whites above +15 keeps its display curve and blends in its scene response
+        // (`SceneLevels.whiteBlend`), so up to +15 nothing changes.
         let sceneLevels = rawFacts?.isMosaic == true && !d.convertToGrayscale
-            && (requested.whites < 0 || requested.blacks > 0)
+            && (requested.whites < 0 || requested.blacks > 0 || requested.whites > SceneLevels.raisedWhitesStart)
         var display = requested
         if sceneLevels {
             display.whites = Swift.max(0, display.whites)

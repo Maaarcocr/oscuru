@@ -9,7 +9,8 @@ struct Params {
     // The blocks across, and how many there are.
     across: i32,
     count: i32,
-    // The ranks kept, into `kept` texels 0 to 5: the 1st percentile's two, the 50th's, the 99.9th's.
+    // The ranks kept, into `kept` texels 0 to 7: the 1st percentile's two, the 50th's, the 99.9th's,
+    // then the frame white's 99th (from its own blocks, in a dispatch of their own); −1 for none.
     wanted: vec4i,
     more: vec4i,
 }
@@ -46,7 +47,7 @@ fn levels_rank(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocati
     for (var t = 0; t < 4; t++) {
         if (rank == params.wanted[t]) { textureStore(kept, vec2i(t, 0), vec4f(v)); }
     }
-    for (var t = 0; t < 2; t++) {
+    for (var t = 0; t < 4; t++) {
         if (rank == params.more[t]) { textureStore(kept, vec2i(4 + t, 0), vec4f(v)); }
     }
 }
