@@ -167,6 +167,24 @@ struct RendererTests {
         }
     }
 
+    /// Other cameras' toe, metered by the picture's darkest percent: on encoded values after a
+    /// measured camera's finishing curve, and in display light after the matrices' curve.
+    @Test func otherCamerasToe() throws {
+        let response = CameraResponse(name: "Canon EOS 5D Mark IV", x: 0.3457, y: 0.3585)
+        let camera = try #require(response.camera)
+        var measured = RenderPlan.ToneCurve(curve: camera.curve)
+        measured.response = response
+        for toe in [RenderPlan.Toe.library(dehaze: 0), .library(dehaze: -20), .library(dehaze: 30)] {
+            measured.toe = toe
+            try perPixel([.exposure(.init(gain: 2)), .toneCurve(measured)])
+        }
+        var matrix = RenderPlan.ToneCurve(curve: curves[0], levels: .init(whites: 20, blacks: -10, contrast: 0))
+        matrix.toe = .matrix(dehaze: 0)
+        try perPixel([.exposure(.init(gain: 0.6)), .toneCurve(matrix)])
+        matrix.levels = nil
+        try perPixel([.exposure(.init(gain: 3)), .toneCurve(matrix)])
+    }
+
     @Test func rawSceneLevels() throws {
         let response = CameraResponse(name: "iPhone19,2 back telephoto camera", x: 0.3457, y: 0.3585)
         let camera = try #require(response.camera)

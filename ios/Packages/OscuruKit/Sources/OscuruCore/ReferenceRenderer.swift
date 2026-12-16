@@ -1079,14 +1079,16 @@ public enum ReferenceRenderer {
         return (gain(prophotoLuminance(p)), p.map { $0 > 0 ? gain($0) : 1 })
     }
 
-    /// The curve's output for scene light `scene` at pixel `index`: the camera finish, local
+    /// The curve's output for scene light `scene` at pixel `index`: the camera finish, the toe (`RenderPlan.Toe`
+    /// at amplitude `toe`), local
     /// Temperature and Tint, local Whites, Blacks and Contrast, then `settings` (the picture's levels).
     static func toneDisplay(
-        _ scene: [Double], _ tone: RenderPlan.ToneCurve, finish: CameraResponse.Finish?, settings: RenderPlan.Levels?,
+        _ scene: [Double], _ tone: RenderPlan.ToneCurve, finish: CameraResponse.Finish?, toe: Double, settings: RenderPlan.Levels?,
         levels: FittedModel.ImageLevels?, index: Int, weight: (Int) -> [Float]?
     ) -> [Double] {
         var p = rgbTone(scene, tone.curve.evaluate, shoulder: tone.shoulder ?? 0, greenKnee: tone.greenKnee ?? 0)
         if let finish { p = finish.apply(p) }
+        if toe > 0, let shape = tone.toe { p = shape.apply(p, amplitude: toe) }
         if let balance = tone.balance {
             for local in balance.local {
                 guard let w = weight(local.mask)?[index], w > 0 else { continue }
@@ -1117,6 +1119,7 @@ public enum ReferenceRenderer {
         if let range = tone.scene, range.whiteBlend > 0, let white = levels?.white {
             raised = (range, white, tone.levelsWithoutWhites)
         }
+        let toe = tone.toe?.amplitude(p1: levels?.p1) ?? 0
         for index in 0..<(image.width * image.height) {
             let x = index % image.width
             let y = index / image.width
@@ -1143,10 +1146,10 @@ public enum ReferenceRenderer {
                     raisedScenes = raisedScenes.map(lift)
                 }
             }
-            var p = toneDisplay(scene, tone, finish: finish, settings: tone.levels, levels: levels, index: index, weight: weight)
+            var p = toneDisplay(scene, tone, finish: finish, toe: toe, settings: tone.levels, levels: levels, index: index, weight: weight)
             if let raised, !raisedScenes.isEmpty {
                 func display(_ s: [Double]) -> [Double] {
-                    toneDisplay(s, tone, finish: finish, settings: raised.settings, levels: levels, index: index, weight: weight)
+                    toneDisplay(s, tone, finish: finish, toe: toe, settings: raised.settings, levels: levels, index: index, weight: weight)
                 }
                 let whole = display(raisedScenes[0])
                 let b = raised.range.whiteBlend

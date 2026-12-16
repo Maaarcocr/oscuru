@@ -510,6 +510,53 @@ fn tone_balance(p: vec3f, b: u32, position: vec2i) -> vec3f {
     return c;
 }
 
+// RenderPlan.Toe: an L* offset on the darkest tones, scaled by the picture's 1st percentile
+// (`levels` texel 0). [mode (1 display light, 2 encoded), alpha, beta, weight, fixed or −1].
+fn toe_offset(lightness: f32, encoded: bool) -> f32 {
+    var knots = array<f32, 12>(0.0, 2.0, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0, 80.0, 100.0);
+    var matrix = array<f32, 12>(0.0, -0.278, -0.513, -0.725, -0.787, -0.744, -0.613, -0.457, -0.323, -0.197, -0.024, 0.0);
+    var library = array<f32, 12>(0.0, -0.14, -0.18, -0.295, -0.321, -0.279, -0.236, -0.186, -0.136, -0.08, -0.031, 0.0);
+    if (lightness <= 0.0 || lightness >= 100.0) { return 0.0; }
+    var i = 1u;
+    while (lightness > knots[i]) { i++; }
+    let t = (lightness - knots[i - 1u]) / (knots[i] - knots[i - 1u]);
+    if (encoded) { return library[i - 1u] + (library[i] - library[i - 1u]) * t; }
+    return matrix[i - 1u] + (matrix[i] - matrix[i - 1u]) * t;
+}
+
+fn toe_level(value: f32, amplitude: f32, encoded: bool) -> f32 {
+    var y = max(value, 0.0);
+    if (encoded) { y = srgb_decode(y); }
+    let lightness = select(y * 24389.0 / 27.0, 116.0 * pow(y, 1.0 / 3.0) - 16.0, y > 216.0 / 24389.0);
+    let moved = max(0.0, lightness + amplitude * toe_offset(lightness, encoded));
+    let out = select(moved * 27.0 / 24389.0, pow((moved + 16.0) / 116.0, 3.0), moved > 8.0);
+    if (encoded) { return srgb_encode(out); }
+    return out;
+}
+
+fn toe(p: vec3f, o: u32) -> vec3f {
+    let encoded = data[o] == 2u;
+    var amplitude = real(o + 4u);
+    if (amplitude < 0.0) {
+        let p1 = textureLoad(levels, vec2i(0, 0), 0).x;
+        if (p1 <= 0.0) { return p; }
+        let q = log2(srgb_decode(p1));
+        amplitude = clamp(real(o + 1u) + real(o + 2u) * (q + 8.0), 0.0, 5.0);
+    }
+    amplitude *= real(o + 3u);
+    if (amplitude <= 0.0) { return p; }
+    var c = max(p, vec3f(0.0));
+    if (encoded) { c = vec3f(srgb_encode(min(c.r, 1.0)), srgb_encode(min(c.g, 1.0)), srgb_encode(min(c.b, 1.0))); }
+    let hi = max(c.r, max(c.g, c.b));
+    let lo = min(c.r, min(c.g, c.b));
+    let top = toe_level(hi, amplitude, encoded);
+    let bottom = toe_level(lo, amplitude, encoded);
+    var out = vec3f(bottom);
+    if (hi > lo) { out = bottom + (top - bottom) * (c - vec3f(lo)) / (hi - lo); }
+    if (encoded) { out = vec3f(srgb_decode(out.r), srgb_decode(out.g), srgb_decode(out.b)); }
+    return out;
+}
+
 // ReferenceRenderer.raisedWhites' gain for `level`, with the frame's white `white` (log2) and the
 // stretch term worked out once.
 fn raised_gain(level: f32, o: u32, white: f32, stretch: f32) -> f32 {
@@ -542,11 +589,12 @@ fn raised_whites(p: vec3f, o: u32, white: f32, position: vec2i) -> vec3f {
 fn tone_display(scene: vec3f, o: u32, global: u32, position: vec2i) -> vec3f {
     var c = base_tone(scene, data[o], real(o + 4u), real(o + 5u));
     if (data[o + 6u] != NONE) { c = camera_finish(c, data[o + 6u]); }
+    if (data[o + 18u] != 0u) { c = toe(c, o + 18u); }
     let balance = data[o + 2u];
     if (balance != NONE) { c = tone_balance(c, balance, position); }
     let count = data[o + 3u];
     for (var l = 0u; l < count; l++) {
-        let at = o + 18u + 3u * l;
+        let at = o + 23u + 3u * l;
         let w = mask_weight(data[at], position);
         if (w > 0.0) {
             var adjusted = c;
@@ -565,8 +613,9 @@ fn tone_display(scene: vec3f, o: u32, global: u32, position: vec2i) -> vec3f {
 
 // ReferenceRenderer.toneCurve: [curve table, the photo's Whites, Blacks and Contrast (or NONE),
 // local Temperature and Tint (or NONE), count, shoulder, green knee, camera finish, white scale, rate, span, black lift and knee,
-// raised Whites' blend, gain, fall, stretch and ceiling, the photo's Blacks and Contrast without Whites (or NONE), (mask, Whites and Blacks table or NONE, Contrast
-// table or NONE)…]. After the curve, each local adjustment's Temperature and Tint
+// raised Whites' blend, gain, fall, stretch and ceiling, the photo's Blacks and Contrast without Whites (or NONE), the toe's
+// mode, alpha, beta, weight and fixed amplitude, (mask, Whites and Blacks table or NONE, Contrast
+// table or NONE)…]. After the curve and the camera finish, the toe (`toe`); each local adjustment's Temperature and Tint
 // (`tone_balance`); then each one's Whites and Blacks (one table on each channel alike) and then
 // its Contrast (hue-preserving), blended in by its mask in turn; then the photo's own Whites,
 // Blacks and Contrast, which follow the picture's levels. Raised Whites' scene response, with the

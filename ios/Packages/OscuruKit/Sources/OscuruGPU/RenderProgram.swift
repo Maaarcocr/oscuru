@@ -562,6 +562,12 @@ extension RenderProgram {
                 float(tone.scene?.whiteStretch ?? 0)
                 float(tone.scene?.whiteCeiling ?? 0)
                 uint(rest)
+                // The toe: 0 none, 1 display light, 2 encoded; alpha, beta, weight, fixed amplitude (or −1).
+                uint(tone.toe.map { $0.encoded ? 2 : 1 } ?? 0)
+                float(tone.toe?.alpha ?? 0)
+                float(tone.toe?.beta ?? 0)
+                float(tone.toe?.weight ?? 0)
+                float(tone.toe?.fixed ?? -1)
                 for (mask, channels, toned) in list {
                     uint(mask)
                     uint(channels)
