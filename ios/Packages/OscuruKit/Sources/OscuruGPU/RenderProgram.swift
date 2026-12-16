@@ -419,8 +419,11 @@ struct RenderRun {
         static let middles = Self(rawValue: 8)
         static let backlitShadows = Self(rawValue: 16)
         static let soften = Self(rawValue: 32)
+        /// Positive global Dehaze reads the frame's 90th percentile from the middles.
+        static let dehazeMeter = Self(rawValue: 64)
 
         var needsBase: Bool { !isDisjoint(with: [.soften, .middles]) }
+        var needsMiddles: Bool { !isDisjoint(with: [.middles, .dehazeMeter]) }
         var needsProxy: Bool { needsBase || contains(.clarity) || contains(.dehaze) }
 
         mutating func include(_ amounts: RenderPlan.AdaptiveTone.Amounts) {
@@ -515,6 +518,7 @@ extension RenderProgram {
                 fields.include(tone.amounts)
                 for local in list { fields.include(local.value) }
                 if fields.isEmpty { continue }
+                if tone.amounts.dehaze > 0 { fields.insert(.dehazeMeter) }
                 start(.adaptiveTone(index: index, tone, fields))
                 let at = offset
                 func amounts(_ a: RenderPlan.AdaptiveTone.Amounts) { floats([a.highlights, a.shadows, a.clarity, a.texture, a.dehaze]) }

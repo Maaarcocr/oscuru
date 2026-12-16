@@ -681,7 +681,7 @@ final class RenderPass {
         let soften = needs.contains(.soften) ? try blur(
             proxy, sigma: tone.clarityRadius * edge, format: .r32Float, field: .logLuminance, commands: &commands) : nil
         let contrast = needs.contains(.clarity) ? try clarityField(proxy, blur: soften, commands: &commands) : soften
-        var middles = needs.contains(.middles) ? try adaptiveMiddles(proxy, tone: tone, commands: &commands) : nil
+        var middles = needs.needsMiddles ? try adaptiveMiddles(proxy, tone: tone, commands: &commands) : nil
         var veil: Texture?
         if needs.contains(.dehaze) {
             (veil, middles) = try atmosphere(proxy, tone: tone, middles: middles, commands: &commands)

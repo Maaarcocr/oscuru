@@ -639,6 +639,23 @@ struct RendererTests {
         }
     }
 
+    @Test func positiveDehazeFollowsADimFramesBrightness() throws {
+        // A dim frame takes less of the global amount. A mask keeps its own.
+        let scene = ReferenceImage(width: 160, height: 120) { x, y in
+            if x < 36 && y < 36 { return [0.05, 0.0625, 0.075] }
+            let level = 0.01 + 0.06 * Double(y) / 120
+            return [level, level * 0.75, level * 0.25]
+        }
+        for (amount, local) in [(0.5, 0.0), (1.0, 0.0), (0.6, 0.3)] {
+            let mask = Mask(area: MaskArea(type: "radial"))
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(dehaze: amount),
+                                               local: local == 0 ? [] : [.init(mask: 0, value: .init(dehaze: local))])
+            let edit = plan([.adaptiveTone(tone)], masks: local == 0 ? [] : [mask], proxyEdge: 96)
+            let difference = try compare(renderer, edit, developed: scene, width: 160, height: 120)
+            #expect(difference.meetsSpatial, "Dehaze \(amount) local \(local): \(difference)")
+        }
+    }
+
     @Test func dehazeWithBrightWhiteCoreAndColouredSurround() throws {
         let scene = ReferenceImage(width: 313, height: 160) { x, y in
             if (80..<84).contains(x), (80..<84).contains(y) { return [2, 2, 2] }
