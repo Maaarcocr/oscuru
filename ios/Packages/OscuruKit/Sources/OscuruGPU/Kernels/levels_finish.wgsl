@@ -3,9 +3,9 @@
 // each fitted row (FittedModel.toneLevel), for `render.wgsl`'s `tone_levels`: a Blacks or Whites
 // row's black and white levels, a Contrast row's pivot. One workgroup.
 //
-// `levels` (13 × 1) gets (p1, p50, p99.9, mean), then for Blacks, Whites and Contrast in turn the
+// `levels` (14 × 1) gets (p1, p50, p99.9, mean), then for Blacks, Whites and Contrast in turn the
 // terms of their four rows (`RenderProgram.levelsModel`), one row to a texel (a Contrast row's
-// pivot, then 0).
+// pivot, then 0), then the frame's white (ReferenceRenderer.frameWhite, 0 when not measured).
 
 //! include "common"
 //! include "color"
@@ -17,8 +17,11 @@ struct Params {
     count: i32,
     // The fitted model's offset (RenderProgram.levelsModel).
     model: u32,
-    // Where each percentile lies between the two ranks kept for it.
+    // Where each percentile lies between the two ranks kept for it, the frame's white's last
+    // (`kept` texels 6 and 7).
     fractions: vec4f,
+    // 1 when the frame's white is measured.
+    white: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -71,4 +74,7 @@ fn levels_finish(@builtin(local_invocation_index) local: u32) {
             textureStore(levels, vec2i(i32(1u + 4u * s + r), 0), vec4f(row_terms(s, row, l), 0.0, 0.0));
         }
     }
+    var white = 0.0;
+    if (params.white != 0u) { white = percentile(3); }
+    textureStore(levels, vec2i(13, 0), vec4f(white, 0.0, 0.0, 0.0));
 }

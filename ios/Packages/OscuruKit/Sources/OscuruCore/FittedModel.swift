@@ -666,6 +666,9 @@ public enum FittedModel {
         public var p50: Double
         public var p999: Double
         public var mean: Double
+        /// The frame's white that raised Whites on a colour mosaic follows (`RenderPlan.SceneLevels`):
+        /// log2 of scene-linear luminance, not encoded (`ReferenceRenderer.frameWhite`); nil when not measured.
+        public var white: Double?
 
         public init(p1: Double, p50: Double, p999: Double, mean: Double) {
             self.p1 = p1
