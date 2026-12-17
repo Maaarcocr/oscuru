@@ -81,6 +81,28 @@ public final class Fixtures {
         try? Data(xmp.utf8).write(to: url)
         return url.path
     }
+
+    /// A DNG shared from Lightroom with the preset it was made with (`name`, Contrast +24) embedded,
+    /// and nothing else of a photo: only its preset is kept. Its path.
+    public func sampleDNGPreset(named name: String = "Winter Light") -> String {
+        let xmp = """
+            <rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/">
+              <crs:Preset><rdf:Description crs:Name="\(name)">
+                <crs:Parameters><rdf:Description crs:Contrast2012="+24"/></crs:Parameters>
+              </rdf:Description></crs:Preset>
+            </rdf:Description>
+            """
+        // A little-endian TIFF directory with two entries, XMP and DNGVersion, then the XMP.
+        var dng = Data([73, 73, 42, 0, 8, 0, 0, 0, 2, 0, 0xbc, 0x02, 1, 0])
+        dng += withUnsafeBytes(of: UInt32(xmp.utf8.count).littleEndian) { Data($0) }
+        dng += Data([38, 0, 0, 0, 0x12, 0xc6, 1, 0, 4, 0, 0, 0, 1, 4, 0, 0, 0, 0, 0, 0])
+        dng += Data(xmp.utf8)
+        let folder = root.appending(path: "samples", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appending(path: "Shared.dng")
+        try? dng.write(to: url)
+        return url.path
+    }
 }
 
 /// The words the application keeps or sends, in English.

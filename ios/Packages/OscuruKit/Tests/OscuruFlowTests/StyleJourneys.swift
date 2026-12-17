@@ -80,6 +80,22 @@ final class StyleJourneys: Journey {
         XCTAssertEqual(app.styles.count, 1)
     }
 
+    /// A DNG shared from Lightroom, picked in the conversation that makes styles: only the preset
+    /// embedded in it is kept, as a style, and the library gains no photo.
+    func testADNGPickedAsAPresetKeepsOnlyItsPreset() async throws {
+        await begin()
+        await add(["Lake.dng"])
+        await act("back")
+        await act("newStyle")
+        await act("attachPreset")
+        await act("pick", ["paths": [.string(fixtures.sampleDNGPreset())]])
+        XCTAssertEqual(state("style", "name"), "Winter Light")
+        await act("done")
+        XCTAssertEqual(focus.name, "home")
+        XCTAssertEqual(app.styles.map(\.name), ["Winter Light"])
+        XCTAssertEqual(app.library.photos.count, 1, "the DNG is not added as a photo")
+    }
+
     func testAStyleIsMadeFromWordsAndPicturesThenPutOnPhotos() async throws {
         await begin()
         let ids = await add(["One.dng", "Two.jpg", "Three.dng"])

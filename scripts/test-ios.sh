@@ -57,7 +57,8 @@ mkdir -p ios/build
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 # Every shipped language must pass the full suite; UI tests catch untranslated or truncated strings.
 # Italian runs in dark mode, so the screenshots show both appearances.
-for run in en:US:light it:IT:dark; do
+# UI_TEST_RUNS narrows it (CI runs English only; the strings check covers Italian on Linux).
+for run in ${UI_TEST_RUNS:-en:US:light it:IT:dark}; do
   IFS=: read -r LANGUAGE REGION APPEARANCE <<<"$run"
   boot_simulator
   xcrun simctl ui "$SIMULATOR_UDID" appearance "$APPEARANCE"

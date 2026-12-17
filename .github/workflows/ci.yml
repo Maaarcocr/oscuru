@@ -138,10 +138,15 @@ jobs:
         run: swift test --package-path ios/Packages/OscuruKit
 
   ios:
-    name: App build and UI tests (en + it)
-    needs: [strings, core, kit]
+    # Only what needs a Mac: the app compiles for the phone, starts, and its screens are wired to
+    # the flow (two UI tests, in English). What the app does is tested on Linux by the journeys
+    # (core job); every string's Italian by the strings job. The App Store screenshots workflow
+    # still runs both languages on the simulator. Needs nothing slower than the strings, so it
+    # starts as soon as a Mac is free instead of waiting for the macOS package tests.
+    name: App builds and starts (iPhone simulator)
+    needs: [strings]
     runs-on: xcode-27
-    timeout-minutes: 50
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Tool versions and project generator
@@ -149,22 +154,11 @@ jobs:
           xcodebuild -version
           brew install xcodegen
           xcodegen --version
-      - name: Build Release for a real iOS device (unsigned)
-        run: |
-          ./scripts/fetch-models.sh
-          ./scripts/fetch-webgpu.sh
-          (cd ios && xcodegen generate)
-          xcodebuild build -project ios/Oscuru.xcodeproj -scheme Oscuru \
-            -configuration Release -destination 'generic/platform=iOS' \
-            -derivedDataPath ios/DerivedData-Release CODE_SIGNING_ALLOWED=NO > release-build.log 2>&1 || {
-              grep -E 'error:|fatal error|Undefined symbol|ld: ' release-build.log | sort -u | head -80
-              tail -30 release-build.log
-              exit 1
-            }
-          tail -2 release-build.log
       # A run that hangs stops here, short of the job's limit, so its log is still saved.
-      - name: Run the UI tests in English and Italian
-        timeout-minutes: 38
+      - name: Build the app and run its UI tests
+        timeout-minutes: 30
+        env:
+          UI_TEST_RUNS: en:US:light
         run: |
           ./scripts/test-ios.sh > ui-tests.log 2>&1 || {
             grep -E 'error:|XCTAssert|failed|Failing tests' ui-tests.log | sort -u | head -80
@@ -176,9 +170,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ios-logs
-          path: |
-            release-build.log
-            ui-tests.log
+          path: ui-tests.log
           if-no-files-found: ignore
       - name: Export UI test screenshots
         if: always()

@@ -51,7 +51,7 @@ swift run --package-path ios/Packages/OscuruKit oscuru-cli ls   # the app withou
 UPDATE_API_DOCS=1 swift test --package-path ios/Packages/OscuruKit   # after changing the photo API
 python3 scripts/check-strings.py
 (cd ios && xcodegen generate)
-./scripts/test-ios.sh                                    # macOS: UI tests in English and Italian
+./scripts/test-ios.sh                                    # macOS: app UI tests (CI: English only; UI_TEST_RUNS=en:US:light)
 ./scripts/app-store-screenshots.sh                      # macOS: the App Store's captures; node scripts/app-store/compose.js captions them
 (cd server && npm ci && npm run check && npm test)      # the server (Node 22.18+); end-to-end run in server/README.md
 ```
