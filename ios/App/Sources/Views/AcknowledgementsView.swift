@@ -40,7 +40,7 @@ struct AcknowledgementsView: View {
                     Text(verbatim: "SAM 3").font(.headline)
                     Text(verbatim: "Meta Platforms, Inc.")
                         .font(.subheadline)
-                    Text(.acknowledgementsSam3)
+                    Text(.acknowledgementsMasksModel)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
