@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import OscuruCore
 import XCTest
 
@@ -63,9 +64,14 @@ final class StyleJourneys: Journey {
         await act("attachPreset")
         XCTAssertEqual(focus.name, "request")
         XCTAssertEqual(focus.state["kind"], "preset")
+        // A screen drawing the style's name hears it change (the title shows it).
+        guard case .newStyle(let making)? = app.sheet else { return XCTFail("the style is being made") }
+        let renamed = Renamed()
+        withObservationTracking { _ = making.name } onChange: { renamed.heard = true }
         await act("pick", ["paths": [.string(fixtures.samplePreset())]])
         XCTAssertEqual(focus.name, "style.conversation")
         XCTAssertEqual(state("style", "name"), "Faded Summer")
+        XCTAssertTrue(renamed.heard, "the name is observed")
 
         // One that cannot be read is said to be, and nothing changes.
         await act("attachPreset")
@@ -119,4 +125,8 @@ final class StyleJourneys: Journey {
         await act("dismiss")
         XCTAssertEqual(focus.name, "home")
     }
+}
+
+private final class Renamed: @unchecked Sendable {
+    var heard = false
 }

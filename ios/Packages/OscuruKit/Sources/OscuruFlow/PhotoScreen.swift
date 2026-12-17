@@ -92,6 +92,7 @@ public final class PhotoScreen: Screen, Hashable {
 /// of the person's photos (`canvas`, with a conversation of its own, so the photo itself never
 /// changes), names it and saves it, and changes it when asked.
 @MainActor
+@Observable
 public final class StyleSession {
     /// The working copy the look is made on, and the assistant at work on it.
     public let canvas: PhotoEditor
