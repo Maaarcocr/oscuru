@@ -39,8 +39,8 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
 
     private let folder: URL
     private let threads: Int
-    /// Reads the picture in place of `image.onnx` (the Neural Engine's own model, on Apple devices).
-    private let imagePass: SAM3ImagePass?
+    /// Runs some of the models in place of ONNX Runtime (Core ML's conversions, on Apple devices).
+    private let accelerator: SAM3Accelerator?
     private let lock = NSLock()
     private var loaded: [File: ONNXModel] = [:]
     private var prompts: [(features: [Float], valid: [Int64])]?
@@ -48,13 +48,13 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
     private var reading: (picture: FinderPicture, features: [ONNXModel.Output])?
 
     /// The files in `folder`, with ONNX Runtime loaded from `library` (ignored on iPhone, where it
-    /// is linked in); each run on up to `threads` threads (0: ONNX Runtime's choice). With
-    /// `imagePass`, the picture is read by it instead of `image.onnx`.
-    public init(models folder: URL, library: String, threads: Int = 0, imagePass: SAM3ImagePass? = nil) throws {
+    /// is linked in); each run on up to `threads` threads (0: ONNX Runtime's choice). Files
+    /// `accelerator` runs are run by it instead.
+    public init(models folder: URL, library: String, threads: Int = 0, accelerator: SAM3Accelerator? = nil) throws {
         try ONNXModel.load(library: library)
         self.folder = folder
         self.threads = threads
-        self.imagePass = imagePass
+        self.accelerator = accelerator
     }
 
     public static func hasModels(in folder: URL) -> Bool {
@@ -66,7 +66,7 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
             loaded = [:]
             reading = nil
         }
-        imagePass?.letGo()
+        accelerator?.letGo()
     }
 
     private func model(_ file: File) throws -> ONNXModel {
@@ -76,6 +76,12 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
             loaded[file] = model
             return model
         }
+    }
+
+    /// `file` on `inputs`, by the accelerator if it runs it, otherwise by ONNX Runtime.
+    private func run(_ file: File, _ inputs: [ONNXModel.Input], outputs: [String]) throws -> [ONNXModel.Output] {
+        if let accelerator, accelerator.runs(file) { return try accelerator.run(file, inputs, outputs: outputs) }
+        return try model(file).run(inputs, outputs: outputs)
     }
 
     /// prompts.bin: for each prompt, 32 × 256 features then 32 flags (1 a token, 0 padding), as
@@ -103,8 +109,7 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
         if let kept = lock.withLock({ reading }), kept.picture == picture { return kept.features }
         let side = Self.side
         let input = Tensors.planes(picture, width: side, height: side, mean: [0.5, 0.5, 0.5], spread: [0.5, 0.5, 0.5])
-        let features = try imagePass?.run(pixels: input, side: side)
-            ?? model(.image).run([.init("pixels", shape: [1, 3, side, side], input)], outputs: ["d0", "d1", "d2", "t0", "t1", "t2"])
+        let features = try run(.image, [.init("pixels", shape: [1, 3, side, side], input)], outputs: ["d0", "d1", "d2", "t0", "t1", "t2"])
         lock.withLock { reading = (picture, features) }
         return features
     }
@@ -116,7 +121,7 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
         var inputs = (0..<3).map { ONNXModel.Input("d\($0)", shape: features[$0].shape, features[$0].values) }
         inputs.append(.init("prompt", shape: [1, 32, 256], words))
         inputs.append(.init("valid", shape: [1, 32], integers: valid))
-        let outputs = try model(.detect).run(inputs, outputs: ["scores", "masks", "semantic"])
+        let outputs = try run(.detect, inputs, outputs: ["scores", "masks", "semantic"])
         return (outputs[0], outputs[1], outputs[2])
     }
 
@@ -168,16 +173,19 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
         var inputs = (3..<6).map { ONNXModel.Input("t\($0 - 3)", shape: features[$0].shape, features[$0].values) }
         inputs.append(.init("points", shape: [1, 1, all.count, 2], all.flatMap { [Float($0[0] * side), Float($0[1] * side)] }))
         inputs.append(.init("labels", shape: [1, 1, all.count], integers: points.map { _ in Int64(1) } + exclude.map { _ in Int64(0) }))
-        let outputs = try model(.tap).run(inputs, outputs: ["masks", "object"])
+        let outputs = try run(.tap, inputs, outputs: ["masks", "object"])
         return (outputs[0], outputs[1])
     }
 
     public func depth(in picture: FinderPicture) -> DepthMap? { nil }
 }
 
-/// What reads a picture for `SAM3Finder` in place of `image.onnx`: the six feature levels, d0–d2
-/// for the detector and t0–t2 for the tracker, from pixels as `image.onnx` takes them.
-public protocol SAM3ImagePass: AnyObject, Sendable {
-    func run(pixels: [Float], side: Int) throws -> [ONNXModel.Output]
+/// What runs some of `SAM3Finder`'s models in place of ONNX Runtime: the same inputs in, by name,
+/// and the same outputs out as the ONNX file.
+public protocol SAM3Accelerator: AnyObject, Sendable {
+    /// Whether it runs `file`.
+    func runs(_ file: SAM3Finder.File) -> Bool
+    func run(_ file: SAM3Finder.File, _ inputs: [ONNXModel.Input], outputs: [String]) throws -> [ONNXModel.Output]
+    /// Lets go of the models it holds.
     func letGo()
 }

@@ -25,9 +25,6 @@ struct DiagnosticsView: View {
                     Button(.diagnosticsRunMasksTest) { diagnostics.testMasks(.processor) }
                         .disabled(diagnostics.isTestingMasks)
                         .accessibilityIdentifier("diagnostics.masksTest")
-                    Button(.diagnosticsRunMasksTestCoreML) { diagnostics.testMasks(.neuralEngine) }
-                        .disabled(diagnostics.isTestingMasks)
-                        .accessibilityIdentifier("diagnostics.masksTestCoreML")
                     Button(.diagnosticsRunMasksTestGraphics) { diagnostics.testMasks(.graphics) }
                         .disabled(diagnostics.isTestingMasks)
                         .accessibilityIdentifier("diagnostics.masksTestGraphics")
