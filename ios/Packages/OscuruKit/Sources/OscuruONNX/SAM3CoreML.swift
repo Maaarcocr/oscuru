@@ -2,56 +2,90 @@
     import CoreML
     import Foundation
 
-    /// SAM 3.1's image pass as a Core ML model (`SAM3ImagePass.mlmodelc`, 4-bit weights, computed in
-    /// half precision), so the Neural Engine can read the picture; the detector and taps stay on ONNX
-    /// Runtime. scripts/fetch-models.sh fetches and compiles it on macOS. The same pixels in, the
-    /// same six feature levels out as `image.onnx`.
-    public final class SAM3CoreMLImagePass: SAM3ImagePass, @unchecked Sendable {
-        private let url: URL
+    /// SAM 3.1's image pass and detector as Core ML models (`SAM3ImagePass.mlmodelc` and
+    /// `SAM3DetectPass.mlmodelc`, 4-bit weights, computed in half precision), so the iPhone's
+    /// graphics chip can run them; taps stay on ONNX Runtime. scripts/fetch-models.sh fetches and
+    /// compiles them on macOS. The same inputs in and the same outputs out as `image.onnx` and
+    /// `detect.onnx`.
+    public final class SAM3CoreML: SAM3Accelerator, @unchecked Sendable {
+        private let folder: URL
         private let units: MLComputeUnits
         private let lock = NSLock()
-        private var model: MLModel?
+        private var loaded: [SAM3Finder.File: MLModel] = [:]
 
-        public static let outputs = ["d0", "d1", "d2", "t0", "t1", "t2"]
+        /// The compiled model for each file it can run in place of ONNX Runtime.
+        public static let compiled: [SAM3Finder.File: String] = [.image: "SAM3ImagePass.mlmodelc", .detect: "SAM3DetectPass.mlmodelc"]
 
-        /// The compiled model at `url`, on `units` (all: Core ML chooses, the Neural Engine first).
-        public init(compiled url: URL, units: MLComputeUnits = .all) {
-            self.url = url
+        /// The compiled models in `folder`, on `units` (all: Core ML chooses).
+        public init(models folder: URL, units: MLComputeUnits = .all) {
+            self.folder = folder
             self.units = units
         }
 
-        private func loaded() throws -> MLModel {
+        /// Where the compiled model for `file` is in `folder`, if it is there.
+        public static func url(_ file: SAM3Finder.File, in folder: URL) -> URL? {
+            guard let name = compiled[file] else { return nil }
+            let url = folder.appendingPathComponent(name, isDirectory: true)
+            return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        }
+
+        public func runs(_ file: SAM3Finder.File) -> Bool { Self.url(file, in: folder) != nil }
+
+        private func model(_ file: SAM3Finder.File) throws -> MLModel {
             try lock.withLock {
-                if let model { return model }
+                if let model = loaded[file] { return model }
+                guard let url = Self.url(file, in: folder) else { throw ONNXModel.Failure(description: "no Core ML model for \(file.rawValue)") }
                 let configuration = MLModelConfiguration()
                 configuration.computeUnits = units
                 let model = try MLModel(contentsOf: url, configuration: configuration)
-                self.model = model
+                loaded[file] = model
                 return model
             }
         }
 
-        /// Loads the model now and says how many seconds that took. The first load on a chip compiles
-        /// the model for it, and Core ML keeps that copy for later loads until the app or iOS is
-        /// updated: on an iPhone 18 Pro (iOS 27) the Neural Engine's first load takes over a minute, the
-        /// ones after it under a second. So the app does this ahead of time, in the background.
-        @discardableResult
-        public func prepare() throws -> Double {
-            let start = Date()
-            _ = try loaded()
-            return Date().timeIntervalSince(start)
+        public func run(_ file: SAM3Finder.File, _ inputs: [ONNXModel.Input], outputs: [String]) throws -> [ONNXModel.Output] {
+            let model = try model(file)
+            var features: [String: MLMultiArray] = [:]
+            for input in inputs {
+                let shape = input.shape.map { NSNumber(value: $0) }
+                let array: MLMultiArray
+                if let floats = input.floats {
+                    array = try MLMultiArray(shape: shape, dataType: .float32)
+                    // A fresh array is contiguous: strides are those of the shape.
+                    array.withUnsafeMutableBytes { raw, _ in floats.withUnsafeBytes { raw.copyMemory(from: $0) } }
+                } else {
+                    // Core ML takes whole numbers as 32-bit.
+                    let integers = (input.integers ?? []).map { Int32(clamping: $0) }
+                    array = try MLMultiArray(shape: shape, dataType: .int32)
+                    array.withUnsafeMutableBytes { raw, _ in integers.withUnsafeBytes { raw.copyMemory(from: $0) } }
+                }
+                features[input.name] = array
+            }
+            let result = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: features))
+            return try outputs.map { name in
+                guard let array = result.featureValue(for: name)?.multiArrayValue else {
+                    throw ONNXModel.Failure(description: "the Core ML \(file.rawValue) gave no \(name)")
+                }
+                // MLShapedArray reads any layout and precision the model handed back.
+                let shaped = MLShapedArray<Float>(converting: array)
+                return ONNXModel.Output(shape: shaped.shape, values: shaped.scalars)
+            }
+        }
+
+        public func letGo() {
+            lock.withLock { loaded = [:] }
         }
 
         /// Where Core ML would run each step of the model at `url` on `units`, by Core ML's own
         /// plan for this machine: for each chip, how many steps and what share of Core ML's estimate
-        /// of the work, and which kinds of step run anywhere but the Neural Engine. Steps that only
-        /// hold weights are left out.
+        /// of the work, and which kinds of step run anywhere but the chip doing most. Steps that
+        /// only hold weights are left out.
         public static func computePlan(compiled url: URL, units: MLComputeUnits) async throws -> String {
             let configuration = MLModelConfiguration()
             configuration.computeUnits = units
             let plan = try await MLComputePlan.load(contentsOf: url, configuration: configuration)
             guard case .program(let program) = plan.modelStructure, let main = program.functions["main"] else {
-                throw ONNXModel.Failure(description: "the Core ML image pass is not an ML program with a main function")
+                throw ONNXModel.Failure(description: "\(url.lastPathComponent) is not an ML program with a main function")
             }
             struct Chip {
                 var steps = 0
@@ -77,37 +111,15 @@
             }
             walk(main.block)
             let total = max(chips.values.reduce(0) { $0 + $1.cost }, .leastNonzeroMagnitude)
-            return chips.sorted { $0.value.cost > $1.value.cost }.map { name, chip in
-                var line = String(format: "%@: %d steps, %.0f%% of the work", name, chip.steps, 100 * chip.cost / total)
-                if name != "Neural Engine" {
-                    let kinds = chip.kinds.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
+            let sorted = chips.sorted { $0.value.cost > $1.value.cost }
+            return sorted.enumerated().map { index, entry in
+                var line = String(format: "%@: %d steps, %.0f%% of the work", entry.key, entry.value.steps, 100 * entry.value.cost / total)
+                if index > 0 {
+                    let kinds = entry.value.kinds.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
                     line += " (" + kinds.map { "\($0.key) \($0.value)" }.joined(separator: ", ") + ")"
                 }
                 return line
             }.joined(separator: "\n")
-        }
-
-        public func run(pixels: [Float], side: Int) throws -> [ONNXModel.Output] {
-            let model = try loaded()
-            let input = try MLMultiArray(shape: [1, 3, side, side].map { NSNumber(value: $0) }, dataType: .float32)
-            input.withUnsafeMutableBytes { raw, strides in
-                // A fresh array is contiguous: strides are those of the shape.
-                precondition(strides.last == 1)
-                pixels.withUnsafeBytes { raw.copyMemory(from: $0) }
-            }
-            let result = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: ["pixels": input]))
-            return try Self.outputs.map { name in
-                guard let array = result.featureValue(for: name)?.multiArrayValue else {
-                    throw ONNXModel.Failure(description: "the Core ML image pass gave no \(name)")
-                }
-                // MLShapedArray reads any layout and precision the model handed back.
-                let shaped = MLShapedArray<Float>(converting: array)
-                return ONNXModel.Output(shape: shaped.shape, values: shaped.scalars)
-            }
-        }
-
-        public func letGo() {
-            lock.withLock { model = nil }
         }
     }
 #endif

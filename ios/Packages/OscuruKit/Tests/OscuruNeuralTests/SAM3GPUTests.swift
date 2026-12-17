@@ -109,7 +109,7 @@ final class SAM3GPUTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["OSCURU_SAM3_GPU"] != nil else { throw XCTSkip("set OSCURU_SAM3_GPU to score SAM 3.1 on the GPU") }
         let pass = try pass(arithmetic)
         guard FileManager.default.fileExists(atPath: Self.library) else { throw XCTSkip("ONNX Runtime has not been fetched (scripts/fetch-webgpu.sh)") }
-        let finder = try SAM3Finder(models: Self.models, library: Self.library, imagePass: pass)
+        let finder = try SAM3Finder(models: Self.models, library: Self.library, accelerator: pass)
         let report = try FinderReference.score(finder)
         print("SAM 3.1 on the GPU, \(arithmetic.rawValue):\n\(report.described)")
         let exported: [FinderReference.Kind: (iou: Double, mistakes: Int)] = [.subject: (0.901, 0), .people: (0.844, 1), .sky: (0.893, 3), .object: (0.837, 0)]

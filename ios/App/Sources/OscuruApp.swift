@@ -53,11 +53,6 @@ struct OscuruApp: App {
                 .task(priority: .background) {
                     if !UITesting.isActive { await ObjectSelection.prepare() }
                 }
-                // SAM 3.1 compiled for the Neural Engine once per update, before the speed test wants it:
-                // the first compile takes over a minute on an iPhone 18 Pro.
-                .task(priority: .background) {
-                    if !UITesting.isActive { await Diagnostics.shared.prepareNeuralEngine() }
-                }
         }
     }
 }

@@ -10,9 +10,10 @@
 # (`SAM3Finder`): image.onnx (+ _data), detect.onnx (+ _data), tap.onnx, prompts.bin and the licence,
 # from Oscuru's own public bucket (models.oscuru.com, Cloudflare R2; SAM3_URL to change it), checked
 # against known checksums. On macOS it goes to ios/Models/SAM3, which the app bundles, with the
-# image pass also as a Core ML model for the Neural Engine (SAM3ImagePass, 4-bit, about 250 MB,
-# from SAM3_COREML_URL, compiled like the depth model); elsewhere to ios/ModelSources/onnx/sam3, for the tests. SAM3_MODELS=0
-# leaves it out (CI's UI tests, which don't use it).
+# image pass and the detector also as Core ML models for the graphics chip (SAM3ImagePass and
+# SAM3DetectPass, 4-bit, about 270 MB, from SAM3_COREML_URL, compiled like the depth model);
+# elsewhere to ios/ModelSources/onnx/sam3, for the tests. SAM3_MODELS=0 leaves it out (CI's UI
+# tests, which don't use it).
 #
 # With ONNX (the default on Linux, or ONNX_MODELS=1), also the models Oscuru carries for masks
 # (`ONNXFinder`, chosen by their scores on ios/Tests/MaskReference), into ios/ModelSources/onnx:
@@ -87,13 +88,17 @@ SAM3=(
   "1c3e559929311a44ad038042141a55f67a2b73533d762e3e1425cb9478ea68ca prompts.bin"
   "bec48f70bd37bf8280a9d1ebf01642d26086f6122ba735baa08fe03c5a6e7448 SAM-LICENSE.txt"
 )
-# The Core ML image pass, with Core ML's own attention step in each layer (the iPhone 18 Pro's Neural
-# Engine compiles that far faster than attention spelled out as matrix products and a softmax).
-SAM3_COREML_URL="${SAM3_COREML_URL:-https://models.oscuru.com/sam31-coreml-v2/SAM3ImagePass.mlpackage}"
+# The image pass and the detector as Core ML models, for the iPhone's graphics chip.
+SAM3_COREML_URL="${SAM3_COREML_URL:-https://models.oscuru.com/sam31-coreml-v2}"
 SAM3_COREML=(
   "1ec055bf473b7dc7b5cf5c9cf1555c3b71d4b97f4d5387eed8a5076cdb722499 Manifest.json"
   "a28165fcbc95b470e16a09fedea49f48f26c4dbc1d4d202c8b4c0ec1bf3f5caf Data/com.apple.CoreML/model.mlmodel"
   "516ea3e4badf5e72cb2447ab9fe5330c154365fbfd33c74acc6dad1fe35760f9 Data/com.apple.CoreML/weights/weight.bin"
+)
+SAM3_COREML_DETECT=(
+  "1301c6d5c509a60dc6b8504c6528aac0b84d98992b116ddf78f8e853df90caab Manifest.json"
+  "bd260b572ca1246d6c3885ec8437110921d27b95161acdb891f2dd7a28bc51f1 Data/com.apple.CoreML/model.mlmodel"
+  "fff225129bf54d59030dacb7e42939e61903491679075bcf4c2a9e7e694864df Data/com.apple.CoreML/weights/weight.bin"
 )
 
 fetch "apple/coreml-depth-anything-v2-small" "cfef6f6f2a70783dedc0bfae40cecbc2052285d3" "${DEPTH[@]}"
@@ -122,7 +127,8 @@ if [[ -z "$SAM3_URL" || "${SAM3_MODELS:-1}" == "0" ]]; then
 elif [[ "$(uname -s)" == "Darwin" ]]; then
   fetch_from "$COMPILED/SAM3" "$SAM3_URL" "${SAM3[@]}"
   # Compiled into ios/Models below, with the depth model.
-  fetch_from "$SOURCES/SAM3ImagePass.mlpackage" "$SAM3_COREML_URL" "${SAM3_COREML[@]}"
+  fetch_from "$SOURCES/SAM3ImagePass.mlpackage" "$SAM3_COREML_URL/SAM3ImagePass.mlpackage" "${SAM3_COREML[@]}"
+  fetch_from "$SOURCES/SAM3DetectPass.mlpackage" "$SAM3_COREML_URL/SAM3DetectPass.mlpackage" "${SAM3_COREML_DETECT[@]}"
   echo "SAM 3.1: $COMPILED/SAM3"
 else
   fetch_from "$SOURCES/onnx/sam3" "$SAM3_URL" "${SAM3[@]}"

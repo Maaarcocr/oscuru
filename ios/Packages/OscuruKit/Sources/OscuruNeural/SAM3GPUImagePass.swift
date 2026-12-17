@@ -11,7 +11,10 @@ import OscuruONNX
 /// follow the model's exact maths to about 0.005%) or with the transformer's matmuls in 16-bit
 /// arithmetic (about 0.1-0.4% from it). ONNX Runtime on the processor rounds activations to 8 bits
 /// inside each 4-bit matmul, and lands 3-8% from it.
-public final class SAM3GPUImagePass: SAM3ImagePass, @unchecked Sendable {
+///
+/// As a `SAM3Accelerator` it runs `image.onnx` for `SAM3Finder`, taking its `pixels` and giving the
+/// outputs asked for by name (d0-d2, t0-t2).
+public final class SAM3GPUImagePass: SAM3Accelerator, @unchecked Sendable {
     /// The arithmetic of the transformer's matmuls.
     public enum Arithmetic: String, Sendable, CaseIterable {
         case float32 = "32-bit floats"
@@ -38,6 +41,20 @@ public final class SAM3GPUImagePass: SAM3ImagePass, @unchecked Sendable {
                 throw ONNXModel.Failure(description: "the GPU image pass reads \(prepared.weights.side) × \(prepared.weights.side) pixels, not \(side)")
             }
             return try prepared.run(pixels: pixels)
+        }
+    }
+
+    public func runs(_ file: SAM3Finder.File) -> Bool { file == .image }
+
+    public func run(_ file: SAM3Finder.File, _ inputs: [ONNXModel.Input], outputs names: [String]) throws -> [ONNXModel.Output] {
+        guard file == .image, let input = inputs.first(where: { $0.name == "pixels" }), let pixels = input.floats, input.shape.count == 4 else {
+            throw ONNXModel.Failure(description: "the GPU image pass runs only image.onnx, on its pixels")
+        }
+        let all = try run(pixels: pixels, side: Int(input.shape[3]))
+        let order = ["d0", "d1", "d2", "t0", "t1", "t2"]
+        return try names.map { name in
+            guard let index = order.firstIndex(of: name) else { throw ONNXModel.Failure(description: "the image pass gives no \(name)") }
+            return all[index]
         }
     }
 
