@@ -119,14 +119,32 @@ final class Prepared {
             return text
         }
 
-        func gemm(a: Int, b: Int, act: Int, out: Int) throws -> Kernel {
-            let constants = ["A_MODE": "\(a)", "B_MODE": "\(b)", "ACT": "\(act)", "OUT": "\(out)"]
-            return try gpu.kernel(try Kernels.source("gemm", constants), label: "gemm[\(a)\(b)\(act)\(out)]")
+        /// The matmul kernel for these modes (gemm_common.wgsl), making `tile` (rows, columns; 64 or
+        /// 128 each) of the output a workgroup.
+        func gemm(a: Int, b: Int, act: Int, out: Int, tile: Tile) throws -> Kernel {
+            let constants = ["A_MODE": "\(a)", "B_MODE": "\(b)", "ACT": "\(act)", "OUT": "\(out)", "TM": "\(tile.rows)", "TN": "\(tile.columns)"]
+            return try gpu.kernel(try Kernels.source("gemm", constants), label: "gemm[\(a)\(b)\(act)\(out) \(tile.rows)×\(tile.columns)]")
         }
 
-        /// Workgroups for an M × N matmul: one a tile, up to `most`, each then taking tiles in turn.
-        static func groups(m: Int, n: Int, most: Int = 192) -> Int {
-            min(most, ((m + 63) / 64) * ((n + 63) / 64))
+        struct Tile: Equatable {
+            var rows: Int
+            var columns: Int
+
+            /// 128 × 128 for the transformer's matmuls, 64 wide for the necks' thin ones.
+            init(m: Int, n: Int) {
+                rows = m >= 512 ? 128 : 64
+                columns = n >= 128 ? 128 : 64
+            }
+
+            init(rows: Int, columns: Int) {
+                self.rows = rows
+                self.columns = columns
+            }
+
+            /// Workgroups for an M × N matmul: one a tile, up to `most`, each then taking tiles in turn.
+            func groups(m: Int, n: Int, most: Int = 192) -> Int {
+                min(most, ((m + rows - 1) / rows) * ((n + columns - 1) / columns))
+            }
         }
     }
 
@@ -211,11 +229,12 @@ final class Prepared {
         _ commands: inout Commands, _ mode: Gemm, a: Buffer, weights: Buffer, scales: Buffer? = nil, bias: Buffer, out: Buffer,
         m: Int, n: Int, k: Int, blocks: Int = 0, bOffset: Int = 0, sOffset: Int = 0, biasOffset: Int = 0, extra: Buffer? = nil
     ) throws {
-        let kernel = try kernels.gemm(a: mode.a, b: mode.b, act: mode.act, out: mode.out)
+        let tile = Kernels.Tile(m: m, n: n)
+        let kernel = try kernels.gemm(a: mode.a, b: mode.b, act: mode.act, out: mode.out, tile: tile)
         var params = Params()
         for value in [m, n, k, mode.width, mode.height, mode.channels, blocks, bOffset, sOffset, biasOffset, 0, 0] { params.uint(value) }
         commands.dispatch(
-            kernel, width: Kernels.groups(m: m, n: n) * kernel.workgroupSize.x,
+            kernel, width: tile.groups(m: m, n: n) * kernel.workgroupSize.x,
             [.params(params), .buffer(a), .buffer(weights), .buffer(scales ?? zero), .buffer(bias), .buffer(out), .buffer(extra ?? zero)])
     }
 

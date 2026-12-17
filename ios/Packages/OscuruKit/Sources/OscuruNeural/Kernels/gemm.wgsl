@@ -1,55 +1,81 @@
-// out = epilogue(A · Bᵀ + bias) in plain 32-bit arithmetic, for any graphics processor: each of
-// 256 invocations makes 4 × 4 of a 64 × 64 tile, from tiles of A and B staged 32 deep.
+// out = epilogue(A · Bᵀ + bias) in plain 32-bit arithmetic, for any graphics processor. A workgroup
+// of 256 invocations (16 × 16) makes a TM × TN tile from tiles of A and B staged 16 deep, each
+// invocation TM / 16 × TN / 16 of it: groups of four rows (and of four columns) 64 apart, so that
+// neighbouring invocations read neighbouring vectors.
+//
+// TM, TN: 64 or 128. Big tiles read A and B fewer times over (what bounds a phone's matmuls as much
+// as its arithmetic); 64 wide for the thin matmuls of the necks.
 //! include "gemm_common"
 
-const TILE: u32 = 64u;
-const DEPTH: u32 = 32u;
+const TM: u32 = {{TM}}u;
+const TN: u32 = {{TN}}u;
+const RM: u32 = TM / 64u; // groups of four rows an invocation
+const RN: u32 = TN / 64u; // and of four columns
+const DEPTH: u32 = 16u;
 
-// A's tile as columns (k, then m) and B's as columns (k, then n), so each invocation reads its four
-// rows and its four columns side by side.
-var<workgroup> tileA: array<f32, 2048>; // [DEPTH][TILE]
-var<workgroup> tileB: array<f32, 2048>;
+// A's tile as columns (k, then m) and B's as columns (k, then n), in vectors of four.
+var<workgroup> tileA: array<vec4<f32>, TM * DEPTH / 4u>;
+var<workgroup> tileB: array<vec4<f32>, TN * DEPTH / 4u>;
 
 @compute @workgroup_size(256)
 fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-    let tilesM = (p.m + TILE - 1u) / TILE;
-    let tiles = tilesM * ((p.n + TILE - 1u) / TILE);
-    let tx = local % 16u; // this invocation's columns: n0 + 4 tx ..
-    let ty = local / 16u; // and rows: m0 + 4 ty ..
-    // Tiles one after the other down a column of B, so a workgroup's B stays in the caches.
+    let tilesM = (p.m + TM - 1u) / TM;
+    let tiles = tilesM * ((p.n + TN - 1u) / TN);
+    let tx = local % 16u; // this invocation's columns: n0 + 4 tx + 64 j ..
+    let ty = local / 16u; // and rows: m0 + 4 ty + 64 i ..
     for (var tile = group.x; tile < tiles; tile += groups.x) {
-        let m0 = (tile % tilesM) * TILE;
-        let n0 = (tile / tilesM) * TILE;
-        var acc: array<vec4<f32>, 4>;
-        for (var i = 0u; i < 4u; i++) { acc[i] = vec4<f32>(0.0); }
+        let m0 = (tile % tilesM) * TM;
+        let n0 = (tile / tilesM) * TN;
+        // acc[4 (RN i + j) + r]: row 4 ty + 64 i + r, columns 4 tx + 64 j ..
+        var acc: array<vec4<f32>, 4u * RM * RN>;
+        for (var i = 0u; i < 4u * RM * RN; i++) { acc[i] = vec4<f32>(0.0); }
         for (var k0 = 0u; k0 < p.k; k0 += DEPTH) {
-            // A: 64 rows × 32 deep, eight values an invocation.
-            for (var i = 0u; i < 8u; i++) {
+            // A: TM rows × 16 deep, TM / 16 values an invocation.
+            for (var i = 0u; i < TM / 16u; i++) {
                 let index = local + 256u * i;
                 let row = index / DEPTH;
                 let kk = index % DEPTH;
-                tileA[kk * TILE + row] = loadA(m0 + row, k0 + kk);
+                tileA[(kk * TM + row) / 4u][row % 4u] = loadA(m0 + row, k0 + kk);
             }
-            // B: 64 rows × 32 deep, eight values (one word of 4-bit B) an invocation.
-            let row = local / 4u;
-            let part = local % 4u;
-            let values = loadB8(n0 + row, k0 + part * 8u);
-            for (var j = 0u; j < 8u; j++) { tileB[(part * 8u + j) * TILE + row] = values[j]; }
+            // B: TN rows × 16 deep, eight values (one word of 4-bit B) an invocation.
+            if (local < TN * 2u) {
+                let row = local / 2u;
+                let part = local % 2u;
+                let values = loadB8(n0 + row, k0 + part * 8u);
+                for (var j = 0u; j < 8u; j++) {
+                    let kk = part * 8u + j;
+                    tileB[(kk * TN + row) / 4u][row % 4u] = values[j];
+                }
+            }
             workgroupBarrier();
             for (var kk = 0u; kk < DEPTH; kk++) {
-                let ai = kk * TILE + ty * 4u;
-                let bi = kk * TILE + tx * 4u;
-                let av = vec4<f32>(tileA[ai], tileA[ai + 1u], tileA[ai + 2u], tileA[ai + 3u]);
-                let bv = vec4<f32>(tileB[bi], tileB[bi + 1u], tileB[bi + 2u], tileB[bi + 3u]);
-                acc[0] = fma(vec4<f32>(av.x), bv, acc[0]);
-                acc[1] = fma(vec4<f32>(av.y), bv, acc[1]);
-                acc[2] = fma(vec4<f32>(av.z), bv, acc[2]);
-                acc[3] = fma(vec4<f32>(av.w), bv, acc[3]);
+                var bv: array<vec4<f32>, RN>;
+                for (var j = 0u; j < RN; j++) { bv[j] = tileB[(kk * TN + 64u * j) / 4u + tx]; }
+                for (var i = 0u; i < RM; i++) {
+                    let av = tileA[(kk * TM + 64u * i) / 4u + ty];
+                    for (var j = 0u; j < RN; j++) {
+                        let at = 4u * (RN * i + j);
+                        acc[at] = fma(vec4<f32>(av.x), bv[j], acc[at]);
+                        acc[at + 1u] = fma(vec4<f32>(av.y), bv[j], acc[at + 1u]);
+                        acc[at + 2u] = fma(vec4<f32>(av.z), bv[j], acc[at + 2u]);
+                        acc[at + 3u] = fma(vec4<f32>(av.w), bv[j], acc[at + 3u]);
+                    }
+                }
             }
             workgroupBarrier();
         }
-        for (var i = 0u; i < 4u; i++) {
-            for (var j = 0u; j < 4u; j++) { finish(m0 + ty * 4u + i, n0 + tx * 4u + j, acc[i][j]); }
+        for (var i = 0u; i < RM; i++) {
+            for (var j = 0u; j < RN; j++) {
+                for (var r = 0u; r < 4u; r++) {
+                    let value = acc[4u * (RN * i + j) + r];
+                    let m = m0 + 4u * ty + 64u * i + r;
+                    let n = n0 + 4u * tx + 64u * j;
+                    finish(m, n, value.x);
+                    finish(m, n + 1u, value.y);
+                    finish(m, n + 2u, value.z);
+                    finish(m, n + 3u, value.w);
+                }
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 // SAM 3's image attention: 16 heads of 64, with 2D rotary position embeddings, over windows of the
 // patch grid (or the whole grid). One invocation per query, keys taken 32 at a time with a running
-// softmax, everything in 32-bit floats.
+// softmax, everything in 32-bit floats, in vectors of four.
 //
 // `qkv` holds each token's queries, keys and values (3 × 1024 floats, head h at 64 h); `rope` each
 // position's cosines then sines for the 32 pairs of dimensions (positions counted within a window);
@@ -18,8 +18,8 @@ struct Params {
 @group(0) @binding(3) var<storage, read_write> out: array<f32>;
 
 const KEYS: u32 = 32u;
-var<workgroup> keys: array<f32, 2048>;   // [KEYS][64]
-var<workgroup> values: array<f32, 2048>;
+var<workgroup> keys: array<vec4<f32>, 512>; // [KEYS][16]
+var<workgroup> values: array<vec4<f32>, 512>;
 
 // The token at position `index` of window `w`.
 fn token(w: u32, index: u32) -> u32 {
@@ -36,20 +36,23 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     let count = p.window * p.window;
     let index = group.x * 64u + local;
     let live = index < count;
-    var q: array<f32, 64>;
-    var acc: array<f32, 64>;
+    var q: array<vec4<f32>, 16>;
+    var acc: array<vec4<f32>, 16>;
+    for (var i = 0u; i < 16u; i++) {
+        q[i] = vec4<f32>(0.0);
+        acc[i] = vec4<f32>(0.0);
+    }
     if (live) {
         let t = token(w, index);
-        for (var i = 0u; i < 32u; i++) {
-            let c = rope[index * 64u + i];
-            let s = rope[index * 64u + 32u + i];
-            let x0 = qkv[t * 3072u + head * 64u + 2u * i];
-            let x1 = qkv[t * 3072u + head * 64u + 2u * i + 1u];
-            q[2u * i] = (x0 * c - x1 * s) * p.scale;
-            q[2u * i + 1u] = (x1 * c + x0 * s) * p.scale;
+        for (var i = 0u; i < 16u; i++) {
+            // Pairs 2 i and 2 i + 1: dimensions 4 i .. 4 i + 3.
+            let c = vec2<f32>(rope[index * 64u + 2u * i], rope[index * 64u + 2u * i + 1u]);
+            let s = vec2<f32>(rope[index * 64u + 32u + 2u * i], rope[index * 64u + 32u + 2u * i + 1u]);
+            let at = t * 3072u + head * 64u + 4u * i;
+            let x = vec4<f32>(qkv[at], qkv[at + 1u], qkv[at + 2u], qkv[at + 3u]);
+            q[i] = vec4<f32>(x.x * c.x - x.y * s.x, x.y * c.x + x.x * s.x, x.z * c.y - x.w * s.y, x.w * c.y + x.z * s.y) * p.scale;
         }
     }
-    for (var i = 0u; i < 64u; i++) { acc[i] = 0.0; }
     var top = -3.0e38;
     var sum = 0.0;
     for (var k0 = 0u; k0 < count; k0 += KEYS) {
@@ -74,28 +77,29 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
                 v0 = qkv[t * 3072u + 2048u + head * 64u + 2u * i];
                 v1 = qkv[t * 3072u + 2048u + head * 64u + 2u * i + 1u];
             }
-            keys[kk * 64u + 2u * i] = k0v;
-            keys[kk * 64u + 2u * i + 1u] = k1v;
-            values[kk * 64u + 2u * i] = v0;
-            values[kk * 64u + 2u * i + 1u] = v1;
+            keys[kk * 16u + i / 2u][2u * (i % 2u)] = k0v;
+            keys[kk * 16u + i / 2u][2u * (i % 2u) + 1u] = k1v;
+            values[kk * 16u + i / 2u][2u * (i % 2u)] = v0;
+            values[kk * 16u + i / 2u][2u * (i % 2u) + 1u] = v1;
         }
         workgroupBarrier();
         let n = min(KEYS, count - k0);
         var scores: array<f32, 32>;
         var best = top;
         for (var kk = 0u; kk < n; kk++) {
-            var dot = 0.0;
-            for (var i = 0u; i < 64u; i++) { dot = fma(q[i], keys[kk * 64u + i], dot); }
+            var sums = vec4<f32>(0.0);
+            for (var i = 0u; i < 16u; i++) { sums = fma(q[i], keys[kk * 16u + i], sums); }
+            let dot = sums.x + sums.y + sums.z + sums.w;
             scores[kk] = dot;
             best = max(best, dot);
         }
         let rescale = exp(top - best);
         sum *= rescale;
-        for (var i = 0u; i < 64u; i++) { acc[i] *= rescale; }
+        for (var i = 0u; i < 16u; i++) { acc[i] *= rescale; }
         for (var kk = 0u; kk < n; kk++) {
             let e = exp(scores[kk] - best);
             sum += e;
-            for (var i = 0u; i < 64u; i++) { acc[i] = fma(e, values[kk * 64u + i], acc[i]); }
+            for (var i = 0u; i < 16u; i++) { acc[i] = fma(vec4<f32>(e), values[kk * 16u + i], acc[i]); }
         }
         top = best;
         workgroupBarrier();
@@ -103,6 +107,13 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     if (live) {
         let t = token(w, index);
         let inverse = 1.0 / sum;
-        for (var i = 0u; i < 64u; i++) { out[t * 1024u + head * 64u + i] = acc[i] * inverse; }
+        for (var i = 0u; i < 16u; i++) {
+            let value = acc[i] * inverse;
+            let at = t * 1024u + head * 64u + 4u * i;
+            out[at] = value.x;
+            out[at + 1u] = value.y;
+            out[at + 2u] = value.z;
+            out[at + 3u] = value.w;
+        }
     }
 }

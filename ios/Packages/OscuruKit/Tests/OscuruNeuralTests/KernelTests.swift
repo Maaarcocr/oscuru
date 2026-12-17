@@ -39,14 +39,26 @@ final class KernelTests: XCTestCase {
         XCTAssertLessThan(worst / scale, relative, "\(what): off by \(worst) of \(scale)", file: file, line: line)
     }
 
-    func gemm(_ kernel: Kernel, m: Int, n: Int, _ values: [Int], _ buffers: [Buffer], read out: Buffer, bytes: Int) throws -> [Float] {
+    /// A matmul with these modes (a, b, act, out) in each tile size, the output starting as
+    /// `target`: each size's output.
+    func gemm(
+        _ modes: (Int, Int, Int, Int), m: Int, n: Int, _ values: [Int], a: [Float], b: Buffer, scales: [Float] = [0], bias: [Float], target: [Float],
+        extra: [Float] = [0]
+    ) throws -> [(String, [Float])] {
         var params = Params()
         for value in values + [Int](repeating: 0, count: 12 - values.count) { params.uint(value) }
-        var commands = Commands()
-        commands.dispatch(kernel, width: Prepared.Kernels.groups(m: m, n: n) * kernel.workgroupSize.x, [.params(params)] + buffers.map { .buffer($0) })
-        let readback = commands.read(out, bytes: bytes)
-        try gpu.run(commands)
-        return readback.floats
+        let inputs = [try upload(a), b, try upload(scales), try upload(bias)]
+        return try [(64, 64), (128, 128), (128, 64)].map { rows, columns in
+            let tile = Prepared.Kernels.Tile(rows: rows, columns: columns)
+            let kernel = try kernels.gemm(a: modes.0, b: modes.1, act: modes.2, out: modes.3, tile: tile)
+            let out = try upload(target)
+            var commands = Commands()
+            commands.dispatch(
+                kernel, width: tile.groups(m: m, n: n, most: 3) * kernel.workgroupSize.x, [.params(params)] + (inputs + [out, try upload(extra)]).map { .buffer($0) })
+            let readback = commands.read(out, bytes: target.count * 4)
+            try gpu.run(commands)
+            return ("\(rows) × \(columns) tiles", readback.floats)
+        }
     }
 
     func gelu(_ x: Double) -> Double { 0.5 * x * (1 + erf(x / 2.squareRoot())) }
@@ -76,11 +88,9 @@ final class KernelTests: XCTestCase {
         let bias = random.floats(n + 5)
         let residual = random.floats(m * n)
         for (act, out) in [(0, 0), (1, 0), (0, 1), (0, 3)] {
-            let target = try upload(out == 1 ? residual : [Float](repeating: 0, count: m * n))
             let got = try gemm(
-                kernels.gemm(a: 0, b: 0, act: act, out: out), m: m, n: n, [m, n, k, 0, 0, 0, blocks, 0, 0, 5],
-                [try upload(x), try upload(quantised), try upload(scales), try upload(bias), target, try upload([Float](repeating: 0, count: 4))],
-                read: target, bytes: m * n * 4)
+                (0, 0, act, out), m: m, n: n, [m, n, k, 0, 0, 0, blocks, 0, 0, 5], a: x, b: try upload(quantised), scales: scales, bias: bias,
+                target: out == 1 ? residual : [Float](repeating: 0, count: m * n))
             var want = [Double](repeating: 0, count: m * n)
             for row in 0..<m {
                 for column in 0..<n {
@@ -91,7 +101,7 @@ final class KernelTests: XCTestCase {
                     want[out == 3 ? column * m + row : row * n + column] = sum
                 }
             }
-            assertClose(got, want, "act \(act), out \(out)")
+            for (tiles, values) in got { assertClose(values, want, "act \(act), out \(out), \(tiles)") }
         }
     }
 
@@ -102,11 +112,9 @@ final class KernelTests: XCTestCase {
         // 3 × 3, rows of (ky, kx, ci), into planes.
         let rows = random.floats(outputs * 9 * inputs)
         let bias = random.floats(outputs)
-        let planes = try upload([Float](repeating: 0, count: outputs * height * width))
         let got = try gemm(
-            kernels.gemm(a: 2, b: 1, act: 0, out: 3), m: height * width, n: outputs, [height * width, outputs, 9 * inputs, width, height, inputs],
-            [try upload(picture), try upload(rows), try upload([Float](repeating: 0, count: 4)), try upload(bias), planes, try upload([Float](repeating: 0, count: 4))],
-            read: planes, bytes: outputs * height * width * 4)
+            (2, 1, 0, 3), m: height * width, n: outputs, [height * width, outputs, 9 * inputs, width, height, inputs], a: picture, b: try upload(rows),
+            bias: bias, target: [Float](repeating: 0, count: outputs * height * width))
         var want = [Double](repeating: 0, count: outputs * height * width)
         for o in 0..<outputs {
             for y in 0..<height {
@@ -121,16 +129,14 @@ final class KernelTests: XCTestCase {
                 }
             }
         }
-        assertClose(got, want, "3 × 3")
+        for (tiles, values) in got { assertClose(values, want, "3 × 3, \(tiles)") }
 
         // A 2 × 2 transposed convolution: rows n = (dy · 2 + dx) · C + c, into 2H × 2W pixels.
         let transposed = random.floats(4 * outputs * inputs)
         let tiled = random.floats(4 * outputs)
-        let bigger = try upload([Float](repeating: 0, count: 4 * height * width * outputs))
         let up = try gemm(
-            kernels.gemm(a: 0, b: 1, act: 0, out: 2), m: height * width, n: 4 * outputs, [height * width, 4 * outputs, inputs, width, height, outputs],
-            [try upload(picture), try upload(transposed), try upload([Float](repeating: 0, count: 4)), try upload(tiled), bigger, try upload([Float](repeating: 0, count: 4))],
-            read: bigger, bytes: 4 * height * width * outputs * 4)
+            (0, 1, 0, 2), m: height * width, n: 4 * outputs, [height * width, 4 * outputs, inputs, width, height, outputs], a: picture,
+            b: try upload(transposed), bias: tiled, target: [Float](repeating: 0, count: 4 * height * width * outputs))
         var wantUp = [Double](repeating: 0, count: 4 * height * width * outputs)
         for y in 0..<height {
             for x in 0..<width {
@@ -144,7 +150,7 @@ final class KernelTests: XCTestCase {
                 }
             }
         }
-        assertClose(up, wantUp, "transposed")
+        for (tiles, values) in up { assertClose(values, wantUp, "transposed, \(tiles)") }
     }
 
     func testPatchesWithPositions() throws {
@@ -155,11 +161,9 @@ final class KernelTests: XCTestCase {
         let pixels = random.floats(3 * side * side)
         let patch = random.floats(channels * 588)
         let positions = random.floats(576 * channels)
-        let out = try upload([Float](repeating: 0, count: grid * grid * channels))
         let got = try gemm(
-            kernels.gemm(a: 1, b: 1, act: 0, out: 4), m: grid * grid, n: channels, [grid * grid, channels, 588, side, side],
-            [try upload(pixels), try upload(patch), try upload([Float](repeating: 0, count: 4)), try upload([Float](repeating: 0, count: channels)), out, try upload(positions)],
-            read: out, bytes: grid * grid * channels * 4)
+            (1, 1, 0, 4), m: grid * grid, n: channels, [grid * grid, channels, 588, side, side], a: pixels, b: try upload(patch),
+            bias: [Float](repeating: 0, count: channels), target: [Float](repeating: 0, count: grid * grid * channels), extra: positions)
         var want = [Double](repeating: 0, count: grid * grid * channels)
         for py in 0..<grid {
             for px in 0..<grid {
@@ -176,7 +180,7 @@ final class KernelTests: XCTestCase {
                 }
             }
         }
-        assertClose(got, want, "patches")
+        for (tiles, values) in got { assertClose(values, want, "patches, \(tiles)") }
     }
 
     func testLayerNorm() throws {
