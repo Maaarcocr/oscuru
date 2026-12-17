@@ -86,8 +86,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: ./scripts/fetch-webgpu.sh
-      - name: Every reference photo through SAM 3.1, its picture read on the GPU, scored
+      - name: Every reference photo through SAM 3.1, its picture read on the GPU (32-bit and 16-bit matmuls), scored
         env:
           OSCURU_SAM3_GPU: "1"
           OSCURU_MASK_REPORT: "1"
-        run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter "OscuruNeuralTests"
+        run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter "SAM3GPUTests.testTheReferencePhotos"
