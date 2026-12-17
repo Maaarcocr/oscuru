@@ -206,6 +206,21 @@ struct RendererTests {
         }
     }
 
+    /// Raised Whites after negative Highlights follows the frame's white after the tone gain
+    /// (`ReferenceRenderer.adaptiveTone`'s white shift), with Shadows and without; raised
+    /// Highlights leaves it where it was measured.
+    @Test func raisedWhitesAfterHighlights() throws {
+        let response = CameraResponse(name: "iPhone19,2 back telephoto camera", x: 0.3457, y: 0.3585)
+        let camera = try #require(response.camera)
+        var curve = RenderPlan.ToneCurve(curve: camera.curve)
+        curve.response = response
+        curve.scene = .init(whites: 100, blacks: 0, gray: curve.middleGray(), linear: false)
+        for (highlights, shadows) in [(-1.0, 0.0), (-0.8, 0.6), (0.5, 0.3)] {
+            let tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: highlights, shadows: shadows))
+            try spatial([.exposure(.init(gain: 0.25)), .adaptiveTone(tone), .toneCurve(curve)], proxyEdges: [160, 96])
+        }
+    }
+
     @Test func toneCurves() throws {
         let encodings: [RenderPlan.TableEncoding] = [.log2(minEV: -12, maxEV: 4), .linear(min: 0, max: 2), .gamma18, .sRGB]
         for encoding in encodings {
