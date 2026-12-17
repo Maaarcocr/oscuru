@@ -3,7 +3,7 @@ import SwiftUI
 /// The work of others that ships inside Oscuru, with the licence that asks to be shown with it:
 /// the depth model (`scripts/fetch-models.sh`), under the Apache License 2.0, whose text is
 /// `Apache-2.0.txt` in the app's resources; and the DNG SDK, whose way of reading and applying
-/// creative profiles Oscuru follows, with the notice its licence asks for; and Meta's SAM 3, the
+/// creative profiles Oscuru follows, with the notice its licence asks for; and Meta's SAM 3.1, the
 /// model for masks, under the SAM License, whose text is `SAM-License.txt` and must ship with it.
 struct AcknowledgementsView: View {
     private let licence = Self.text("Apache-2.0")
@@ -37,7 +37,7 @@ struct AcknowledgementsView: View {
                 }
                 .padding(.vertical, 4)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(verbatim: "SAM 3").font(.headline)
+                    Text(verbatim: "SAM 3.1").font(.headline)
                     Text(verbatim: "Meta Platforms, Inc.")
                         .font(.subheadline)
                     Text(.acknowledgementsMasksModel)

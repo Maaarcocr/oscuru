@@ -6,7 +6,7 @@
 #     part of a photo is, for depth ranges.
 # (Selecting an object by tapping it is Vision's own, which iOS downloads when first wanted.)
 #
-# Also SAM 3 (Meta, SAM License, about 370 MB), exported for the phone at 672 × 672 with 4-bit weights
+# Also SAM 3.1 (Meta, SAM License, about 370 MB), exported for the phone at 672 × 672 with 4-bit weights
 # (`SAM3Finder`): image.onnx (+ _data), detect.onnx (+ _data), tap.onnx, prompts.bin and the licence,
 # from $SAM3_URL, checked against known checksums. On macOS it goes to ios/Models/SAM3, which the app
 # bundles; elsewhere to ios/ModelSources/onnx/sam3, for the tests.
@@ -76,12 +76,12 @@ fetch() {
 
 SAM3_URL="${SAM3_URL:-}"
 SAM3=(
-  "1c96b9960ea8370c324f5457fb0782e345b4e9900f0246f2b351cab31bce6d19 image.onnx"
-  "e1289dbb0c59ba09c6a10043d1f2bf5a06d62cd373137321a287b4ee5fa80f04 image.onnx_data"
-  "a469f26affb0e5d7775f310329c04070769020755a81441ee98d34cfa6d3d4e6 detect.onnx"
-  "0057e14487e7451c3731b2c3bb2124f2bebd58092dd77b7fa6fc5bbc5c834c8a detect.onnx_data"
-  "8cc93c7d87828bd536d00045413969e8dc41f4bf92845968a24924df29ba40ba tap.onnx"
-  "7f227c91bb65926188ffe9c1a99747fc17a845e9595f2ba0268b720979f9c1eb prompts.bin"
+  "1ae72b4948694527e517f745761530bca41977992c800aa38ebda0a11378fd8b image.onnx"
+  "97d33e99b506d88b82c85907e019ca4f2a716c79d2a130e1dbf970d2a433077c image.onnx_data"
+  "c21dab7ebcd28372180cce18fcee25ffe2764a6158627c21a8be329bc5fec873 detect.onnx"
+  "78aefee2bc3e3c39d5403a58f9611db51ec620cd797c31413b9221134499a527 detect.onnx_data"
+  "bb3df1c9381a1ea92a5c165a22936ed13a99760a233106d3d90cf9596cf3b01b tap.onnx"
+  "1c3e559929311a44ad038042141a55f67a2b73533d762e3e1425cb9478ea68ca prompts.bin"
   "bec48f70bd37bf8280a9d1ebf01642d26086f6122ba735baa08fe03c5a6e7448 SAM-LICENSE.txt"
 )
 
@@ -107,13 +107,13 @@ if [[ "${ONNX_MODELS:-$([[ "$(uname -s)" == "Linux" ]] && echo 1 || echo 0)}" ==
 fi
 
 if [[ -z "$SAM3_URL" ]]; then
-  echo "SAM 3: no SAM3_URL, skipped"
+  echo "SAM 3.1: no SAM3_URL, skipped"
 elif [[ "$(uname -s)" == "Darwin" ]]; then
   fetch_from "$COMPILED/SAM3" "$SAM3_URL" "${SAM3[@]}"
-  echo "SAM 3: $COMPILED/SAM3"
+  echo "SAM 3.1: $COMPILED/SAM3"
 else
   fetch_from "$SOURCES/onnx/sam3" "$SAM3_URL" "${SAM3[@]}"
-  echo "SAM 3: $SOURCES/onnx/sam3"
+  echo "SAM 3.1: $SOURCES/onnx/sam3"
 fi
 
 if [[ "$(uname -s)" == "Darwin" ]]; then

@@ -1661,13 +1661,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Times SAM 3, the model for masks, on this phone: opening it, reading a photo, finding people, the sky and the subject, and taps. Keep the app on screen until it finishes."
+            "value": "Times SAM 3.1, the model for masks, on this phone: opening it, reading a photo, finding people, the sky and the subject, and taps. Keep the app on screen until it finishes."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Misura SAM 3, il modello per le maschere, su questo telefono: aprirlo, leggere una foto, trovare le persone, il cielo e il soggetto, e i tocchi. Tieni l'app sullo schermo finché non finisce."
+            "value": "Misura SAM 3.1, il modello per le maschere, su questo telefono: aprirlo, leggere una foto, trovare le persone, il cielo e il soggetto, e i tocchi. Tieni l'app sullo schermo finché non finisce."
           }
         }
       },

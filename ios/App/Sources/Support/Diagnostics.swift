@@ -272,16 +272,16 @@ final class Diagnostics {
         masksTest.values.contains { if case .running = $0 { return true } else { return false } }
     }
 
-    /// SAM 3 as the app carries it (scripts/fetch-models.sh puts it in the bundle's Models folder).
+    /// SAM 3.1 as the app carries it (scripts/fetch-models.sh puts it in the bundle's Models folder).
     static var masksModel: URL? {
         Bundle.main.url(forResource: "Models", withExtension: nil)?.appending(path: "SAM3", directoryHint: .isDirectory)
     }
 
-    /// Times SAM 3 on this phone, on the processor or with Core ML taking what it can.
+    /// Times SAM 3.1 on this phone, on the processor or with Core ML taking what it can.
     func testMasks(coreML: Bool) {
         guard !isTestingMasks else { return }
         guard let folder = Self.masksModel, SAM3Finder.hasModels(in: folder) else {
-            masksTest[coreML] = .failed("This build has no SAM 3 files.")
+            masksTest[coreML] = .failed("This build has no SAM 3.1 files.")
             return
         }
         masksTest[coreML] = .running("starting", since: Date())
@@ -328,7 +328,7 @@ final class Diagnostics {
     }
 
     /// A 1024 × 768 picture of soft shapes, the size the engine hands the finders a 4:3 photo at:
-    /// how long SAM 3 takes does not depend on what is in the photo.
+    /// how long SAM 3.1 takes does not depend on what is in the photo.
     nonisolated static let testPicture: FinderPicture = {
         let (width, height) = (1024, 768)
         var rgb = [UInt8](repeating: 0, count: width * height * 3)

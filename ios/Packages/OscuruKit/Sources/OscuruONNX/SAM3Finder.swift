@@ -5,24 +5,24 @@ import OscuruCore
   import Android
 #endif
 
-/// Meta's SAM 3 (SAM License) as one finder for every mask: the picture is read once, at 672 × 672,
+/// Meta's SAM 3.1 (SAM License; SAM 3's design with retrained weights) as one finder for every mask: the picture is read once, at 672 × 672,
 /// and each mask is a small step after that.
 ///
 /// - People and the sky: SAM 3's detector asked for "person" and "sky" (the words' features worked
-///   out ahead of time, so no text model is carried): every one it is at least even odds sure of.
+///   out ahead of time with SAM 3.1's text encoder, so no text model is carried): every one it is at least even odds sure of.
 /// - Subject: the same detector asked with a prompt learned for "the main subject" (four vectors
-///   fitted with SAM 3 frozen, on COCO training photos outside the reference set), read from its
+///   fitted with SAM 3 frozen, on COCO training photos; it carries over to 3.1 outside the reference set), read from its
 ///   map of the whole picture.
-/// - Tapped objects: SAM 3's tracker, with points to include and to leave out; the largest of its
+/// - Tapped objects: SAM 3.1's interactive tracker, with points to include and to leave out; the largest of its
 ///   three masks.
 ///
 /// scripts/fetch-models.sh fetches the files: `image.onnx` (the image encoder in 4-bit weights,
 /// with the detector's and the tracker's feature pyramids), `detect.onnx`, `tap.onnx` and
 /// `prompts.bin`. It finds no depth.
 public final class SAM3Finder: Finder, @unchecked Sendable {
-    public let name = "SAM 3"
+    public let name = "SAM 3.1"
 
-    /// The side of the square SAM 3 reads the picture at.
+    /// The side of the square SAM 3.1 reads the picture at.
     public static let side = 672
 
     public enum File: String, CaseIterable, Sendable {
@@ -185,7 +185,7 @@ extension SAM3Finder {
         }
         func seconds(_ value: Double) -> String { String(format: "%.2f s", value) }
         func median(_ values: [Double]) -> Double { values.sorted()[values.count / 2] }
-        var lines: [String] = ["SAM 3, \(Self.side) × \(Self.side), \(coreML ? "Core ML and processor" : "processor only")"]
+        var lines: [String] = ["SAM 3.1, \(Self.side) × \(Self.side), \(coreML ? "Core ML and processor" : "processor only")"]
         let sizes = File.allCases.map { file -> Int in
             ((try? FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(file.rawValue).path)[.size] as? Int) ?? 0)
                 + ((try? FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(file.rawValue + "_data").path)[.size] as? Int) ?? 0)
