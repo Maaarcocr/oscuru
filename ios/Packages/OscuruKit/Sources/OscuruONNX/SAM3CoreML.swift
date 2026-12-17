@@ -31,6 +31,62 @@
             }
         }
 
+        /// Loads the model now and says how many seconds that took. The first load on a chip compiles
+        /// the model for it, and Core ML keeps that copy for later loads until the app or iOS is
+        /// updated: on an iPhone 18 Pro (iOS 27) the Neural Engine's first load takes over a minute, the
+        /// ones after it under a second. So the app does this ahead of time, in the background.
+        @discardableResult
+        public func prepare() throws -> Double {
+            let start = Date()
+            _ = try loaded()
+            return Date().timeIntervalSince(start)
+        }
+
+        /// Where Core ML would run each step of the model at `url` on `units`, by Core ML's own
+        /// plan for this machine: for each chip, how many steps and what share of Core ML's estimate
+        /// of the work, and which kinds of step run anywhere but the Neural Engine. Steps that only
+        /// hold weights are left out.
+        public static func computePlan(compiled url: URL, units: MLComputeUnits) async throws -> String {
+            let configuration = MLModelConfiguration()
+            configuration.computeUnits = units
+            let plan = try await MLComputePlan.load(contentsOf: url, configuration: configuration)
+            guard case .program(let program) = plan.modelStructure, let main = program.functions["main"] else {
+                throw ONNXModel.Failure(description: "the Core ML image pass is not an ML program with a main function")
+            }
+            struct Chip {
+                var steps = 0
+                var cost = 0.0
+                var kinds: [String: Int] = [:]
+            }
+            var chips: [String: Chip] = [:]
+            func walk(_ block: MLModelStructure.Program.Block) {
+                for operation in block.operations {
+                    for inner in operation.blocks { walk(inner) }
+                    guard let usage = plan.deviceUsage(for: operation) else { continue }
+                    let chip: String
+                    switch usage.preferred {
+                    case .neuralEngine: chip = "Neural Engine"
+                    case .gpu: chip = "Graphics"
+                    case .cpu: chip = "Processor"
+                    @unknown default: chip = "Other"
+                    }
+                    chips[chip, default: Chip()].steps += 1
+                    chips[chip, default: Chip()].cost += plan.estimatedCost(of: operation)?.weight ?? 0
+                    chips[chip, default: Chip()].kinds[operation.operatorName, default: 0] += 1
+                }
+            }
+            walk(main.block)
+            let total = max(chips.values.reduce(0) { $0 + $1.cost }, .leastNonzeroMagnitude)
+            return chips.sorted { $0.value.cost > $1.value.cost }.map { name, chip in
+                var line = String(format: "%@: %d steps, %.0f%% of the work", name, chip.steps, 100 * chip.cost / total)
+                if name != "Neural Engine" {
+                    let kinds = chip.kinds.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
+                    line += " (" + kinds.map { "\($0.key) \($0.value)" }.joined(separator: ", ") + ")"
+                }
+                return line
+            }.joined(separator: "\n")
+        }
+
         public func run(pixels: [Float], side: Int) throws -> [ONNXModel.Output] {
             let model = try loaded()
             let input = try MLMultiArray(shape: [1, 3, side, side].map { NSNumber(value: $0) }, dataType: .float32)

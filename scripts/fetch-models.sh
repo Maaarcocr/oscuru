@@ -11,7 +11,7 @@
 # from Oscuru's own public bucket (models.oscuru.com, Cloudflare R2; SAM3_URL to change it), checked
 # against known checksums. On macOS it goes to ios/Models/SAM3, which the app bundles, with the
 # image pass also as a Core ML model for the Neural Engine (SAM3ImagePass, 4-bit, about 250 MB,
-# compiled like the depth model); elsewhere to ios/ModelSources/onnx/sam3, for the tests. SAM3_MODELS=0
+# from SAM3_COREML_URL, compiled like the depth model); elsewhere to ios/ModelSources/onnx/sam3, for the tests. SAM3_MODELS=0
 # leaves it out (CI's UI tests, which don't use it).
 #
 # With ONNX (the default on Linux, or ONNX_MODELS=1), also the models Oscuru carries for masks
@@ -87,9 +87,12 @@ SAM3=(
   "1c3e559929311a44ad038042141a55f67a2b73533d762e3e1425cb9478ea68ca prompts.bin"
   "bec48f70bd37bf8280a9d1ebf01642d26086f6122ba735baa08fe03c5a6e7448 SAM-LICENSE.txt"
 )
+# The Core ML image pass, with Core ML's own attention step in each layer (the iPhone 18 Pro's Neural
+# Engine compiles that far faster than attention spelled out as matrix products and a softmax).
+SAM3_COREML_URL="${SAM3_COREML_URL:-https://models.oscuru.com/sam31-coreml-v2/SAM3ImagePass.mlpackage}"
 SAM3_COREML=(
-  "4af8a6609266cb92c8ef8f3ace77307a3cff91eb2fd6736614fdc50f170f730b Manifest.json"
-  "1c55d22f0f45575084b0024d96dde91e951a6020c39eb3cc21300a8a093b006b Data/com.apple.CoreML/model.mlmodel"
+  "1ec055bf473b7dc7b5cf5c9cf1555c3b71d4b97f4d5387eed8a5076cdb722499 Manifest.json"
+  "a28165fcbc95b470e16a09fedea49f48f26c4dbc1d4d202c8b4c0ec1bf3f5caf Data/com.apple.CoreML/model.mlmodel"
   "516ea3e4badf5e72cb2447ab9fe5330c154365fbfd33c74acc6dad1fe35760f9 Data/com.apple.CoreML/weights/weight.bin"
 )
 
@@ -119,7 +122,7 @@ if [[ -z "$SAM3_URL" || "${SAM3_MODELS:-1}" == "0" ]]; then
 elif [[ "$(uname -s)" == "Darwin" ]]; then
   fetch_from "$COMPILED/SAM3" "$SAM3_URL" "${SAM3[@]}"
   # Compiled into ios/Models below, with the depth model.
-  fetch_from "$SOURCES/SAM3ImagePass.mlpackage" "$SAM3_URL/SAM3ImagePass.mlpackage" "${SAM3_COREML[@]}"
+  fetch_from "$SOURCES/SAM3ImagePass.mlpackage" "$SAM3_COREML_URL" "${SAM3_COREML[@]}"
   echo "SAM 3.1: $COMPILED/SAM3"
 else
   fetch_from "$SOURCES/onnx/sam3" "$SAM3_URL" "${SAM3[@]}"
@@ -130,13 +133,14 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   mkdir -p "$COMPILED"
   for package in "$SOURCES"/*.mlpackage; do
     name="$(basename "$package" .mlpackage)"
-    # Compiled once per checksum of its weights, so a changed model is compiled again.
+    # Compiled once per checksum of its program and weights, so a changed model is compiled again
+    # (a model converted differently can keep the very same weights).
     stamp="$COMPILED/$name.mlmodelc/.source"
-    weights="$(checksum "$package/Data/com.apple.CoreML/weights/weight.bin")"
-    if [[ -f "$stamp" && "$(cat "$stamp")" == "$weights" ]]; then continue; fi
+    source="$(checksum "$package/Data/com.apple.CoreML/model.mlmodel") $(checksum "$package/Data/com.apple.CoreML/weights/weight.bin")"
+    if [[ -f "$stamp" && "$(cat "$stamp")" == "$source" ]]; then continue; fi
     rm -rf "$COMPILED/$name.mlmodelc"
     xcrun coremlcompiler compile "$package" "$COMPILED" >/dev/null
-    echo "$weights" > "$stamp"
+    echo "$source" > "$stamp"
   done
   echo "Compiled models: $COMPILED"
 fi

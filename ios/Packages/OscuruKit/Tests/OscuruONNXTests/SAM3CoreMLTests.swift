@@ -15,7 +15,7 @@
         /// ios/Models, where scripts/fetch-models.sh puts the app's models on macOS.
         static let models = ONNXFinderTests.models.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Models")
 
-        func testTheCoreMLImagePassOnTheReferencePhotos() throws {
+        func testTheCoreMLImagePassOnTheReferencePhotos() async throws {
             guard ProcessInfo.processInfo.environment["OSCURU_SAM3_COREML"] != nil else { throw XCTSkip("set OSCURU_SAM3_COREML to score SAM 3.1 on Core ML") }
             let files = Self.models.appendingPathComponent("SAM3")
             let compiled = Self.models.appendingPathComponent("SAM3ImagePass.mlmodelc")
@@ -32,6 +32,10 @@
                 XCTAssertLessThanOrEqual(scores.missed + scores.falseFinds, exported.mistakes + 1, "\(kind): \(scores.described)")
             }
             print(finder.speedTest(picture: FinderPicture(width: 1024, height: 768, rgb: [UInt8](repeating: 128, count: 1024 * 768 * 3))))
+            // Where each step would run here (the CI Mac has no Neural Engine): every step is on some chip.
+            let plan = try await SAM3CoreMLImagePass.computePlan(compiled: compiled, units: .all)
+            print(plan)
+            XCTAssertTrue(plan.contains("steps"), plan)
         }
     }
 #endif

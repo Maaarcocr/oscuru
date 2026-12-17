@@ -239,7 +239,7 @@ final class Diagnostics {
         section("Assistants", assistants(model: model))
         section("Engine", engine(model: model))
         section("Slow engine work", slow(model: model))
-        if !masksTest.isEmpty {
+        if !masksTest.isEmpty || neuralEngineCopy != nil {
             text += "\nMask speed test\n"
             for line in masksTestLines() { text += "  \(line.title):\n    \(line.detail.replacingOccurrences(of: "\n", with: "\n    "))\n" }
         }
@@ -268,15 +268,26 @@ final class Diagnostics {
     }
 
     /// The ways the speed test runs: what the app's masks use today (Vision, and the depth model
-    /// for the sky), and SAM 3.1 all on the processor or with the Neural Engine reading the photo.
+    /// for the sky), and SAM 3.1 all on the processor, or with the Neural Engine or the graphics chip
+    /// reading the photo (through Core ML).
     enum MasksWay: CaseIterable, Sendable {
-        case vision, processor, neuralEngine
+        case vision, processor, neuralEngine, graphics
 
         var title: String {
             switch self {
             case .vision: "Vision (today’s masks)"
             case .processor: "SAM 3.1 on the processor"
             case .neuralEngine: "SAM 3.1 on the Neural Engine"
+            case .graphics: "SAM 3.1 on the graphics chip"
+            }
+        }
+
+        /// The chips Core ML may read the photo on, for the ways that read it with Core ML.
+        var coreML: MLComputeUnits? {
+            switch self {
+            case .vision, .processor: nil
+            case .neuralEngine: .cpuAndNeuralEngine
+            case .graphics: .cpuAndGPU
             }
         }
     }
@@ -295,16 +306,72 @@ final class Diagnostics {
     /// SAM3, and its image pass compiled for Core ML.
     static var models: URL? { Bundle.main.url(forResource: "Models", withExtension: nil) }
 
+    /// SAM 3.1's files in this build: the ONNX models, and the image pass compiled for Core ML; nil
+    /// when the build has none.
+    nonisolated static func sam3(models: URL?) -> (folder: URL, compiled: URL)? {
+        let folder = models?.appending(path: "SAM3", directoryHint: .isDirectory)
+        let compiled = models?.appending(path: "SAM3ImagePass.mlmodelc", directoryHint: .isDirectory)
+        guard let folder, let compiled, SAM3Finder.hasModels(in: folder), FileManager.default.fileExists(atPath: compiled.path) else { return nil }
+        return (folder, compiled)
+    }
+
     /// The finder `way` times; throws when this build lacks its files.
     nonisolated static func finder(_ way: MasksWay, models: URL?) throws -> any Finder {
         if way == .vision { return VisionFinder(models: models) }
-        let folder = models?.appending(path: "SAM3", directoryHint: .isDirectory)
-        let compiled = models?.appending(path: "SAM3ImagePass.mlmodelc", directoryHint: .isDirectory)
-        guard let folder, let compiled, SAM3Finder.hasModels(in: folder), FileManager.default.fileExists(atPath: compiled.path) else {
-            throw NoSAM3()
+        guard let sam3 = sam3(models: models) else { throw NoSAM3() }
+        return try SAM3Finder(models: sam3.folder, library: "", imagePass: way.coreML.map { SAM3CoreMLImagePass(compiled: sam3.compiled, units: $0) })
+    }
+
+    // MARK: SAM 3.1 on the Neural Engine, prepared ahead of time
+
+    /// Where the copy of SAM 3.1's image pass compiled for this phone's Neural Engine stands.
+    enum NeuralEngineCopy: Equatable {
+        case preparing(since: Date)
+        case prepared(String)
+        case failed(String)
+    }
+
+    private(set) var neuralEngineCopy: NeuralEngineCopy?
+    @ObservationIgnored private var preparing: Task<Void, Never>?
+
+    /// The build and iOS the Neural Engine copy was last prepared for, and how that went: Core ML
+    /// keeps its compiled copy until the app or iOS changes.
+    private static let preparedFor = "neuralEngine.preparedFor"
+    private static let preparedHow = "neuralEngine.preparedHow"
+
+    private static var buildAndSystem: String {
+        "\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?") \(UIDevice.current.systemVersion)"
+    }
+
+    /// Has Core ML compile SAM 3.1's image pass for the Neural Engine now, in the background, once
+    /// per build and iOS version: the first load on an iPhone 18 Pro takes over a minute (iOS 27),
+    /// and once compiled it loads in under a second. Called when the app starts.
+    func prepareNeuralEngine() async {
+        let defaults = UserDefaults.standard
+        let current = Self.buildAndSystem
+        guard let sam3 = Self.sam3(models: Self.models) else { return }
+        if defaults.string(forKey: Self.preparedFor) == current, let how = defaults.string(forKey: Self.preparedHow) {
+            neuralEngineCopy = .prepared(how)
+            return
         }
-        return try SAM3Finder(
-            models: folder, library: "", imagePass: way == .neuralEngine ? SAM3CoreMLImagePass(compiled: compiled, units: .cpuAndNeuralEngine) : nil)
+        let started = Date()
+        neuralEngineCopy = .preparing(since: started)
+        log("Preparing SAM 3.1 for the Neural Engine")
+        let task = Task.detached(priority: .background) { () -> Result<Double, Error> in
+            Result { try SAM3CoreMLImagePass(compiled: sam3.compiled, units: .cpuAndNeuralEngine).prepare() }
+        }
+        preparing = Task { _ = await task.value }
+        switch await task.value {
+        case .success(let seconds):
+            let how = String(format: "in %.1f s, for build %@, %@", seconds, current, started.formatted(date: .abbreviated, time: .shortened))
+            defaults.set(current, forKey: Self.preparedFor)
+            defaults.set(how, forKey: Self.preparedHow)
+            neuralEngineCopy = .prepared(how)
+            log("SAM 3.1 prepared for the Neural Engine \(how)")
+        case .failure(let error):
+            neuralEngineCopy = .failed("\(error)")
+            log("Preparing SAM 3.1 for the Neural Engine failed: \(error)")
+        }
     }
 
     /// Times `way` on this phone, on the same picture every way.
@@ -313,14 +380,28 @@ final class Diagnostics {
         masksTest[way] = .running("starting", since: Date())
         log("Mask speed test started (\(way.title))")
         let models = Self.models
+        let preparing = way == .neuralEngine ? self.preparing : nil
         Task.detached(priority: .userInitiated) {
             let result: MasksTest
             do {
+                if let preparing {
+                    // Two compiles at once would only both be slow.
+                    Task { @MainActor in Diagnostics.shared.masksTestReached("waiting for SAM 3.1 to be prepared for the Neural Engine", way: way) }
+                    await preparing.value
+                }
                 let finder = try Self.finder(way, models: models)
-                result = .done(
-                    finder.speedTest(picture: Self.testPicture) { step in
-                        Task { @MainActor in Diagnostics.shared.masksTestReached(step, way: way) }
-                    })
+                var report = finder.speedTest(picture: Self.testPicture) { step in
+                    Task { @MainActor in Diagnostics.shared.masksTestReached(step, way: way) }
+                }
+                if let units = way.coreML, let sam3 = Self.sam3(models: models) {
+                    Task { @MainActor in Diagnostics.shared.masksTestReached("asking Core ML where each step runs", way: way) }
+                    do {
+                        report += "\nWhere Core ML reads the photo:\n" + (try await SAM3CoreMLImagePass.computePlan(compiled: sam3.compiled, units: units))
+                    } catch {
+                        report += "\nWhere Core ML reads the photo: unknown (\(error))"
+                    }
+                }
+                result = .done(report)
             } catch {
                 result = .failed("\(error)")
             }
@@ -340,9 +421,17 @@ final class Diagnostics {
         masksTest[way] = .running(step, since: since)
     }
 
-    /// The speed test as lines, one for each way it ran.
+    /// The speed test as lines, one for each way it ran, after where the Neural Engine copy stands.
     func masksTestLines() -> [Line] {
-        MasksWay.allCases.compactMap { way in
+        let copy: [Line] =
+            switch neuralEngineCopy {
+            case nil: []
+            case .preparing(let since):
+                [Line(id: "masks-copy", title: "SAM 3.1 for the Neural Engine", detail: "being prepared, for \(Diagnostics.elapsed(since: since)) so far")]
+            case .prepared(let how): [Line(id: "masks-copy", title: "SAM 3.1 for the Neural Engine", detail: "prepared \(how)")]
+            case .failed(let reason): [Line(id: "masks-copy", title: "SAM 3.1 for the Neural Engine", detail: "could not be prepared: \(reason)")]
+            }
+        return copy + MasksWay.allCases.compactMap { way in
             switch masksTest[way] {
             case nil: return nil
             case .running(let step, let since):
