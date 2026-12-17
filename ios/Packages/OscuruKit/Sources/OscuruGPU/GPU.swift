@@ -61,7 +61,7 @@ public final class GPU: @unchecked Sendable {
     /// Bundled WGSL is immutable. Look it up before reading or specializing it. A caller
     /// supplying arbitrary text still needs the entire source as part of the key.
     private enum KernelKey: Hashable {
-        case source(String, String)
+        case source(String, String, Bool)
         case library(String, String, [String: String])
         case raw(String, String, PixelFormat?, PixelFormat?)
     }
@@ -257,8 +257,13 @@ public final class GPU: @unchecked Sendable {
 
     /// A compute kernel from WGSL source, compiled once and kept. `//! include "name"` lines
     /// bring in OscuruGPU's shared WGSL (`Kernels/name.wgsl`).
-    public func kernel(_ source: String, entry: String = "main", label: String? = nil) throws -> Kernel {
-        try kernel(.source(source, entry), entry: entry) { (source, label ?? entry) }
+    ///
+    /// `checked: false` compiles it without wgpu's runtime checks: no clamping of each index into
+    /// its buffer or array, and no counter on each loop (which, on Metal, stops the compiler
+    /// unrolling loops and keeping what they index in registers). Only for kernels whose every
+    /// index is in range by construction: a read or write outside a buffer is then undefined.
+    public func kernel(_ source: String, entry: String = "main", label: String? = nil, checked: Bool = true) throws -> Kernel {
+        try kernel(.source(source, entry, checked), entry: entry, runtimeChecks: checked) { (source, label ?? entry) }
     }
 
     /// A named kernel from OscuruRaw's separate resource bundle.
@@ -266,7 +271,7 @@ public final class GPU: @unchecked Sendable {
         try kernel(.raw(file, entry, format, second), entry: entry, source: source)
     }
 
-    private func kernel(_ key: KernelKey, entry: String, source: () throws -> (String, String)) throws -> Kernel {
+    private func kernel(_ key: KernelKey, entry: String, runtimeChecks: Bool = true, source: () throws -> (String, String)) throws -> Kernel {
         if let cached = kernelLock.withLock({ kernels[key] }) { return cached }
         let (text, name) = try source()
         let resolved = try KernelLibrary.resolveIncludes(text)
@@ -287,7 +292,9 @@ public final class GPU: @unchecked Sendable {
                             var descriptor = WGPUShaderModuleDescriptor()
                             descriptor.nextInChain = UnsafeMutableRawPointer(source).assumingMemoryBound(to: WGPUChainedStruct.self)
                             descriptor.label = label
-                            return wgpuDeviceCreateShaderModule(device, &descriptor)
+                            return runtimeChecks
+                                ? wgpuDeviceCreateShaderModule(device, &descriptor)
+                                : wgpuDeviceCreateShaderModuleTrusted(device, &descriptor, WGPUShaderRuntimeChecks_None)
                         }
                     }
                 }

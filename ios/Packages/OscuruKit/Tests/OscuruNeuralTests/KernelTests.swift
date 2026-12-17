@@ -39,26 +39,28 @@ final class KernelTests: XCTestCase {
         XCTAssertLessThan(worst / scale, relative, "\(what): off by \(worst) of \(scale)", file: file, line: line)
     }
 
-    /// A matmul with these modes (a, b, act, out) in each tile size, the output starting as
-    /// `target`: each size's output.
+    /// A matmul with these modes (a, b, act, out), the output starting as `target`: its output from
+    /// one workgroup taking every tile, from one a tile, and from kernels compiled with wgpu's
+    /// runtime checks (which must change nothing).
     func gemm(
         _ modes: (Int, Int, Int, Int), m: Int, n: Int, _ values: [Int], a: [Float], b: Buffer, scales: [Float] = [0], bias: [Float], target: [Float],
         extra: [Float] = [0], using kernels: Prepared.Kernels? = nil
     ) throws -> [(String, [Float])] {
         let kernels = kernels ?? self.kernels!
+        let checked = try Prepared.Kernels(gpu: gpu, arithmetic: kernels.arithmetic, checked: true)
         var params = Params()
         for value in values + [Int](repeating: 0, count: 12 - values.count) { params.uint(value) }
         let inputs = [try upload(a), b, try upload(scales), try upload(bias)]
-        return try [(64, 64), (128, 128), (128, 64)].map { rows, columns in
-            let tile = Prepared.Kernels.Tile(rows: rows, columns: columns)
-            let kernel = try kernels.gemm(a: modes.0, b: modes.1, act: modes.2, out: modes.3, tile: tile)
+        return try [("one workgroup", kernels, 1), ("a workgroup a tile", kernels, 192), ("with runtime checks", checked, 192)].map { name, kernels, most in
+            let kernel = try kernels.gemm(a: modes.0, b: modes.1, act: modes.2, out: modes.3)
             let out = try upload(target)
             var commands = Commands()
             commands.dispatch(
-                kernel, width: tile.groups(m: m, n: n, most: 3) * kernel.workgroupSize.x, [.params(params)] + (inputs + [out, try upload(extra)]).map { .buffer($0) })
+                kernel, width: Prepared.Kernels.groups(m: m, n: n, most: most) * kernel.workgroupSize.x,
+                [.params(params)] + (inputs + [out, try upload(extra)]).map { .buffer($0) })
             let readback = commands.read(out, bytes: target.count * 4)
             try gpu.run(commands)
-            return ("\(rows) × \(columns) tiles", readback.floats)
+            return (name, readback.floats)
         }
     }
 
@@ -66,7 +68,7 @@ final class KernelTests: XCTestCase {
 
     func testFourBitMatmulWithEachEnding() throws {
         var random = Random(state: 7)
-        let (m, n, k) = (70, 136, 384 + 128)
+        let (m, n, k) = (150, 136, 384 + 128)
         let blocks = k / 128
         let x = random.floats(m * k)
         var quantised = [UInt8](repeating: 0, count: n * k / 2)

@@ -95,6 +95,17 @@ final class SAM3GPUTests: XCTestCase {
         print("\(try pass.device()), \(arithmetic.rawValue)")
     }
 
+    /// How long each step takes on this device, in each arithmetic (and, for comparison, with wgpu's
+    /// runtime checks). Only with OSCURU_SAM3_GPU set: minutes on a processor's software Vulkan.
+    func testTheStepTimes() throws {
+        guard ProcessInfo.processInfo.environment["OSCURU_SAM3_GPU"] != nil else { throw XCTSkip("set OSCURU_SAM3_GPU to time SAM 3.1 on the GPU") }
+        for arithmetic in SAM3GPUImagePass.Arithmetic.allCases {
+            let pass = try pass(arithmetic)
+            print(try pass.profile(rounds: 3))
+            pass.letGo()
+        }
+    }
+
     /// Every reference photo, scored, held to what the ONNX files score, in each arithmetic. Slow on
     /// a processor's software Vulkan, so only with OSCURU_SAM3_GPU set (the Masks workflow, on a Mac).
     func testTheReferencePhotos() throws {

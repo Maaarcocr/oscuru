@@ -116,12 +116,17 @@ final class Prepared {
         let arithmetic: SAM3GPUImagePass.Arithmetic
         private let gpu: GPU
 
-        init(gpu: GPU, arithmetic: SAM3GPUImagePass.Arithmetic = .float32) throws {
+        /// Whether the kernels keep wgpu's runtime checks (`GPU.kernel(checked:)`). They are written
+        /// so every index stays in range without them, and are much faster on Metal without them.
+        let checked: Bool
+
+        init(gpu: GPU, arithmetic: SAM3GPUImagePass.Arithmetic = .float32, checked: Bool = false) throws {
             self.gpu = gpu
             self.arithmetic = gpu.hasF16 ? arithmetic : .float32
-            layerNorm = try gpu.kernel(try Kernels.source("layernorm"), label: "layernorm")
-            stamp = try gpu.kernel(try Kernels.source("stamp"), label: "stamp")
-            attention = try gpu.kernel(try Kernels.source("attention"), label: "attention")
+            self.checked = checked
+            layerNorm = try gpu.kernel(try Kernels.source("layernorm"), label: "layernorm", checked: checked)
+            stamp = try gpu.kernel(try Kernels.source("stamp"), label: "stamp", checked: checked)
+            attention = try gpu.kernel(try Kernels.source("attention"), label: "attention", checked: checked)
         }
         /// Attention over `qkv` (tokens × 3072) into `out` (tokens × 1024), in windows of `window`
         /// on a `grid` × `grid` patch grid, with that window's rotary table.
@@ -155,35 +160,19 @@ final class Prepared {
             return text
         }
 
-        /// The matmul kernel for these modes (gemm_common.wgsl), making `tile` (rows, columns; 64 or
-        /// 128 each) of the output a workgroup.
-        func gemm(a: Int, b: Int, act: Int, out: Int, tile: Tile) throws -> Kernel {
-            let constants = ["A_MODE": "\(a)", "B_MODE": "\(b)", "ACT": "\(act)", "OUT": "\(out)", "TM": "\(tile.rows)", "TN": "\(tile.columns)"]
+        /// The matmul kernel for these modes (gemm_common.wgsl).
+        func gemm(a: Int, b: Int, act: Int, out: Int) throws -> Kernel {
+            let constants = ["A_MODE": "\(a)", "B_MODE": "\(b)", "ACT": "\(act)", "OUT": "\(out)"]
             // The transformer's matmuls (4-bit weights) in the arithmetic asked for; the patches and
             // the necks always in 32-bit floats (a few percent of the work).
             let name = b == 0 && arithmetic == .float16 ? "gemm16" : "gemm"
-            return try gpu.kernel(try Kernels.source(name, constants), label: "\(name)[\(a)\(b)\(act)\(out) \(tile.rows)×\(tile.columns)]")
+            return try gpu.kernel(try Kernels.source(name, constants), label: "\(name)[\(a)\(b)\(act)\(out)]", checked: checked)
         }
 
-        struct Tile: Equatable {
-            var rows: Int
-            var columns: Int
-
-            /// 128 × 128 for the transformer's matmuls, 64 wide for the necks' thin ones.
-            init(m: Int, n: Int) {
-                rows = m >= 512 ? 128 : 64
-                columns = n >= 128 ? 128 : 64
-            }
-
-            init(rows: Int, columns: Int) {
-                self.rows = rows
-                self.columns = columns
-            }
-
-            /// Workgroups for an M × N matmul: one a tile, up to `most`, each then taking tiles in turn.
-            func groups(m: Int, n: Int, most: Int = 192) -> Int {
-                min(most, ((m + rows - 1) / rows) * ((n + columns - 1) / columns))
-            }
+        /// Workgroups for an M × N matmul: one a 128 × 128 tile, up to `most`, each then taking
+        /// tiles in turn.
+        static func groups(m: Int, n: Int, most: Int = 192) -> Int {
+            min(most, ((m + 127) / 128) * ((n + 127) / 128))
         }
     }
 
@@ -267,14 +256,14 @@ final class Prepared {
 
     func gemm(
         _ commands: inout Commands, _ mode: Gemm, a: Buffer, weights: Buffer, scales: Buffer? = nil, bias: Buffer, out: Buffer,
-        m: Int, n: Int, k: Int, blocks: Int = 0, bOffset: Int = 0, sOffset: Int = 0, biasOffset: Int = 0, extra: Buffer? = nil
+        m: Int, n: Int, k: Int, blocks: Int = 0, bOffset: Int = 0, sOffset: Int = 0, biasOffset: Int = 0, extra: Buffer? = nil,
+        using other: Kernels? = nil
     ) throws {
-        let tile = Kernels.Tile(m: m, n: n)
-        let kernel = try kernels.gemm(a: mode.a, b: mode.b, act: mode.act, out: mode.out, tile: tile)
+        let kernel = try (other ?? kernels).gemm(a: mode.a, b: mode.b, act: mode.act, out: mode.out)
         var params = Params()
         for value in [m, n, k, mode.width, mode.height, mode.channels, blocks, bOffset, sOffset, biasOffset, 0, 0] { params.uint(value) }
         commands.dispatch(
-            kernel, width: tile.groups(m: m, n: n) * kernel.workgroupSize.x,
+            kernel, width: Kernels.groups(m: m, n: n) * kernel.workgroupSize.x,
             [.params(params), .buffer(a), .buffer(weights), .buffer(scales ?? zero), .buffer(bias), .buffer(out), .buffer(extra ?? zero)])
     }
 
@@ -429,11 +418,11 @@ final class Prepared {
         lines.append("Patch embedding: \(ms(try time { try recordEmbedding(&$0) }))")
         let layer = weights.layers[windowed]
         let buffers = layers[windowed]
-        func matmul(_ name: String, _ matrix: SAM3Weights.Matrix, _ mode: Gemm, from: Buffer, to: Buffer) throws {
+        func matmul(_ name: String, _ matrix: SAM3Weights.Matrix, _ mode: Gemm, from: Buffer, to: Buffer, using other: Kernels? = nil) throws {
             let duration = try time {
                 try gemm(
                     &$0, mode, a: from, weights: buffers.quantised, scales: buffers.scales, bias: buffers.small, out: to, m: tokens, n: matrix.rows,
-                    k: matrix.depth, blocks: matrix.blocks, bOffset: matrix.words, sOffset: matrix.scales, biasOffset: matrix.bias)
+                    k: matrix.depth, blocks: matrix.blocks, bOffset: matrix.words, sOffset: matrix.scales, biasOffset: matrix.bias, using: other)
             }
             let flops = 2.0 * Double(tokens * matrix.rows * matrix.depth)
             lines.append("  \(name) (\(tokens) × \(matrix.depth) · \(matrix.depth) × \(matrix.rows)): \(ms(duration)), \(String(format: "%.0f", flops / duration / 1e6)) GFLOP/s")
@@ -452,6 +441,11 @@ final class Prepared {
             lines.append("  attention, \(name): \(ms(duration)), \(String(format: "%.0f", flops / duration / 1e6)) GFLOP/s")
         }
         lines.append("A global layer: \(ms(try time { try recordLayer(&$0, global) }))")
+        // What wgpu's runtime checks cost (bounds clamping, loop counters): the kernels compiled with them.
+        let checkedKernels = try Kernels(gpu: gpu, arithmetic: kernels.arithmetic, checked: true)
+        try matmul("MLP up (GELU), with wgpu's runtime checks", layer.up, Gemm(act: 1), from: h, to: middle, using: checkedKernels)
+        let duration = try time { checkedKernels.attend(&$0, grid: weights.grid, window: weights.grid, qkv: qkv, rope: rope[weights.grid]!, out: attention) }
+        lines.append("  attention, global, with wgpu's runtime checks: \(ms(duration))")
         lines.append("Detector neck: \(ms(try time { try recordNeck(&$0, 0) }))")
         lines.append("Tracker neck: \(ms(try time { try recordNeck(&$0, 1) }))")
         return lines.joined(separator: "\n")

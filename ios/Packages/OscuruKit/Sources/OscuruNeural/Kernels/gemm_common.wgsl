@@ -1,8 +1,13 @@
 // What OscuruNeural's matmuls share: out = epilogue(A · Bᵀ + bias), A M × K (activations, read
 // through one of several loaders), B N × K (weights: ONNX Runtime's 4-bit MatMulNBits blocks, or
-// plain floats). gemm.wgsl works it out in 32-bit floats, a 64 × 64 tile of the output at a time,
-// each workgroup taking tiles until none are left (so its workgroup memory, which wgpu's Metal
-// translation clears from one invocation, is set up once, not once a tile).
+// plain floats). gemm.wgsl works it out in 32-bit floats (gemm16.wgsl in half floats inside), a
+// 128 × 128 tile of the output at a time, each workgroup taking tiles until none are left (so its
+// workgroup memory, which wgpu's Metal translation clears from one invocation, is set up once, not
+// once a tile).
+//
+// The kernels are compiled without wgpu's runtime checks (bounds clamping on every index, and a
+// counter on every loop, which stops Metal's compiler unrolling them): every read of A and B goes
+// through a loader that checks it against M, N and K, and every write through `finish`.
 //
 // Constants substituted per variant:
 //   A_MODE  0: rows of A in `a`, K floats each.
@@ -91,22 +96,12 @@ fn finish(m: u32, n: u32, sum: f32) {
     }
 }
 
-// B's value at row n, depth k (k a multiple of 8 for 4-bit B: eight values from one word).
-fn loadB8(n: u32, k: u32) -> array<f32, 8> {
-    var values = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-    if (n >= p.n || k >= p.k) { return values; }
-    if (B_MODE == 0u) {
-        let word = b[p.bOffset + n * p.blocks * 16u + k / 8u];
-        let block = n * p.blocks + k / 128u;
-        let scale = scales[p.sOffset + 2u * block];
-        let zero = scales[p.sOffset + 2u * block + 1u];
-        for (var j = 0u; j < 8u; j++) { values[j] = (f32((word >> (4u * j)) & 15u) - zero) * scale; }
-    } else {
-        for (var j = 0u; j < 8u; j++) {
-            if (k + j < p.k) { values[j] = bitcast<f32>(b[p.bOffset + n * p.k + k + j]); }
-        }
-    }
-    return values;
+// Four neighbouring columns n .. n + 3 of row m.
+fn finish4(m: u32, n: u32, sums: vec4<f32>) {
+    finish(m, n, sums.x);
+    finish(m, n + 1u, sums.y);
+    finish(m, n + 2u, sums.z);
+    finish(m, n + 3u, sums.w);
 }
 
 // A's value at row m, depth k, zero outside.
