@@ -8,8 +8,9 @@
 #
 # Also SAM 3.1 (Meta, SAM License, about 370 MB), exported for the phone at 672 × 672 with 4-bit weights
 # (`SAM3Finder`): image.onnx (+ _data), detect.onnx (+ _data), tap.onnx, prompts.bin and the licence,
-# from $SAM3_URL, checked against known checksums. On macOS it goes to ios/Models/SAM3, which the app
-# bundles; elsewhere to ios/ModelSources/onnx/sam3, for the tests.
+# from Oscuru's own public bucket (models.oscuru.com, Cloudflare R2; SAM3_URL to change it), checked
+# against known checksums. On macOS it goes to ios/Models/SAM3, which the app bundles; elsewhere to
+# ios/ModelSources/onnx/sam3, for the tests.
 #
 # With ONNX (the default on Linux, or ONNX_MODELS=1), also the models Oscuru carries for masks
 # (`ONNXFinder`, chosen by their scores on ios/Tests/MaskReference), into ios/ModelSources/onnx:
@@ -74,7 +75,7 @@ fetch() {
   fetch_into "$SOURCES" "$@"
 }
 
-SAM3_URL="${SAM3_URL:-}"
+SAM3_URL="${SAM3_URL:-https://models.oscuru.com/sam31-phone-v1}"
 SAM3=(
   "1ae72b4948694527e517f745761530bca41977992c800aa38ebda0a11378fd8b image.onnx"
   "97d33e99b506d88b82c85907e019ca4f2a716c79d2a130e1dbf970d2a433077c image.onnx_data"
