@@ -171,9 +171,6 @@ public struct Mask: Codable, Equatable, Sendable {
         return .object(members)
     }
 
-    /// As many as Vision's object selection takes (`ObjectSelection.maxPoints`).
-    static let maxObjectPoints = 13
-
     /// Checks a mask from a script or a saved document.
     public static func parse(_ path: String, _ value: JSONValue) throws -> Mask {
         let members = try checkKeys(path, value, ["area", "subtract", "intersect", "invert", "luminance", "color", "depth", "measure", "grow", "refine"])
@@ -271,12 +268,9 @@ public struct Mask: Codable, Equatable, Sendable {
             }
         case "object":
             let input = try checkKeys(path, value, ["type", "points", "exclude", "invert"])
-            area.points = try points("\(path).points", input["points"], atLeast: 1, atMost: maxObjectPoints, within: (0, 1))
+            area.points = try points("\(path).points", input["points"], atLeast: 1, within: (0, 1))
             if let value = input["exclude"], value != .null {
-                area.exclude = try points("\(path).exclude", value, atLeast: 0, atMost: maxObjectPoints, within: (0, 1))
-            }
-            guard area.points.count + area.exclude.count <= maxObjectPoints else {
-                throw StateError("\(path) can have at most \(maxObjectPoints) points and exclude points together, got \(area.points.count + area.exclude.count)")
+                area.exclude = try points("\(path).exclude", value, atLeast: 0, within: (0, 1))
             }
         case "outline":
             let input = try checkKeys(path, value, ["type", "points", "feather", "invert"])

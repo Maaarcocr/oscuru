@@ -19,15 +19,12 @@ struct DiagnosticsView: View {
                 lines(.diagnosticsSlow, diagnostics.slow(model: model), empty: .diagnosticsNothingSlow)
                 Section {
                     Text(.diagnosticsMasksTestAbout).font(.caption).foregroundStyle(.secondary)
+                    Button(.diagnosticsRunMasksTest) { diagnostics.testMasks(.sam3) }
+                        .disabled(diagnostics.isTestingMasks)
+                        .accessibilityIdentifier("diagnostics.masksTest")
                     Button(.diagnosticsRunMasksTestVision) { diagnostics.testMasks(.vision) }
                         .disabled(diagnostics.isTestingMasks)
                         .accessibilityIdentifier("diagnostics.masksTestVision")
-                    Button(.diagnosticsRunMasksTest) { diagnostics.testMasks(.processor) }
-                        .disabled(diagnostics.isTestingMasks)
-                        .accessibilityIdentifier("diagnostics.masksTest")
-                    Button(.diagnosticsRunMasksTestGraphics) { diagnostics.testMasks(.graphics) }
-                        .disabled(diagnostics.isTestingMasks)
-                        .accessibilityIdentifier("diagnostics.masksTestGraphics")
                     ForEach(diagnostics.masksTestLines()) { line in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(line.title).font(.subheadline.weight(.semibold))

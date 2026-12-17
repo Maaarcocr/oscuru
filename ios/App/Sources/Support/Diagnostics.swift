@@ -267,26 +267,15 @@ final class Diagnostics {
         case failed(String)
     }
 
-    /// The ways the speed test runs: what the app's masks use today (Vision, and the depth model
-    /// for the sky), and SAM 3.1 all on the processor (ONNX Runtime), or with Core ML reading the
-    /// photo and running the detector on the graphics chip. (On the Neural Engine Core ML sent
-    /// SAM 3.1's 4-bit layers to the processor, and compiling it took two minutes after each update.)
+    /// The ways the speed test runs: SAM 3.1 as the app runs it (`Engine.sam3`), and Vision with
+    /// the depth model for the sky, as the app ran before, for a baseline.
     enum MasksWay: CaseIterable, Sendable {
-        case vision, processor, graphics
+        case sam3, vision
 
         var title: String {
             switch self {
-            case .vision: "Vision (today’s masks)"
-            case .processor: "SAM 3.1 on the processor"
-            case .graphics: "SAM 3.1 on the graphics chip"
-            }
-        }
-
-        /// The chips Core ML may run on, for the ways that use Core ML.
-        var coreML: MLComputeUnits? {
-            switch self {
-            case .vision, .processor: nil
-            case .graphics: .cpuAndGPU
+            case .sam3: "SAM 3.1 (the app’s masks)"
+            case .vision: "Vision (the masks before)"
             }
         }
     }
@@ -301,18 +290,18 @@ final class Diagnostics {
         masksTest.values.contains { if case .running = $0 { return true } else { return false } }
     }
 
-    /// The bundle's Models folder (scripts/fetch-models.sh): the depth model, SAM 3.1's files in
-    /// SAM3, and its image pass and detector compiled for Core ML.
+    /// The bundle's Models folder (scripts/fetch-models.sh): the depth model, SAM 3.1's tap model
+    /// and prompts in SAM3, and its image pass and detector compiled for Core ML.
     static var models: URL? { Bundle.main.url(forResource: "Models", withExtension: nil) }
 
-    /// The finder `way` times; throws when this build lacks its files (SAM 3.1's ONNX models in
-    /// Models/SAM3, and its Core ML models beside them).
+    /// The finder `way` times; throws when this build lacks its files.
     nonisolated static func finder(_ way: MasksWay, models: URL?) throws -> any Finder {
-        if way == .vision { return VisionFinder(models: models) }
-        guard let models, SAM3Finder.hasModels(in: models.appending(path: "SAM3", directoryHint: .isDirectory)) else { throw NoSAM3() }
-        let accelerator = way.coreML.map { SAM3CoreML(models: models, units: $0) }
-        if let accelerator, !(accelerator.runs(.image) && accelerator.runs(.detect)) { throw NoSAM3() }
-        return try SAM3Finder(models: models.appending(path: "SAM3", directoryHint: .isDirectory), library: "", accelerator: accelerator)
+        switch way {
+        case .vision: return VisionFinder(models: models)
+        case .sam3:
+            guard let finder = Engine.sam3(models: models) else { throw NoSAM3() }
+            return finder
+        }
     }
 
     /// Times `way` on this phone, on the same picture every way.
@@ -328,12 +317,12 @@ final class Diagnostics {
                 var report = finder.speedTest(picture: Self.testPicture) { step in
                     Task { @MainActor in Diagnostics.shared.masksTestReached(step, way: way) }
                 }
-                if let units = way.coreML, let models {
+                if way == .sam3, let models {
                     Task { @MainActor in Diagnostics.shared.masksTestReached("asking Core ML where each step runs", way: way) }
                     for (file, what) in [(SAM3Finder.File.image, "reads the photo"), (.detect, "runs the detector")] {
                         guard let compiled = SAM3CoreML.url(file, in: models) else { continue }
                         do {
-                            report += "\nWhere Core ML \(what):\n" + (try await SAM3CoreML.computePlan(compiled: compiled, units: units))
+                            report += "\nWhere Core ML \(what):\n" + (try await SAM3CoreML.computePlan(compiled: compiled, units: .cpuAndGPU))
                         } catch {
                             report += "\nWhere Core ML \(what): unknown (\(error))"
                         }

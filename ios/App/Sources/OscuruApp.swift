@@ -49,10 +49,6 @@ struct OscuruApp: App {
                 .task {
                     if !UITesting.isActive { await model.account.deliverPurchases() }
                 }
-                // Vision's model for selecting an object by tapping it, fetched once, before it is wanted.
-                .task(priority: .background) {
-                    if !UITesting.isActive { await ObjectSelection.prepare() }
-                }
         }
     }
 }
