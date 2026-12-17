@@ -1,7 +1,8 @@
 name: Masks
 # Scores the phone's own mask finder (Vision, and the depth model's sky) on the reference photos
-# (ios/Tests/MaskReference), against the numbers in FinderReference.vision. It takes minutes on a
-# Mac, so it runs only when what it measures changes: our Vision code or the reference photos, a
+# (ios/Tests/MaskReference), against the numbers in FinderReference.vision, and SAM 3.1 with its
+# picture read by Core ML (what the iPhone's Neural Engine runs), against its ONNX files' scores.
+# It takes minutes on a Mac, so it runs only when what it measures changes: our finders, a
 # week of new macOS and Xcode images (Apple ships its models with the OS), or by hand. The models
 # Oscuru carries (ONNX) are scored on every push, in Verify's Linux job.
 on:
@@ -16,6 +17,8 @@ on:
       - ios/Packages/OscuruKit/Sources/OscuruCore/SkyMatte.swift
       - ios/Packages/OscuruKit/Tests/FinderReference/**
       - ios/Packages/OscuruKit/Tests/OscuruEngineTests/VisionFinderTests.swift
+      - ios/Packages/OscuruKit/Sources/OscuruONNX/**
+      - ios/Packages/OscuruKit/Tests/OscuruONNXTests/SAM3CoreMLTests.swift
       - ios/Tests/MaskReference/**
       - scripts/fetch-models.sh
       - .github/workflows/masks.yml
@@ -49,3 +52,21 @@ jobs:
           OSCURU_VISION_REFERENCE: "1"
           OSCURU_MASK_REPORT: "1"
         run: swift test --package-path ios/Packages/OscuruKit --filter VisionFinderTests
+
+  sam3-coreml:
+    name: SAM 3.1 on Core ML on the reference photos (macOS)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: On-device models (SAM 3.1's image pass compiled for Core ML)
+        run: ./scripts/fetch-models.sh
+      - name: WebGPU, LibRaw, QuickJS-ng and ONNX Runtime
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/fetch-webgpu.sh
+      - name: Every reference photo through SAM 3.1, its picture read by Core ML, scored
+        env:
+          OSCURU_SAM3_COREML: "1"
+          OSCURU_MASK_REPORT: "1"
+        run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter SAM3CoreMLTests

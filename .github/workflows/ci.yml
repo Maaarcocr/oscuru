@@ -122,6 +122,9 @@ jobs:
           brew install xcodegen
           xcodegen --version
       - name: Build Release for a real iOS device (unsigned)
+        env:
+          # SAM 3.1 (about 600 MB) is only timed in Diagnostics; the UI tests don't need it.
+          SAM3_MODELS: "0"
         run: |
           ./scripts/fetch-models.sh
           ./scripts/fetch-webgpu.sh

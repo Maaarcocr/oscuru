@@ -52,11 +52,10 @@ public final class ONNXModel: @unchecked Sendable {
         guard oscuru_onnx_load(library, &error, error.count) == 0 else { throw Failure(description: Self.text(error)) }
     }
 
-    /// The model at `url`, run with up to `threads` threads (0: ONNX Runtime's choice), with Core ML
-    /// taking the parts it can when `coreML` (Apple only).
-    public init(_ url: URL, threads: Int = 0, coreML: Bool = false) throws {
+    /// The model at `url`, run with up to `threads` threads (0: ONNX Runtime's choice).
+    public init(_ url: URL, threads: Int = 0) throws {
         var error = [CChar](repeating: 0, count: 512)
-        guard let model = oscuru_onnx_open_on(url.path, Int32(threads), coreML ? 1 : 0, &error, error.count) else {
+        guard let model = oscuru_onnx_open(url.path, Int32(threads), &error, error.count) else {
             throw Failure(description: "\(url.lastPathComponent): \(Self.text(error))")
         }
         self.model = model

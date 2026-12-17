@@ -70,10 +70,6 @@ int oscuru_onnx_load(const char *library, char *error, size_t error_size) {
 }
 
 OscuruONNXModel *oscuru_onnx_open(const char *path, int threads, char *error, size_t error_size) {
-  return oscuru_onnx_open_on(path, threads, 0, error, error_size);
-}
-
-OscuruONNXModel *oscuru_onnx_open_on(const char *path, int threads, int core_ml, char *error, size_t error_size) {
   if (!api) {
     say(error, error_size, "ONNX Runtime is not loaded", NULL);
     return NULL;
@@ -82,16 +78,6 @@ OscuruONNXModel *oscuru_onnx_open_on(const char *path, int threads, int core_ml,
   if (failed(api->CreateSessionOptions(&options), error, error_size, "no session options")) return NULL;
   if (threads > 0) api->SetIntraOpNumThreads(options, threads);
   api->SetSessionGraphOptimizationLevel(options, ORT_ENABLE_ALL);
-  if (core_ml) {
-    // Core ML takes what it can (the Neural Engine and graphics processor included); the rest
-    // stays on the processor.
-    const char *keys[] = {"ModelFormat", "MLComputeUnits"};
-    const char *values[] = {"MLProgram", "ALL"};
-    if (failed(api->SessionOptionsAppendExecutionProvider(options, "CoreML", keys, values, 2), error, error_size, "Core ML is not available")) {
-      api->ReleaseSessionOptions(options);
-      return NULL;
-    }
-  }
   OrtSession *session = NULL;
   OrtStatus *status = api->CreateSession(env, path, options, &session);
   api->ReleaseSessionOptions(options);

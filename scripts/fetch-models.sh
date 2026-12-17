@@ -9,8 +9,10 @@
 # Also SAM 3.1 (Meta, SAM License, about 370 MB), exported for the phone at 672 × 672 with 4-bit weights
 # (`SAM3Finder`): image.onnx (+ _data), detect.onnx (+ _data), tap.onnx, prompts.bin and the licence,
 # from Oscuru's own public bucket (models.oscuru.com, Cloudflare R2; SAM3_URL to change it), checked
-# against known checksums. On macOS it goes to ios/Models/SAM3, which the app bundles; elsewhere to
-# ios/ModelSources/onnx/sam3, for the tests.
+# against known checksums. On macOS it goes to ios/Models/SAM3, which the app bundles, with the
+# image pass also as a Core ML model for the Neural Engine (SAM3ImagePass, 4-bit, about 250 MB,
+# compiled like the depth model); elsewhere to ios/ModelSources/onnx/sam3, for the tests. SAM3_MODELS=0
+# leaves it out (CI's UI tests, which don't use it).
 #
 # With ONNX (the default on Linux, or ONNX_MODELS=1), also the models Oscuru carries for masks
 # (`ONNXFinder`, chosen by their scores on ios/Tests/MaskReference), into ios/ModelSources/onnx:
@@ -85,6 +87,11 @@ SAM3=(
   "1c3e559929311a44ad038042141a55f67a2b73533d762e3e1425cb9478ea68ca prompts.bin"
   "bec48f70bd37bf8280a9d1ebf01642d26086f6122ba735baa08fe03c5a6e7448 SAM-LICENSE.txt"
 )
+SAM3_COREML=(
+  "4af8a6609266cb92c8ef8f3ace77307a3cff91eb2fd6736614fdc50f170f730b Manifest.json"
+  "1c55d22f0f45575084b0024d96dde91e951a6020c39eb3cc21300a8a093b006b Data/com.apple.CoreML/model.mlmodel"
+  "516ea3e4badf5e72cb2447ab9fe5330c154365fbfd33c74acc6dad1fe35760f9 Data/com.apple.CoreML/weights/weight.bin"
+)
 
 fetch "apple/coreml-depth-anything-v2-small" "cfef6f6f2a70783dedc0bfae40cecbc2052285d3" "${DEPTH[@]}"
 echo "Model sources: $SOURCES"
@@ -107,10 +114,12 @@ if [[ "${ONNX_MODELS:-$([[ "$(uname -s)" == "Linux" ]] && echo 1 || echo 0)}" ==
   echo "ONNX models: $ONNX"
 fi
 
-if [[ -z "$SAM3_URL" ]]; then
-  echo "SAM 3.1: no SAM3_URL, skipped"
+if [[ -z "$SAM3_URL" || "${SAM3_MODELS:-1}" == "0" ]]; then
+  echo "SAM 3.1: skipped"
 elif [[ "$(uname -s)" == "Darwin" ]]; then
   fetch_from "$COMPILED/SAM3" "$SAM3_URL" "${SAM3[@]}"
+  # Compiled into ios/Models below, with the depth model.
+  fetch_from "$SOURCES/SAM3ImagePass.mlpackage" "$SAM3_URL/SAM3ImagePass.mlpackage" "${SAM3_COREML[@]}"
   echo "SAM 3.1: $COMPILED/SAM3"
 else
   fetch_from "$SOURCES/onnx/sam3" "$SAM3_URL" "${SAM3[@]}"

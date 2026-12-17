@@ -16,7 +16,13 @@ final class ONNXFinderTests: XCTestCase {
     /// ONNX Runtime as scripts/fetch-webgpu.sh fetches it, or OSCURU_ONNXRUNTIME.
     static let library = ProcessInfo.processInfo.environment["OSCURU_ONNXRUNTIME"]
         ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("Vendor/onnxruntime/libonnxruntime.so").path
+        .appendingPathComponent("Vendor/onnxruntime/libonnxruntime.\(ONNXFinderTests.libraryExtension)").path
+
+    #if os(macOS)
+        static let libraryExtension = "dylib"
+    #else
+        static let libraryExtension = "so"
+    #endif
 
     private func finder() throws -> ONNXFinder {
         guard FileManager.default.fileExists(atPath: Self.library) else { throw XCTSkip("ONNX Runtime has not been fetched (scripts/fetch-webgpu.sh)") }

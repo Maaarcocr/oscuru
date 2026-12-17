@@ -116,7 +116,7 @@ ORT_NUGET="4557021fec4da3924e2e12ff44b1cc50b176de0d2c5c7daa89ab11c208b3a454 micr
 
 onnxruntime_apple() {
   local expected="${ORT_NUGET%% *}" name="${ORT_NUGET#* }" out="$VENDOR/onnxruntime.xcframework" stamp="$VENDOR/.onnxruntime-apple-source"
-  if [[ -d "$out" && -f "$stamp" && "$(cat "$stamp")" == "$expected library" ]]; then return; fi
+  if [[ -d "$out" && -f "$stamp" && "$(cat "$stamp")" == "$expected library and Mac" ]]; then return; fi
   download "$expected" "$name" "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/$ORT_VERSION/$name"
   local work="$CACHE/onnxruntime-apple"
   rm -rf "$work" "$out" && mkdir -p "$work"
@@ -174,8 +174,12 @@ onnxruntime_apple() {
 </dict>
 </plist>
 PLIST
+  # The Mac's, for the package's tests (loaded when first wanted, as on Linux).
+  (cd "$work" && unzip -q "$CACHE/$name" runtimes/osx-arm64/native/libonnxruntime.dylib)
+  mkdir -p "$VENDOR/onnxruntime"
+  mv "$work/runtimes/osx-arm64/native/libonnxruntime.dylib" "$VENDOR/onnxruntime/libonnxruntime.dylib"
   rm -rf "$work"
-  echo "$expected library" > "$stamp"
+  echo "$expected library and Mac" > "$stamp"
   echo "ONNX Runtime $ORT_VERSION for iPhone: $out"
 }
 

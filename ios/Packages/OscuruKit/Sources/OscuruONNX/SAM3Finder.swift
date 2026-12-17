@@ -39,7 +39,8 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
 
     private let folder: URL
     private let threads: Int
-    private let coreML: Bool
+    /// Reads the picture in place of `image.onnx` (the Neural Engine's own model, on Apple devices).
+    private let imagePass: SAM3ImagePass?
     private let lock = NSLock()
     private var loaded: [File: ONNXModel] = [:]
     private var prompts: [(features: [Float], valid: [Int64])]?
@@ -47,13 +48,13 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
     private var reading: (picture: FinderPicture, features: [ONNXModel.Output])?
 
     /// The files in `folder`, with ONNX Runtime loaded from `library` (ignored on iPhone, where it
-    /// is linked in); each run on up to `threads` threads (0: ONNX Runtime's choice), with Core ML
-    /// taking the parts it can when `coreML`.
-    public init(models folder: URL, library: String, threads: Int = 0, coreML: Bool = false) throws {
+    /// is linked in); each run on up to `threads` threads (0: ONNX Runtime's choice). With
+    /// `imagePass`, the picture is read by it instead of `image.onnx`.
+    public init(models folder: URL, library: String, threads: Int = 0, imagePass: SAM3ImagePass? = nil) throws {
         try ONNXModel.load(library: library)
         self.folder = folder
         self.threads = threads
-        self.coreML = coreML
+        self.imagePass = imagePass
     }
 
     public static func hasModels(in folder: URL) -> Bool {
@@ -65,12 +66,13 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
             loaded = [:]
             reading = nil
         }
+        imagePass?.letGo()
     }
 
     private func model(_ file: File) throws -> ONNXModel {
         try lock.withLock {
             if let model = loaded[file] { return model }
-            let model = try ONNXModel(folder.appendingPathComponent(file.rawValue), threads: threads, coreML: coreML)
+            let model = try ONNXModel(folder.appendingPathComponent(file.rawValue), threads: threads)
             loaded[file] = model
             return model
         }
@@ -101,7 +103,8 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
         if let kept = lock.withLock({ reading }), kept.picture == picture { return kept.features }
         let side = Self.side
         let input = Tensors.planes(picture, width: side, height: side, mean: [0.5, 0.5, 0.5], spread: [0.5, 0.5, 0.5])
-        let features = try model(.image).run([.init("pixels", shape: [1, 3, side, side], input)], outputs: ["d0", "d1", "d2", "t0", "t1", "t2"])
+        let features = try imagePass?.run(pixels: input, side: side)
+            ?? model(.image).run([.init("pixels", shape: [1, 3, side, side], input)], outputs: ["d0", "d1", "d2", "t0", "t1", "t2"])
         lock.withLock { reading = (picture, features) }
         return features
     }
@@ -172,6 +175,16 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
     public func depth(in picture: FinderPicture) -> DepthMap? { nil }
 }
 
+/// What reads a picture for `SAM3Finder` in place of `image.onnx`: the six feature levels, d0–d2
+/// for the detector and t0–t2 for the tracker, from pixels as `image.onnx` takes them.
+public protocol SAM3ImagePass: AnyObject, Sendable {
+    /// Where it runs, for the speed test ("with Core ML").
+    var label: String { get }
+    func open() throws
+    func run(pixels: [Float], side: Int) throws -> [ONNXModel.Output]
+    func letGo()
+}
+
 extension SAM3Finder {
     /// How long each step takes on this device, as a report: opening the models, reading a picture
     /// (the first time and again), each of the three word masks, and taps. `step` hears each step
@@ -185,7 +198,7 @@ extension SAM3Finder {
         }
         func seconds(_ value: Double) -> String { String(format: "%.2f s", value) }
         func median(_ values: [Double]) -> Double { values.sorted()[values.count / 2] }
-        var lines: [String] = ["SAM 3.1, \(Self.side) × \(Self.side), \(coreML ? "Core ML and processor" : "processor only")"]
+        var lines: [String] = ["SAM 3.1, \(Self.side) × \(Self.side), picture read \(imagePass?.label ?? "on the processor"), masks on the processor"]
         let sizes = File.allCases.map { file -> Int in
             ((try? FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(file.rawValue).path)[.size] as? Int) ?? 0)
                 + ((try? FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(file.rawValue + "_data").path)[.size] as? Int) ?? 0)
@@ -194,7 +207,7 @@ extension SAM3Finder {
 
         step("opening the models")
         let (_, open) = try time {
-            _ = try model(.image)
+            if let imagePass { try imagePass.open() } else { _ = try model(.image) }
             _ = try model(.detect)
             _ = try model(.tap)
         }

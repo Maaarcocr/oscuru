@@ -36,9 +36,6 @@ int oscuru_onnx_load(const char *library, char *error, size_t error_size);
 /// failure, with the reason in `error`.
 OscuruONNXModel *oscuru_onnx_open(const char *path, int threads, char *error, size_t error_size);
 
-/// As oscuru_onnx_open, with Core ML taking the parts it can when `core_ml` is 1 (Apple only).
-OscuruONNXModel *oscuru_onnx_open_on(const char *path, int threads, int core_ml, char *error, size_t error_size);
-
 void oscuru_onnx_close(OscuruONNXModel *model);
 
 /// Runs the model on `inputs`, filling `outputs` with the outputs named. 0 on success.

@@ -1,3 +1,4 @@
+import CoreML
 import Darwin
 import Foundation
 import Network
@@ -277,19 +278,28 @@ final class Diagnostics {
         Bundle.main.url(forResource: "Models", withExtension: nil)?.appending(path: "SAM3", directoryHint: .isDirectory)
     }
 
-    /// Times SAM 3.1 on this phone, on the processor or with Core ML taking what it can.
+    /// SAM 3.1's image pass compiled for Core ML, beside it in the Models folder.
+    static var masksImagePass: URL? {
+        Bundle.main.url(forResource: "Models", withExtension: nil)?.appending(path: "SAM3ImagePass.mlmodelc", directoryHint: .isDirectory)
+    }
+
+    /// Times SAM 3.1 on this phone: all on the processor, or with Core ML (the Neural Engine)
+    /// reading the picture.
     func testMasks(coreML: Bool) {
         guard !isTestingMasks else { return }
-        guard let folder = Self.masksModel, SAM3Finder.hasModels(in: folder) else {
+        guard let folder = Self.masksModel, SAM3Finder.hasModels(in: folder), let compiled = Self.masksImagePass,
+            FileManager.default.fileExists(atPath: compiled.path)
+        else {
             masksTest[coreML] = .failed("This build has no SAM 3.1 files.")
             return
         }
         masksTest[coreML] = .running("starting", since: Date())
-        log("Mask model speed test started (\(coreML ? "Core ML" : "processor"))")
+        log("Mask model speed test started (\(coreML ? "Neural Engine" : "processor"))")
         Task.detached(priority: .userInitiated) {
             let result: MasksTest
             do {
-                let finder = try SAM3Finder(models: folder, library: "", coreML: coreML)
+                let finder = try SAM3Finder(
+                    models: folder, library: "", imagePass: coreML ? SAM3CoreMLImagePass(compiled: compiled, units: .cpuAndNeuralEngine) as SAM3ImagePass : nil)
                 let report = try finder.speedTest(picture: Self.testPicture) { step in
                     Task { @MainActor in Diagnostics.shared.masksTestReached(step, coreML: coreML) }
                 }
@@ -302,7 +312,7 @@ final class Diagnostics {
                 if case .failed(let reason) = result {
                     Diagnostics.shared.log("Mask model speed test failed: \(reason)")
                 } else {
-                    Diagnostics.shared.log("Mask model speed test finished (\(coreML ? "Core ML" : "processor"))")
+                    Diagnostics.shared.log("Mask model speed test finished (\(coreML ? "Neural Engine" : "processor"))")
                 }
             }
         }
@@ -316,7 +326,7 @@ final class Diagnostics {
     /// The mask model's speed test as lines, one for each way it ran.
     func masksTestLines() -> [Line] {
         [false, true].compactMap { coreML in
-            let how = coreML ? "With Core ML" : "On the processor"
+            let how = coreML ? "On the Neural Engine" : "On the processor"
             switch masksTest[coreML] {
             case nil: return nil
             case .running(let step, let since):
