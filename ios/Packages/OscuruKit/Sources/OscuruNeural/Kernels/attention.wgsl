@@ -56,31 +56,26 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     var top = -3.0e38;
     var sum = 0.0;
     for (var k0 = 0u; k0 < count; k0 += KEYS) {
-        // 32 keys × 32 pairs, rotated as they are loaded; and their values.
-        for (var j = 0u; j < 16u; j++) {
-            let slot = local + 64u * j; // 0 ..< 1024: key slot / 32, pair slot % 32
-            let kk = slot / 32u;
-            let i = slot % 32u;
+        // 32 keys × 16 vectors (two pairs of dimensions each), rotated as they are loaded, and their
+        // values: whole vectors, as invocations writing parts of one vector race on Metal.
+        for (var j = 0u; j < 8u; j++) {
+            let slot = local + 64u * j;
+            let kk = slot / 16u;
+            let i = slot % 16u; // dimensions 4 i .. 4 i + 3: pairs 2 i and 2 i + 1
             let ki = k0 + kk;
-            var k0v = 0.0;
-            var k1v = 0.0;
-            var v0 = 0.0;
-            var v1 = 0.0;
+            var key = vec4<f32>(0.0);
+            var value = vec4<f32>(0.0);
             if (ki < count) {
                 let t = token(w, ki);
-                let c = rope[ki * 64u + i];
-                let s = rope[ki * 64u + 32u + i];
-                let x0 = qkv[t * 3072u + 1024u + head * 64u + 2u * i];
-                let x1 = qkv[t * 3072u + 1024u + head * 64u + 2u * i + 1u];
-                k0v = x0 * c - x1 * s;
-                k1v = x1 * c + x0 * s;
-                v0 = qkv[t * 3072u + 2048u + head * 64u + 2u * i];
-                v1 = qkv[t * 3072u + 2048u + head * 64u + 2u * i + 1u];
+                let c = vec2<f32>(rope[ki * 64u + 2u * i], rope[ki * 64u + 2u * i + 1u]);
+                let s = vec2<f32>(rope[ki * 64u + 32u + 2u * i], rope[ki * 64u + 32u + 2u * i + 1u]);
+                let at = t * 3072u + head * 64u + 4u * i;
+                let x = vec4<f32>(qkv[at + 1024u], qkv[at + 1025u], qkv[at + 1026u], qkv[at + 1027u]);
+                key = vec4<f32>(x.x * c.x - x.y * s.x, x.y * c.x + x.x * s.x, x.z * c.y - x.w * s.y, x.w * c.y + x.z * s.y);
+                value = vec4<f32>(qkv[at + 2048u], qkv[at + 2049u], qkv[at + 2050u], qkv[at + 2051u]);
             }
-            keys[kk * 16u + i / 2u][2u * (i % 2u)] = k0v;
-            keys[kk * 16u + i / 2u][2u * (i % 2u) + 1u] = k1v;
-            values[kk * 16u + i / 2u][2u * (i % 2u)] = v0;
-            values[kk * 16u + i / 2u][2u * (i % 2u) + 1u] = v1;
+            keys[kk * 16u + i] = key;
+            values[kk * 16u + i] = value;
         }
         workgroupBarrier();
         let n = min(KEYS, count - k0);

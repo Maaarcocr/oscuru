@@ -7,17 +7,28 @@ import OscuruONNX
 /// WebGPU: Metal on Apple's devices, Vulkan elsewhere): the same pixels in and the same six feature
 /// levels out as `image.onnx`, from that file's own weights.
 ///
-/// Everything is worked out in 32-bit floats from the 4-bit weights as ONNX Runtime stores them, so
-/// the features follow the model's exact maths (ONNX Runtime on the processor rounds activations to
-/// 8 bits inside each 4-bit matmul, and lands a few percent from it).
+/// It works from the 4-bit weights as ONNX Runtime stores them, in 32-bit floats (the features
+/// follow the model's exact maths to about 0.005%) or with the transformer's matmuls in 16-bit
+/// arithmetic (about 0.1-0.4% from it). ONNX Runtime on the processor rounds activations to 8 bits
+/// inside each 4-bit matmul, and lands 3-8% from it.
 public final class SAM3GPUImagePass: SAM3ImagePass, @unchecked Sendable {
+    /// The arithmetic of the transformer's matmuls.
+    public enum Arithmetic: String, Sendable, CaseIterable {
+        case float32 = "32-bit floats"
+        /// 16-bit inside each run of 16 products, 32-bit sums of those; 32-bit floats on a
+        /// graphics processor without `f16`.
+        case float16 = "16-bit floats inside, 32-bit sums"
+    }
+
     private let model: URL
+    private let arithmetic: Arithmetic
     private let lock = NSLock()
     private var prepared: Prepared?
 
     /// `image.onnx` at `model`, its data file beside it.
-    public init(model: URL) {
+    public init(model: URL, arithmetic: Arithmetic = .float32) {
         self.model = model
+        self.arithmetic = arithmetic
     }
 
     public func run(pixels: [Float], side: Int) throws -> [ONNXModel.Output] {
@@ -49,7 +60,7 @@ public final class SAM3GPUImagePass: SAM3ImagePass, @unchecked Sendable {
     private func prepare() throws -> Prepared {
         if let prepared { return prepared }
         let gpu = try GPU.shared()
-        let made = try Prepared(gpu: gpu, weights: SAM3Weights(model: model))
+        let made = try Prepared(gpu: gpu, weights: SAM3Weights(model: model), arithmetic: arithmetic)
         prepared = made
         return made
     }
@@ -80,10 +91,13 @@ final class Prepared {
     struct Kernels {
         let layerNorm: Kernel
         let attention: Kernel
+        /// What the 4-bit matmuls work in (16-bit only where the device has `f16`).
+        let arithmetic: SAM3GPUImagePass.Arithmetic
         private let gpu: GPU
 
-        init(gpu: GPU) throws {
+        init(gpu: GPU, arithmetic: SAM3GPUImagePass.Arithmetic = .float32) throws {
             self.gpu = gpu
+            self.arithmetic = gpu.hasF16 ? arithmetic : .float32
             layerNorm = try gpu.kernel(try Kernels.source("layernorm"), label: "layernorm")
             attention = try gpu.kernel(try Kernels.source("attention"), label: "attention")
         }
@@ -123,7 +137,10 @@ final class Prepared {
         /// 128 each) of the output a workgroup.
         func gemm(a: Int, b: Int, act: Int, out: Int, tile: Tile) throws -> Kernel {
             let constants = ["A_MODE": "\(a)", "B_MODE": "\(b)", "ACT": "\(act)", "OUT": "\(out)", "TM": "\(tile.rows)", "TN": "\(tile.columns)"]
-            return try gpu.kernel(try Kernels.source("gemm", constants), label: "gemm[\(a)\(b)\(act)\(out) \(tile.rows)×\(tile.columns)]")
+            // The transformer's matmuls (4-bit weights) in the arithmetic asked for; the patches and
+            // the necks always in 32-bit floats (a few percent of the work).
+            let name = b == 0 && arithmetic == .float16 ? "gemm16" : "gemm"
+            return try gpu.kernel(try Kernels.source(name, constants), label: "\(name)[\(a)\(b)\(act)\(out) \(tile.rows)×\(tile.columns)]")
         }
 
         struct Tile: Equatable {
@@ -148,10 +165,10 @@ final class Prepared {
         }
     }
 
-    init(gpu: GPU, weights: SAM3Weights) throws {
+    init(gpu: GPU, weights: SAM3Weights, arithmetic: SAM3GPUImagePass.Arithmetic) throws {
         self.gpu = gpu
         self.weights = weights
-        kernels = try Kernels(gpu: gpu)
+        kernels = try Kernels(gpu: gpu, arithmetic: arithmetic)
         func upload<T>(_ values: [T], _ label: String) throws -> Buffer {
             try values.withUnsafeBytes { bytes in
                 let buffer = try gpu.buffer(bytes: max(16, bytes.count), label: label)
@@ -338,7 +355,7 @@ final class Prepared {
         let tokens = weights.grid * weights.grid
         let windowed = (0..<weights.layers.count).first { !weights.global.contains($0) } ?? 0
         let global = weights.global.min() ?? 0
-        var lines: [String] = ["\(gpu.name) (\(gpu.backend)), all in 32-bit floats"]
+        var lines: [String] = ["\(gpu.name) (\(gpu.backend)), the transformer's matmuls in \(kernels.arithmetic.rawValue)"]
         let whole = try time { commands in
             try recordEmbedding(&commands)
             for index in weights.layers.indices { try recordLayer(&commands, index) }

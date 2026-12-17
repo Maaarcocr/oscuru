@@ -43,8 +43,9 @@ final class KernelTests: XCTestCase {
     /// `target`: each size's output.
     func gemm(
         _ modes: (Int, Int, Int, Int), m: Int, n: Int, _ values: [Int], a: [Float], b: Buffer, scales: [Float] = [0], bias: [Float], target: [Float],
-        extra: [Float] = [0]
+        extra: [Float] = [0], using kernels: Prepared.Kernels? = nil
     ) throws -> [(String, [Float])] {
+        let kernels = kernels ?? self.kernels!
         var params = Params()
         for value in values + [Int](repeating: 0, count: 12 - values.count) { params.uint(value) }
         let inputs = [try upload(a), b, try upload(scales), try upload(bias)]
@@ -91,6 +92,11 @@ final class KernelTests: XCTestCase {
             let got = try gemm(
                 (0, 0, act, out), m: m, n: n, [m, n, k, 0, 0, 0, blocks, 0, 0, 5], a: x, b: try upload(quantised), scales: scales, bias: bias,
                 target: out == 1 ? residual : [Float](repeating: 0, count: m * n))
+            // And in 16-bit arithmetic, where the device has it: about 1e-3 of the largest value.
+            let half = try gpu.hasF16
+                ? gemm(
+                    (0, 0, act, out), m: m, n: n, [m, n, k, 0, 0, 0, blocks, 0, 0, 5], a: x, b: try upload(quantised), scales: scales, bias: bias,
+                    target: out == 1 ? residual : [Float](repeating: 0, count: m * n), using: Prepared.Kernels(gpu: gpu, arithmetic: .float16)) : []
             var want = [Double](repeating: 0, count: m * n)
             for row in 0..<m {
                 for column in 0..<n {
@@ -102,6 +108,7 @@ final class KernelTests: XCTestCase {
                 }
             }
             for (tiles, values) in got { assertClose(values, want, "act \(act), out \(out), \(tiles)") }
+            for (tiles, values) in half { assertClose(values, want, "act \(act), out \(out), \(tiles), 16-bit", relative: 5e-3) }
         }
     }
 

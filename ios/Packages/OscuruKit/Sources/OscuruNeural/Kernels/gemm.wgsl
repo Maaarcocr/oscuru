@@ -30,21 +30,26 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) groups
         var acc: array<vec4<f32>, 4u * RM * RN>;
         for (var i = 0u; i < 4u * RM * RN; i++) { acc[i] = vec4<f32>(0.0); }
         for (var k0 = 0u; k0 < p.k; k0 += DEPTH) {
-            // A: TM rows × 16 deep, TM / 16 values an invocation.
-            for (var i = 0u; i < TM / 16u; i++) {
+            // A: TM rows × 16 deep, as whole vectors (four rows at one depth): TM / 64 an invocation.
+            // (Invocations writing parts of one vector race on Metal.)
+            for (var i = 0u; i < TM / 64u; i++) {
                 let index = local + 256u * i;
-                let row = index / DEPTH;
+                let row = 4u * (index / DEPTH);
                 let kk = index % DEPTH;
-                tileA[(kk * TM + row) / 4u][row % 4u] = loadA(m0 + row, k0 + kk);
+                tileA[(kk * TM + row) / 4u] = vec4<f32>(
+                    vec4<f32>(loadA(m0 + row, k0 + kk), loadA(m0 + row + 1u, k0 + kk), loadA(m0 + row + 2u, k0 + kk), loadA(m0 + row + 3u, k0 + kk)));
             }
-            // B: TN rows × 16 deep, eight values (one word of 4-bit B) an invocation.
-            if (local < TN * 2u) {
-                let row = local / 2u;
+            // B: TN rows × 16 deep, as whole vectors: four rows × eight deep (a word of 4-bit B each)
+            // an invocation.
+            if (local < TN / 2u) {
+                let row = 4u * (local / 2u);
                 let part = local % 2u;
-                let values = loadB8(n0 + row, k0 + part * 8u);
+                let r0 = loadB8(n0 + row, k0 + part * 8u);
+                let r1 = loadB8(n0 + row + 1u, k0 + part * 8u);
+                let r2 = loadB8(n0 + row + 2u, k0 + part * 8u);
+                let r3 = loadB8(n0 + row + 3u, k0 + part * 8u);
                 for (var j = 0u; j < 8u; j++) {
-                    let kk = part * 8u + j;
-                    tileB[(kk * TN + row) / 4u][row % 4u] = values[j];
+                    tileB[((part * 8u + j) * TN + row) / 4u] = vec4<f32>(vec4<f32>(r0[j], r1[j], r2[j], r3[j]));
                 }
             }
             workgroupBarrier();

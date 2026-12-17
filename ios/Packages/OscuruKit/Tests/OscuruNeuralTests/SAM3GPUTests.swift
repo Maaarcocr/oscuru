@@ -31,9 +31,9 @@ final class SAM3GPUTests: XCTestCase {
 
     static var image: URL { models.appendingPathComponent("image.onnx") }
 
-    func pass() throws -> SAM3GPUImagePass {
+    func pass(_ arithmetic: SAM3GPUImagePass.Arithmetic) throws -> SAM3GPUImagePass {
         guard FileManager.default.fileExists(atPath: Self.image.path) else { throw XCTSkip("SAM 3.1 has not been fetched (scripts/fetch-models.sh)") }
-        return SAM3GPUImagePass(model: Self.image)
+        return SAM3GPUImagePass(model: Self.image, arithmetic: arithmetic)
     }
 
     /// The fixture's picture (Fixtures/sam31-synthetic.bin was made from it): three planes of
@@ -54,9 +54,20 @@ final class SAM3GPUTests: XCTestCase {
 
     /// The six feature levels against the exact maths of image.onnx (worked out in numpy from its
     /// own weights, which ONNX Runtime matches to 2e-5 when it computes in floats), 2048 values of
-    /// each: within 1e-4 of their size, root mean square, and 2e-3 at worst.
+    /// each: in 32-bit floats within 1e-4 of their size, root mean square, and 2e-3 at worst.
     func testTheFeaturesFollowTheModelsMaths() throws {
-        let pass = try pass()
+        try features(.float32, rootMeanSquare: 1e-4, worst: 2e-3)
+    }
+
+    /// The same with 16-bit matmuls: within 1e-2 root mean square (2-6e-3 on lavapipe, as numpy's
+    /// model of it), and 0.1 at worst (4e-2). ONNX Runtime's own CPU run is 3-8e-2 from the exact
+    /// maths, root mean square.
+    func testTheFeaturesInHalfFloatsStayClose() throws {
+        try features(.float16, rootMeanSquare: 1e-2, worst: 0.1)
+    }
+
+    func features(_ arithmetic: SAM3GPUImagePass.Arithmetic, rootMeanSquare: Double, worst limit: Double) throws {
+        let pass = try pass(arithmetic)
         let outputs = try pass.run(pixels: Self.synthetic(), side: 672)
         let fixture = try Data(contentsOf: XCTUnwrap(Bundle.module.url(forResource: "sam31-synthetic", withExtension: "bin", subdirectory: "Fixtures")))
         let samples = 2048
@@ -78,21 +89,29 @@ final class SAM3GPUTests: XCTestCase {
             }
             let relative = (squares / size).squareRoot()
             print("\(name) \(output.shape): \(String(format: "%.2e", relative)) of its size (root mean square), \(String(format: "%.2e", worst / top)) at worst")
-            XCTAssertLessThan(relative, 1e-4, name)
-            XCTAssertLessThan(worst / top, 2e-3, name)
+            XCTAssertLessThan(relative, rootMeanSquare, name)
+            XCTAssertLessThan(worst / top, limit, name)
         }
-        print(try pass.device())
+        print("\(try pass.device()), \(arithmetic.rawValue)")
     }
 
-    /// Every reference photo, scored, held to what the ONNX files score. Slow on a processor's
-    /// software Vulkan, so only with OSCURU_SAM3_GPU set (the Masks workflow, on a Mac).
+    /// Every reference photo, scored, held to what the ONNX files score, in each arithmetic. Slow on
+    /// a processor's software Vulkan, so only with OSCURU_SAM3_GPU set (the Masks workflow, on a Mac).
     func testTheReferencePhotos() throws {
+        try referencePhotos(.float32)
+    }
+
+    func testTheReferencePhotosInHalfFloats() throws {
+        try referencePhotos(.float16)
+    }
+
+    func referencePhotos(_ arithmetic: SAM3GPUImagePass.Arithmetic) throws {
         guard ProcessInfo.processInfo.environment["OSCURU_SAM3_GPU"] != nil else { throw XCTSkip("set OSCURU_SAM3_GPU to score SAM 3.1 on the GPU") }
-        let pass = try pass()
+        let pass = try pass(arithmetic)
         guard FileManager.default.fileExists(atPath: Self.library) else { throw XCTSkip("ONNX Runtime has not been fetched (scripts/fetch-webgpu.sh)") }
         let finder = try SAM3Finder(models: Self.models, library: Self.library, imagePass: pass)
         let report = try FinderReference.score(finder)
-        print(report.described)
+        print("SAM 3.1 on the GPU, \(arithmetic.rawValue):\n\(report.described)")
         let exported: [FinderReference.Kind: (iou: Double, mistakes: Int)] = [.subject: (0.901, 0), .people: (0.844, 1), .sky: (0.893, 3), .object: (0.837, 0)]
         for kind in FinderReference.Kind.allCases {
             let scores = report.scores(kind)
