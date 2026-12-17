@@ -27,6 +27,7 @@ final class KernelTests: XCTestCase {
         let (matmuls, why) = try Prepared.chooseMatmuls(gpu)
         if gpu.hasCooperativeMatrix && gpu.backend == "Metal" {
             XCTAssertNotEqual(matmuls, .plain, why)
+            if case .cooperative(_, let attention) = matmuls { XCTAssertTrue(attention, why) }
         } else {
             XCTAssertEqual(matmuls, .plain, why)
         }
@@ -232,28 +233,17 @@ final class KernelTests: XCTestCase {
         assertClose(readback.floats, want, "layer norm", relative: 1e-5)
     }
 
-    /// Windowed and global attention on an 8 × 8 grid (windows of 4), against softmax(q kᵀ / 8) v
-    /// with the rotations applied.
+    /// Windowed and global attention on a 16 × 16 grid (windows of 8, as cooperative attention
+    /// needs windows of a multiple of 32 tokens), against softmax(q kᵀ / 8) v with the rotations
+    /// applied; in each way this device has.
     func testAttention() throws {
         var random = Random(state: 9)
-        let grid = 8
+        let grid = 16
         let tokens = grid * grid
         let qkv = random.floats(tokens * 3072)
-        for window in [4, 8] {
-            let table = Prepared.rope(side: window, window: 4)
-            let out = try upload([Float](repeating: 0, count: tokens * 1024))
-            var params = Params()
-            params.uint(grid)
-            params.uint(window)
-            params.float(Float(0.125))
-            params.uint(0)
+        for window in [8, 16] {
+            let table = Prepared.rope(side: window, window: 8)
             let across = grid / window
-            var commands = Commands()
-            commands.dispatch(
-                kernels.attention, width: (window * window + 63) / 64 * kernels.attention.workgroupSize.x, height: 16, depth: across * across,
-                [.params(params), .buffer(try upload(qkv)), .buffer(try upload(table)), .buffer(out)])
-            let readback = commands.read(out)
-            try gpu.run(commands)
             var want = [Double](repeating: 0, count: tokens * 1024)
             func rotated(_ token: Int, _ offset: Int, _ position: Int) -> [Double] {
                 var values = [Double](repeating: 0, count: 64)
@@ -283,7 +273,14 @@ final class KernelTests: XCTestCase {
                     }
                 }
             }
-            assertClose(readback.floats, want, "attention, windows of \(window)", relative: 1e-5)
+            for kernels in everyWay {
+                let out = try upload([Float](repeating: 0, count: tokens * 1024))
+                var commands = Commands()
+                kernels.attend(&commands, grid: grid, window: window, qkv: try upload(qkv), rope: try upload(table), out: out)
+                let readback = commands.read(out)
+                try gpu.run(commands)
+                assertClose(readback.floats, want, "attention, windows of \(window), \(Prepared.describe(kernels.matmuls))", relative: 1e-5)
+            }
         }
     }
 }

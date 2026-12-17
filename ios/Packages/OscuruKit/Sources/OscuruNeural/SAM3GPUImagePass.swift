@@ -100,10 +100,10 @@ final class Prepared {
     }
 
     /// How matmuls are worked out: in plain arithmetic, or with cooperative matrices (each
-    /// operand order, see gemm_coop.wgsl).
+    /// operand order, see gemm_coop.wgsl), attention's too or only the linear layers'.
     enum Matmuls: Equatable, Sendable {
         case plain
-        case cooperative(order: Int)
+        case cooperative(order: Int, attention: Bool)
     }
 
     struct Kernels {
@@ -116,7 +116,40 @@ final class Prepared {
             self.gpu = gpu
             self.matmuls = matmuls
             layerNorm = try gpu.kernel(try Kernels.source("layernorm"), label: "layernorm")
-            attention = try gpu.kernel(try Kernels.source("attention"), label: "attention")
+            if case .cooperative(let order, true) = matmuls {
+                let constants =
+                    order == 0
+                    ? ["ROWS_ROLE": "A", "COLUMNS_ROLE": "B", "QK": "q[d], k", "PV": "probabilities, v"]
+                    : ["ROWS_ROLE": "B", "COLUMNS_ROLE": "A", "QK": "k, q[d]", "PV": "v, probabilities"]
+                attention = try gpu.kernel(try Kernels.source("attention_coop", constants), label: "attention_coop[\(order)]")
+            } else {
+                attention = try gpu.kernel(try Kernels.source("attention"), label: "attention")
+            }
+        }
+
+        /// Whether attention runs with cooperative matrices (attention_coop.wgsl).
+        var cooperativeAttention: Bool {
+            if case .cooperative(_, true) = matmuls { return true }
+            return false
+        }
+
+        /// Attention over `qkv` (tokens × 3072) into `out` (tokens × 1024), in windows of `window`
+        /// on a `grid` × `grid` patch grid, with that window's rotary table.
+        func attend(_ commands: inout Commands, grid: Int, window: Int, qkv: Buffer, rope: Buffer, out: Buffer) {
+            var params = Params()
+            params.uint(grid)
+            params.uint(window)
+            params.float(Float(0.125))
+            params.uint(0)
+            let across = grid / window
+            let bindings: [Binding] = [.params(params), .buffer(qkv), .buffer(rope), .buffer(out)]
+            if cooperativeAttention {
+                let items = window * window / 32 * SAM3Weights.heads * across * across
+                commands.dispatch(attention, width: min(items, 192) * attention.workgroupSize.x, bindings)
+            } else {
+                commands.dispatch(
+                    attention, width: (window * window + 63) / 64 * attention.workgroupSize.x, height: SAM3Weights.heads, depth: across * across, bindings)
+            }
         }
 
         /// `Kernels/<name>.wgsl` with its `//! include "other"` lines replaced by those files and
@@ -142,7 +175,7 @@ final class Prepared {
             switch matmuls {
             case .plain:
                 return try gpu.kernel(try Kernels.source("gemm", constants), label: "gemm[\(a)\(b)\(act)\(out)]")
-            case .cooperative(let order):
+            case .cooperative(let order, _):
                 constants["ORDER"] = "\(order)"
                 return try gpu.kernel(try Kernels.source("gemm_coop", constants), label: "gemm_coop[\(a)\(b)\(act)\(out)\(order)]")
             }
@@ -249,15 +282,58 @@ final class Prepared {
         var notes: [String] = []
         for order in [0, 1] {
             do {
-                let cooperative = try run(.cooperative(order: order))
+                let cooperative = try run(.cooperative(order: order, attention: false))
                 let worst = zip(plain, cooperative).map { abs($0 - $1) }.max() ?? .infinity
-                if worst <= 1e-4 * size { return (.cooperative(order: order), "cooperative matrices (order \(order))") }
-                notes.append("order \(order) off by \(worst / size)")
+                if worst > 1e-4 * size {
+                    notes.append("order \(order) off by \(worst / size)")
+                    continue
+                }
             } catch {
                 notes.append("order \(order): \(error)")
+                continue
             }
+            // Attention in the same order, against plain attention on random queries, keys and
+            // values: windowed and global on a 16 × 16 grid.
+            do {
+                let grid = 16
+                let qkv = try upload((0..<(grid * grid * 3072)).map { _ in random() })
+                let out = try gpu.buffer(bytes: grid * grid * 1024 * 4, label: "attention check")
+                func attend(_ matmuls: Matmuls) throws -> [Float] {
+                    let kernels = try Kernels(gpu: gpu, matmuls: matmuls)
+                    var all: [Float] = []
+                    for window in [8, 16] {
+                        let rope = try upload(Prepared.rope(side: window, window: 8))
+                        var commands = Commands()
+                        kernels.attend(&commands, grid: grid, window: window, qkv: qkv, rope: rope, out: out)
+                        let readback = commands.read(out)
+                        try gpu.run(commands, label: "attention check")
+                        all += readback.floats
+                    }
+                    return all
+                }
+                let want = try attend(.plain)
+                let got = try attend(.cooperative(order: order, attention: true))
+                let size = want.map(abs).max() ?? 1
+                let worst = zip(want, got).map { abs($0 - $1) }.max() ?? .infinity
+                if worst <= 1e-4 * size {
+                    return (.cooperative(order: order, attention: true), "cooperative matrices (order \(order)), attention too")
+                }
+                notes.append("attention off by \(worst / size)")
+            } catch {
+                notes.append("attention: \(error)")
+            }
+            return (.cooperative(order: order, attention: false), "cooperative matrices (order \(order)), attention in plain arithmetic (\(notes.joined(separator: "; ")))")
         }
         return (.plain, "plain arithmetic (cooperative matrices disagreed: \(notes.joined(separator: "; ")))")
+    }
+
+    /// How `matmuls` works, in words.
+    static func describe(_ matmuls: Matmuls) -> String {
+        switch matmuls {
+        case .plain: "matmuls and attention in plain arithmetic"
+        case .cooperative(_, true): "matmuls and attention with cooperative matrices"
+        case .cooperative(_, false): "matmuls with cooperative matrices, attention in plain arithmetic"
+        }
     }
 
     /// Each position's cosines then sines for the 32 pairs of a head's dimensions, as SAM 3's ViT
@@ -330,15 +406,7 @@ final class Prepared {
         }
         try matmul(layer.qkv, Gemm(), from: h, to: qkv)
         let window = weights.global.contains(index) ? weights.grid : weights.window
-        var params = Params()
-        params.uint(weights.grid)
-        params.uint(window)
-        params.float(Float(0.125))
-        params.uint(0)
-        let across = weights.grid / window
-        commands.dispatch(
-            kernels.attention, width: (window * window + 63) / 64 * kernels.attention.workgroupSize.x, height: SAM3Weights.heads, depth: across * across,
-            [.params(params), .buffer(qkv), .buffer(rope[window]!), .buffer(attention)])
+        kernels.attend(&commands, grid: weights.grid, window: window, qkv: qkv, rope: rope[window]!, out: attention)
         try matmul(layer.output, Gemm(out: 1), from: attention, to: x)
         layerNorm(&commands, x, weights: buffers.small, offset: layer.norm2, into: h)
         try matmul(layer.up, Gemm(act: 1), from: h, to: middle)
@@ -408,7 +476,7 @@ final class Prepared {
         let tokens = weights.grid * weights.grid
         let windowed = (0..<weights.layers.count).first { !weights.global.contains($0) } ?? 0
         let global = weights.global.min() ?? 0
-        var lines: [String] = ["\(gpu.name) (\(gpu.backend)), matmuls \(kernels.matmuls == .plain ? "in plain arithmetic" : "with cooperative matrices"), all in 32-bit floats"]
+        var lines: [String] = ["\(gpu.name) (\(gpu.backend)), \(Prepared.describe(kernels.matmuls)), all in 32-bit floats"]
         let whole = try time { commands in
             try recordEmbedding(&commands)
             for index in weights.layers.indices { try recordLayer(&commands, index) }
@@ -438,18 +506,10 @@ final class Prepared {
         try matmul("MLP down", layer.down, Gemm(out: 1), from: middle, to: x)
         for (name, index) in [("windowed", windowed), ("global", global)] {
             let window = weights.global.contains(index) ? weights.grid : weights.window
-            let duration = try time { commands in
-                var params = Params()
-                params.uint(weights.grid)
-                params.uint(window)
-                params.float(Float(0.125))
-                params.uint(0)
-                let across = weights.grid / window
-                commands.dispatch(
-                    kernels.attention, width: (window * window + 63) / 64 * kernels.attention.workgroupSize.x, height: SAM3Weights.heads,
-                    depth: across * across, [.params(params), .buffer(qkv), .buffer(rope[window]!), .buffer(attention)])
-            }
-            lines.append("  attention, \(name): \(ms(duration))")
+            let duration = try time { kernels.attend(&$0, grid: weights.grid, window: window, qkv: qkv, rope: rope[window]!, out: attention) }
+            let tokens = weights.grid * weights.grid
+            let flops = 4.0 * Double(tokens * window * window * SAM3Weights.width)
+            lines.append("  attention, \(name): \(ms(duration)), \(String(format: "%.0f", flops / duration / 1e6)) GFLOP/s")
         }
         lines.append("A global layer: \(ms(try time { try recordLayer(&$0, global) }))")
         lines.append("Detector neck: \(ms(try time { try recordNeck(&$0, 0) }))")
