@@ -5,6 +5,7 @@ import Network
 import Observation
 import OscuruCore
 import OscuruEngine
+import OscuruNeural
 import OscuruONNX
 import UIKit
 import os
@@ -268,15 +269,17 @@ final class Diagnostics {
     }
 
     /// The ways the speed test runs: what the app's masks use today (Vision, and the depth model
-    /// for the sky), and SAM 3.1 all on the processor or with the Neural Engine reading the photo.
+    /// for the sky), and SAM 3.1 all on the processor, or with the Neural Engine or the GPU (our own
+    /// kernels, OscuruNeural) reading the photo.
     enum MasksWay: CaseIterable, Sendable {
-        case vision, processor, neuralEngine
+        case vision, processor, neuralEngine, gpu
 
         var title: String {
             switch self {
             case .vision: "Vision (today’s masks)"
             case .processor: "SAM 3.1 on the processor"
             case .neuralEngine: "SAM 3.1 on the Neural Engine"
+            case .gpu: "SAM 3.1 on the GPU"
             }
         }
     }
@@ -303,8 +306,13 @@ final class Diagnostics {
         guard let folder, let compiled, SAM3Finder.hasModels(in: folder), FileManager.default.fileExists(atPath: compiled.path) else {
             throw NoSAM3()
         }
-        return try SAM3Finder(
-            models: folder, library: "", imagePass: way == .neuralEngine ? SAM3CoreMLImagePass(compiled: compiled, units: .cpuAndNeuralEngine) : nil)
+        let imagePass: (any SAM3ImagePass)? =
+            switch way {
+            case .neuralEngine: SAM3CoreMLImagePass(compiled: compiled, units: .cpuAndNeuralEngine)
+            case .gpu: SAM3GPUImagePass(model: folder.appending(path: SAM3Finder.File.image.rawValue))
+            default: nil
+            }
+        return try SAM3Finder(models: folder, library: "", imagePass: imagePass)
     }
 
     /// Times `way` on this phone, on the same picture every way.
@@ -317,10 +325,26 @@ final class Diagnostics {
             let result: MasksTest
             do {
                 let finder = try Self.finder(way, models: models)
-                result = .done(
-                    finder.speedTest(picture: Self.testPicture) { step in
-                        Task { @MainActor in Diagnostics.shared.masksTestReached(step, way: way) }
-                    })
+                var report = finder.speedTest(picture: Self.testPicture) { step in
+                    Task { @MainActor in Diagnostics.shared.masksTestReached(step, way: way) }
+                }
+                // On the GPU, each step of the image pass timed on its own, and plain arithmetic
+                // against cooperative matrices.
+                if way == .gpu, let folder = models?.appending(path: "SAM3", directoryHint: .isDirectory) {
+                    Task { @MainActor in Diagnostics.shared.masksTestReached("timing each step on the GPU", way: way) }
+                    let image = folder.appending(path: SAM3Finder.File.image.rawValue)
+                    for matmuls in [SAM3GPUImagePass.Matmuls.best, .plain] {
+                        let pass = SAM3GPUImagePass(model: image, matmuls: matmuls)
+                        do {
+                            report += "\n\n" + (try pass.profile())
+                        } catch {
+                            report += "\n\nTiming failed: \(error)"
+                        }
+                        pass.letGo()
+                        if (try? pass.device())?.contains("plain arithmetic") == true { break }
+                    }
+                }
+                result = .done(report)
             } catch {
                 result = .failed("\(error)")
             }

@@ -28,6 +28,9 @@ struct DiagnosticsView: View {
                     Button(.diagnosticsRunMasksTestCoreML) { diagnostics.testMasks(.neuralEngine) }
                         .disabled(diagnostics.isTestingMasks)
                         .accessibilityIdentifier("diagnostics.masksTestCoreML")
+                    Button(.diagnosticsRunMasksTestGPU) { diagnostics.testMasks(.gpu) }
+                        .disabled(diagnostics.isTestingMasks)
+                        .accessibilityIdentifier("diagnostics.masksTestGPU")
                     ForEach(diagnostics.masksTestLines()) { line in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(line.title).font(.subheadline.weight(.semibold))

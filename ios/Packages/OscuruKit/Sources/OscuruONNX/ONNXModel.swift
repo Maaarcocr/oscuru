@@ -5,6 +5,8 @@ import Foundation
 public final class ONNXModel: @unchecked Sendable {
     public struct Failure: Error, CustomStringConvertible {
         public let description: String
+
+        public init(description: String) { self.description = description }
     }
 
     /// An input: its name, shape and values.
@@ -35,6 +37,11 @@ public final class ONNXModel: @unchecked Sendable {
     public struct Output {
         public let shape: [Int]
         public let values: [Float]
+
+        public init(shape: [Int], values: [Float]) {
+            self.shape = shape
+            self.values = values
+        }
     }
 
     private let model: OpaquePointer

@@ -1,7 +1,8 @@
 name: Masks
 # Scores the phone's own mask finder (Vision, and the depth model's sky) on the reference photos
 # (ios/Tests/MaskReference), against the numbers in FinderReference.vision, and SAM 3.1 with its
-# picture read by Core ML (what the iPhone's Neural Engine runs), against its ONNX files' scores.
+# picture read by Core ML (what the iPhone's Neural Engine runs) or by our own GPU kernels
+# (OscuruNeural, on Metal), against its ONNX files' scores.
 # It takes minutes on a Mac, so it runs only when what it measures changes: our finders, a
 # week of new macOS and Xcode images (Apple ships its models with the OS), or by hand. The models
 # Oscuru carries (ONNX) are scored on every push, in Verify's Linux job.
@@ -18,6 +19,8 @@ on:
       - ios/Packages/OscuruKit/Tests/FinderReference/**
       - ios/Packages/OscuruKit/Tests/OscuruEngineTests/VisionFinderTests.swift
       - ios/Packages/OscuruKit/Sources/OscuruONNX/**
+      - ios/Packages/OscuruKit/Sources/OscuruNeural/**
+      - ios/Packages/OscuruKit/Tests/OscuruNeuralTests/**
       - ios/Packages/OscuruKit/Tests/OscuruONNXTests/SAM3CoreMLTests.swift
       - ios/Tests/MaskReference/**
       - scripts/fetch-models.sh
@@ -70,3 +73,21 @@ jobs:
           OSCURU_SAM3_COREML: "1"
           OSCURU_MASK_REPORT: "1"
         run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter SAM3CoreMLTests
+
+  sam3-gpu:
+    name: SAM 3.1 on the GPU (our kernels, Metal) on the reference photos (macOS)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: On-device models
+        run: ./scripts/fetch-models.sh
+      - name: WebGPU, LibRaw, QuickJS-ng and ONNX Runtime
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/fetch-webgpu.sh
+      - name: Every reference photo through SAM 3.1, its picture read on the GPU, scored
+        env:
+          OSCURU_SAM3_GPU: "1"
+          OSCURU_MASK_REPORT: "1"
+        run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter "OscuruNeuralTests"
