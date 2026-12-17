@@ -114,6 +114,10 @@ jobs:
     needs: [strings, core, kit]
     runs-on: xcode-27
     timeout-minutes: 50
+    env:
+      # SAM 3.1 (about 600 MB) is only timed in Diagnostics; neither build here needs it. Job-wide,
+      # because scripts/test-ios.sh fetches the models again for the simulator build.
+      SAM3_MODELS: "0"
     steps:
       - uses: actions/checkout@v4
       - name: Tool versions and project generator
@@ -122,9 +126,6 @@ jobs:
           brew install xcodegen
           xcodegen --version
       - name: Build Release for a real iOS device (unsigned)
-        env:
-          # SAM 3.1 (about 600 MB) is only timed in Diagnostics; the UI tests don't need it.
-          SAM3_MODELS: "0"
         run: |
           ./scripts/fetch-models.sh
           ./scripts/fetch-webgpu.sh
