@@ -240,7 +240,7 @@ final class Diagnostics {
         section("Engine", engine(model: model))
         section("Slow engine work", slow(model: model))
         if !masksTest.isEmpty {
-            text += "\nMask model speed test\n"
+            text += "\nMask speed test\n"
             for line in masksTestLines() { text += "  \(line.title):\n    \(line.detail.replacingOccurrences(of: "\n", with: "\n    "))\n" }
         }
         text += "\nLog\n"
@@ -259,86 +259,102 @@ final class Diagnostics {
 
     // MARK: The mask model's speed test
 
-    /// The mask model's speed test (`SAM3Finder.speedTest`), run from Settings → Diagnostics on the
-    /// phone itself: what each run reported, by how it ran, or what it is on now.
+    /// The mask models' speed test (`Finder.speedTest`), run from Settings → Diagnostics on the
+    /// phone itself: what each run reported, by the way it ran, or what it is on now.
     enum MasksTest: Equatable {
         case running(String, since: Date)
         case done(String)
         case failed(String)
     }
 
-    private(set) var masksTest: [Bool: MasksTest] = [:]
+    /// The ways the speed test runs: what the app's masks use today (Vision, and the depth model
+    /// for the sky), and SAM 3.1 all on the processor or with the Neural Engine reading the photo.
+    enum MasksWay: CaseIterable, Sendable {
+        case vision, processor, neuralEngine
+
+        var title: String {
+            switch self {
+            case .vision: "Vision (today’s masks)"
+            case .processor: "SAM 3.1 on the processor"
+            case .neuralEngine: "SAM 3.1 on the Neural Engine"
+            }
+        }
+    }
+
+    private(set) var masksTest: [MasksWay: MasksTest] = [:]
+
+    struct NoSAM3: Error, CustomStringConvertible {
+        var description: String { "This build has no SAM 3.1 files." }
+    }
 
     var isTestingMasks: Bool {
         masksTest.values.contains { if case .running = $0 { return true } else { return false } }
     }
 
-    /// SAM 3.1 as the app carries it (scripts/fetch-models.sh puts it in the bundle's Models folder).
-    static var masksModel: URL? {
-        Bundle.main.url(forResource: "Models", withExtension: nil)?.appending(path: "SAM3", directoryHint: .isDirectory)
-    }
+    /// The bundle's Models folder (scripts/fetch-models.sh): the depth model, SAM 3.1's files in
+    /// SAM3, and its image pass compiled for Core ML.
+    static var models: URL? { Bundle.main.url(forResource: "Models", withExtension: nil) }
 
-    /// SAM 3.1's image pass compiled for Core ML, beside it in the Models folder.
-    static var masksImagePass: URL? {
-        Bundle.main.url(forResource: "Models", withExtension: nil)?.appending(path: "SAM3ImagePass.mlmodelc", directoryHint: .isDirectory)
-    }
-
-    /// Times SAM 3.1 on this phone: all on the processor, or with Core ML (the Neural Engine)
-    /// reading the picture.
-    func testMasks(coreML: Bool) {
-        guard !isTestingMasks else { return }
-        guard let folder = Self.masksModel, SAM3Finder.hasModels(in: folder), let compiled = Self.masksImagePass,
-            FileManager.default.fileExists(atPath: compiled.path)
-        else {
-            masksTest[coreML] = .failed("This build has no SAM 3.1 files.")
-            return
+    /// The finder `way` times; throws when this build lacks its files.
+    nonisolated static func finder(_ way: MasksWay, models: URL?) throws -> any Finder {
+        if way == .vision { return VisionFinder(models: models) }
+        let folder = models?.appending(path: "SAM3", directoryHint: .isDirectory)
+        let compiled = models?.appending(path: "SAM3ImagePass.mlmodelc", directoryHint: .isDirectory)
+        guard let folder, let compiled, SAM3Finder.hasModels(in: folder), FileManager.default.fileExists(atPath: compiled.path) else {
+            throw NoSAM3()
         }
-        masksTest[coreML] = .running("starting", since: Date())
-        log("Mask model speed test started (\(coreML ? "Neural Engine" : "processor"))")
+        return try SAM3Finder(
+            models: folder, library: "", imagePass: way == .neuralEngine ? SAM3CoreMLImagePass(compiled: compiled, units: .cpuAndNeuralEngine) : nil)
+    }
+
+    /// Times `way` on this phone, on the same picture every way.
+    func testMasks(_ way: MasksWay) {
+        guard !isTestingMasks else { return }
+        masksTest[way] = .running("starting", since: Date())
+        log("Mask speed test started (\(way.title))")
+        let models = Self.models
         Task.detached(priority: .userInitiated) {
             let result: MasksTest
             do {
-                let finder = try SAM3Finder(
-                    models: folder, library: "", imagePass: coreML ? SAM3CoreMLImagePass(compiled: compiled, units: .cpuAndNeuralEngine) as SAM3ImagePass : nil)
-                let report = try finder.speedTest(picture: Self.testPicture) { step in
-                    Task { @MainActor in Diagnostics.shared.masksTestReached(step, coreML: coreML) }
-                }
-                result = .done(report)
+                let finder = try Self.finder(way, models: models)
+                result = .done(
+                    finder.speedTest(picture: Self.testPicture) { step in
+                        Task { @MainActor in Diagnostics.shared.masksTestReached(step, way: way) }
+                    })
             } catch {
                 result = .failed("\(error)")
             }
             await MainActor.run {
-                Diagnostics.shared.masksTest[coreML] = result
+                Diagnostics.shared.masksTest[way] = result
                 if case .failed(let reason) = result {
-                    Diagnostics.shared.log("Mask model speed test failed: \(reason)")
+                    Diagnostics.shared.log("Mask speed test failed (\(way.title)): \(reason)")
                 } else {
-                    Diagnostics.shared.log("Mask model speed test finished (\(coreML ? "Neural Engine" : "processor"))")
+                    Diagnostics.shared.log("Mask speed test finished (\(way.title))")
                 }
             }
         }
     }
 
-    private func masksTestReached(_ step: String, coreML: Bool) {
-        guard case .running(_, let since) = masksTest[coreML] else { return }
-        masksTest[coreML] = .running(step, since: since)
+    private func masksTestReached(_ step: String, way: MasksWay) {
+        guard case .running(_, let since) = masksTest[way] else { return }
+        masksTest[way] = .running(step, since: since)
     }
 
-    /// The mask model's speed test as lines, one for each way it ran.
+    /// The speed test as lines, one for each way it ran.
     func masksTestLines() -> [Line] {
-        [false, true].compactMap { coreML in
-            let how = coreML ? "On the Neural Engine" : "On the processor"
-            switch masksTest[coreML] {
+        MasksWay.allCases.compactMap { way in
+            switch masksTest[way] {
             case nil: return nil
             case .running(let step, let since):
-                return Line(id: "masks-\(coreML)", title: "\(how), running for \(Diagnostics.elapsed(since: since))", detail: step)
-            case .done(let report): return Line(id: "masks-\(coreML)", title: how, detail: report)
-            case .failed(let reason): return Line(id: "masks-\(coreML)", title: "\(how), failed", detail: reason)
+                return Line(id: "masks-\(way)", title: "\(way.title), running for \(Diagnostics.elapsed(since: since))", detail: step)
+            case .done(let report): return Line(id: "masks-\(way)", title: way.title, detail: report)
+            case .failed(let reason): return Line(id: "masks-\(way)", title: "\(way.title), failed", detail: reason)
             }
         }
     }
 
     /// A 1024 × 768 picture of soft shapes, the size the engine hands the finders a 4:3 photo at:
-    /// how long SAM 3.1 takes does not depend on what is in the photo.
+    /// how long the models take does not depend much on what is in the photo.
     nonisolated static let testPicture: FinderPicture = {
         let (width, height) = (1024, 768)
         var rgb = [UInt8](repeating: 0, count: width * height * 3)

@@ -31,7 +31,7 @@
                 XCTAssertGreaterThanOrEqual(scores.iou, exported.iou - 0.02, "\(kind): \(scores.described)")
                 XCTAssertLessThanOrEqual(scores.missed + scores.falseFinds, exported.mistakes + 1, "\(kind): \(scores.described)")
             }
-            print(try finder.speedTest(picture: FinderPicture(width: 1024, height: 768, rgb: [UInt8](repeating: 128, count: 1024 * 768 * 3))))
+            print(finder.speedTest(picture: FinderPicture(width: 1024, height: 768, rgb: [UInt8](repeating: 128, count: 1024 * 768 * 3))))
         }
     }
 #endif

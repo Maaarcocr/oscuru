@@ -20,17 +20,6 @@
             self.units = units
         }
 
-        public var label: String {
-            switch units {
-            case .cpuOnly: "with Core ML on the processor"
-            case .cpuAndGPU: "with Core ML on the graphics processor"
-            case .cpuAndNeuralEngine: "with Core ML on the Neural Engine"
-            default: "with Core ML"
-            }
-        }
-
-        public func open() throws { _ = try loaded() }
-
         private func loaded() throws -> MLModel {
             try lock.withLock {
                 if let model { return model }

@@ -19,10 +19,13 @@ struct DiagnosticsView: View {
                 lines(.diagnosticsSlow, diagnostics.slow(model: model), empty: .diagnosticsNothingSlow)
                 Section {
                     Text(.diagnosticsMasksTestAbout).font(.caption).foregroundStyle(.secondary)
-                    Button(.diagnosticsRunMasksTest) { diagnostics.testMasks(coreML: false) }
+                    Button(.diagnosticsRunMasksTestVision) { diagnostics.testMasks(.vision) }
+                        .disabled(diagnostics.isTestingMasks)
+                        .accessibilityIdentifier("diagnostics.masksTestVision")
+                    Button(.diagnosticsRunMasksTest) { diagnostics.testMasks(.processor) }
                         .disabled(diagnostics.isTestingMasks)
                         .accessibilityIdentifier("diagnostics.masksTest")
-                    Button(.diagnosticsRunMasksTestCoreML) { diagnostics.testMasks(coreML: true) }
+                    Button(.diagnosticsRunMasksTestCoreML) { diagnostics.testMasks(.neuralEngine) }
                         .disabled(diagnostics.isTestingMasks)
                         .accessibilityIdentifier("diagnostics.masksTestCoreML")
                     ForEach(diagnostics.masksTestLines()) { line in

@@ -40,9 +40,9 @@ final class SAM3FinderTests: XCTestCase {
         let finder = try finder()
         let picture = FinderPicture(width: 64, height: 48, rgb: (0..<(64 * 48 * 3)).map { UInt8($0 % 251) })
         var steps: [String] = []
-        let report = try finder.speedTest(picture: picture) { steps.append($0) }
+        let report = finder.speedTest(picture: picture, rounds: 1) { steps.append($0) }
         print(report)
-        for line in ["Open the models", "Read the picture", "Find people", "Find the sky", "Find the subject", "A tap", "First mask"] {
+        for line in ["SAM 3.1", "First mask from cold", "People on a new photo", "Sky on a new photo", "Subject on a new photo", "All three", "First tap"] {
             XCTAssertTrue(report.contains(line), line)
         }
         XCTAssertEqual(steps.first, "opening the models")
