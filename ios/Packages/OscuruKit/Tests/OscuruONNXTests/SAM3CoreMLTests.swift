@@ -19,8 +19,10 @@
             guard ProcessInfo.processInfo.environment["OSCURU_SAM3_COREML"] != nil else { throw XCTSkip("set OSCURU_SAM3_COREML to score SAM 3.1 on Core ML") }
             let files = Self.models.appendingPathComponent("SAM3")
             let accelerator = SAM3CoreML(models: Self.models)
-            guard SAM3Finder.hasModels(in: files), accelerator.runs(.image), accelerator.runs(.detect) else {
-                throw XCTSkip("SAM 3.1 has not been fetched (scripts/fetch-models.sh)")
+            // What the app bundles: the Core ML models, and the rest of SAM 3.1's files beside them.
+            // Asked for by OSCURU_SAM3_COREML, so missing files fail rather than skip.
+            guard accelerator.runs(.image), accelerator.runs(.detect), SAM3Finder.hasModels(in: files, besides: accelerator) else {
+                return XCTFail("SAM 3.1 has not been fetched (scripts/fetch-models.sh)")
             }
             let finder = try SAM3Finder(models: files, library: ONNXFinderTests.library, accelerator: accelerator)
             let report = try FinderReference.score(finder)
