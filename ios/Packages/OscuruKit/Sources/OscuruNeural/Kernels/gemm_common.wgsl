@@ -1,8 +1,8 @@
 // What OscuruNeural's matmuls share: out = epilogue(A · Bᵀ + bias), A M × K (activations, read
 // through one of several loaders), B N × K (weights: ONNX Runtime's 4-bit MatMulNBits blocks, or
-// plain floats). gemm.wgsl works it out in plain arithmetic, gemm_coop.wgsl with cooperative
-// matrices; both in 32-bit floats, a 64 × 64 tile of the output at a time, each workgroup taking
-// tiles until none are left (so its workgroup memory is set up once, not once a tile).
+// plain floats). gemm.wgsl works it out in 32-bit floats, a 64 × 64 tile of the output at a time,
+// each workgroup taking tiles until none are left (so its workgroup memory, which wgpu's Metal
+// translation clears from one invocation, is set up once, not once a tile).
 //
 // Constants substituted per variant:
 //   A_MODE  0: rows of A in `a`, K floats each.

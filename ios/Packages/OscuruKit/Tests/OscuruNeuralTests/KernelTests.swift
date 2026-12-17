@@ -4,33 +4,14 @@ import XCTest
 
 @testable import OscuruNeural
 
-/// Each kernel against plain loops in doubles, on small shapes that leave partial tiles; the
-/// matmuls both in plain arithmetic and, where the device has them, with cooperative matrices.
+/// Each kernel against plain loops in doubles, on small shapes that leave partial tiles.
 final class KernelTests: XCTestCase {
     var gpu: GPU!
     var kernels: Prepared.Kernels!
-    /// The kernels for each way of doing matmuls this device has.
-    var everyWay: [Prepared.Kernels] = []
 
     override func setUpWithError() throws {
         do { gpu = try GPU.shared() } catch { throw XCTSkip("no graphics processor: \(error)") }
         kernels = try Prepared.Kernels(gpu: gpu)
-        everyWay = [kernels]
-        let (matmuls, why) = try Prepared.chooseMatmuls(gpu)
-        print("\(gpu.name) (\(gpu.backend)): \(why)")
-        if matmuls != .plain { everyWay.append(try Prepared.Kernels(gpu: gpu, matmuls: matmuls)) }
-    }
-
-    /// Cooperative matrices, where the device has them on Metal, must agree with plain arithmetic
-    /// in one operand order or the other.
-    func testCooperativeMatricesAgreeWhereThereAreAny() throws {
-        let (matmuls, why) = try Prepared.chooseMatmuls(gpu)
-        if gpu.hasCooperativeMatrix && gpu.backend == "Metal" {
-            XCTAssertNotEqual(matmuls, .plain, why)
-            if case .cooperative(_, let attention) = matmuls { XCTAssertTrue(attention, why) }
-        } else {
-            XCTAssertEqual(matmuls, .plain, why)
-        }
     }
 
     struct Random {
@@ -94,7 +75,6 @@ final class KernelTests: XCTestCase {
         }
         let bias = random.floats(n + 5)
         let residual = random.floats(m * n)
-        for kernels in everyWay {
         for (act, out) in [(0, 0), (1, 0), (0, 1), (0, 3)] {
             let target = try upload(out == 1 ? residual : [Float](repeating: 0, count: m * n))
             let got = try gemm(
@@ -111,16 +91,11 @@ final class KernelTests: XCTestCase {
                     want[out == 3 ? column * m + row : row * n + column] = sum
                 }
             }
-            assertClose(got, want, "\(kernels.matmuls): act \(act), out \(out)")
-        }
+            assertClose(got, want, "act \(act), out \(out)")
         }
     }
 
     func testConvolutions() throws {
-        for kernels in everyWay { try convolutions(kernels) }
-    }
-
-    func convolutions(_ kernels: Prepared.Kernels) throws {
         var random = Random(state: 11)
         let (height, width, inputs, outputs) = (12, 10, 40, 24)
         let picture = random.floats(height * width * inputs)
@@ -146,7 +121,7 @@ final class KernelTests: XCTestCase {
                 }
             }
         }
-        assertClose(got, want, "\(kernels.matmuls): 3 × 3")
+        assertClose(got, want, "3 × 3")
 
         // A 2 × 2 transposed convolution: rows n = (dy · 2 + dx) · C + c, into 2H × 2W pixels.
         let transposed = random.floats(4 * outputs * inputs)
@@ -169,14 +144,10 @@ final class KernelTests: XCTestCase {
                 }
             }
         }
-        assertClose(up, wantUp, "\(kernels.matmuls): transposed")
+        assertClose(up, wantUp, "transposed")
     }
 
     func testPatchesWithPositions() throws {
-        for kernels in everyWay { try patches(kernels) }
-    }
-
-    func patches(_ kernels: Prepared.Kernels) throws {
         var random = Random(state: 3)
         let side = 56
         let grid = side / 14
@@ -205,7 +176,7 @@ final class KernelTests: XCTestCase {
                 }
             }
         }
-        assertClose(got, want, "\(kernels.matmuls): patches")
+        assertClose(got, want, "patches")
     }
 
     func testLayerNorm() throws {
@@ -233,9 +204,8 @@ final class KernelTests: XCTestCase {
         assertClose(readback.floats, want, "layer norm", relative: 1e-5)
     }
 
-    /// Windowed and global attention on a 16 × 16 grid (windows of 8, as cooperative attention
-    /// needs windows of a multiple of 32 tokens), against softmax(q kᵀ / 8) v with the rotations
-    /// applied; in each way this device has.
+    /// Windowed and global attention on a 16 × 16 grid (windows of 8), against softmax(q kᵀ / 8) v
+    /// with the rotations applied.
     func testAttention() throws {
         var random = Random(state: 9)
         let grid = 16
@@ -273,14 +243,12 @@ final class KernelTests: XCTestCase {
                     }
                 }
             }
-            for kernels in everyWay {
-                let out = try upload([Float](repeating: 0, count: tokens * 1024))
-                var commands = Commands()
-                kernels.attend(&commands, grid: grid, window: window, qkv: try upload(qkv), rope: try upload(table), out: out)
-                let readback = commands.read(out)
-                try gpu.run(commands)
-                assertClose(readback.floats, want, "attention, windows of \(window), \(Prepared.describe(kernels.matmuls))", relative: 1e-5)
-            }
+            let out = try upload([Float](repeating: 0, count: tokens * 1024))
+            var commands = Commands()
+            kernels.attend(&commands, grid: grid, window: window, qkv: try upload(qkv), rope: try upload(table), out: out)
+            let readback = commands.read(out)
+            try gpu.run(commands)
+            assertClose(readback.floats, want, "attention, windows of \(window)", relative: 1e-5)
         }
     }
 }

@@ -398,21 +398,16 @@ final class Diagnostics {
                 var report = finder.speedTest(picture: Self.testPicture) { step in
                     Task { @MainActor in Diagnostics.shared.masksTestReached(step, way: way) }
                 }
-                // With our own kernels, each step of the image pass timed on its own, and plain
-                // arithmetic against cooperative matrices.
+                // With our own kernels, each step of the image pass timed on its own.
                 if way == .ownKernels, let sam3 = Self.sam3(models: models) {
                     Task { @MainActor in Diagnostics.shared.masksTestReached("timing each step on the GPU", way: way) }
-                    let image = sam3.folder.appending(path: SAM3Finder.File.image.rawValue)
-                    for matmuls in [SAM3GPUImagePass.Matmuls.best, .plain] {
-                        let pass = SAM3GPUImagePass(model: image, matmuls: matmuls)
-                        do {
-                            report += "\n\n" + (try pass.profile())
-                        } catch {
-                            report += "\n\nTiming failed: \(error)"
-                        }
-                        pass.letGo()
-                        if (try? pass.device())?.contains("plain arithmetic") == true { break }
+                    let pass = SAM3GPUImagePass(model: sam3.folder.appending(path: SAM3Finder.File.image.rawValue))
+                    do {
+                        report += "\n\n" + (try pass.profile())
+                    } catch {
+                        report += "\n\nTiming failed: \(error)"
                     }
+                    pass.letGo()
                 }
                 if let units = way.coreML, let sam3 = Self.sam3(models: models) {
                     Task { @MainActor in Diagnostics.shared.masksTestReached("asking Core ML where each step runs", way: way) }

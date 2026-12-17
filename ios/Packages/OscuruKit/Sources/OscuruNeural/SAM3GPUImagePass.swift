@@ -11,25 +11,13 @@ import OscuruONNX
 /// the features follow the model's exact maths (ONNX Runtime on the processor rounds activations to
 /// 8 bits inside each 4-bit matmul, and lands a few percent from it).
 public final class SAM3GPUImagePass: SAM3ImagePass, @unchecked Sendable {
-    /// How its matmuls may be worked out.
-    public enum Matmuls: Sendable {
-        /// With cooperative matrices where the device has them and they agree with plain
-        /// arithmetic on a small check run once; plainly elsewhere.
-        case best
-        /// Plain arithmetic only.
-        case plain
-    }
-
     private let model: URL
-    private let matmuls: Matmuls
     private let lock = NSLock()
     private var prepared: Prepared?
-    private var chosen: (Prepared.Matmuls, String)?
 
     /// `image.onnx` at `model`, its data file beside it.
-    public init(model: URL, matmuls: Matmuls = .best) {
+    public init(model: URL) {
         self.model = model
-        self.matmuls = matmuls
     }
 
     public func run(pixels: [Float], side: Int) throws -> [ONNXModel.Output] {
@@ -46,20 +34,10 @@ public final class SAM3GPUImagePass: SAM3ImagePass, @unchecked Sendable {
         lock.withLock { prepared = nil }
     }
 
-    /// The graphics processor it runs on and how its matmuls are worked out, such as "Apple A20
-    /// Pro GPU (Metal), cooperative matrices"; opens it.
+    /// The graphics processor it runs on, such as "Apple A20 Pro GPU (Metal)"; opens it.
     public func device() throws -> String {
-        try lock.withLock {
-            let gpu = try GPU.shared()
-            return "\(gpu.name) (\(gpu.backend)), \(try choose(gpu).1)"
-        }
-    }
-
-    private func choose(_ gpu: GPU) throws -> (Prepared.Matmuls, String) {
-        if let chosen { return chosen }
-        let made = matmuls == .plain ? (Prepared.Matmuls.plain, "plain arithmetic (asked for)") : try Prepared.chooseMatmuls(gpu)
-        chosen = made
-        return made
+        let gpu = try GPU.shared()
+        return "\(gpu.name) (\(gpu.backend))"
     }
 
     /// How long each kind of step takes on this device: each timed on its own, `rounds` times, the
@@ -71,7 +49,7 @@ public final class SAM3GPUImagePass: SAM3ImagePass, @unchecked Sendable {
     private func prepare() throws -> Prepared {
         if let prepared { return prepared }
         let gpu = try GPU.shared()
-        let made = try Prepared(gpu: gpu, weights: SAM3Weights(model: model), matmuls: try choose(gpu).0)
+        let made = try Prepared(gpu: gpu, weights: SAM3Weights(model: model))
         prepared = made
         return made
     }
@@ -99,40 +77,16 @@ final class Prepared {
         let up0, up0b, conv0, up1, conv1, project2, conv2: (weights: Buffer, bias: Buffer, rows: Int, depth: Int)
     }
 
-    /// How matmuls are worked out: in plain arithmetic, or with cooperative matrices (each
-    /// operand order, see gemm_coop.wgsl), attention's too or only the linear layers'.
-    enum Matmuls: Equatable, Sendable {
-        case plain
-        case cooperative(order: Int, attention: Bool)
-    }
-
     struct Kernels {
         let layerNorm: Kernel
         let attention: Kernel
-        let matmuls: Matmuls
         private let gpu: GPU
 
-        init(gpu: GPU, matmuls: Matmuls = .plain) throws {
+        init(gpu: GPU) throws {
             self.gpu = gpu
-            self.matmuls = matmuls
             layerNorm = try gpu.kernel(try Kernels.source("layernorm"), label: "layernorm")
-            if case .cooperative(let order, true) = matmuls {
-                let constants =
-                    order == 0
-                    ? ["ROWS_ROLE": "A", "COLUMNS_ROLE": "B", "QK": "q[d], k", "PV": "probabilities, v"]
-                    : ["ROWS_ROLE": "B", "COLUMNS_ROLE": "A", "QK": "k, q[d]", "PV": "v, probabilities"]
-                attention = try gpu.kernel(try Kernels.source("attention_coop", constants), label: "attention_coop[\(order)]")
-            } else {
-                attention = try gpu.kernel(try Kernels.source("attention"), label: "attention")
-            }
+            attention = try gpu.kernel(try Kernels.source("attention"), label: "attention")
         }
-
-        /// Whether attention runs with cooperative matrices (attention_coop.wgsl).
-        var cooperativeAttention: Bool {
-            if case .cooperative(_, true) = matmuls { return true }
-            return false
-        }
-
         /// Attention over `qkv` (tokens × 3072) into `out` (tokens × 1024), in windows of `window`
         /// on a `grid` × `grid` patch grid, with that window's rotary table.
         func attend(_ commands: inout Commands, grid: Int, window: Int, qkv: Buffer, rope: Buffer, out: Buffer) {
@@ -143,13 +97,8 @@ final class Prepared {
             params.uint(0)
             let across = grid / window
             let bindings: [Binding] = [.params(params), .buffer(qkv), .buffer(rope), .buffer(out)]
-            if cooperativeAttention {
-                let items = window * window / 32 * SAM3Weights.heads * across * across
-                commands.dispatch(attention, width: min(items, 192) * attention.workgroupSize.x, bindings)
-            } else {
-                commands.dispatch(
-                    attention, width: (window * window + 63) / 64 * attention.workgroupSize.x, height: SAM3Weights.heads, depth: across * across, bindings)
-            }
+            commands.dispatch(
+                attention, width: (window * window + 63) / 64 * attention.workgroupSize.x, height: SAM3Weights.heads, depth: across * across, bindings)
         }
 
         /// `Kernels/<name>.wgsl` with its `//! include "other"` lines replaced by those files and
@@ -171,14 +120,8 @@ final class Prepared {
         }
 
         func gemm(a: Int, b: Int, act: Int, out: Int) throws -> Kernel {
-            var constants = ["A_MODE": "\(a)", "B_MODE": "\(b)", "ACT": "\(act)", "OUT": "\(out)"]
-            switch matmuls {
-            case .plain:
-                return try gpu.kernel(try Kernels.source("gemm", constants), label: "gemm[\(a)\(b)\(act)\(out)]")
-            case .cooperative(let order, _):
-                constants["ORDER"] = "\(order)"
-                return try gpu.kernel(try Kernels.source("gemm_coop", constants), label: "gemm_coop[\(a)\(b)\(act)\(out)\(order)]")
-            }
+            let constants = ["A_MODE": "\(a)", "B_MODE": "\(b)", "ACT": "\(act)", "OUT": "\(out)"]
+            return try gpu.kernel(try Kernels.source("gemm", constants), label: "gemm[\(a)\(b)\(act)\(out)]")
         }
 
         /// Workgroups for an M × N matmul: one a tile, up to `most`, each then taking tiles in turn.
@@ -187,10 +130,10 @@ final class Prepared {
         }
     }
 
-    init(gpu: GPU, weights: SAM3Weights, matmuls: Matmuls) throws {
+    init(gpu: GPU, weights: SAM3Weights) throws {
         self.gpu = gpu
         self.weights = weights
-        kernels = try Kernels(gpu: gpu, matmuls: matmuls)
+        kernels = try Kernels(gpu: gpu)
         func upload<T>(_ values: [T], _ label: String) throws -> Buffer {
             try values.withUnsafeBytes { bytes in
                 let buffer = try gpu.buffer(bytes: max(16, bytes.count), label: label)
@@ -234,106 +177,6 @@ final class Prepared {
             ([1, 256, 4 * g, 4 * g], "d0"), ([1, 256, 2 * g, 2 * g], "d1"), ([1, 256, g, g], "d2"),
             ([1, necks[1].conv0.rows, 4 * g, 4 * g], "t0"), ([1, necks[1].conv1.rows, 2 * g, 2 * g], "t1"), ([1, 256, g, g], "t2"),
         ].map { shape, label in (try gpu.buffer(bytes: shape.reduce(1, *) * 4, label: label), shape) }
-    }
-
-    /// Cooperative matrices if this device has them (on Metal, whose subgroups are 32 wide) and
-    /// they agree with plain arithmetic on a small 4-bit matmul, in the operand order that does;
-    /// plain arithmetic otherwise. With why.
-    static func chooseMatmuls(_ gpu: GPU) throws -> (Matmuls, String) {
-        guard gpu.hasCooperativeMatrix else { return (.plain, "plain arithmetic (no cooperative matrices)") }
-        guard gpu.backend == "Metal" else { return (.plain, "plain arithmetic (cooperative matrices only on Metal)") }
-        let (m, n, k) = (100, 72, 256)
-        var state: UInt64 = 1
-        func random() -> Float {
-            state = state &* 6364136223846793005 &+ 1442695040888963407
-            let unit: Double = Double(state >> 11) / 9_007_199_254_740_992
-            return Float(unit * 2 - 1)
-        }
-        let x = (0..<(m * k)).map { _ in random() }
-        let quantised = (0..<(n * k / 2)).map { _ in UInt8(truncatingIfNeeded: Int((random() + 1) * 128)) }
-        var scales: [Float] = []
-        for _ in 0..<(n * k / 128) {
-            scales.append(abs(random()) * 0.1)
-            scales.append(Float(Int((random() + 1) * 7.5)))
-        }
-        let bias = (0..<n).map { _ in random() }
-        func upload<T>(_ values: [T]) throws -> Buffer {
-            try values.withUnsafeBytes { bytes in
-                let buffer = try gpu.buffer(bytes: max(16, bytes.count), label: "matmul check")
-                try gpu.write(bytes, to: buffer)
-                return buffer
-            }
-        }
-        let inputs = try [upload(x), upload(quantised), upload(scales), upload(bias)]
-        let empty = try upload([Float](repeating: 0, count: 4))
-        func run(_ matmuls: Matmuls) throws -> [Float] {
-            let kernel = try Kernels(gpu: gpu, matmuls: matmuls).gemm(a: 0, b: 0, act: 0, out: 0)
-            let out = try upload([Float](repeating: 0, count: m * n))
-            var params = Params()
-            for value in [m, n, k, 0, 0, 0, k / 128, 0, 0, 0, 0, 0] { params.uint(value) }
-            var commands = Commands()
-            commands.dispatch(kernel, width: Kernels.groups(m: m, n: n) * kernel.workgroupSize.x, [.params(params)] + (inputs + [out, empty]).map { .buffer($0) })
-            let readback = commands.read(out)
-            try gpu.run(commands, label: "matmul check")
-            return readback.floats
-        }
-        let plain = try run(.plain)
-        let size = plain.map(abs).max() ?? 1
-        var notes: [String] = []
-        for order in [0, 1] {
-            do {
-                let cooperative = try run(.cooperative(order: order, attention: false))
-                let worst = zip(plain, cooperative).map { abs($0 - $1) }.max() ?? .infinity
-                if worst > 1e-4 * size {
-                    notes.append("order \(order) off by \(worst / size)")
-                    continue
-                }
-            } catch {
-                notes.append("order \(order): \(error)")
-                continue
-            }
-            // Attention in the same order, against plain attention on random queries, keys and
-            // values: windowed and global on a 16 × 16 grid.
-            do {
-                let grid = 16
-                let qkv = try upload((0..<(grid * grid * 3072)).map { _ in random() })
-                let out = try gpu.buffer(bytes: grid * grid * 1024 * 4, label: "attention check")
-                func attend(_ matmuls: Matmuls) throws -> [Float] {
-                    let kernels = try Kernels(gpu: gpu, matmuls: matmuls)
-                    var all: [Float] = []
-                    for window in [8, 16] {
-                        let rope = try upload(Prepared.rope(side: window, window: 8))
-                        var commands = Commands()
-                        kernels.attend(&commands, grid: grid, window: window, qkv: qkv, rope: rope, out: out)
-                        let readback = commands.read(out)
-                        try gpu.run(commands, label: "attention check")
-                        all += readback.floats
-                    }
-                    return all
-                }
-                let want = try attend(.plain)
-                let got = try attend(.cooperative(order: order, attention: true))
-                let size = want.map(abs).max() ?? 1
-                let worst = zip(want, got).map { abs($0 - $1) }.max() ?? .infinity
-                if worst <= 1e-4 * size {
-                    return (.cooperative(order: order, attention: true), "cooperative matrices (order \(order)), attention too")
-                }
-                notes.append("attention off by \(worst / size)")
-            } catch {
-                notes.append("attention: \(error)")
-            }
-            return (.cooperative(order: order, attention: false), "cooperative matrices (order \(order)), attention in plain arithmetic (\(notes.joined(separator: "; ")))")
-        }
-        return (.plain, "plain arithmetic (cooperative matrices disagreed: \(notes.joined(separator: "; ")))")
-    }
-
-    /// How `matmuls` works, in words.
-    static func describe(_ matmuls: Matmuls) -> String {
-        switch matmuls {
-        case .plain: "matmuls and attention in plain arithmetic"
-        case .cooperative(_, true): "matmuls and attention with cooperative matrices"
-        case .cooperative(_, false): "matmuls with cooperative matrices, attention in plain arithmetic"
-        }
     }
 
     /// Each position's cosines then sines for the 32 pairs of a head's dimensions, as SAM 3's ViT
@@ -476,7 +319,7 @@ final class Prepared {
         let tokens = weights.grid * weights.grid
         let windowed = (0..<weights.layers.count).first { !weights.global.contains($0) } ?? 0
         let global = weights.global.min() ?? 0
-        var lines: [String] = ["\(gpu.name) (\(gpu.backend)), \(Prepared.describe(kernels.matmuls)), all in 32-bit floats"]
+        var lines: [String] = ["\(gpu.name) (\(gpu.backend)), all in 32-bit floats"]
         let whole = try time { commands in
             try recordEmbedding(&commands)
             for index in weights.layers.indices { try recordLayer(&commands, index) }

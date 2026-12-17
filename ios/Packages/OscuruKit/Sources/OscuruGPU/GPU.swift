@@ -39,11 +39,6 @@ public final class GPU: @unchecked Sendable {
     public let limits: Limits
     /// Whether kernels may use `f16` arithmetic (`enable f16;`).
     public let hasF16: Bool
-    /// Whether kernels may use cooperative matrices (`enable wgpu_cooperative_matrix;`: Metal's
-    /// simdgroup matrices on Apple's graphics processors, VK_KHR_cooperative_matrix on Vulkan).
-    public let hasCooperativeMatrix: Bool
-    /// Whether kernels may use subgroup operations (`enable subgroups;`).
-    public let hasSubgroups: Bool
     public struct Limits: Sendable {
         public var maxTextureDimension2D: Int
         public var maxTextureDimension3D: Int
@@ -76,16 +71,12 @@ public final class GPU: @unchecked Sendable {
     /// The buffers pictures are read back into, kept from run to run.
     let readables = ReadableBuffers()
 
-    private init(
-        instance: WGPUInstance, adapter: WGPUAdapter, device: WGPUDevice, state: DeviceState, hasF16: Bool, hasCooperativeMatrix: Bool, hasSubgroups: Bool
-    ) {
+    private init(instance: WGPUInstance, adapter: WGPUAdapter, device: WGPUDevice, state: DeviceState, hasF16: Bool) {
         self.instance = instance
         self.adapter = adapter
         self.device = device
         self.state = state
         self.hasF16 = hasF16
-        self.hasCooperativeMatrix = hasCooperativeMatrix
-        self.hasSubgroups = hasSubgroups
         queue = wgpuDeviceGetQueue(device)
         var info = WGPUAdapterInfo()
         wgpuAdapterGetInfo(adapter, &info)
@@ -154,13 +145,6 @@ public final class GPU: @unchecked Sendable {
         let hasF16 = wgpuAdapterHasFeature(adapter, WGPUFeatureName_ShaderF16) != 0
         if hasF16 { features.append(WGPUFeatureName_ShaderF16) }
         if wgpuAdapterHasFeature(adapter, WGPUFeatureName_Float32Filterable) != 0 { features.append(WGPUFeatureName_Float32Filterable) }
-        // For OscuruNeural's matrix kernels.
-        let cooperativeMatrix = WGPUFeatureName(rawValue: WGPUNativeFeature_CooperativeMatrix.rawValue)
-        let hasCooperativeMatrix = wgpuAdapterHasFeature(adapter, cooperativeMatrix) != 0
-        if hasCooperativeMatrix { features.append(cooperativeMatrix) }
-        let subgroups = WGPUFeatureName_Subgroups
-        let hasSubgroups = wgpuAdapterHasFeature(adapter, subgroups) != 0
-        if hasSubgroups { features.append(subgroups) }
 
         let state = DeviceState()
         let statePointer = Unmanaged.passRetained(state).toOpaque()
@@ -202,9 +186,7 @@ public final class GPU: @unchecked Sendable {
             wgpuInstanceRelease(instance)
             throw GPUError.unavailable(deviceBox.value.1.isEmpty ? "no device" : deviceBox.value.1)
         }
-        return GPU(
-            instance: instance, adapter: adapter, device: device, state: state, hasF16: hasF16, hasCooperativeMatrix: hasCooperativeMatrix,
-            hasSubgroups: hasSubgroups)
+        return GPU(instance: instance, adapter: adapter, device: device, state: state, hasF16: hasF16)
     }
 
     /// Why the device stopped working, or nil while it works.
