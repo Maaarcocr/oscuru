@@ -113,7 +113,7 @@ jobs:
     name: App build and UI tests (en + it)
     needs: [strings, core, kit]
     runs-on: xcode-27
-    timeout-minutes: 50
+    timeout-minutes: 80
     env:
       # SAM 3.1 (about 600 MB) is only timed in Diagnostics; neither build here needs it. Job-wide,
       # because scripts/test-ios.sh fetches the models again for the simulator build.
@@ -138,9 +138,11 @@ jobs:
               exit 1
             }
           tail -2 release-build.log
-      # A run that hangs stops here, short of the job's limit, so its log is still saved.
+      # A run that hangs stops here, short of the job's limit, so its log is still saved. Since
+      # 17 Dec each language takes about 19 minutes on the CI Macs (building, installing in the
+      # simulator, then about 3.5 minutes of tests), so two no longer fit in 38.
       - name: Run the UI tests in English and Italian
-        timeout-minutes: 38
+        timeout-minutes: 60
         run: |
           ./scripts/test-ios.sh > ui-tests.log 2>&1 || {
             grep -E 'error:|XCTAssert|failed|Failing tests' ui-tests.log | sort -u | head -80
