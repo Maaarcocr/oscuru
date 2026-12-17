@@ -15,7 +15,9 @@
         /// ios/Models, where scripts/fetch-models.sh puts the app's models on macOS.
         static let models = ONNXFinderTests.models.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Models")
 
-        func testTheCoreMLImagePassOnTheReferencePhotos() async throws {
+        /// Not async: the scoring runs on the test's own thread, with its full stack, rather than on
+        /// one of Swift concurrency's threads (much smaller stacks, under Core ML and ONNX Runtime).
+        func testTheCoreMLImagePassOnTheReferencePhotos() throws {
             guard ProcessInfo.processInfo.environment["OSCURU_SAM3_COREML"] != nil else { throw XCTSkip("set OSCURU_SAM3_COREML to score SAM 3.1 on Core ML") }
             let files = Self.models.appendingPathComponent("SAM3")
             let accelerator = SAM3CoreML(models: Self.models)
@@ -34,7 +36,11 @@
                 XCTAssertLessThanOrEqual(scores.missed + scores.falseFinds, exported.mistakes + 1, "\(kind): \(scores.described)")
             }
             print(finder.speedTest(picture: FinderPicture(width: 1024, height: 768, rgb: [UInt8](repeating: 128, count: 1024 * 768 * 3))))
-            // Where each step would run here: every step is on some chip.
+        }
+
+        /// Where each step of the image pass and the detector would run here: every step is on some chip.
+        func testWhereEachStepRuns() async throws {
+            guard ProcessInfo.processInfo.environment["OSCURU_SAM3_COREML"] != nil else { throw XCTSkip("set OSCURU_SAM3_COREML to score SAM 3.1 on Core ML") }
             for file in [SAM3Finder.File.image, .detect] {
                 let plan = try await SAM3CoreML.computePlan(compiled: try XCTUnwrap(SAM3CoreML.url(file, in: Self.models)), units: .all)
                 print(file.rawValue, plan)
