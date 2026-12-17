@@ -81,6 +81,9 @@ final class Prepared {
     // Work: the residual stream, normalised rows, queries/keys/values, attention, the MLP's middle.
     let x, h, qkv, attention, middle: Buffer
     let pixels: Buffer
+    /// One stamp a submission (stamp.wgsl), and how many runs there have been.
+    let stampBuffer: Buffer
+    var runs: UInt32 = 0
     /// The six outputs, d0–d2 then t0–t2, channels first.
     let outputs: [(buffer: Buffer, shape: [Int])]
 
@@ -91,6 +94,7 @@ final class Prepared {
     struct Kernels {
         let layerNorm: Kernel
         let attention: Kernel
+        let stamp: Kernel
         /// What the 4-bit matmuls work in (16-bit only where the device has `f16`).
         let arithmetic: SAM3GPUImagePass.Arithmetic
         private let gpu: GPU
@@ -99,6 +103,7 @@ final class Prepared {
             self.gpu = gpu
             self.arithmetic = gpu.hasF16 ? arithmetic : .float32
             layerNorm = try gpu.kernel(try Kernels.source("layernorm"), label: "layernorm")
+            stamp = try gpu.kernel(try Kernels.source("stamp"), label: "stamp")
             attention = try gpu.kernel(try Kernels.source("attention"), label: "attention")
         }
         /// Attention over `qkv` (tokens × 3072) into `out` (tokens × 1024), in windows of `window`
@@ -207,6 +212,7 @@ final class Prepared {
         // The MLP's middle also holds the necks' largest step (4 g × 4 g × 256).
         middle = try gpu.buffer(bytes: max(tokens * middleRows, 16 * tokens * 256) * 4, label: "middle")
         pixels = try gpu.buffer(bytes: 3 * weights.side * weights.side * 4, label: "pixels")
+        stampBuffer = try gpu.buffer(bytes: 64 * 4, label: "stamps")
         let g = weights.grid
         outputs = try [
             ([1, 256, 4 * g, 4 * g], "d0"), ([1, 256, 2 * g, 2 * g], "d1"), ([1, 256, g, g], "d2"),
@@ -325,15 +331,53 @@ final class Prepared {
             out: outs[2], m: tokens, n: neck.conv2.rows, k: neck.conv2.depth)
     }
 
+    /// Layers a submission: the pass goes to the device in parts, as one long command buffer can
+    /// outlast what a GPU lets one run (on CI's Mac, one of tens of seconds was dropped, and every
+    /// command buffer after it with it).
+    static let layersAPart = 1
+
+    /// The pass's submissions: the embedding with the first layer, each other layer on its own,
+    /// then the necks.
+    var parts: Int { (weights.layers.count + Self.layersAPart - 1) / Self.layersAPart + 1 }
+
+    func record(part: Int, _ commands: inout Commands) throws {
+        let layerParts = parts - 1
+        if part == 0 { try recordEmbedding(&commands) }
+        if part < layerParts {
+            for index in (part * Self.layersAPart)..<min(weights.layers.count, (part + 1) * Self.layersAPart) { try recordLayer(&commands, index) }
+        } else {
+            try recordNeck(&commands, 0)
+            try recordNeck(&commands, 1)
+        }
+    }
+
+    /// The whole pass, part by part, each ending with its stamp; the stamps are read back with the
+    /// last part and must all be this run's.
+    func runParts(_ last: (inout Commands) -> Void = { _ in }) throws {
+        runs &+= 1
+        var stamps: BufferReadback?
+        for part in 0..<parts {
+            var commands = Commands()
+            try record(part: part, &commands)
+            var params = Params()
+            for value in [part, Int(runs), 0, 0] { params.uint(value) }
+            commands.dispatch(kernels.stamp, width: 1, [.params(params), .buffer(stampBuffer)])
+            if part == parts - 1 {
+                last(&commands)
+                stamps = commands.read(stampBuffer, bytes: parts * 4)
+            }
+            try gpu.run(commands, label: "SAM 3.1 image pass, part \(part + 1) of \(parts)")
+        }
+        let seen = stamps?.data.withUnsafeBytes { Array($0.bindMemory(to: UInt32.self)) } ?? []
+        guard seen.count == parts, seen.allSatisfy({ $0 == runs }) else {
+            throw GPUError.lost("the graphics processor did not run all of SAM 3.1's image pass (stamps \(seen), wanted \(runs))")
+        }
+    }
+
     func run(pixels input: [Float]) throws -> [ONNXModel.Output] {
         try input.withUnsafeBytes { try gpu.write($0, to: pixels) }
-        var commands = Commands()
-        try recordEmbedding(&commands)
-        for index in weights.layers.indices { try recordLayer(&commands, index) }
-        try recordNeck(&commands, 0)
-        try recordNeck(&commands, 1)
-        let readbacks = outputs.map { commands.read($0.buffer, bytes: $0.shape.reduce(1, *) * 4) }
-        try gpu.run(commands, label: "SAM 3.1 image pass")
+        var readbacks: [BufferReadback] = []
+        try runParts { commands in readbacks = outputs.map { commands.read($0.buffer, bytes: $0.shape.reduce(1, *) * 4) } }
         return zip(readbacks, outputs).map { ONNXModel.Output(shape: $1.shape, values: $0.floats) }
     }
 
@@ -356,13 +400,13 @@ final class Prepared {
         let windowed = (0..<weights.layers.count).first { !weights.global.contains($0) } ?? 0
         let global = weights.global.min() ?? 0
         var lines: [String] = ["\(gpu.name) (\(gpu.backend)), the transformer's matmuls in \(kernels.arithmetic.rawValue)"]
-        let whole = try time { commands in
-            try recordEmbedding(&commands)
-            for index in weights.layers.indices { try recordLayer(&commands, index) }
-            try recordNeck(&commands, 0)
-            try recordNeck(&commands, 1)
+        var samples: [Double] = []
+        for _ in 0..<rounds {
+            let start = DispatchTime.now().uptimeNanoseconds
+            try runParts()
+            samples.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6)
         }
-        lines.append("Image pass without reading back: \(ms(whole))")
+        lines.append("Image pass without reading back (\(parts) submissions): \(ms(samples.sorted()[samples.count / 2]))")
         let readback = try time { commands in for output in outputs { _ = commands.read(output.buffer, bytes: output.shape.reduce(1, *) * 4) } }
         lines.append("Reading the features back: \(ms(readback))")
         lines.append("Patch embedding: \(ms(try time { try recordEmbedding(&$0) }))")
