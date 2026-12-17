@@ -75,7 +75,7 @@ targets.append(
             .linkedLibrary("objc"),
         ]))
 products.append(.library(name: "OscuruEngine", targets: ["OscuruEngine"]))
-targets.append(.target(name: "OscuruEngine", dependencies: ["OscuruCore", "OscuruGPU", "OscuruRaw"], swiftSettings: [.swiftLanguageMode(.v5)]))
+targets.append(.target(name: "OscuruEngine", dependencies: ["OscuruCore", "OscuruGPU", "OscuruRaw", "OscuruONNX"], swiftSettings: [.swiftLanguageMode(.v5)]))
 targets.append(.testTarget(name: "OscuruEngineTests", dependencies: ["OscuruEngine", "RawTestFiles", "FinderReference"], swiftSettings: [.swiftLanguageMode(.v5)]))
 #endif
 

@@ -6,14 +6,15 @@
 #     part of a photo is, for depth ranges.
 # (Selecting an object by tapping it is Vision's own, which iOS downloads when first wanted.)
 #
-# Also SAM 3.1 (Meta, SAM License, about 370 MB), exported for the phone at 672 × 672 with 4-bit weights
-# (`SAM3Finder`): image.onnx (+ _data), detect.onnx (+ _data), tap.onnx, prompts.bin and the licence,
-# from Oscuru's own public bucket (models.oscuru.com, Cloudflare R2; SAM3_URL to change it), checked
-# against known checksums. On macOS it goes to ios/Models/SAM3, which the app bundles, with the
-# image pass and the detector also as Core ML models for the graphics chip (SAM3ImagePass and
-# SAM3DetectPass, 4-bit, about 270 MB, from SAM3_COREML_URL, compiled like the depth model);
-# elsewhere to ios/ModelSources/onnx/sam3, for the tests. SAM3_MODELS=0 leaves it out (CI's UI
-# tests, which don't use it).
+# Also SAM 3.1 (Meta, SAM License), the app's masks (`SAM3Finder`), exported at 672 × 672 with 4-bit
+# weights, from Oscuru's own public bucket (models.oscuru.com, Cloudflare R2; SAM3_URL and
+# SAM3_COREML_URL to change it), checked against known checksums. On macOS, what the app bundles:
+# the image pass and the detector as Core ML models for the graphics chip (SAM3ImagePass and
+# SAM3DetectPass, about 270 MB, compiled into ios/Models like the depth model), and tap.onnx,
+# prompts.bin and the licence in ios/Models/SAM3. Elsewhere the ONNX files for all of it,
+# image.onnx (+ _data) and detect.onnx (+ _data) too (about 370 MB), into ios/ModelSources/onnx/sam3,
+# for the tests (SAM3_ONNX=1 fetches those on macOS too, for our own GPU kernels, which read
+# image.onnx). SAM3_MODELS=0 leaves it out (CI's UI tests, where the app falls back to Vision).
 #
 # With ONNX (the default on Linux, or ONNX_MODELS=1), also the models Oscuru carries for masks
 # (`ONNXFinder`, chosen by their scores on ios/Tests/MaskReference), into ios/ModelSources/onnx:
@@ -79,14 +80,18 @@ fetch() {
 }
 
 SAM3_URL="${SAM3_URL:-https://models.oscuru.com/sam31-phone-v1}"
+# What the app runs on ONNX Runtime (taps), with the prompts and the licence.
+SAM3_APP=(
+  "bb3df1c9381a1ea92a5c165a22936ed13a99760a233106d3d90cf9596cf3b01b tap.onnx"
+  "1c3e559929311a44ad038042141a55f67a2b73533d762e3e1425cb9478ea68ca prompts.bin"
+  "bec48f70bd37bf8280a9d1ebf01642d26086f6122ba735baa08fe03c5a6e7448 SAM-LICENSE.txt"
+)
 SAM3=(
   "1ae72b4948694527e517f745761530bca41977992c800aa38ebda0a11378fd8b image.onnx"
   "97d33e99b506d88b82c85907e019ca4f2a716c79d2a130e1dbf970d2a433077c image.onnx_data"
   "c21dab7ebcd28372180cce18fcee25ffe2764a6158627c21a8be329bc5fec873 detect.onnx"
   "78aefee2bc3e3c39d5403a58f9611db51ec620cd797c31413b9221134499a527 detect.onnx_data"
-  "bb3df1c9381a1ea92a5c165a22936ed13a99760a233106d3d90cf9596cf3b01b tap.onnx"
-  "1c3e559929311a44ad038042141a55f67a2b73533d762e3e1425cb9478ea68ca prompts.bin"
-  "bec48f70bd37bf8280a9d1ebf01642d26086f6122ba735baa08fe03c5a6e7448 SAM-LICENSE.txt"
+  "${SAM3_APP[@]}"
 )
 # The image pass and the detector as Core ML models, for the iPhone's graphics chip.
 SAM3_COREML_URL="${SAM3_COREML_URL:-https://models.oscuru.com/sam31-coreml-v2}"
@@ -124,8 +129,10 @@ fi
 
 if [[ -z "$SAM3_URL" || "${SAM3_MODELS:-1}" == "0" ]]; then
   echo "SAM 3.1: skipped"
-elif [[ "$(uname -s)" == "Darwin" ]]; then
-  fetch_from "$COMPILED/SAM3" "$SAM3_URL" "${SAM3[@]}"
+elif [[ "$(uname -s)" == "Darwin" && "${SAM3_ONNX:-0}" != "1" ]]; then
+  fetch_from "$COMPILED/SAM3" "$SAM3_URL" "${SAM3_APP[@]}"
+  # Left from builds that bundled every ONNX file.
+  rm -f "$COMPILED"/SAM3/{image,detect}.onnx{,_data}
   # Compiled into ios/Models below, with the depth model.
   fetch_from "$SOURCES/SAM3ImagePass.mlpackage" "$SAM3_COREML_URL/SAM3ImagePass.mlpackage" "${SAM3_COREML[@]}"
   fetch_from "$SOURCES/SAM3DetectPass.mlpackage" "$SAM3_COREML_URL/SAM3DetectPass.mlpackage" "${SAM3_COREML_DETECT[@]}"

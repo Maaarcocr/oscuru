@@ -1662,13 +1662,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Times the masks on this phone, the same steps each way: what the app uses today (Vision), and SAM 3.1 all on the processor, or with Core ML reading the photo and finding masks on the graphics chip, or with our own GPU kernels reading the photo (each of their steps timed). Each finds people, the sky and the subject on a new photo, then taps. The graphics chip way also lists which chip runs each step. Keep the app on screen until a test finishes."
+            "value": "Times the masks on this phone, the same steps each way: SAM 3.1 as the app runs it, with Core ML on the graphics chip, and Vision, which the app used before. Each finds people, the sky and the subject on a new photo, then taps. SAM 3.1 also lists which chip runs each step. Keep the app on screen until a test finishes."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Misura le maschere su questo telefono, con gli stessi passi per ogni modo: quello che l’app usa oggi (Vision), e SAM 3.1 tutto sul processore, o con Core ML che legge la foto e trova le maschere sul chip grafico, o con i nostri kernel GPU che leggono la foto (con i tempi di ogni loro passo). Ognuno trova le persone, il cielo e il soggetto in una foto nuova, poi i tocchi. Il modo con il chip grafico dice anche quale chip esegue ogni passo. Tieni l’app sullo schermo finché un test non finisce."
+            "value": "Misura le maschere su questo telefono, con gli stessi passi per ogni modo: SAM 3.1 come lo usa l’app, con Core ML sul chip grafico, e Vision, che l’app usava prima. Ognuno trova le persone, il cielo e il soggetto in una foto nuova, poi i tocchi. SAM 3.1 dice anche quale chip esegue ogni passo. Tieni l’app sullo schermo finché un test non finisce."
           }
         }
       },
@@ -1730,47 +1730,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "SAM 3.1 on the processor"
+            "value": "SAM 3.1 (the app’s masks)"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "SAM 3.1 sul processore"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "diagnostics.runMasksTestGraphics": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SAM 3.1 on the graphics chip"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SAM 3.1 sul chip grafico"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "diagnostics.runMasksTestOwnKernels": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SAM 3.1 with our own GPU kernels"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SAM 3.1 con i nostri kernel GPU"
+            "value": "SAM 3.1 (le maschere dell’app)"
           }
         }
       },
@@ -1781,13 +1747,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Vision (today’s masks)"
+            "value": "Vision (the masks before)"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Vision (le maschere di oggi)"
+            "value": "Vision (le maschere di prima)"
           }
         }
       },

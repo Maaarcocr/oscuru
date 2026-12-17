@@ -53,8 +53,6 @@ targets:
         product: OscuruScripting
       - package: OscuruKit
         product: OscuruONNX
-      - package: OscuruKit
-        product: OscuruNeural
       # What lets the Camera Control, the Action button and Control Center open Oscuru's camera.
       - target: OscuruCapture
       - target: OscuruControls

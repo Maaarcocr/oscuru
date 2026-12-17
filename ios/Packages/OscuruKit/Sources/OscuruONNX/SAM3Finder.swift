@@ -18,7 +18,7 @@ import OscuruCore
 ///
 /// scripts/fetch-models.sh fetches the files: `image.onnx` (the image encoder in 4-bit weights,
 /// with the detector's and the tracker's feature pyramids), `detect.onnx`, `tap.onnx` and
-/// `prompts.bin`. It finds no depth.
+/// `prompts.bin`. It finds no depth itself: that comes from the finder given for it, if any.
 public final class SAM3Finder: Finder, @unchecked Sendable {
     public let name = "SAM 3.1"
 
@@ -41,6 +41,8 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
     private let threads: Int
     /// Runs some of the models in place of ONNX Runtime (Core ML's conversions, on Apple devices).
     private let accelerator: SAM3Accelerator?
+    /// Where depth comes from (a depth model's finder).
+    private let depthFinder: (any Finder)?
     private let lock = NSLock()
     private var loaded: [File: ONNXModel] = [:]
     private var prompts: [(features: [Float], valid: [Int64])]?
@@ -49,16 +51,20 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
 
     /// The files in `folder`, with ONNX Runtime loaded from `library` (ignored on iPhone, where it
     /// is linked in); each run on up to `threads` threads (0: ONNX Runtime's choice). Files
-    /// `accelerator` runs are run by it instead.
-    public init(models folder: URL, library: String, threads: Int = 0, accelerator: SAM3Accelerator? = nil) throws {
+    /// `accelerator` runs are run by it instead. Depth is `depth`'s.
+    public init(models folder: URL, library: String, threads: Int = 0, accelerator: SAM3Accelerator? = nil, depth: (any Finder)? = nil) throws {
         try ONNXModel.load(library: library)
         self.folder = folder
         self.threads = threads
         self.accelerator = accelerator
+        depthFinder = depth
     }
 
-    public static func hasModels(in folder: URL) -> Bool {
-        File.allCases.allSatisfy { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0.rawValue).path) }
+    /// Whether `folder` has every file, but those `accelerator` runs.
+    public static func hasModels(in folder: URL, besides accelerator: SAM3Accelerator? = nil) -> Bool {
+        File.allCases.allSatisfy { file in
+            accelerator?.runs(file) == true || FileManager.default.fileExists(atPath: folder.appendingPathComponent(file.rawValue).path)
+        }
     }
 
     public func letGo() {
@@ -67,6 +73,7 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
             reading = nil
         }
         accelerator?.letGo()
+        depthFinder?.letGo()
     }
 
     private func model(_ file: File) throws -> ONNXModel {
@@ -177,7 +184,7 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
         return (outputs[0], outputs[1])
     }
 
-    public func depth(in picture: FinderPicture) -> DepthMap? { nil }
+    public func depth(in picture: FinderPicture) -> DepthMap? { depthFinder?.depth(in: picture) }
 }
 
 /// What runs some of `SAM3Finder`'s models in place of ONNX Runtime: the same inputs in, by name,

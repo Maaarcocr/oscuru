@@ -1,8 +1,8 @@
 name: Masks
-# Scores the phone's own mask finder (Vision, and the depth model's sky) on the reference photos
-# (ios/Tests/MaskReference), against the numbers in FinderReference.vision, and SAM 3.1 with its
-# picture read by Core ML (what the iPhone's Neural Engine runs) or by our own GPU kernels
-# (OscuruNeural, on Metal), against its ONNX files' scores.
+# Scores the app's mask finder, SAM 3.1 with its image pass and detector on Core ML (what the
+# iPhone's graphics chip runs), on the reference photos (ios/Tests/MaskReference) against its ONNX
+# files' scores, Vision (with the depth model's sky), the baseline, against FinderReference.vision,
+# and SAM 3.1 with its image pass in our own GPU kernels (OscuruNeural, on Metal).
 # It takes minutes on a Mac, so it runs only when what it measures changes: our finders, a
 # week of new macOS and Xcode images (Apple ships its models with the OS), or by hand. The models
 # Oscuru carries (ONNX) are scored on every push, in Verify's Linux job.
@@ -80,7 +80,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: On-device models
+      - name: On-device models (SAM 3.1 as ONNX files, which our kernels read)
+        env:
+          SAM3_ONNX: "1"
         run: ./scripts/fetch-models.sh
       - name: WebGPU, LibRaw, QuickJS-ng and ONNX Runtime
         env:

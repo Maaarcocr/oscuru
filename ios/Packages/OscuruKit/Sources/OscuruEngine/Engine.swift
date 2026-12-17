@@ -1,8 +1,10 @@
 import CoreGraphics
+import CoreML
 import Foundation
 import ImageIO
 import OscuruCore
 import OscuruGPU
+import OscuruONNX
 import UniformTypeIdentifiers
 import os
 
@@ -67,10 +69,29 @@ public final class Engine: @unchecked Sendable {
   /// What finds the subject, people, sky, tapped objects and depth in photos, for their masks.
   private let finder: Finder
 
-  /// `models` is the folder holding the model depth ranges need (see `DepthEstimator`), for the
-  /// phone's own finder (`VisionFinder`); `finder` is another to use instead.
+  /// `models` is the app's Models folder (scripts/fetch-models.sh), for the finder
+  /// (`Engine.finder(models:)`); `finder` is another to use instead.
   public init(models: URL? = nil, finder: Finder? = nil) {
-    self.finder = finder ?? VisionFinder(models: models)
+    self.finder = finder ?? Self.finder(models: models)
+  }
+
+  /// The app's finder: SAM 3.1 (`sam3(models:)`) for the subject, people, the sky and tapped
+  /// objects, with depth from the depth model. A build without SAM 3.1's files (CI's UI test
+  /// builds) has Vision's (`VisionFinder`) instead.
+  public static func finder(models: URL?) -> Finder {
+    sam3(models: models) ?? VisionFinder(models: models)
+  }
+
+  /// SAM 3.1 as the app runs it, when `models` has its files: the image pass and the detector on
+  /// the graphics chip through Core ML (`SAM3CoreML`), taps on ONNX Runtime, depth from the depth
+  /// model (`DepthEstimator`, through `VisionFinder`). Core ML keeps what it compiles for the
+  /// graphics chip, so after the first time it opens in about a second.
+  public static func sam3(models: URL?) -> SAM3Finder? {
+    guard let models else { return nil }
+    let accelerator = SAM3CoreML(models: models, units: .cpuAndGPU)
+    let folder = models.appendingPathComponent("SAM3", isDirectory: true)
+    guard SAM3Finder.hasModels(in: folder, besides: accelerator) else { return nil }
+    return try? SAM3Finder(models: folder, library: "", accelerator: accelerator, depth: VisionFinder(models: models))
   }
 
   /// The renderer, on the device every renderer shares (`GPU.shared`).
