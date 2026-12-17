@@ -295,13 +295,106 @@ final class RawOpeningTests: XCTestCase {
         facts.isMosaic = true
         try state.set(["ConvertToGrayscale": true])
         XCTAssertNil(try tone(facts).scene)
-        try state.set(["ConvertToGrayscale": false, "Whites2012": 20, "Blacks2012": -10])
+        try state.set(["ConvertToGrayscale": false, "Whites2012": 15, "Blacks2012": -10])
         XCTAssertNil(try tone(facts).scene)
+        XCTAssertEqual(try tone(facts).levels, .init(whites: 15, blacks: -10, contrast: 0))
+        // Above +15 raised Whites blends in its scene response and keeps its display curve.
+        try state.set(["Whites2012": 20])
+        XCTAssertEqual(try XCTUnwrap(tone(facts).scene).whiteBlend, 0.1, accuracy: 1e-12)
         XCTAssertEqual(try tone(facts).levels, .init(whites: 20, blacks: -10, contrast: 0))
         try state.set(["Whites2012": -50])
         XCTAssertEqual(try tone(facts).levels, .init(whites: 0, blacks: -10, contrast: 0))
         try state.set(["Whites2012": 20, "Blacks2012": 50])
         XCTAssertEqual(try tone(facts).levels, .init(whites: 20, blacks: 0, contrast: 0))
+    }
+
+    func testRaisedWhitesBlendsItsSceneResponseAboveFifteen() throws {
+        let facts = try phone()
+        var state = EditingState()
+        func tone() throws -> RenderPlan.ToneCurve {
+            let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 1, rawFacts: facts)
+            return try XCTUnwrap(plan.stages.compactMap { stage in
+                if case .toneCurve(let t) = stage { return t }
+                return nil
+            }.first)
+        }
+        for (whites, blend) in [(16.0, 0.02), (40, 0.5), (65, 1), (100, 1)] {
+            try state.set(["Whites2012": .number(whites)])
+            let t = try tone()
+            XCTAssertEqual(try XCTUnwrap(t.scene).whiteBlend, blend, accuracy: 1e-12)
+            XCTAssertEqual(t.levels, .init(whites: whites, blacks: 0, contrast: 0))
+            XCTAssertNil(t.levelsWithoutWhites)
+            XCTAssertTrue(t.measuresLevels)
+        }
+        // A grey ramp through the curve, with its own levels and frame white.
+        let ramp = ReferenceImage(width: 257, height: 1) { x, _ in
+            let y = 0.8 * Double(x) / 256
+            return [y, y, y]
+        }
+        func render(_ whites: Double, white: Bool = true) throws -> ReferenceImage {
+            try state.set(["Whites2012": .number(whites), "Blacks2012": 50])
+            let t = try tone()
+            var levels = ReferenceRenderer.imageLevels(ramp, curve: t.curve)
+            if !white { levels.white = nil }
+            var image = ramp
+            ReferenceRenderer.toneCurve(&image, t, levels: levels) { _ in nil }
+            return image
+        }
+        // Up to +15 the scene response is never worked out (here the scene gains come from Blacks).
+        let start = try render(15)
+        XCTAssertEqual(start, try render(15, white: false))
+        // It starts from nothing, and at +100 it brightens the ramp, which stays in order.
+        let next = try render(15.01)
+        for x in 0..<257 { XCTAssertEqual(next[x, 0][1], start[x, 0][1], accuracy: 1e-3) }
+        let full = try render(100)
+        XCTAssertNotEqual(full, try render(100, white: false))
+        for x in 1..<257 { XCTAssertGreaterThanOrEqual(full[x, 0][1], full[x - 1, 0][1]) }
+        XCTAssertGreaterThan(full[128, 0][1], start[128, 0][1])
+    }
+
+    func testRaisedWhitesFollowsTheFramesWhiteAfterNegativeHighlights() throws {
+        let facts = try phone()
+        var state = EditingState()
+        try state.set(["Whites2012": 100])
+        let plan = RenderPlan(state: state, defaults: PhotoDefaults(), aspect: 4.0 / 3, rawFacts: facts)
+        let curve = try XCTUnwrap(plan.stages.compactMap { stage in
+            if case .toneCurve(let t) = stage { return t }
+            return nil
+        }.first)
+        XCTAssertEqual(try XCTUnwrap(curve.scene).whiteBlend, 1)
+        // A dim frame with one small bright light, which sets the frame's white.
+        let scene = ReferenceImage(width: 64, height: 48) { x, y in
+            let v = hypot(Double(x - 20), Double(y - 14)) < 5 ? 0.25 : 0.002 + 0.01 * Double(x) / 63
+            return [v, 0.9 * v, 0.8 * v]
+        }
+        let coarse = ReferenceRenderer.proxy(scene, edge: 64)
+        let levels = ReferenceRenderer.imageLevels(scene, curve: curve.curve)
+        let white = try XCTUnwrap(levels.white)
+        func shift(_ highlights: Double) -> Double? {
+            var image = scene
+            var moved: Double?
+            ReferenceRenderer.adaptiveTone(&image, .init(amounts: .init(highlights: highlights, shadows: 0.4)), weight: { _ in nil },
+                                           coarse: coarse, white: white) { moved = $0 }
+            return moved
+        }
+        // Negative Highlights lowers the white raised Whites follows, more as it goes further.
+        let lowered = try XCTUnwrap(shift(-1))
+        XCTAssertLessThan(lowered, -0.25)
+        XCTAssertLessThan(lowered, try XCTUnwrap(shift(-0.3)))
+        XCTAssertNil(shift(0))
+        XCTAssertNil(shift(0.6))
+        // In a run the stretch takes the white after the gain, which brightens the dim frame.
+        let tone = RenderPlan.AdaptiveTone(amounts: .init(highlights: -1, shadows: 0.4))
+        let run = ReferenceRenderer.run([.adaptiveTone(tone), .toneCurve(curve)], on: scene, weights: [], proxyEdge: 64, levels: levels)
+        var toned = scene
+        ReferenceRenderer.adaptiveTone(&toned, tone, weight: { _ in nil }, coarse: coarse)
+        var before = toned
+        ReferenceRenderer.toneCurve(&before, curve, levels: levels) { _ in nil }
+        var after = toned
+        ReferenceRenderer.toneCurve(&after, curve, levels: levels, whiteShift: lowered) { _ in nil }
+        XCTAssertEqual(run, after)
+        func mean(_ image: ReferenceImage) -> Float { image.pixels.reduce(0, +) / Float(image.pixels.count) }
+        XCTAssertGreaterThan(mean(after), 1.5 * mean(before))
     }
 
     func testLinearProfilePreservesBlackAndDoesNotMoveTheLiftWhenWhitesStarts() throws {

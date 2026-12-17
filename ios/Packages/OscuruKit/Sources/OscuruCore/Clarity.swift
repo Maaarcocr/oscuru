@@ -14,6 +14,32 @@ package enum Clarity {
         max(1, Int.bitWidth - min(width, height).leadingZeroBitCount - 4)
     }
 
+    /// Positive Clarity above this amount also changes light at the scale of the whole frame.
+    package static let frameStart = 0.08
+    /// The frame-scale response in stops per unit of Clarity past `frameStart`: the two
+    /// detail levels past the ordinary ones, the ordinary Laplacian below them, and how far
+    /// the frame's 99th and 1st percentiles of log luminance lie from its median.
+    package static let frameWeights = SIMD4<Float>(0.6655, -0.1021, 0.0710, -0.0528)
+
+    /// The pyramid level whose percentiles describe the frame: at most 128 pixels on the long edge.
+    package static func statisticLevel(_ width: Int, _ height: Int) -> Int {
+        var level = 0, edge = max(width, height)
+        while edge > 128 { edge = (edge + 1) / 2; level += 1 }
+        return min(level, levels(width, height) + 2)
+    }
+
+    /// The 1st, 50th and 99th percentiles, linear between ranks.
+    package static func percentiles(_ values: [Float]) -> (Float, Float, Float) {
+        let sorted = values.sorted()
+        func at(_ q: Double) -> Float {
+            let r = q * Double(sorted.count - 1)
+            let i = Int(r.rounded(.down))
+            let low = sorted[i], high = sorted[Swift.min(i + 1, sorted.count - 1)]
+            return low + Float(r - Double(i)) * (high - low)
+        }
+        return (at(0.01), at(0.5), at(0.99))
+    }
+
     /// The guiding image, each harmonic pair and the reconstructed contrast
     /// use the same five-tap binomial filter and reflected image boundary.
     private struct Plane {
@@ -72,10 +98,16 @@ package enum Clarity {
     }
 
     static func detail(_ logLight: [Float], width: Int, height: Int) -> [Float] {
+        analyse(logLight, width: width, height: height, frame: false).detail
+    }
+
+    /// The detail, and with `frame` the frame-scale response per pixel (`frameWeights`).
+    static func analyse(_ logLight: [Float], width: Int, height: Int, frame: Bool) -> (detail: [Float], frame: [Float]) {
         let count = levels(width, height)
+        let total = frame ? count + 2 : count
         var guide = [Plane(width, height) { SIMD4(logLight[$0], 0, 0, 0) }]
         var bands = [Plane]()
-        for level in 0..<count {
+        for level in 0..<total {
             let current = guide[level], next = current.reduced()
             let blurred = next.expanded(to: current)
             guide.append(next)
@@ -89,7 +121,7 @@ package enum Clarity {
             func phase(_ x: Float) -> SIMD4<Float> { SIMD4(sin(a * x), sin(b * x), cos(a * x), cos(b * x)) }
             let ca = coefficient(a), cb = coefficient(b)
             var signal = Plane(width, height) { phase(logLight[$0]) }
-            for level in 0..<count {
+            for level in 0..<total {
                 let next = signal.reduced(), low = next.expanded(to: signal)
                 let weight: Float = level == 0 ? 1.0028 : 1.1836
                 for i in signal.pixels.indices {
@@ -104,12 +136,30 @@ package enum Clarity {
                 signal = next
             }
         }
-        var result = bands.removeLast()
-        while var band = bands.popLast() {
-            let up = result.expanded(to: band)
+        func added(_ band: Plane, _ coarser: Plane) -> Plane {
+            var band = band
+            let up = coarser.expanded(to: band)
             for i in band.pixels.indices { band.pixels[i] += up.pixels[i] }
-            result = band
+            return band
         }
-        return result.pixels.map(\.x)
+        var result = bands[count - 1]
+        for level in stride(from: count - 2, through: 0, by: -1) { result = added(bands[level], result) }
+        let detail = result.pixels.map(\.x)
+        guard frame else { return (detail, []) }
+        // Expanded from `level` to the full size, each level's band taken as zero.
+        func lifted(_ plane: Plane, from level: Int) -> Plane {
+            var plane = plane
+            for target in stride(from: level - 1, through: 0, by: -1) { plane = plane.expanded(to: guide[target]) }
+            return plane
+        }
+        let extra = lifted(added(bands[count], bands[count + 1]), from: count)
+        let fine = lifted(guide[2], from: 2), broad = lifted(guide[count + 2], from: count + 2)
+        let (q01, q50, q99) = percentiles(guide[statisticLevel(width, height)].pixels.map(\.x))
+        let w = frameWeights
+        let spread = w.z * (q99 - q50) + w.w * (q50 - q01)
+        let response = extra.pixels.indices.map { i in
+            w.x * extra.pixels[i].x + w.y * (fine.pixels[i].x - broad.pixels[i].x) + spread
+        }
+        return (detail, response)
     }
 }

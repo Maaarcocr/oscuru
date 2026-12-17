@@ -419,13 +419,19 @@ struct RenderRun {
         static let middles = Self(rawValue: 8)
         static let backlitShadows = Self(rawValue: 16)
         static let soften = Self(rawValue: 32)
+        /// Positive global Dehaze reads the frame's 90th percentile from the middles.
+        static let dehazeMeter = Self(rawValue: 64)
+        /// Positive Clarity past `Clarity.frameStart` also needs the frame-scale response.
+        static let clarityFrame = Self(rawValue: 128)
 
         var needsBase: Bool { !isDisjoint(with: [.soften, .middles]) }
+        var needsMiddles: Bool { !isDisjoint(with: [.middles, .dehazeMeter]) }
         var needsProxy: Bool { needsBase || contains(.clarity) || contains(.dehaze) }
 
         mutating func include(_ amounts: RenderPlan.AdaptiveTone.Amounts) {
             if amounts.clarity < 0 { insert(.soften) }
             if amounts.clarity > 0 { insert(.clarity) }
+            if amounts.clarity > Clarity.frameStart { insert(.clarityFrame) }
             if amounts.texture != 0 { insert(.texture) }
             if amounts.dehaze != 0 { insert(.dehaze) }
             if amounts.highlights != 0 || amounts.shadows != 0 { insert(.middles) }
@@ -515,6 +521,7 @@ extension RenderProgram {
                 fields.include(tone.amounts)
                 for local in list { fields.include(local.value) }
                 if fields.isEmpty { continue }
+                if tone.amounts.dehaze > 0 { fields.insert(.dehazeMeter) }
                 start(.adaptiveTone(index: index, tone, fields))
                 let at = offset
                 func amounts(_ a: RenderPlan.AdaptiveTone.Amounts) { floats([a.highlights, a.shadows, a.clarity, a.texture, a.dehaze]) }
@@ -535,6 +542,10 @@ extension RenderProgram {
                 let finish = cameraFinish(tone)
                 let curve = table(tone.curve)
                 let global = tone.levels.map { levels($0) } ?? Self.none
+                // Raised Whites' scene response takes the display controls but Whites. Its
+                // frame white comes with the picture levels (`levels_finish`, texel 13).
+                let raised = (tone.scene?.whiteBlend ?? 0) > 0
+                let rest = raised ? tone.levelsWithoutWhites.map { levels($0) } ?? Self.none : Self.none
                 let balanced = tone.balance.map { balance(kept($0.local), toScene: $0.toScene, toDisplay: $0.toDisplay) } ?? Self.none
                 let list = kept(tone.localTones).map { local in
                     (local.mask, local.value.channels.map { table($0) } ?? Self.none, local.value.tone.map { table($0) } ?? Self.none)
@@ -552,6 +563,18 @@ extension RenderProgram {
                 float(tone.scene?.whiteSpan ?? 0)
                 float(tone.scene?.blackLift ?? 0)
                 float(tone.scene?.blackKnee ?? 1)
+                float(tone.scene?.whiteBlend ?? 0)
+                float(tone.scene?.whiteGain ?? 0)
+                float(tone.scene?.whiteFall ?? 0)
+                float(tone.scene?.whiteStretch ?? 0)
+                float(tone.scene?.whiteCeiling ?? 0)
+                uint(rest)
+                // The toe: 0 none, 1 display light, 2 encoded; alpha, beta, weight, fixed amplitude (or −1).
+                uint(tone.toe.map { $0.encoded ? 2 : 1 } ?? 0)
+                float(tone.toe?.alpha ?? 0)
+                float(tone.toe?.beta ?? 0)
+                float(tone.toe?.weight ?? 0)
+                float(tone.toe?.fixed ?? -1)
                 for (mask, channels, toned) in list {
                     uint(mask)
                     uint(channels)

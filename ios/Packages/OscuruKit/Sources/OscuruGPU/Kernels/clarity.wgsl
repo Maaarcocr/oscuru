@@ -3,7 +3,8 @@
 
 // Clarity.detail. Two harmonics share a texture, sine in xy and cosine in zw.
 // Guides and the accumulated detail use only x. The last pass packs the
-// optional softening blur, positive detail and log luminance for adaptive_tone.
+// optional softening blur, positive detail, log luminance and the optional
+// frame-scale response (Clarity.analyse) for adaptive_tone.
 struct Options {
     mode: i32,
     level: i32,
@@ -85,8 +86,26 @@ fn clarity(@builtin(global_invocation_id) id: vec3u) {
         out.x += select(1.1836, 1.0028, opt.level == 0) * detail;
     }
     case 4: { out.x = textureLoad(src, p, 0).x + expand(low, p, n).x; }
+    // Clarity.analyse's frame response: expand alone, a difference, then the weighted sum
+    // with the frame's percentiles (`previous`, levels_rank's six ranks; fractions in omega, coefficient.x).
+    case 6: { out.x = expand(low, p, n).x; }
+    case 8: { out.x = textureLoad(src, p, 0).x - textureLoad(low, p, 0).x; }
+    case 7: {
+        let weights = vec4f(0.6655, -0.1021, 0.0710, -0.0528);
+        let fractions = vec3f(opt.omega, opt.coefficient.x);
+        var q = vec3f(0.0);
+        for (var k = 0; k < 3; k++) {
+            let a = textureLoad(previous, vec2i(2 * k, 0), 0).x;
+            let b = textureLoad(previous, vec2i(2 * k + 1, 0), 0).x;
+            q[k] = a + fractions[k] * (b - a);
+        }
+        let spread = weights.z * (q.z - q.y) + weights.w * (q.y - q.x);
+        out.x = weights.x * textureLoad(src, p, 0).x + weights.y * textureLoad(low, p, 0).x + spread;
+    }
     default: {
         out = vec4f(textureLoad(guide, p, 0).x, textureLoad(src, p, 0).x, textureLoad(low, p, 0).x, 0.0);
+        // The frame response, when there is one, rides in w.
+        if (opt.reserved == 1) { out.w = textureLoad(previous, p, 0).x; }
     }
     }
     textureStore(dst, p, out);

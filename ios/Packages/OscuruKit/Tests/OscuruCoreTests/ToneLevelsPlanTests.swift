@@ -31,11 +31,22 @@ final class ToneLevelsPlanTests: XCTestCase {
         XCTAssertLessThan(levels.p1, levels.p50)
         XCTAssertLessThan(levels.p50, levels.p999)
         let settings = RenderPlan.Levels(whites: 100, blacks: 0, contrast: 0)
-        let p = picture[48, 0]
+        // Low enough on the ramp that no channel passes 1 (the white map leaves it alone).
+        let p = picture[8, 0]
         let q = ReferenceRenderer.toneLevels(p, settings, levels)
         XCTAssertGreaterThan(q[1], p[1])
+        XCTAssertLessThan(q.max()!, 1)
         XCTAssertEqual(q[0] / q[1], p[0] / p[1], accuracy: 1e-9)
         XCTAssertEqual(q[2] / q[1], p[2] / p[1], accuracy: 1e-9)
+        // Higher up red would pass 1: the colour moves towards its grey instead, red at 1,
+        // luminance and the channels' order kept.
+        let high = picture[48, 0]
+        let mapped = ReferenceRenderer.toneLevels(high, settings, levels)
+        XCTAssertEqual(mapped[0], 1, accuracy: 1e-9)
+        XCTAssertGreaterThan(mapped[0], mapped[1])
+        XCTAssertGreaterThan(mapped[1], mapped[2])
+        XCTAssertGreaterThan(ReferenceRenderer.prophotoLuminance(mapped), ReferenceRenderer.prophotoLuminance(high))
+        XCTAssertLessThan(ReferenceRenderer.prophotoLuminance(mapped), 1)
         // All at 0 changes nothing.
         let none = ReferenceRenderer.toneLevels(p, RenderPlan.Levels(whites: 0, blacks: 0, contrast: 0), levels)
         for c in 0..<3 { XCTAssertEqual(none[c], p[c], accuracy: 1e-9) }
@@ -43,6 +54,37 @@ final class ToneLevelsPlanTests: XCTestCase {
 }
 
 extension ToneLevelsPlanTests {
+    func testWhiteMapKeepsLuminanceAndOnlyTouchesColoursPastOne() {
+        let inside = [0.9, 0.5, 0.2]
+        XCTAssertEqual(ReferenceRenderer.whiteMap(inside, luminance: ReferenceRenderer.prophotoLuminance(inside)), inside)
+        let past = [1.4, 0.8, 0.3]
+        let y = ReferenceRenderer.prophotoLuminance(past)
+        let mapped = ReferenceRenderer.whiteMap(past, luminance: y)
+        XCTAssertEqual(mapped.max()!, 1, accuracy: 1e-12)
+        XCTAssertEqual(ReferenceRenderer.prophotoLuminance(mapped), y, accuracy: 1e-12)
+        // A grey brighter than white goes to white.
+        XCTAssertEqual(ReferenceRenderer.whiteMap([1.3, 1.3, 1.3], luminance: 1.3), [1, 1, 1])
+        // Whites 0 and lowered Whites never map.
+        let levels = FittedModel.ImageLevels(p1: 0.05, p50: 0.4, p999: 0.9, mean: 0.4)
+        let none = ReferenceRenderer.toneLevels(past, RenderPlan.Levels(whites: 0, blacks: 0, contrast: 0), levels)
+        XCTAssertEqual(none, past)
+    }
+
+    func testFrameWhiteIsTheBrightBlocksLevel() {
+        // Uniform: the level itself.
+        let flat = ReferenceImage(width: 256, height: 128) { _, _ in [0.3, 0.3, 0.3] }
+        XCTAssertEqual(ReferenceRenderer.frameWhite(flat), log2(0.3), accuracy: 1e-5)
+        XCTAssertEqual(ReferenceRenderer.whiteBlock(width: 256, height: 128), 2)
+        XCTAssertEqual(ReferenceRenderer.whiteBlock(width: 400, height: 1), 1)
+        // A bright patch on 1.6 % of the blocks sets it; one bright pixel alone does not.
+        let patch = ReferenceImage(width: 256, height: 128) { x, y in x < 32 && y < 16 ? [2, 2, 2] : [0.1, 0.1, 0.1] }
+        XCTAssertEqual(ReferenceRenderer.frameWhite(patch), 1, accuracy: 1e-5)
+        let speck = ReferenceImage(width: 256, height: 128) { x, y in x == 7 && y == 9 ? [50, 50, 50] : [0.1, 0.1, 0.1] }
+        XCTAssertEqual(ReferenceRenderer.frameWhite(speck), log2(0.1), accuracy: 1e-5)
+        // Measured with the picture's levels, before the curve.
+        XCTAssertEqual(try XCTUnwrap(ReferenceRenderer.imageLevels(patch, curve: RenderPlan.table(.sRGB) { $0 }).white), 1, accuracy: 1e-5)
+    }
+
     func testLevelsAreOfThePictureBeforeAnySliderAndLocalsComeFirst() throws {
         var state = EditingState()
         try state.set(["Blacks2012": -40])
