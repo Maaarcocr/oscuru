@@ -35,6 +35,22 @@
       },
       "extractionState": "manual"
     },
+    "acknowledgements.sam3": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finds people, the sky, the subject and what you tap, for masks. Under the SAM License, whose text follows."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trova le persone, il cielo, il soggetto e ciò che tocchi, per le maschere. Con la SAM License, il cui testo segue."
+          }
+        }
+      }
+    },
     "acknowledgements.title": {
       "localizations": {
         "en": {
@@ -1623,6 +1639,40 @@
       },
       "extractionState": "manual"
     },
+    "diagnostics.masksTest": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mask model speed test"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Test di velocità del modello per le maschere"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "diagnostics.masksTestAbout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Times SAM 3, the model for masks, on this phone: opening it, reading a photo, finding people, the sky and the subject, and taps. Keep the app on screen until it finishes."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Misura SAM 3, il modello per le maschere, su questo telefono: aprirlo, leggere una foto, trovare le persone, il cielo e il soggetto, e i tocchi. Tieni l'app sullo schermo finché non finisce."
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "diagnostics.noPhotos": {
       "localizations": {
         "en": {
@@ -1669,6 +1719,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Adesso"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "diagnostics.runMasksTest": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run on the processor"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esegui sul processore"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "diagnostics.runMasksTestCoreML": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run with Core ML"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esegui con Core ML"
           }
         }
       },

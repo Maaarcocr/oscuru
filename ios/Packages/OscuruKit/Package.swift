@@ -36,13 +36,13 @@ var targets: [Target] = [
     .target(name: "CUnpack", cxxSettings: [.headerSearchPath("LibRaw")], linkerSettings: [.linkedLibrary("z")]),
     .target(name: "OscuruRaw", dependencies: ["OscuruCore", "OscuruGPU", "CUnpack"], resources: [.copy("Kernels")]),
     .testTarget(name: "OscuruRawTests", dependencies: ["OscuruRaw", "RawTestFiles", "CUnpack"]),
-    // ONNX Runtime is loaded when first wanted (dlopen): scripts/fetch-webgpu.sh fetches it for Linux.
-    .target(name: "CONNXRuntime", exclude: ["onnxruntime/LICENSE"], linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux, .android]))]),
     .target(name: "OscuruONNX", dependencies: ["OscuruCore", "CONNXRuntime"]),
     .testTarget(name: "OscuruONNXTests", dependencies: ["OscuruONNX", "FinderReference"]),
 ]
 
 #if os(Linux)
+// ONNX Runtime is loaded when first wanted (dlopen): scripts/fetch-webgpu.sh fetches it for Linux.
+targets.append(.target(name: "CONNXRuntime", exclude: ["onnxruntime/LICENSE"], linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux, .android]))]))
 targets.append(
     .target(
         name: "CWebGPU",
@@ -51,6 +51,16 @@ targets.append(
             .unsafeFlags(["-L\(vendor)/linux", "-Xlinker", "-rpath", "-Xlinker", "\(vendor)/linux"]),
         ]))
 #else
+// On iPhone ONNX Runtime is linked in, from the static framework scripts/fetch-webgpu.sh fetches;
+// on the Mac it is loaded when first wanted (dlopen), as on Linux.
+targets.append(.binaryTarget(name: "ONNXRuntime", path: "Vendor/onnxruntime.xcframework"))
+targets.append(
+    .target(
+        name: "CONNXRuntime", dependencies: [.target(name: "ONNXRuntime", condition: .when(platforms: [.iOS]))], exclude: ["onnxruntime/LICENSE"],
+        linkerSettings: [
+            .linkedLibrary("c++", .when(platforms: [.iOS])), .linkedFramework("CoreML", .when(platforms: [.iOS])),
+            .linkedFramework("Foundation", .when(platforms: [.iOS])),
+        ]))
 targets.append(.binaryTarget(name: "WGPUNative", path: "Vendor/WGPUNative.xcframework"))
 targets.append(
     .target(

@@ -107,6 +107,25 @@ with zipfile.ZipFile(sys.argv[1]) as wheel, open(sys.argv[2], "wb") as out:
   echo "ONNX Runtime $ORT_VERSION for Linux: $out"
 }
 
+# ONNX Runtime for iPhone, linked into the app (an app may not load libraries of its own): the
+# static onnxruntime.xcframework Microsoft publishes inside its NuGet package (MIT), the same
+# release as Linux's, with Core ML's execution provider.
+ORT_NUGET="4557021fec4da3924e2e12ff44b1cc50b176de0d2c5c7daa89ab11c208b3a454 microsoft.ml.onnxruntime.$ORT_VERSION.nupkg"
+
+onnxruntime_apple() {
+  local expected="${ORT_NUGET%% *}" name="${ORT_NUGET#* }" out="$VENDOR/onnxruntime.xcframework" stamp="$VENDOR/.onnxruntime-apple-source"
+  if [[ -d "$out" && -f "$stamp" && "$(cat "$stamp")" == "$expected" ]]; then return; fi
+  download "$expected" "$name" "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/$ORT_VERSION/$name"
+  local work="$CACHE/onnxruntime-apple"
+  rm -rf "$work" "$out" && mkdir -p "$work"
+  (cd "$work" && unzip -q "$CACHE/$name" runtimes/ios/native/onnxruntime.xcframework.zip && unzip -q runtimes/ios/native/onnxruntime.xcframework.zip)
+  [[ -d "$work/onnxruntime.xcframework" ]] || { echo "$name holds no onnxruntime.xcframework" >&2; exit 1; }
+  mv "$work/onnxruntime.xcframework" "$out"
+  rm -rf "$work"
+  echo "$expected" > "$stamp"
+  echo "ONNX Runtime $ORT_VERSION for iPhone: $out"
+}
+
 # The sha256 GitHub lists for an asset of the pinned release, to check a new pin against.
 listed_digest() {
   curl -fsSL ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} \
@@ -227,7 +246,7 @@ quickjs
 platforms="${WEBGPU_PLATFORMS:-$([[ "$(uname -s)" == "Darwin" ]] && echo apple || echo linux)}"
 for platform in $platforms; do
   case "$platform" in
-    apple) apple ;;
+    apple) apple; onnxruntime_apple ;;
     linux) linux; onnxruntime ;;
     *) echo "Unknown platform $platform (apple or linux)" >&2; exit 1 ;;
   esac

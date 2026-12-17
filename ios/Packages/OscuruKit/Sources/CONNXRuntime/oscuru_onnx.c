@@ -8,6 +8,15 @@
 
 #include "onnxruntime/onnxruntime_c_api.h"
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+// On iPhone ONNX Runtime is linked in (apps may not load libraries of their own); elsewhere it is
+// loaded from a file when first asked for.
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+#define OSCURU_ONNX_LINKED 1
+#endif
+
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static const OrtApi *api = NULL;
 static OrtEnv *env = NULL;
@@ -32,10 +41,16 @@ int oscuru_onnx_load(const char *library, char *error, size_t error_size) {
   pthread_mutex_lock(&lock);
   int result = 0;
   if (!api) {
+#ifdef OSCURU_ONNX_LINKED
+    (void)library;
+    void *handle = (void *)1;
+    const OrtApi *found = OrtGetApiBase()->GetApi(ORT_API_VERSION);
+#else
     void *handle = dlopen(library, RTLD_NOW | RTLD_LOCAL);
     typedef const OrtApiBase *(*GetBase)(void);
     GetBase get = handle ? (GetBase)dlsym(handle, "OrtGetApiBase") : NULL;
     const OrtApi *found = get ? get()->GetApi(ORT_API_VERSION) : NULL;
+#endif
     if (!handle) {
       say(error, error_size, "ONNX Runtime could not be loaded", dlerror());
       result = 1;
@@ -55,6 +70,10 @@ int oscuru_onnx_load(const char *library, char *error, size_t error_size) {
 }
 
 OscuruONNXModel *oscuru_onnx_open(const char *path, int threads, char *error, size_t error_size) {
+  return oscuru_onnx_open_on(path, threads, 0, error, error_size);
+}
+
+OscuruONNXModel *oscuru_onnx_open_on(const char *path, int threads, int core_ml, char *error, size_t error_size) {
   if (!api) {
     say(error, error_size, "ONNX Runtime is not loaded", NULL);
     return NULL;
@@ -63,6 +82,16 @@ OscuruONNXModel *oscuru_onnx_open(const char *path, int threads, char *error, si
   if (failed(api->CreateSessionOptions(&options), error, error_size, "no session options")) return NULL;
   if (threads > 0) api->SetIntraOpNumThreads(options, threads);
   api->SetSessionGraphOptimizationLevel(options, ORT_ENABLE_ALL);
+  if (core_ml) {
+    // Core ML takes what it can (the Neural Engine and graphics processor included); the rest
+    // stays on the processor.
+    const char *keys[] = {"ModelFormat", "MLComputeUnits"};
+    const char *values[] = {"MLProgram", "ALL"};
+    if (failed(api->SessionOptionsAppendExecutionProvider(options, "CoreML", keys, values, 2), error, error_size, "Core ML is not available")) {
+      api->ReleaseSessionOptions(options);
+      return NULL;
+    }
+  }
   OrtSession *session = NULL;
   OrtStatus *status = api->CreateSession(env, path, options, &session);
   api->ReleaseSessionOptions(options);

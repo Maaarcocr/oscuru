@@ -6,6 +6,11 @@
 #     part of a photo is, for depth ranges.
 # (Selecting an object by tapping it is Vision's own, which iOS downloads when first wanted.)
 #
+# Also SAM 3 (Meta, SAM License, about 370 MB), exported for the phone at 672 × 672 with 4-bit weights
+# (`SAM3Finder`): image.onnx (+ _data), detect.onnx (+ _data), tap.onnx, prompts.bin and the licence,
+# from $SAM3_URL, checked against known checksums. On macOS it goes to ios/Models/SAM3, which the app
+# bundles; elsewhere to ios/ModelSources/onnx/sam3, for the tests.
+#
 # With ONNX (the default on Linux, or ONNX_MODELS=1), also the models Oscuru carries for masks
 # (`ONNXFinder`, chosen by their scores on ios/Tests/MaskReference), into ios/ModelSources/onnx:
 #   - BiRefNet-V2 lite (MIT, about 145 MB): the subject.
@@ -36,8 +41,14 @@ checksum() {
 # fetch_into <folder> <repository> <revision> <"sha256 path">...: each file of the repository at
 # that revision into the folder, checked.
 fetch_into() {
-  local folder="$1" repository="$2" revision="$3"
-  shift 3
+  local folder="$1"
+  fetch_from "$folder" "https://huggingface.co/$2/resolve/$3" "${@:4}"
+}
+
+# fetch_from <folder> <url> <"sha256 path">...: each file under the URL into the folder, checked.
+fetch_from() {
+  local folder="$1" base="$2"
+  shift 2
   for entry in "$@"; do
     expected="${entry%% *}"
     path="${entry#* }"
@@ -45,7 +56,7 @@ fetch_into() {
     if [[ -f "$target" && "$(checksum "$target")" == "$expected" ]]; then continue; fi
     mkdir -p "$(dirname "$target")"
     for attempt in 1 2 3 4; do
-      if curl -fsSL --retry 2 -o "$target.part" "https://huggingface.co/$repository/resolve/$revision/$path"; then break; fi
+      if curl -fsSL --retry 2 -o "$target.part" "$base/$path"; then break; fi
       [[ $attempt == 4 ]] && { echo "Could not download $path" >&2; exit 1; }
       sleep $((attempt * 2))
     done
@@ -62,6 +73,17 @@ fetch_into() {
 fetch() {
   fetch_into "$SOURCES" "$@"
 }
+
+SAM3_URL="${SAM3_URL:-}"
+SAM3=(
+  "1c96b9960ea8370c324f5457fb0782e345b4e9900f0246f2b351cab31bce6d19 image.onnx"
+  "e1289dbb0c59ba09c6a10043d1f2bf5a06d62cd373137321a287b4ee5fa80f04 image.onnx_data"
+  "a469f26affb0e5d7775f310329c04070769020755a81441ee98d34cfa6d3d4e6 detect.onnx"
+  "0057e14487e7451c3731b2c3bb2124f2bebd58092dd77b7fa6fc5bbc5c834c8a detect.onnx_data"
+  "8cc93c7d87828bd536d00045413969e8dc41f4bf92845968a24924df29ba40ba tap.onnx"
+  "7f227c91bb65926188ffe9c1a99747fc17a845e9595f2ba0268b720979f9c1eb prompts.bin"
+  "bec48f70bd37bf8280a9d1ebf01642d26086f6122ba735baa08fe03c5a6e7448 SAM-LICENSE.txt"
+)
 
 fetch "apple/coreml-depth-anything-v2-small" "cfef6f6f2a70783dedc0bfae40cecbc2052285d3" "${DEPTH[@]}"
 echo "Model sources: $SOURCES"
@@ -82,6 +104,16 @@ if [[ "${ONNX_MODELS:-$([[ "$(uname -s)" == "Linux" ]] && echo 1 || echo 0)}" ==
   fetch_into "$ONNX/depth-anything-v2-small" "onnx-community/depth-anything-v2-small" "4472b7362082ad9968fee890ca0f1e5aca36b93d" \
     "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c onnx/model.onnx"
   echo "ONNX models: $ONNX"
+fi
+
+if [[ -z "$SAM3_URL" ]]; then
+  echo "SAM 3: no SAM3_URL, skipped"
+elif [[ "$(uname -s)" == "Darwin" ]]; then
+  fetch_from "$COMPILED/SAM3" "$SAM3_URL" "${SAM3[@]}"
+  echo "SAM 3: $COMPILED/SAM3"
+else
+  fetch_from "$SOURCES/onnx/sam3" "$SAM3_URL" "${SAM3[@]}"
+  echo "SAM 3: $SOURCES/onnx/sam3"
 fi
 
 if [[ "$(uname -s)" == "Darwin" ]]; then

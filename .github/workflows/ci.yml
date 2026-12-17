@@ -64,7 +64,7 @@ jobs:
     name: Core, scripting and GPU renderer tests (Linux)
     runs-on: ubuntu-latest
     container: swift:6.2
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - name: Mesa's software Vulkan (lavapipe), which runs the GPU renderer without a graphics card

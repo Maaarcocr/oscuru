@@ -2,7 +2,9 @@ import Darwin
 import Foundation
 import Network
 import Observation
+import OscuruCore
 import OscuruEngine
+import OscuruONNX
 import UIKit
 import os
 
@@ -236,6 +238,10 @@ final class Diagnostics {
         section("Assistants", assistants(model: model))
         section("Engine", engine(model: model))
         section("Slow engine work", slow(model: model))
+        if !masksTest.isEmpty {
+            text += "\nMask model speed test\n"
+            for line in masksTestLines() { text += "  \(line.title):\n    \(line.detail.replacingOccurrences(of: "\n", with: "\n    "))\n" }
+        }
         text += "\nLog\n"
         for event in events { text += "  \(event.date.formatted(date: .omitted, time: .standard))  \(event.text)\n" }
         return text
@@ -249,4 +255,92 @@ final class Diagnostics {
         try Data(report(model: model).utf8).write(to: file)
         return file
     }
+
+    // MARK: The mask model's speed test
+
+    /// The mask model's speed test (`SAM3Finder.speedTest`), run from Settings → Diagnostics on the
+    /// phone itself: what each run reported, by how it ran, or what it is on now.
+    enum MasksTest: Equatable {
+        case running(String, since: Date)
+        case done(String)
+        case failed(String)
+    }
+
+    private(set) var masksTest: [Bool: MasksTest] = [:]
+
+    var isTestingMasks: Bool {
+        masksTest.values.contains { if case .running = $0 { return true } else { return false } }
+    }
+
+    /// SAM 3 as the app carries it (scripts/fetch-models.sh puts it in the bundle's Models folder).
+    static var masksModel: URL? {
+        Bundle.main.url(forResource: "Models", withExtension: nil)?.appending(path: "SAM3", directoryHint: .isDirectory)
+    }
+
+    /// Times SAM 3 on this phone, on the processor or with Core ML taking what it can.
+    func testMasks(coreML: Bool) {
+        guard !isTestingMasks else { return }
+        guard let folder = Self.masksModel, SAM3Finder.hasModels(in: folder) else {
+            masksTest[coreML] = .failed("This build has no SAM 3 files.")
+            return
+        }
+        masksTest[coreML] = .running("starting", since: Date())
+        log("Mask model speed test started (\(coreML ? "Core ML" : "processor"))")
+        Task.detached(priority: .userInitiated) {
+            let result: MasksTest
+            do {
+                let finder = try SAM3Finder(models: folder, library: "", coreML: coreML)
+                let report = try finder.speedTest(picture: Self.testPicture) { step in
+                    Task { @MainActor in Diagnostics.shared.masksTestReached(step, coreML: coreML) }
+                }
+                result = .done(report)
+            } catch {
+                result = .failed("\(error)")
+            }
+            await MainActor.run {
+                Diagnostics.shared.masksTest[coreML] = result
+                if case .failed(let reason) = result {
+                    Diagnostics.shared.log("Mask model speed test failed: \(reason)")
+                } else {
+                    Diagnostics.shared.log("Mask model speed test finished (\(coreML ? "Core ML" : "processor"))")
+                }
+            }
+        }
+    }
+
+    private func masksTestReached(_ step: String, coreML: Bool) {
+        guard case .running(_, let since) = masksTest[coreML] else { return }
+        masksTest[coreML] = .running(step, since: since)
+    }
+
+    /// The mask model's speed test as lines, one for each way it ran.
+    func masksTestLines() -> [Line] {
+        [false, true].compactMap { coreML in
+            let how = coreML ? "With Core ML" : "On the processor"
+            switch masksTest[coreML] {
+            case nil: return nil
+            case .running(let step, let since):
+                return Line(id: "masks-\(coreML)", title: "\(how), running for \(Diagnostics.elapsed(since: since))", detail: step)
+            case .done(let report): return Line(id: "masks-\(coreML)", title: how, detail: report)
+            case .failed(let reason): return Line(id: "masks-\(coreML)", title: "\(how), failed", detail: reason)
+            }
+        }
+    }
+
+    /// A 1024 × 768 picture of soft shapes, the size the engine hands the finders a 4:3 photo at:
+    /// how long SAM 3 takes does not depend on what is in the photo.
+    nonisolated static let testPicture: FinderPicture = {
+        let (width, height) = (1024, 768)
+        var rgb = [UInt8](repeating: 0, count: width * height * 3)
+        for y in 0..<height {
+            for x in 0..<width {
+                let (u, v) = (Double(x) / Double(width), Double(y) / Double(height))
+                let base = (y * width + x) * 3
+                rgb[base] = UInt8(127 + 120 * sin(u * 9 + v * 3))
+                rgb[base + 1] = UInt8(127 + 120 * sin(v * 7 - u * 2))
+                rgb[base + 2] = UInt8(127 + 120 * cos((u - 0.5) * (v - 0.5) * 40))
+            }
+        }
+        return FinderPicture(width: width, height: height, rgb: rgb)
+    }()
 }
