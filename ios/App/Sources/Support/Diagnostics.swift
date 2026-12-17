@@ -1,10 +1,12 @@
 import CoreML
+import CryptoKit
 import Darwin
 import Foundation
 import Network
 import Observation
 import OscuruCore
 import OscuruEngine
+import OscuruNeural
 import OscuruONNX
 import UIKit
 import os
@@ -267,15 +269,18 @@ final class Diagnostics {
         case failed(String)
     }
 
-    /// The ways the speed test runs: SAM 3.1 as the app runs it (`Engine.sam3`), and Vision with
-    /// the depth model for the sky, as the app ran before, for a baseline.
+    /// The ways the speed test runs: SAM 3.1 as the app runs it (`Engine.sam3`), Vision with the
+    /// depth model for the sky, as the app ran before, for a baseline, and an experiment: SAM 3.1
+    /// with our own GPU kernels reading the photo (`SAM3GPUImagePass`, OscuruNeural) and Core ML
+    /// running the detector.
     enum MasksWay: CaseIterable, Sendable {
-        case sam3, vision
+        case sam3, vision, ownKernels
 
         var title: String {
             switch self {
             case .sam3: "SAM 3.1 (the app’s masks)"
             case .vision: "Vision (the masks before)"
+            case .ownKernels: "SAM 3.1, photo read by our own GPU kernels"
             }
         }
     }
@@ -294,14 +299,64 @@ final class Diagnostics {
     /// and prompts in SAM3, and its image pass and detector compiled for Core ML.
     static var models: URL? { Bundle.main.url(forResource: "Models", withExtension: nil) }
 
-    /// The finder `way` times; throws when this build lacks its files.
-    nonisolated static func finder(_ way: MasksWay, models: URL?) throws -> any Finder {
+    /// The finder `way` times; throws when this build lacks its files. Our own kernels read the
+    /// photo from `image.onnx`'s weights, which the app doesn't carry (`ownKernelsWeights`).
+    nonisolated static func finder(_ way: MasksWay, models: URL?) async throws -> any Finder {
         switch way {
         case .vision: return VisionFinder(models: models)
         case .sam3:
             guard let finder = Engine.sam3(models: models) else { throw NoSAM3() }
             return finder
+        case .ownKernels:
+            guard let models else { throw NoSAM3() }
+            let image = try await ownKernelsWeights { step in
+                Task { @MainActor in Diagnostics.shared.masksTestReached(step, way: way) }
+            }
+            let accelerator = SAM3Accelerators([SAM3GPUImagePass(model: image), SAM3CoreML(models: models, units: .cpuAndGPU)])
+            let folder = models.appending(path: "SAM3", directoryHint: .isDirectory)
+            guard SAM3Finder.hasModels(in: folder, besides: accelerator) else { throw NoSAM3() }
+            return try SAM3Finder(models: folder, library: "", accelerator: accelerator, depth: VisionFinder(models: models))
         }
+    }
+
+    /// SAM 3.1's image pass as ONNX files (`image.onnx` and its weights, about 330 MB) from Oscuru's
+    /// model bucket, the same ones scripts/fetch-models.sh pins, kept in Caches once downloaded and
+    /// checked: where our own GPU kernels read the model from.
+    nonisolated static func ownKernelsWeights(progress: @escaping @Sendable (String) -> Void) async throws -> URL {
+        let base = URL(string: "https://models.oscuru.com/sam31-phone-v1/")!
+        let files = [
+            ("image.onnx", "1ae72b4948694527e517f745761530bca41977992c800aa38ebda0a11378fd8b"),
+            ("image.onnx_data", "97d33e99b506d88b82c85907e019ca4f2a716c79d2a130e1dbf970d2a433077c"),
+        ]
+        let folder = URL.cachesDirectory.appending(path: "SAM3GPU", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (name, checksum) in files {
+            let file = folder.appending(path: name)
+            // A file is kept only once checked, so one that is there is whole.
+            if FileManager.default.fileExists(atPath: file.path) { continue }
+            progress("downloading SAM 3.1’s \(name)")
+            let (downloaded, response) = try await URLSession.shared.download(from: base.appending(path: name))
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw DownloadFailed(name: name, reason: "\(response)") }
+            progress("checking SAM 3.1’s \(name)")
+            guard try sha256(of: downloaded) == checksum else { throw DownloadFailed(name: name, reason: "its checksum is wrong") }
+            try? FileManager.default.removeItem(at: file)
+            try FileManager.default.moveItem(at: downloaded, to: file)
+        }
+        return folder.appending(path: "image.onnx")
+    }
+
+    struct DownloadFailed: Error, CustomStringConvertible {
+        let name: String
+        let reason: String
+        var description: String { "Downloading SAM 3.1’s \(name) failed: \(reason)" }
+    }
+
+    nonisolated static func sha256(of file: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        var hash = SHA256()
+        while let chunk = try handle.read(upToCount: 8 << 20), !chunk.isEmpty { hash.update(data: chunk) }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     /// Times `way` on this phone, on the same picture every way.
@@ -313,9 +368,23 @@ final class Diagnostics {
         Task.detached(priority: .userInitiated) {
             let result: MasksTest
             do {
-                let finder = try Self.finder(way, models: models)
+                let finder = try await Self.finder(way, models: models)
                 var report = finder.speedTest(picture: Self.testPicture) { step in
                     Task { @MainActor in Diagnostics.shared.masksTestReached(step, way: way) }
+                }
+                // With our own kernels, each step of the image pass timed on its own, in 32-bit floats
+                // (what the speed test above used) and with 16-bit matmuls.
+                if way == .ownKernels, let image = try? await Self.ownKernelsWeights(progress: { _ in }) {
+                    Task { @MainActor in Diagnostics.shared.masksTestReached("timing each step on the GPU", way: way) }
+                    for arithmetic in SAM3GPUImagePass.Arithmetic.allCases {
+                        let pass = SAM3GPUImagePass(model: image, arithmetic: arithmetic)
+                        do {
+                            report += "\n\n" + (try pass.profile())
+                        } catch {
+                            report += "\n\nTiming failed: \(error)"
+                        }
+                        pass.letGo()
+                    }
                 }
                 if way == .sam3, let models {
                     Task { @MainActor in Diagnostics.shared.masksTestReached("asking Core ML where each step runs", way: way) }
