@@ -6,12 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.Settings
 import android.util.Base64
-import android.util.Size
-import android.graphics.Matrix
-import android.graphics.RectF
-import android.graphics.SurfaceTexture
-import android.view.Surface
-import android.view.TextureView
+import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -173,11 +168,10 @@ private fun Refused(text: String, settings: Boolean) {
     }
 }
 
-/** The live picture (a TextureView Camera2 draws into), the guides, the stripes and the histogram. */
+/** The live picture (CameraX's PreviewView), the guides, the stripes and the histogram. */
 @Composable
 private fun Viewfinder(camera: Screen, modifier: Modifier, focus: (Double, Double) -> Unit) {
     val state = camera.state
-    val size = RawCamera.previewSize
     var tapped by remember { mutableStateOf<Offset?>(null) }
     Box(modifier.clip(RoundedCornerShape(4.dp)).pointerInput(Unit) {
         detectTapGestures { offset ->
@@ -185,47 +179,18 @@ private fun Viewfinder(camera: Screen, modifier: Modifier, focus: (Double, Doubl
             focus(offset.x.toDouble() / this.size.width, offset.y.toDouble() / this.size.height)
         }
     }) {
-        // A TextureView: Android turns the camera's frames upright in it, and the frames (the lens's
-        // shape, on their side) fill a viewfinder of the same shape. A SurfaceView of the frames' own
-        // size was stretched on Android 16.
-        val texture = remember { mutableStateOf<Pair<TextureView, Surface>?>(null) }
         AndroidView(
             factory = { context ->
-                TextureView(context).apply {
-                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                        override fun onSurfaceTextureAvailable(frames: SurfaceTexture, width: Int, height: Int) {
-                            val size = RawCamera.previewSize
-                            frames.setDefaultBufferSize(size.width, size.height)
-                            val surface = Surface(frames)
-                            texture.value = this@apply to surface
-                            turn(this@apply, size)
-                            RawCamera.viewfinder(surface, size)
-                        }
-
-                        override fun onSurfaceTextureSizeChanged(frames: SurfaceTexture, width: Int, height: Int) {
-                            turn(this@apply, RawCamera.previewSize)
-                        }
-
-                        override fun onSurfaceTextureDestroyed(frames: SurfaceTexture): Boolean {
-                            RawCamera.viewfinder(null, null)
-                            texture.value?.second?.release()
-                            texture.value = null
-                            return true
-                        }
-
-                        override fun onSurfaceTextureUpdated(frames: SurfaceTexture) {}
-                    }
+                PreviewView(context).apply {
+                    // A TextureView inside, so the viewfinder clips and lies under the instruments like any view.
+                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                    RawCamera.viewfinder = this
                 }
             },
+            onRelease = { if (RawCamera.viewfinder === it) RawCamera.viewfinder = null },
             modifier = Modifier.fillMaxSize(),
         )
-        // A lens of another shape: the frames take its size, and the session starts once they have.
-        LaunchedEffect(size, texture.value) {
-            val (view, surface) = texture.value ?: return@LaunchedEffect
-            view.surfaceTexture?.setDefaultBufferSize(size.width, size.height)
-            turn(view, size)
-            RawCamera.viewfinder(surface, size)
-        }
         Blown(state, Modifier.fillMaxSize())
         if (state.optBoolean("guides")) {
             Canvas(Modifier.fillMaxSize()) {
@@ -408,28 +373,3 @@ private fun LastShot(state: JSONObject, root: File, open: () -> Unit) {
     }
 }
 
-/**
- * With the phone on its side, the frames are turned to the screen as it is (Android turns them
- * upright for the phone held upright only); upright, nothing is needed.
- */
-private fun turn(view: TextureView, size: Size) {
-    val width = view.width.toFloat()
-    val height = view.height.toFloat()
-    if (width == 0f || height == 0f) return
-    val rotation = view.display?.rotation ?: Surface.ROTATION_0
-    val matrix = Matrix()
-    val cx = width / 2
-    val cy = height / 2
-    if (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270) {
-        val frames = RectF(0f, 0f, size.height.toFloat(), size.width.toFloat())
-        val screen = RectF(0f, 0f, width, height)
-        frames.offset(cx - frames.centerX(), cy - frames.centerY())
-        matrix.setRectToRect(screen, frames, Matrix.ScaleToFit.FILL)
-        val scale = maxOf(height / size.height, width / size.width)
-        matrix.postScale(scale, scale, cx, cy)
-        matrix.postRotate(90f * (rotation - 2), cx, cy)
-    } else if (rotation == Surface.ROTATION_180) {
-        matrix.postRotate(180f, cx, cy)
-    }
-    view.setTransform(matrix)
-}

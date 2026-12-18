@@ -58,6 +58,12 @@ dependencies {
     implementation("com.google.android.libraries.identity.googleid:googleid:1.2.1")
     // Credit packs on Google Play.
     implementation("com.android.billingclient:billing-ktx:9.2.1")
+    // The camera: Google's CameraX (viewfinder, opening and closing, focus, rotation, RAW frames), with its
+    // Camera2 bridge for what a photographer sets by hand and for each lens of a multi-lens camera.
+    implementation("androidx.camera:camera-core:1.7.0")
+    implementation("androidx.camera:camera-camera2:1.7.0")
+    implementation("androidx.camera:camera-lifecycle:1.7.0")
+    implementation("androidx.camera:camera-view:1.7.0")
     // SAM 3.1 for masks (Masks.kt), on the graphics chip through OpenCL or OpenGL where the phone has them.
     implementation("com.google.ai.edge.litert:litert:2.5.0")
     implementation("com.google.ai.edge.litert:litert-gpu:2.5.0")
