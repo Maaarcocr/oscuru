@@ -463,6 +463,32 @@ object RawCamera {
 
     /** How far the live picture is from a mid grey, in stops, while the exposure is set by hand. */
     @Volatile private var offset = 0.0
+    /** The live picture's mean light (its luma decoded from sRGB), as the camera showed it. */
+    @Volatile private var shown = 0.0
+
+    /**
+     * The RAW frame's mean light, 0 at black and 1 at white, from every 16th 2×2 block of photosites.
+     * Null for a frame not stored as 16-bit samples.
+     */
+    private fun rawLevel(image: android.media.Image, metadata: CaptureResult, lens: Lens): Double? {
+        val plane = image.planes.firstOrNull() ?: return null
+        if (plane.pixelStride != 2) return null
+        val buffer = plane.buffer.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val black = metadata.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.average()
+            ?: lens.characteristics.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.let { pattern -> (0 until 4).map { pattern.getOffsetForIndex(it % 2, it / 2) }.average() }
+            ?: 0.0
+        val white = (metadata.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL) ?: lens.characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023).toDouble()
+        var sum = 0.0
+        var count = 0
+        for (y in 0 until image.height - 1 step 16) for (x in 0 until image.width - 1 step 16) {
+            val at = y * plane.rowStride + x * 2
+            val quad = (buffer.getShort(at).toInt() and 0xffff) + (buffer.getShort(at + 2).toInt() and 0xffff) +
+                (buffer.getShort(at + plane.rowStride).toInt() and 0xffff) + (buffer.getShort(at + plane.rowStride + 2).toInt() and 0xffff)
+            sum += (quad / 4.0 - black) / (white - black)
+            count++
+        }
+        return if (count > 0) sum / count else null
+    }
 
     /** A live frame, for the histogram and the blown-highlight marks: its luma and its chroma planes. */
     private fun measure(image: ImageProxy) {
@@ -486,18 +512,15 @@ object RawCamera {
                 chromaBytes[row + 2 * x + 1] = crBytes.getOrElse(y * crRow + x * crStride) { 0 }
             }
         }
-        if (time != null || iso != null) {
-            var sum = 0.0
-            var count = 0
-            for (y in 0 until height step 8) for (x in 0 until width step 8) {
-                val level = (lumaBytes[y * lumaRow + x].toInt() and 0xff) / 255.0
-                sum += if (level <= 0.04045) level / 12.92 else ((level + 0.055) / 1.055).pow(2.4)
-                count++
-            }
-            offset = (ln(max(sum / count, 1e-4) / 0.18) / ln(2.0) * 10).roundToInt() / 10.0
-        } else {
-            offset = 0.0
+        var sum = 0.0
+        var count = 0
+        for (y in 0 until height step 8) for (x in 0 until width step 8) {
+            val level = (lumaBytes[y * lumaRow + x].toInt() and 0xff) / 255.0
+            sum += if (level <= 0.04045) level / 12.92 else ((level + 0.055) / 1.055).pow(2.4)
+            count++
         }
+        shown = sum / max(count, 1)
+        offset = if (time != null || iso != null) (ln(max(shown, 1e-4) / 0.18) / ln(2.0) * 10).roundToInt() / 10.0 else 0.0
         val json = JSONObject().put("statistics", JSONObject()
             .put("width", width).put("height", height).put("lumaRow", lumaRow).put("chromaRow", width)
             .put("lumaBytes", lumaBytes.size))
@@ -561,13 +584,15 @@ object RawCamera {
                         }
                         val time = metadata.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
                         val iso = metadata.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
-                        // The gain the camera gives its own pictures after the RAW frame (Pixels meter
-                        // their RAW frames darker and raise them afterwards): the DNG's BaselineExposure,
-                        // so the photo opens as bright as the viewfinder showed it.
-                        val boost = (metadata.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100).coerceAtLeast(1)
-                        val baseline = ln(boost / 100.0) / ln(2.0)
-                        val dng = if (abs(baseline) > 0.01) Dng.withBaselineExposure(out.toByteArray(), baseline) else out.toByteArray()
-                        Log.i("Oscuru", "Camera: shot ${image.width}×${image.height} on ${lens.id} at $time ns, ISO $iso, boost $boost, turned $degrees°, ${dng.size / 1_000_000} MB DNG in ${(System.nanoTime() - began) / 1_000_000} ms")
+                        // A Pixel meters its RAW frames up to three stops darker than the picture it shows,
+                        // and raises its own pictures afterwards by more than it reports. The light the
+                        // viewfinder showed over the RAW frame's own becomes the DNG's BaselineExposure,
+                        // so the photo opens as bright as it was seen; the samples are left as taken.
+                        val raw = rawLevel(image.image!!, metadata, lens)
+                        val seen = shown
+                        val baseline = if (raw != null && raw > 0 && seen > 0) (ln(seen / raw) / ln(2.0)).coerceIn(-2.0, 4.0) else 0.0
+                        val dng = if (abs(baseline) > 0.05) Dng.withBaselineExposure(out.toByteArray(), baseline) else out.toByteArray()
+                        Log.i("Oscuru", "Camera: shot ${image.width}×${image.height} on ${lens.id} at $time ns, ISO $iso, RAW level ${raw?.let { "%.4f".format(it) }}, viewfinder ${"%.4f".format(seen)}, baseline ${"%.2f".format(baseline)} EV, turned $degrees°, ${dng.size / 1_000_000} MB DNG in ${(System.nanoTime() - began) / 1_000_000} ms")
                         Result.success(Shot(dng, time, iso))
                     } catch (e: Exception) {
                         Log.w("Oscuru", "Camera: could not write the DNG", e)
