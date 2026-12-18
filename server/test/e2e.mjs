@@ -3,9 +3,11 @@
 // (and asks for their logs) to the fake Cloudflare API this script runs on port 8788:
 //   node test/e2e.mjs [base URL, default http://127.0.0.1:8787]
 // Walks who someone is, the credit everyone starts with, buying credits, spending them on the assistant, the
-// gateway saying no, refunds, and an answer the app stopped reading.
+// gateway saying no, refunds, and an answer the app stopped reading; then the same for a Google account on Android,
+// with a fake of Google's sign-in certificates, OAuth and Play Developer API on the same port.
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
+import { TEST_SERVICE_ACCOUNT } from "./google-test-service-account.ts";
 import { createServer } from "node:http";
 import { appTransaction, notification, payloadOf, purchase, signJWS } from "./apple-signer.mjs";
 
@@ -24,7 +26,44 @@ const refusals = {
   "over the spend limit": [429, { errors: [{ code: 2061, message: "Spend limit exceeded for this gateway" }] }],
   "a bad request": [400, { errors: [{ code: 7003, message: "Model execution failed (User Input Error): tools.0: invalid schema" }] }],
 };
+// Google: the key it signs ID tokens with (its certificates list it), the Play purchases it knows by token, and
+// the purchases it has voided.
+const google = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const googleKid = "test-key-1";
+const playPurchases = new Map();
+const playVoided = [];
+const serviceKey = createPublicKey(JSON.parse(TEST_SERVICE_ACCOUNT).private_key);
+const PLAY = "/google/androidpublisher/v3/applications/com.rudilosso.oscuru/purchases";
+function fakeGoogle(request, response, body) {
+  const json = (status, value) => response.writeHead(status, { "content-type": "application/json", "cache-control": "public, max-age=60" }).end(JSON.stringify(value));
+  const url = new URL(request.url, "http://localhost");
+  if (url.pathname === "/google/oauth2/v3/certs") return json(200, { keys: [{ ...google.publicKey.export({ format: "jwk" }), kid: googleKid, alg: "RS256", use: "sig" }] });
+  if (url.pathname === "/google/token") {
+    // The service account's assertion must be signed with its key, for Play's scope.
+    const assertion = new URLSearchParams(body).get("assertion") ?? "";
+    const [header, claims, signature] = assertion.split(".");
+    const good = verify("sha256", Buffer.from(`${header}.${claims}`), serviceKey, Buffer.from(signature ?? "", "base64url"));
+    const scope = JSON.parse(Buffer.from(claims ?? "", "base64url").toString() || "{}").scope;
+    if (!good || scope !== "https://www.googleapis.com/auth/androidpublisher") return json(401, { error: "invalid_grant" });
+    return json(200, { access_token: "play-access", expires_in: 3600, token_type: "Bearer" });
+  }
+  if (request.headers.authorization !== "Bearer play-access") return json(401, { error: { code: 401 } });
+  const bought = /^\/google\/androidpublisher\/v3\/applications\/com\.rudilosso\.oscuru\/purchases\/productsv2\/tokens\/([^/]+)$/.exec(url.pathname);
+  if (bought) {
+    const found = playPurchases.get(decodeURIComponent(bought[1]));
+    return found ? json(200, found) : json(400, { error: { code: 400, message: "Invalid Value" } });
+  }
+  if (url.pathname === `${PLAY}/voidedpurchases`) return json(200, { voidedPurchases: playVoided.filter((voided) => Number(voided.voidedTimeMillis) >= Number(url.searchParams.get("startTime"))) });
+  return json(404, {});
+}
+
 const gateway = createServer((request, response) => {
+  if (request.url.startsWith("/google/")) {
+    let body = "";
+    request.on("data", (part) => (body += part));
+    request.on("end", () => fakeGoogle(request, response, body));
+    return;
+  }
   const log = /^\/client\/v4\/accounts\/test\/ai-gateway\/gateways\/oscuru\/logs\/([^/]+)$/.exec(request.url);
   if (log) {
     const entry = logged.get(log[1]);
@@ -203,6 +242,78 @@ try {
 
   // 9. Notifications about anything else are acknowledged, so Apple stops sending them.
   assert.equal((await notify(notification("TEST", purchase(someone, { productId: "com.other" })))).status, 200);
+
+  // 10. Android: someone signs in with Google. Their ID token, signed by Google for Oscuru's web client ID, is traded
+  // for a session token; their Google account starts with the same credit, and is an account of its own.
+  const sub = String(100_000_000_000_000_000n + BigInt(Date.now()));
+  const idToken = (claims = {}, key = google.privateKey, kid = googleKid) => {
+    const now = Math.floor(Date.now() / 1000);
+    const input = `${Buffer.from(JSON.stringify({ alg: "RS256", kid, typ: "JWT" })).toString("base64url")}.${Buffer.from(
+      JSON.stringify({ iss: "https://accounts.google.com", aud: "oscuru-test.apps.googleusercontent.com", sub, email: "someone@example.com", iat: now, exp: now + 3600, ...claims }),
+    ).toString("base64url")}`;
+    return `${input}.${sign("sha256", Buffer.from(input), key).toString("base64url")}`;
+  };
+  const signIn = (token) => fetch(`${base}/v1/google/session`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ idToken: token }) });
+  const stranger = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey;
+  assert.equal((await signIn(idToken({}, stranger))).status, 401, "an ID token Google did not sign");
+  assert.equal((await signIn(idToken({ aud: "another-app.apps.googleusercontent.com" }))).status, 401, "another app's");
+  assert.equal((await signIn(idToken({ exp: Math.floor(Date.now() / 1000) - 3600 }))).status, 401, "an expired one");
+  assert.equal((await signIn(idToken({ iss: "https://evil.example.com" }))).status, 401, "not from Google");
+  const signedIn = await signIn(idToken());
+  assert.equal(signedIn.status, 200, await signedIn.clone().text());
+  const session = await signedIn.json();
+  assert.match(session.token, /^oscuru-session\./);
+  close(session.balance, STARTING);
+  const asGoogle = (path, init) => call(path, init, session.token);
+  const googleBalance = async (bearer = session.token) => (await (await call("/v1/balance", {}, bearer)).json()).balance;
+  close(await googleBalance(), STARTING);
+  assert.equal((await call("/v1/balance", {}, "oscuru-session.made-up")).status, 401, "a session the server never gave");
+
+  // 10b. A new phone: signing in again gives another session for the same account, and no second starting credit.
+  const again = await (await signIn(idToken())).json();
+  assert.notEqual(again.token, session.token);
+  close(again.balance, STARTING);
+
+  // 10c. Asking the assistant is charged to the Google account, tagged with it.
+  const googleAnswer = await asGoogle("/v1/responses", { method: "POST", body: JSON.stringify(written()) });
+  assert.equal(googleAnswer.status, 200, await googleAnswer.clone().text());
+  await googleAnswer.text();
+  assert.deepEqual(JSON.parse(received.at(-1).headers["cf-aig-metadata"]), { account: `google:${sub}` });
+  close(await googleBalance(), STARTING - COST);
+
+  // 11. Buying credits on Google Play: the app sends the purchase token, and the server asks Play about it. Only a
+  // pack, paid for, and bought by this account (the app names it, hashed, as the obfuscated account ID) counts, once.
+  const obfuscated = createHash("sha256").update(`google:${sub}`).digest("hex");
+  const playRecord = (fields = {}) => ({
+    kind: "androidpublisher#productPurchaseV2",
+    orderId: `GPA.${randomUUID()}`,
+    obfuscatedExternalAccountId: obfuscated,
+    purchaseCompletionTime: new Date().toISOString(),
+    purchaseStateContext: { purchaseState: "PURCHASED" },
+    testPurchaseContext: { fopType: "TEST" },
+    acknowledgementState: "ACKNOWLEDGEMENT_STATE_PENDING",
+    productLineItem: [{ productId: "com.rudilosso.oscuru.credits.500", productOfferDetails: { quantity: 1, consumptionState: "CONSUMPTION_STATE_YET_TO_BE_CONSUMED" } }],
+    ...fields,
+  });
+  const buyOnPlay = (token) => asGoogle("/v1/purchases", { method: "POST", body: JSON.stringify({ transaction: token }) });
+  playPurchases.set("pending", playRecord({ purchaseStateContext: { purchaseState: "PENDING" } }));
+  playPurchases.set("someone-elses", playRecord({ obfuscatedExternalAccountId: "0".repeat(64) }));
+  playPurchases.set("other-product", playRecord({ productLineItem: [{ productId: "com.other.coins" }] }));
+  for (const token of ["unknown", "pending", "someone-elses", "other-product"]) assert.equal((await buyOnPlay(token)).status, 400, token);
+  const playPack = playRecord();
+  playPurchases.set("play-token-1", playPack);
+  const playBought = await buyOnPlay("play-token-1");
+  assert.equal(playBought.status, 200, await playBought.clone().text());
+  close((await playBought.json()).balance, STARTING - COST + 5);
+  close((await (await buyOnPlay("play-token-1")).json()).balance, STARTING - COST + 5, "sent again, it counts once");
+  close(await googleBalance(again.token), STARTING - COST + 5, "the other phone has it too");
+  close(await balance(), after + 5, "the Apple ID's credits are its own");
+
+  // 12. A Play refund takes the credit back the next time the hourly check runs.
+  playVoided.push({ purchaseToken: "play-token-1", orderId: playPack.orderId, voidedTimeMillis: String(Date.now()), voidedSource: 1, voidedReason: 1 });
+  const scheduled = await fetch(`${base}/cdn-cgi/local/scheduled`);
+  assert.equal(scheduled.status, 200, `the hourly check ran: ${await scheduled.text()}`);
+  close(await googleBalance(), STARTING - COST);
 
   console.log("End-to-end: all good.");
 } finally {
