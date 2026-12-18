@@ -91,6 +91,8 @@ object Masks {
      * in the background, smallest first, each kept only once its checksum matches.
      */
     private fun fetch(folder: File) {
+        val names = listOf("tap", "detect", "image3", "image2", "image1", "image0")
+        if ((names.map { "$it.tflite" } + "prompts.bin").all { File(folder, it).exists() }) return
         val sums = java.net.URL("$HOSTED/SHA256SUMS").readText().lines()
             .mapNotNull { line -> line.split(Regex("\\s+")).takeIf { it.size == 2 }?.let { it[1] to it[0] } }.toMap()
         fun get(file: String) {
@@ -120,7 +122,7 @@ object Masks {
             Log.i("Oscuru", "Masks: fetched $file in ${(System.nanoTime() - started) / 1_000_000} ms")
         }
         get("prompts.bin")
-        for (name in listOf("tap", "detect", "image3", "image2", "image1", "image0")) {
+        for (name in names) {
             synchronized(fetching) { fetching[name] = fetcher.submit { get("$name.tflite") } }
         }
     }

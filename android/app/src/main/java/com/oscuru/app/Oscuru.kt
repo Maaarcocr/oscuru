@@ -53,6 +53,7 @@ object Oscuru {
         started = true
         this.context = context.applicationContext
         Host.start(context)
+        RawCamera.start(context)
         val config = JSONObject()
             .put("fixtures", BuildConfig.FIXTURES)
             .put("app", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
@@ -107,11 +108,19 @@ object Oscuru {
         request(id, """{"ls": {}}""".toByteArray())
     }
 
+    /** Runs `block` on the main thread, later. */
+    fun onMain(block: () -> Unit) {
+        main.post(block)
+    }
+
     /** A call Swift waits on (Host.kt answers it). */
     @JvmStatic fun call(id: Int, json: ByteArray, body: ByteArray?) {
         val request = JSONObject(String(json))
+        android.util.Log.d("OscuruDebug", "call ${String(json).take(200)}")
         // Asked for inside a render, which may be waiting on the main thread's work: answered on a thread of its own.
         if (request.optString("call") == "masks") return Masks.call(id, request, body)
+        // The camera answers from its own thread.
+        if (request.optString("call") == "camera") return RawCamera.call(id, request, body).let {}
         if (Looper.myLooper() == Looper.getMainLooper()) Host.call(id, request, body) else main.post { Host.call(id, request, body) }
     }
 

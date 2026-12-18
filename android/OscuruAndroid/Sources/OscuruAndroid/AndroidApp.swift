@@ -45,6 +45,7 @@ public final class AndroidApp {
         services.engine = AndroidEngine(finder: finder ?? Self.finder(config))
         #if os(Android)
         services.photoLibrary = AndroidPhotoLibrary()
+        services.camera = { AndroidCamera() }
         #endif
         if !config.fixtures {
             let server = ServerAccess(transport: AndroidHTTP.transport, stream: AndroidHTTP.stream)

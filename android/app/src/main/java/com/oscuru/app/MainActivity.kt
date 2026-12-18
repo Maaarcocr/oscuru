@@ -44,6 +44,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
@@ -98,6 +99,13 @@ import org.json.JSONObject
 import java.io.File
 
 class MainActivity : ComponentActivity() {
+    /** Asks for the camera, for RawCamera: what the person answered goes back to it. */
+    private var answer: ((Boolean) -> Unit)? = null
+    private val cameraAccess = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        answer?.invoke(allowed)
+        answer = null
+    }
+
     override fun onResume() {
         super.onResume()
         Host.activity = this
@@ -111,6 +119,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Host.activity = this
+        RawCamera.ask = { done ->
+            answer = done
+            cameraAccess.launch(android.Manifest.permission.CAMERA)
+        }
         enableEdgeToEdge()
         setContent {
             val context = LocalContext.current
@@ -168,10 +180,13 @@ private fun App(tree: Screen, root: File) {
         } else {
             HomeScreen(tree.find("home") ?: tree, root)
         }
+        // The camera, over everything.
+        tree.find("camera")?.let { CameraScreen(it, root) }
         // A request of the platform's (a picker): the system's own screen answers it.
         if (focus.name == "request") PlatformRequest(focus)
     }
     BackHandler(enabled = tree.takes("back")) { scope.launch { Oscuru.act("back") } }
+    BackHandler(enabled = tree.takes("closeCamera")) { scope.launch { Oscuru.act("closeCamera") } }
 }
 
 // MARK: Home
@@ -184,7 +199,19 @@ private fun HomeScreen(home: Screen, root: File) {
     val styles = home.state.optJSONArray("styles").objects()
     val behavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
-        topBar = { LargeTopAppBar(title = { Text("Oscuru") }, scrollBehavior = behavior) },
+        topBar = {
+            LargeTopAppBar(
+                title = { Text("Oscuru") },
+                actions = {
+                    if (home.takes("openCamera")) {
+                        IconButton(onClick = { scope.launch { Oscuru.act("openCamera") } }) {
+                            Icon(Icons.Outlined.PhotoCamera, contentDescription = "Camera")
+                        }
+                    }
+                },
+                scrollBehavior = behavior,
+            )
+        },
         floatingActionButton = {
             if (home.takes("addFromFiles")) {
                 ExtendedFloatingActionButton(

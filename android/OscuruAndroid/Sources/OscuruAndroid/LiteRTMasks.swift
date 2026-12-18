@@ -78,7 +78,7 @@ public final class LiteRTMasks: SAM3Accelerator, @unchecked Sendable {
                 let count = dimensions.reduce(1, *)
                 guard offset + count * 4 <= raw.count else { throw ONNXModel.Failure(description: "\(name): body too short") }
                 let values = [Float](unsafeUninitializedCapacity: count) { buffer, initialized in
-                    _ = UnsafeMutableRawBufferPointer(buffer).copyMemory(from: UnsafeRawBufferPointer(rebasing: raw[offset..<(offset + count * 4)]))
+                    UnsafeMutableRawBufferPointer(buffer).copyMemory(from: UnsafeRawBufferPointer(rebasing: raw[offset..<(offset + count * 4)]))
                     initialized = count
                 }
                 found[name] = ONNXModel.Output(shape: dimensions, values: values)
