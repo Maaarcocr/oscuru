@@ -561,8 +561,14 @@ object RawCamera {
                         }
                         val time = metadata.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
                         val iso = metadata.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
-                        Log.i("Oscuru", "Camera: shot ${image.width}×${image.height} on ${lens.id} at $time ns, ISO $iso, turned $degrees°, ${out.size() / 1_000_000} MB DNG in ${(System.nanoTime() - began) / 1_000_000} ms")
-                        Result.success(Shot(out.toByteArray(), time, iso))
+                        // The gain the camera gives its own pictures after the RAW frame (Pixels meter
+                        // their RAW frames darker and raise them afterwards): the DNG's BaselineExposure,
+                        // so the photo opens as bright as the viewfinder showed it.
+                        val boost = (metadata.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100).coerceAtLeast(1)
+                        val baseline = ln(boost / 100.0) / ln(2.0)
+                        val dng = if (abs(baseline) > 0.01) Dng.withBaselineExposure(out.toByteArray(), baseline) else out.toByteArray()
+                        Log.i("Oscuru", "Camera: shot ${image.width}×${image.height} on ${lens.id} at $time ns, ISO $iso, boost $boost, turned $degrees°, ${dng.size / 1_000_000} MB DNG in ${(System.nanoTime() - began) / 1_000_000} ms")
+                        Result.success(Shot(dng, time, iso))
                     } catch (e: Exception) {
                         Log.w("Oscuru", "Camera: could not write the DNG", e)
                         Result.failure(e)
