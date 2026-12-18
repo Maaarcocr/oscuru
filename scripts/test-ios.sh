@@ -49,23 +49,39 @@ boot_simulator() {
   xcrun simctl boot "$SIMULATOR_UDID" 2>/dev/null || true
   xcrun simctl bootstatus "$SIMULATOR_UDID" -b
 }
-boot_simulator
+# Times each stage, in the log.
+stage() { printf '\n== %s: %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+stage "models and libraries"
 "$ROOT/scripts/fetch-models.sh"
 "$ROOT/scripts/fetch-webgpu.sh"
 (cd ios && xcodegen generate)
 mkdir -p ios/build
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+# Built once for both languages, with the simulator shut down: with it running, the build on the
+# CI Macs has crawled (over 40 minutes for what took 8). The tests then run on that build in each
+# language.
+stage "building for the simulator"
+xcrun simctl shutdown "$SIMULATOR_UDID" 2>/dev/null || true
+xcodebuild build-for-testing \
+  -project ios/Oscuru.xcodeproj \
+  -scheme Oscuru \
+  -configuration Debug \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+  -derivedDataPath "$ROOT/ios/DerivedData" \
+  CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$ROOT/ios/build/build-$STAMP.log"
 # Every shipped language must pass the full suite; UI tests catch untranslated or truncated strings.
 # Italian runs in dark mode, so the screenshots show both appearances.
 for run in en:US:light it:IT:dark; do
   IFS=: read -r LANGUAGE REGION APPEARANCE <<<"$run"
+  stage "starting the simulator for $LANGUAGE"
   boot_simulator
   xcrun simctl ui "$SIMULATOR_UDID" appearance "$APPEARANCE"
   RESULT="$ROOT/ios/build/TestResults-$LANGUAGE-$STAMP.xcresult"
   OUTPUT="$ROOT/ios/build/test-$LANGUAGE-$STAMP.log"
   run_tests() {
+    stage "UI tests in $LANGUAGE"
     rm -rf "$RESULT"
-    xcodebuild test \
+    xcodebuild test-without-building \
       -project ios/Oscuru.xcodeproj \
       -scheme Oscuru \
       -configuration Debug \
