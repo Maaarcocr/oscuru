@@ -66,6 +66,20 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
         return renderer
     }
 
+    /// Opens the graphics processor and compiles the renderer's kernels, so the first photo doesn't
+    /// wait for them. On a thread of its own, at launch; a render meanwhile waits only for the kernel
+    /// it needs.
+    public func warmUp() {
+        let started = Date()
+        do {
+            let renderer = try drawing.withLock { try self.renderer() }
+            try renderer.warmUp()
+            oscuru_host_log("Engine: warmed up in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+        } catch {
+            oscuru_host_log("Engine: could not warm up: \(error)")
+        }
+    }
+
     private static let rawExtensions: Set<String> = [
         "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "srw", "3fr", "erf", "mos", "mrw", "x3f", "iiq", "gpr", "raw",
     ]

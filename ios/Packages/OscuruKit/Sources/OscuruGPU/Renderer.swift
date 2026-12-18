@@ -106,6 +106,13 @@ public final class Renderer: @unchecked Sendable {
         return masks
     }
 
+    /// Compiles the kernels every picture needs before the first one is asked for: the fused
+    /// per-pixel kernel, for pictures read back (8-bit) and kept (32-bit float). A phone's driver can
+    /// take seconds over each (3.5 s on the Pixel 10 Pro), which a first photo would otherwise wait for.
+    public func warmUp() throws {
+        for format in [PixelFormat.rgba32Float, .rgba8Unorm] { _ = try kernel("render", "run", format: format) }
+    }
+
     /// A kernel of OscuruGPU's library, compiled once.
     func kernel(_ file: String, _ entry: String, format: PixelFormat? = nil) throws -> Kernel {
         var constants = format.map { ["FORMAT": $0.wgsl] } ?? [:]

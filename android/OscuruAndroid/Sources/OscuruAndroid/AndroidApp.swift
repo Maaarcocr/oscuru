@@ -129,7 +129,11 @@ public final class AndroidApp {
         #endif
         fixtures = Fixtures(root: root, consented: config.fixtures)
         var services = fixtures.services(model: ScriptedModel(delay: modelDelay))
-        services.engine = AndroidEngine(finder: finder ?? Self.finder(config))
+        let engine = AndroidEngine(finder: finder ?? Self.finder(config))
+        services.engine = engine
+        #if os(Android)
+        Thread.detachNewThread { engine.warmUp() }
+        #endif
         #if os(Android)
         services.photoLibrary = AndroidPhotoLibrary()
         services.camera = { AndroidCamera() }
