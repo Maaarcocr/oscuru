@@ -451,28 +451,3 @@ final class Prepared {
         return lines.joined(separator: "\n")
     }
 }
-
-/// Several accelerators as one: each of SAM 3.1's files runs on the first that runs it (our own
-/// kernels for the image pass, say, and Core ML for the detector).
-public final class SAM3Accelerators: SAM3Accelerator, @unchecked Sendable {
-    let all: [any SAM3Accelerator]
-
-    public init(_ all: [any SAM3Accelerator]) {
-        self.all = all
-    }
-
-    public func runs(_ file: SAM3Finder.File) -> Bool {
-        all.contains { $0.runs(file) }
-    }
-
-    public func run(_ file: SAM3Finder.File, _ inputs: [ONNXModel.Input], outputs names: [String]) throws -> [ONNXModel.Output] {
-        guard let accelerator = all.first(where: { $0.runs(file) }) else {
-            throw GPUError.invalid("no accelerator runs SAM 3.1's \(file.rawValue)")
-        }
-        return try accelerator.run(file, inputs, outputs: names)
-    }
-
-    public func letGo() {
-        for accelerator in all { accelerator.letGo() }
-    }
-}

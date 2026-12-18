@@ -1662,13 +1662,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Times the masks on this phone, the same steps each way: SAM 3.1 as the app runs it, with Core ML on the graphics chip, and Vision, which the app used before. Each finds people, the sky and the subject on a new photo, then taps. SAM 3.1 also lists which chip runs each step. A third way, an experiment, reads the photo with our own GPU kernels instead of Core ML and times each of their steps; the first time, it downloads their weights (330 MB). Keep the app on screen until a test finishes."
+            "value": "Times the masks on this phone, the same steps each way: SAM 3.1 as the app runs it, with Core ML on the graphics chip, and Vision, which the app used before. Each finds people, the sky and the subject on a new photo, then taps. SAM 3.1 also lists which chip runs each step. Keep the app on screen until a test finishes."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Misura le maschere su questo telefono, con gli stessi passi per ogni modo: SAM 3.1 come lo usa l’app, con Core ML sul chip grafico, e Vision, che l’app usava prima. Ognuno trova le persone, il cielo e il soggetto in una foto nuova, poi i tocchi. SAM 3.1 dice anche quale chip esegue ogni passo. Un terzo modo, sperimentale, legge la foto con i nostri kernel GPU invece di Core ML e misura ognuno dei loro passi; la prima volta scarica i loro pesi (330 MB). Tieni l’app sullo schermo finché un test non finisce."
+            "value": "Misura le maschere su questo telefono, con gli stessi passi per ogni modo: SAM 3.1 come lo usa l’app, con Core ML sul chip grafico, e Vision, che l’app usava prima. Ognuno trova le persone, il cielo e il soggetto in una foto nuova, poi i tocchi. SAM 3.1 dice anche quale chip esegue ogni passo. Tieni l’app sullo schermo finché un test non finisce."
           }
         }
       },
@@ -1737,23 +1737,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "SAM 3.1 (le maschere dell’app)"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "diagnostics.runMasksTestOwnKernels": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SAM 3.1, photo read by our own GPU kernels"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SAM 3.1, foto letta dai nostri kernel GPU"
           }
         }
       },
