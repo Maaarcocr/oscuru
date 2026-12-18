@@ -35,6 +35,23 @@
       },
       "extractionState": "manual"
     },
+    "acknowledgements.masksModel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finds people, the sky, the subject and what you tap, for masks. Under the SAM License, whose text follows."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trova le persone, il cielo, il soggetto e ciò che tocchi, per le maschere. Con la SAM License, il cui testo segue."
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "acknowledgements.title": {
       "localizations": {
         "en": {
@@ -1623,6 +1640,40 @@
       },
       "extractionState": "manual"
     },
+    "diagnostics.masksTest": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mask speed test"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Test di velocità delle maschere"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "diagnostics.masksTestAbout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Times the masks on this phone, the same steps each way: SAM 3.1 as the app runs it, with Core ML on the graphics chip, and Vision, which the app used before. Each finds people, the sky and the subject on a new photo, then taps. SAM 3.1 also lists which chip runs each step. Keep the app on screen until a test finishes."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Misura le maschere su questo telefono, con gli stessi passi per ogni modo: SAM 3.1 come lo usa l’app, con Core ML sul chip grafico, e Vision, che l’app usava prima. Ognuno trova le persone, il cielo e il soggetto in una foto nuova, poi i tocchi. SAM 3.1 dice anche quale chip esegue ogni passo. Tieni l’app sullo schermo finché un test non finisce."
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "diagnostics.noPhotos": {
       "localizations": {
         "en": {
@@ -1669,6 +1720,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Adesso"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "diagnostics.runMasksTest": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SAM 3.1 (the app’s masks)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SAM 3.1 (le maschere dell’app)"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "diagnostics.runMasksTestVision": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vision (the masks before)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vision (le maschere di prima)"
           }
         }
       },

@@ -13,3 +13,5 @@ targets:
         product: OscuruEngine
       - package: OscuruKit
         product: OscuruScripting
+      - package: OscuruKit
+        product: OscuruONNX
