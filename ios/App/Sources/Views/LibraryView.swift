@@ -30,6 +30,7 @@ struct LibraryView: View {
             styleVersions: Dictionary(model.styles.map { ($0.id, model.styleStore.version(of: $0.id)) }, uniquingKeysWith: { first, _ in first }),
             selection: $home.selection, applying: home.applying,
             working: home.working,
+            deleting: home.deleting.flatMap { ids in home.deletingFrom.map { (ids: ids, from: $0) } },
             act: act
         )
         .ignoresSafeArea()
@@ -56,7 +57,9 @@ struct LibraryView: View {
         case .share(let ids, let original): send(.share(ids: ids, original: original))
         case .save(let ids): send(.save(ids: ids))
         case .select(let ids): send(.select(ids: ids))
-        case .delete(let ids): send(.delete(ids: ids))
+        case .delete(let ids, let from): send(.delete(ids: ids, from: from))
+        case .confirmDelete: send(.confirmDelete)
+        case .cancelDelete: send(.cancelDelete)
         }
     }
 
@@ -91,15 +94,6 @@ struct LibraryView: View {
                 Button(.commonOk, role: .cancel) {}
             } message: {
                 Text(home.problem ?? "")
-            }
-            .confirmationDialog(
-                .libraryDeleteTitle(home.deleting?.count ?? 0), isPresented: Binding(get: { home.deleting != nil }, set: { if !$0 { send(.cancelDelete) } }),
-                titleVisibility: .visible
-            ) {
-                Button(.commonDelete, role: .destructive) { send(.confirmDelete) }
-                Button(.commonCancel, role: .cancel) {}
-            } message: {
-                Text(.libraryDeleteMessage)
             }
             .exportProblems()
             .onChange(of: photos.isEmpty) { _, empty in
@@ -209,6 +203,18 @@ struct LibraryView: View {
                 Button(String(localized: .commonDelete), systemImage: "trash", role: .destructive) { send(.delete(ids: home.chosen)) }
                     .disabled(home.chosen.isEmpty)
                     .accessibilityIdentifier("library.delete")
+                    // Asked from this button, the question comes out of it (a photo pressed asks out
+                    // of the photo: `LibraryCollection`).
+                    .confirmationDialog(
+                        .libraryDeleteTitle(home.deleting?.count ?? 0),
+                        isPresented: Binding(get: { home.deleting != nil && home.deletingFrom == nil }, set: { if !$0 { send(.cancelDelete) } }),
+                        titleVisibility: .visible
+                    ) {
+                        Button(.commonDelete, role: .destructive) { send(.confirmDelete) }
+                        Button(.commonCancel, role: .cancel) {}
+                    } message: {
+                        Text(.libraryDeleteMessage)
+                    }
             }
         }
     }

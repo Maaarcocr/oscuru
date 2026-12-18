@@ -21,6 +21,9 @@ struct LibraryCollection: UIViewControllerRepresentable {
     let applying: Style?
     /// Photos the assistant is working on, or being shared or saved: each shows that it is.
     let working: Set<String>
+    /// Photos about to be deleted once the person says so, and the photo pressed to ask: the
+    /// question comes out of that photo.
+    let deleting: (ids: [String], from: String)?
     let act: (LibraryAction) -> Void
 
     func makeUIViewController(context: Context) -> LibraryController { LibraryController(content: self) }
@@ -38,7 +41,10 @@ enum LibraryAction {
     case share([String], original: Bool)
     case save([String])
     case select([String])
-    case delete([String])
+    /// Delete these, asked from the photo pressed.
+    case delete([String], from: String)
+    case confirmDelete
+    case cancelDelete
 }
 
 final class LibraryController: UIViewController, UICollectionViewDelegate {
@@ -64,6 +70,13 @@ final class LibraryController: UIViewController, UICollectionViewDelegate {
     private var dataSource: UICollectionViewDiffableDataSource<Section, Item>!
     /// What each cell showed when it was last drawn, so that only the ones that changed are drawn again.
     private var drawn: [Item: String] = [:]
+    /// A photo's menu is on screen, or going away: the photo is under it until it has gone.
+    private var menuShown = false
+    /// The question before photos are deleted, while it is asked.
+    private weak var deleteQuestion: UIAlertController?
+    /// The question was asked for the delete Home is waiting on (answered or not): it is not asked
+    /// again while the answer reaches Home.
+    private var askedBeforeDeleting = false
 
     init(content: LibraryCollection) {
         self.content = content
@@ -117,6 +130,7 @@ final class LibraryController: UIViewController, UICollectionViewDelegate {
         applySnapshot()
         showSelection()
         drawChanged()
+        askBeforeDeleting()
     }
 
     private func applySnapshot() {
@@ -437,16 +451,68 @@ final class LibraryController: UIViewController, UICollectionViewDelegate {
             if case .photo(let id) = item { return id }
             return nil
         }
-        if !ids.isEmpty { return photoMenu(ids) }
+        if !ids.isEmpty {
+            // Several chosen photos pressed: the one under the finger.
+            let under = collectionView.indexPathForItem(at: point).flatMap { dataSource.itemIdentifier(for: $0) }
+            let pressed: String
+            if case .photo(let id)? = under, ids.contains(id) { pressed = id } else { pressed = ids[0] }
+            return photoMenu(ids, pressed: pressed)
+        }
         if case .style(let id)? = items.first, content.selection == nil, let style = content.styles.first(where: { $0.id == id }) {
             return styleMenu(style)
         }
         return nil
     }
 
+    func collectionView(_ collectionView: UICollectionView, willDisplayContextMenu configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?) {
+        menuShown = true
+    }
+
+    func collectionView(_ collectionView: UICollectionView, willEndContextMenuInteraction configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?) {
+        guard let animator else {
+            menuShown = false
+            askBeforeDeleting()
+            return
+        }
+        animator.addCompletion { [weak self] in
+            self?.menuShown = false
+            self?.askBeforeDeleting()
+        }
+    }
+
+    // MARK: Deleting
+
+    /// Asks before deleting, out of the photo pressed to ask, so that the question is where the
+    /// person is looking (a photo low in the grid asks low in the grid). Asked once the photo's menu
+    /// has gone, when the photo is back in its place. A photo no longer on screen asks in the middle.
+    private func askBeforeDeleting() {
+        guard let deleting = content.deleting else {
+            askedBeforeDeleting = false
+            if let question = deleteQuestion, !question.isBeingDismissed { question.dismiss(animated: true) }
+            return
+        }
+        guard !askedBeforeDeleting, !menuShown, presentedViewController == nil, view.window != nil else { return }
+        let cell = dataSource.indexPath(for: .photo(deleting.from)).flatMap { collectionView.cellForItem(at: $0) }
+        let question = UIAlertController(
+            title: String(localized: .libraryDeleteTitle(deleting.ids.count)), message: String(localized: .libraryDeleteMessage),
+            preferredStyle: cell == nil ? .alert : .actionSheet
+        )
+        let act = content.act
+        question.addAction(UIAlertAction(title: String(localized: .commonDelete), style: .destructive) { _ in act(.confirmDelete) })
+        question.addAction(UIAlertAction(title: String(localized: .commonCancel), style: .cancel) { _ in act(.cancelDelete) })
+        if let cell, let popover = question.popoverPresentationController {
+            popover.sourceView = cell
+            popover.sourceRect = cell.bounds
+        }
+        question.view.accessibilityIdentifier = "library.deleteQuestion"
+        deleteQuestion = question
+        askedBeforeDeleting = true
+        present(question, animated: true)
+    }
+
     /// A pressed photo (or the chosen ones, pressed while choosing): what the selection bar does,
     /// and choosing it to choose more. One photo shows large above its menu.
-    private func photoMenu(_ ids: [String]) -> UIContextMenuConfiguration {
+    private func photoMenu(_ ids: [String], pressed: String) -> UIContextMenuConfiguration {
         let preview: UIContextMenuContentPreviewProvider? = ids.count == 1 ? { [weak self] in self?.preview(of: ids[0]) } : nil
         return UIContextMenuConfiguration(identifier: nil, previewProvider: preview) { [weak self] _ in
             guard let self else { return nil }
@@ -471,7 +537,7 @@ final class LibraryController: UIViewController, UICollectionViewDelegate {
             }
             items.append(
                 UIAction(title: String(localized: .commonDelete), image: UIImage(systemName: "trash"), identifier: UIAction.Identifier("photo.menu.delete"), attributes: .destructive) { _ in
-                    act(.delete(ids))
+                    act(.delete(ids, from: pressed))
                 })
             return UIMenu(children: items)
         }
