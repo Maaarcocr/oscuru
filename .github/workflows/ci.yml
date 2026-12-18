@@ -118,16 +118,26 @@ jobs:
       - name: Build for arm64 Android phones, with every test
         run: swift build --package-path ios/Packages/OscuruKit --swift-sdks-path "$SDKS" --swift-sdk aarch64-unknown-linux-android28 --build-tests
 
-  kit:
-    name: Engine and scripting tests (macOS)
+  mac:
+    # Everything that needs a Mac, in one job: the CI Macs are few, and a second Mac job queued
+    # beside this one is cancelled when no Mac takes it ("not acquired by Runner of type hosted"),
+    # so two Mac jobs per push left one of them unrun. What needs a Mac: the engine's Apple parts
+    # (Vision, Core ML, ImageIO) and the GPU renderer on Metal; the app compiling for the phone and
+    # starting, its screens wired to the flow (two UI tests, in English). What the app does is
+    # tested on Linux by the journeys (core job); every string's Italian by the strings job; the App
+    # Store screenshots workflow still runs both languages on the simulator.
+    name: Engine on Metal, app builds and starts (macOS)
+    needs: [strings]
     runs-on: xcode-27
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Tool versions
+      - name: Tool versions and project generator
         run: |
           xcodebuild -version
           swift --version
+          brew install xcodegen
+          xcodegen --version
       - name: On-device models
         run: ./scripts/fetch-models.sh
       - name: WebGPU, LibRaw and QuickJS-ng
@@ -136,24 +146,6 @@ jobs:
         run: ./scripts/fetch-webgpu.sh
       - name: Core, GPU renderer on Metal, engine (sizes, colour, geometry, masks, segmentation, depth, exports, RAW decoding) and QuickJS-ng runtime
         run: swift test --package-path ios/Packages/OscuruKit
-
-  ios:
-    # Only what needs a Mac: the app compiles for the phone, starts, and its screens are wired to
-    # the flow (two UI tests, in English). What the app does is tested on Linux by the journeys
-    # (core job); every string's Italian by the strings job. The App Store screenshots workflow
-    # still runs both languages on the simulator. Needs nothing slower than the strings, so it
-    # starts as soon as a Mac is free instead of waiting for the macOS package tests.
-    name: App builds and starts (iPhone simulator)
-    needs: [strings]
-    runs-on: xcode-27
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-      - name: Tool versions and project generator
-        run: |
-          xcodebuild -version
-          brew install xcodegen
-          xcodegen --version
       # A run that hangs stops here, short of the job's limit, so its log is still saved.
       - name: Build the app and run its UI tests
         timeout-minutes: 30
