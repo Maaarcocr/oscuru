@@ -59,6 +59,7 @@ object Oscuru {
             .put("app", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             .put("device", android.os.Build.MODEL)
             .put("system", "Android ${android.os.Build.VERSION.RELEASE}")
+            .put("build", context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime.toString())
             .apply { if (masks != null) put("masks", masks.path) }
         start(root.path, resources.path, config.toString())
     }

@@ -25,6 +25,8 @@ public final class AndroidApp {
         public var system: String = "Android"
         /// Where the host keeps SAM 3.1's files for LiteRT (`Masks.kt`); nil: no masks found by models.
         public var masks: String?
+        /// Which install of the app this is (it changes with each new build): names the compiled pipelines kept.
+        public var build: String?
 
         public init(fixtures: Bool = false) {
             self.fixtures = fixtures
@@ -121,6 +123,13 @@ public final class AndroidApp {
         GPU.log = { oscuru_host_log($0) }
         // Each kernel and submission too, while the phone builds are being brought up.
         if config.fixtures { GPU.trace = { oscuru_host_log($0) } }
+        // The driver's compiled pipelines, kept for this build only: the last build's are let go.
+        let caches = root.appending(path: "gpu-cache", directoryHint: .isDirectory)
+        let cache = caches.appending(path: "\(config.build ?? "unknown").bin")
+        for old in (try? FileManager.default.contentsOfDirectory(at: caches, includingPropertiesForKeys: nil)) ?? [] where old.lastPathComponent != cache.lastPathComponent {
+            try? FileManager.default.removeItem(at: old)
+        }
+        GPU.pipelineCacheFile = cache
         // A test build with a file named gpu-probe beside the library finds which part of the
         // renderer's kernel the phone's driver refuses.
         if config.fixtures, FileManager.default.fileExists(atPath: root.appending(path: "gpu-probe").path) {

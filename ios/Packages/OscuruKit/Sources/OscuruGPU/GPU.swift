@@ -71,6 +71,9 @@ public final class GPU: @unchecked Sendable {
     /// The buffers pictures are read back into, kept from run to run.
     let readables = ReadableBuffers()
 
+    /// The compiled pipelines kept in `GPU.pipelineCacheFile`, when the library and device can keep them.
+    private var pipelineCache: CWebGPUPipelineCache?
+
     private init(instance: WGPUInstance, adapter: WGPUAdapter, device: WGPUDevice, state: DeviceState, hasF16: Bool) {
         self.instance = instance
         self.adapter = adapter
@@ -95,6 +98,7 @@ public final class GPU: @unchecked Sendable {
     }
 
     deinit {
+        CWebGPUPipelineCacheRelease(pipelineCache)
         wgpuQueueRelease(queue)
         wgpuDeviceRelease(device)
         wgpuAdapterRelease(adapter)
@@ -135,6 +139,15 @@ public final class GPU: @unchecked Sendable {
     /// step a phone's driver refuses. Nil (nothing told) unless a host asks.
     nonisolated(unsafe) public static var trace: (@Sendable (String) -> Void)?
 
+    /// Where to keep compiled pipelines between launches, so a kernel the driver compiled once (the
+    /// renderer's takes seconds on a phone) opens at once next time; nil keeps none. Only where the
+    /// wgpu-native build and device can (Oscuru's own build for Android, on Vulkan). The data says
+    /// which adapter and driver made it, and other data starts an empty cache.
+    nonisolated(unsafe) public static var pipelineCacheFile: URL?
+
+    /// Whether this wgpu-native build can keep pipelines at all.
+    static var canKeepPipelines: Bool { CWebGPUHasPipelineCaches() }
+
     /// Opens the most capable graphics processor with everything the renderer uses.
     public static func open() throws -> GPU {
         guard let instance = wgpuCreateInstance(nil) else { throw GPUError.unavailable("WebGPU could not start") }
@@ -162,6 +175,9 @@ public final class GPU: @unchecked Sendable {
         let hasF16 = wgpuAdapterHasFeature(adapter, WGPUFeatureName_ShaderF16) != 0
         if hasF16 { features.append(WGPUFeatureName_ShaderF16) }
         if wgpuAdapterHasFeature(adapter, WGPUFeatureName_Float32Filterable) != 0 { features.append(WGPUFeatureName_Float32Filterable) }
+        let cacheFeature = WGPUFeatureName(rawValue: WGPUNativeFeature_PipelineCache.rawValue)
+        let cacheFile = pipelineCacheFile.flatMap { CWebGPUHasPipelineCaches() && wgpuAdapterHasFeature(adapter, cacheFeature) != 0 ? $0 : nil }
+        if cacheFile != nil { features.append(cacheFeature) }
 
         let state = DeviceState()
         let statePointer = Unmanaged.passRetained(state).toOpaque()
@@ -205,6 +221,11 @@ public final class GPU: @unchecked Sendable {
             throw GPUError.unavailable(deviceBox.value.1.isEmpty ? "no device" : deviceBox.value.1)
         }
         let gpu = GPU(instance: instance, adapter: adapter, device: device, state: state, hasF16: hasF16)
+        if let cacheFile {
+            let data = (try? Data(contentsOf: cacheFile)) ?? Data()
+            gpu.pipelineCache = data.withUnsafeBytes { CWebGPUUsePipelineCache(device, $0.baseAddress, $0.count) }
+            log?("GPU: pipeline cache \(gpu.pipelineCache == nil ? "refused" : "opened"), \(data.count / 1024) KB kept")
+        }
         if let log {
             var info = WGPUAdapterInfo()
             wgpuAdapterGetInfo(adapter, &info)
@@ -336,7 +357,25 @@ public final class GPU: @unchecked Sendable {
                 return Kernel(pipeline: Pipeline(pipeline), workgroupSize: size, label: name)
             }
             kernelLock.withLock { kernels[key] = kernel }
+            savePipelineCache()
             return kernel
+        }
+    }
+
+    /// Writes the compiled pipelines to `GPU.pipelineCacheFile` (whole, so a reader never sees half).
+    private func savePipelineCache() {
+        guard let pipelineCache, let file = GPU.pipelineCacheFile else { return }
+        let size = CWebGPUPipelineCacheData(pipelineCache, nil, 0)
+        guard size > 0 else { return }
+        var data = Data(count: size)
+        let written = data.withUnsafeMutableBytes { CWebGPUPipelineCacheData(pipelineCache, $0.baseAddress, size) }
+        guard written == size else { return }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file, options: .atomic)
+            GPU.trace?("GPU: pipeline cache saved, \(size / 1024) KB")
+        } catch {
+            GPU.log?("GPU: pipeline cache not saved: \(error)")
         }
     }
 

@@ -9,9 +9,9 @@
 #     ios/Packages/OscuruKit/Vendor/WGPUNative.xcframework (static libraries).
 #   - Linux: the same release's library as published in the wgpu package on PyPI, for the tests;
 #     Mesa's software Vulkan (lavapipe, `mesa-vulkan-drivers`) runs it without a graphics card.
-#   - Android: the official release archives for arm64 phones and the x86_64 emulator, into
-#     Vendor/android-aarch64 and Vendor/android-x86_64, for
-#     cross-building the platform-free modules with Swift's Android SDK.
+#   - Android: the same release built from source with our pipeline-cache patch
+#     (scripts/wgpu-native/), for arm64 phones and the x86_64 emulator, into Vendor/android-aarch64
+#     and Vendor/android-x86_64, for the app and for cross-building the modules with Swift's Android SDK.
 #
 # Builds and CI call it; safe to run again: what is already there and correct is kept.
 # WEBGPU_PLATFORMS="apple linux android" chooses what to fetch (default: this machine's).
@@ -233,22 +233,35 @@ apple() {
 }
 
 android() {
-  # arm64 for phones, x86_64 for the emulator on a PC.
-  local entry
-  for entry in \
-    "aarch64 721741f1b05a20c1738166bedf7a5efb2ba4b382da689526d3fc33de22bdd573" \
-    "x86_64 ef16fc0644bf0e308a39ac4516742da8e22d8c201d3a542cc5baf533d272c491"; do
-    local arch="${entry%% *}" expected="${entry#* }"
-    local name="wgpu-android-$arch-release.zip" out="$VENDOR/android-$arch"
-    if [[ -f "$out/libwgpu_native.so" && -f "$out/.source" && "$(cat "$out/.source")" == "$expected" ]]; then continue; fi
-    download "$expected" "$name" "https://github.com/gfx-rs/wgpu-native/releases/download/v$VERSION/$name"
+  # Built from the release's source with scripts/wgpu-native/pipeline-cache.patch, which adds what
+  # the official builds lack: pipeline caches, so the phone keeps the renderer's compiled kernels
+  # between launches instead of its driver compiling them for seconds at each start.
+  # arm64 for phones, x86_64 for the emulator on a PC. Needs git, rustup (the release pins its Rust
+  # in rust-toolchain.toml) and ANDROID_NDK_HOME (r28c).
+  local commit="6aed50955d934ac36049ba8d002034841633ae02" patch="$ROOT/scripts/wgpu-native/pipeline-cache.patch"
+  local stamp="$commit $(checksum "$patch")" arch src="$CACHE/wgpu-native-$VERSION"
+  for arch in aarch64 x86_64; do
+    local out="$VENDOR/android-$arch"
+    [[ -f "$out/libwgpu_native.so" && -f "$out/.source" && "$(cat "$out/.source")" == "$stamp" ]] && continue
+    : "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME to the Android NDK (r28c) to build wgpu-native for Android}"
+    if [[ "$(git -C "$src" rev-parse HEAD 2>/dev/null)" != "$commit" ]]; then
+      rm -rf "$src" && mkdir -p "$CACHE"
+      git clone -q --depth 1 --branch "v$VERSION" --recurse-submodules --shallow-submodules https://github.com/gfx-rs/wgpu-native.git "$src"
+      [[ "$(git -C "$src" rev-parse HEAD)" == "$commit" ]] || { echo "wgpu-native v$VERSION is not commit $commit" >&2; exit 1; }
+    fi
+    git -C "$src" checkout -q -- . && git -C "$src" apply "$patch"
+    local tools="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64" target="$arch-linux-android"
+    local env_target="${target//-/_}" upper
+    upper="$(echo "$env_target" | tr '[:lower:]' '[:upper:]')"
+    (cd "$src" && rustup target add "$target" >/dev/null && env \
+      "CC_$env_target=$tools/bin/${target}28-clang" "AR_$env_target=$tools/bin/llvm-ar" \
+      "CARGO_TARGET_${upper}_LINKER=$tools/bin/${target}28-clang" \
+      "BINDGEN_EXTRA_CLANG_ARGS_$env_target=--target=${target}28 --sysroot=$tools/sysroot" \
+      cargo build --locked --release --target "$target")
     rm -rf "$out" && mkdir -p "$out"
-    python3 -I -c '
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as archive, open(sys.argv[2], "wb") as out:
-    out.write(archive.read("lib/libwgpu_native.so"))' "$CACHE/$name" "$out/libwgpu_native.so"
-    echo "$expected" > "$out/.source"
-    echo "wgpu-native $VERSION for Android ($arch): $out"
+    cp "$src/target/$target/release/libwgpu_native.so" "$out/"
+    echo "$stamp" > "$out/.source"
+    echo "wgpu-native $VERSION with pipeline caches for Android ($arch): $out"
   done
 }
 

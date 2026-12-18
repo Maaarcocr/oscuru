@@ -7,7 +7,7 @@
 #
 # Needs Swift 6.4.4 and its SDK for Android (`swift sdk install`, then the bundle's
 # scripts/setup-android-sdk.sh), as the CI `android` job installs them, and
-# WEBGPU_PLATFORMS=android ./scripts/fetch-webgpu.sh.
+# WEBGPU_PLATFORMS=android ./scripts/fetch-webgpu.sh (which builds wgpu-native, so needs rustup).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENDOR="$HERE/../ios/Packages/OscuruKit/Vendor"
