@@ -257,6 +257,7 @@ android() {
       "CC_$env_target=$tools/bin/${target}28-clang" "AR_$env_target=$tools/bin/llvm-ar" \
       "CARGO_TARGET_${upper}_LINKER=$tools/bin/${target}28-clang" \
       "BINDGEN_EXTRA_CLANG_ARGS_$env_target=--target=${target}28 --sysroot=$tools/sysroot" \
+      "LIBCLANG_PATH=${LIBCLANG_PATH:-$tools/lib}" \
       cargo build --locked --release --target "$target")
     rm -rf "$out" && mkdir -p "$out"
     cp "$src/target/$target/release/libwgpu_native.so" "$out/"

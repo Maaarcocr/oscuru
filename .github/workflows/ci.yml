@@ -125,7 +125,7 @@ jobs:
           bash "$(find "$SDKS" -path '*swift-android/scripts/setup-android-sdk.sh' | head -1)"
       - name: Rust, to build wgpu-native for Android with its pipeline caches
         run: |
-          apt-get install -y --no-install-recommends build-essential git libclang-dev
+          apt-get install -y --no-install-recommends build-essential git
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Keep the wgpu-native build between runs
