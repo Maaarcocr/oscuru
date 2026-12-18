@@ -592,7 +592,7 @@ object RawCamera {
                         val seen = shown
                         val baseline = if (raw != null && raw > 0 && seen > 0) (ln(seen / raw) / ln(2.0)).coerceIn(-2.0, 4.0) else 0.0
                         val dng = if (abs(baseline) > 0.05) Dng.withBaselineExposure(out.toByteArray(), baseline) else out.toByteArray()
-                        Log.i("Oscuru", "Camera: shot ${image.width}×${image.height} on ${lens.id} at $time ns, ISO $iso, RAW level ${raw?.let { "%.4f".format(it) }}, viewfinder ${"%.4f".format(seen)}, baseline ${"%.2f".format(baseline)} EV, turned $degrees°, ${dng.size / 1_000_000} MB DNG in ${(System.nanoTime() - began) / 1_000_000} ms")
+                        Log.i("Oscuru", "Camera: shot ${image.width}×${image.height} on ${lens.id} at $time ns, ISO $iso, RAW level ${raw?.let { "%.4f".format(java.util.Locale.ROOT, it) }}, viewfinder ${"%.4f".format(java.util.Locale.ROOT, seen)}, baseline ${"%.2f".format(java.util.Locale.ROOT, baseline)} EV, turned $degrees°, ${dng.size / 1_000_000} MB DNG in ${(System.nanoTime() - began) / 1_000_000} ms")
                         Result.success(Shot(dng, time, iso))
                     } catch (e: Exception) {
                         Log.w("Oscuru", "Camera: could not write the DNG", e)
