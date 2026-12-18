@@ -196,8 +196,24 @@ object RawCamera {
         ask { allowed -> main.post { last(id, JSONObject().put("allowed", allowed)) } }
     }
 
+    /** Whether a camera gives RAW frames: says it can and lists a size for them (the Pixel's 9× says it can and lists none: a crop, not a lens). */
     private fun gives(characteristics: CameraCharacteristics) =
-        characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW) == true
+        characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW) == true &&
+            rawSizes(characteristics).isNotEmpty()
+
+    private fun rawSizes(characteristics: CameraCharacteristics): List<Size> =
+        characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.RAW_SENSOR)?.toList() ?: emptyList()
+
+    /** What the camera says of itself, for the log. */
+    private fun described(id: String, characteristics: CameraCharacteristics): String {
+        val focal = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.joinToString("/") ?: "?"
+        val sensor = characteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val pixels = characteristics.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+        val active = characteristics.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE)
+        val raw = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW) == true
+        return "$id: ${focal} mm, sensor ${sensor?.width}×${sensor?.height} mm, pixels $pixels, active ${active?.width()}×${active?.height()}, " +
+            "${"%.0f".format(java.util.Locale.ROOT, fullFrame(characteristics))} mm full frame, RAW ${if (raw) "yes" else "no"} sizes ${rawSizes(characteristics)}"
+    }
 
     /** The lens's focal length as on a full-frame camera, in millimetres. */
     private fun fullFrame(characteristics: CameraCharacteristics): Double {
@@ -211,7 +227,9 @@ object RawCamera {
         var main: CameraCharacteristics? = null
         for (camera in manager.cameraIdList) {
             val characteristics = manager.getCameraCharacteristics(camera)
-            if (characteristics.get(CameraCharacteristics.LENS_FACING) != CameraMetadata.LENS_FACING_BACK || !gives(characteristics)) continue
+            if (characteristics.get(CameraCharacteristics.LENS_FACING) != CameraMetadata.LENS_FACING_BACK) continue
+            Log.i("Oscuru", "Camera: ${described(camera, characteristics)}")
+            if (!gives(characteristics)) continue
             if (main == null) main = characteristics
             found += camera to null
             val logical = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
@@ -221,6 +239,7 @@ object RawCamera {
             val own = fullFrame(characteristics)
             for (physical in characteristics.physicalCameraIds) {
                 val each = manager.getCameraCharacteristics(physical)
+                Log.i("Oscuru", "Camera:   ${described("$camera:$physical", each)}")
                 if (!gives(each) || abs(fullFrame(each) / own - 1) < 0.08) continue
                 found += camera to physical
             }
@@ -310,7 +329,11 @@ object RawCamera {
             .camera2Interop { lens.physical?.let { physicalCameraId = it } }
             .build()
         preview.surfaceProvider = view.surfaceProvider
+        // The camera offers its streams' sizes for the logical camera; a lens of its own needs its sensor's size.
         val still = ImageCapture.Builder()
+            .setResolutionSelector(ResolutionSelector.Builder()
+                .setResolutionStrategy(ResolutionStrategy(lens.rawSize, ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
+                .build())
             .setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW)
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setTargetRotation(view.display?.rotation ?: Surface.ROTATION_0)
@@ -343,6 +366,7 @@ object RawCamera {
         }
         this.still = still
         bound = lens to view
+        Log.i("Oscuru", "Camera: bound ${lens.id}, RAW ${still.resolutionInfo?.resolution} (sensor gives ${lens.rawSize}), viewfinder ${preview.resolutionInfo?.resolution}")
         Log.i("Oscuru", "Camera: ${lens.id} bound")
         options()
         applyBias()
@@ -592,6 +616,11 @@ object RawCamera {
                 val degrees = image.imageInfo.rotationDegrees
                 record(timestamp) { metadata ->
                     val outcome = try {
+                        val pixels = lens.characteristics.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+                        val active = lens.characteristics.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE)
+                        val fits = (pixels?.width == image.width && pixels.height == image.height) ||
+                            (active?.width() == image.width && active.height() == image.height)
+                        if (!fits) Log.w("Oscuru", "Camera: ${lens.id} gave a ${image.width}×${image.height} RAW frame; its sensor is $pixels, active ${active?.width()}×${active?.height()}; asked for ${lens.rawSize}")
                         val out = ByteArrayOutputStream(image.width * image.height * 2 + 65536)
                         DngCreator(lens.characteristics, metadata).use { creator ->
                             // EXIF's numbers: 6 turned 90°, 3 turned 180°, 8 turned 270°, 1 upright.
