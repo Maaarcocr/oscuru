@@ -160,6 +160,40 @@ final class PhotoJourneys: Journey {
         XCTAssertNil(state("home", "selection"))
     }
 
+    /// The question before deleting comes out of where it was asked: the photo pressed (wherever it
+    /// is in the grid), or the bar of chosen photos; never from somewhere else on screen.
+    func testTheDeleteQuestionComesFromWhereItWasAsked() async {
+        await begin()
+        let ids = await add(["One.dng", "Two.jpg", "Three.dng"])
+        let bottom = ids[2]
+
+        await act("delete", ["ids": [.string(bottom)], "from": .string(bottom)])
+        XCTAssertEqual(state("home", "deleting"), [.string(bottom)])
+        XCTAssertEqual(state("home", "deletingFrom"), .string(bottom))
+        XCTAssertEqual(focus.actions.map(\.name), ["confirmDelete", "cancelDelete"])
+        await act("cancelDelete")
+        XCTAssertNil(state("home", "deleting"))
+        XCTAssertNil(state("home", "deletingFrom"))
+        XCTAssertEqual(app.library.photos.count, 3)
+
+        await act("delete", ["ids": [.string(bottom)], "from": .string(bottom)])
+        await act("confirmDelete")
+        XCTAssertEqual(app.library.photos.map(\.id), [ids[0], ids[1]])
+        XCTAssertNil(state("home", "deletingFrom"))
+
+        // Chosen photos: pressed, the question comes out of the photo pressed; from the bar, out of the bar.
+        await act("select", ["ids": [.string(ids[0]), .string(ids[1])]])
+        await act("delete", ["ids": [.string(ids[0]), .string(ids[1])], "from": .string(ids[1])])
+        XCTAssertEqual(state("home", "deletingFrom"), .string(ids[1]))
+        await act("cancelDelete")
+        await act("delete", ["ids": [.string(ids[0]), .string(ids[1])]])
+        XCTAssertEqual(state("home", "deleting")?.arrayValue?.count, 2)
+        XCTAssertNil(state("home", "deletingFrom"))
+        await act("confirmDelete")
+        XCTAssertEqual(app.library.photos.count, 0)
+        XCTAssertNil(state("home", "selection"))
+    }
+
     func testAFileThatIsNotAPhotoIsSaidToBe() async {
         await begin()
         await add(["Notes.unreadable.txt", "Fine.jpg"])

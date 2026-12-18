@@ -19,6 +19,9 @@ public final class HomeScreen: Screen {
     public private(set) var importing = false
     /// Photos to delete once the person says so: the chosen ones, or one pressed.
     public private(set) var deleting: [String]?
+    /// The photo the delete was asked from (pressed), so that the question comes out of it; nil when
+    /// asked from the bar of chosen photos, so that it comes out of the bar's button.
+    public private(set) var deletingFrom: String?
     /// The style being renamed, and the name it is given.
     public private(set) var renaming: Style?
     public var styleName = ""
@@ -63,7 +66,8 @@ public final class HomeScreen: Screen {
         case applyStyle
         case share(ids: [String], original: Bool)
         case save(ids: [String])
-        case delete(ids: [String])
+        /// `from` is the photo pressed to ask, when it was; without it, the chosen photos' bar asked.
+        case delete(ids: [String], from: String? = nil)
         case confirmDelete
         case cancelDelete
         case dismissProblem
@@ -102,15 +106,21 @@ public final class HomeScreen: Screen {
         case .applyStyle: await applyStyle()
         case .share(let ids, let original): await app.share(ids, original: original, from: screenName)
         case .save(let ids): await app.save(ids)
-        case .delete(let ids): deleting = ids
+        case .delete(let ids, let from):
+            guard !ids.isEmpty else { return }
+            deletingFrom = from.flatMap { from in photos.contains { $0.id == from } ? from : nil }
+            deleting = ids
         case .confirmDelete:
             guard let ids = deleting else { return }
             deleting = nil
+            deletingFrom = nil
             // Deleting the chosen photos ends choosing.
             let wereChosen = selection != nil && Set(ids) == Set(chosen)
             app.delete(ids)
             if wereChosen || photos.isEmpty { endSelecting() }
-        case .cancelDelete: deleting = nil
+        case .cancelDelete:
+            deleting = nil
+            deletingFrom = nil
         case .dismissProblem:
             problem = nil
             unreadablePreset = nil
@@ -165,6 +175,7 @@ public final class HomeScreen: Screen {
         var selection: [String]?
         var applying: String?
         var deleting: [String]?
+        var deletingFrom: String?
         var renaming: String?
         var styleName: String?
         var problem: String?
@@ -184,6 +195,7 @@ public final class HomeScreen: Screen {
             selection: selection.map { _ in chosen },
             applying: applying?.id,
             deleting: deleting,
+            deletingFrom: deletingFrom,
             renaming: renaming?.id,
             styleName: renaming == nil ? nil : styleName,
             problem: problem,
@@ -210,7 +222,7 @@ public final class HomeScreen: Screen {
             if !photos.isEmpty {
                 list += [
                     ActionInfo("select", ["ids": "[photo id]"]), ActionInfo("share", ["ids": "[photo id]", "original": "bool"]),
-                    ActionInfo("save", ["ids": "[photo id]"]), ActionInfo("delete", ["ids": "[photo id]"]),
+                    ActionInfo("save", ["ids": "[photo id]"]), ActionInfo("delete", ["ids": "[photo id]", "from": "photo id?"]),
                 ]
             }
         } else {
@@ -218,7 +230,7 @@ public final class HomeScreen: Screen {
             if applying != nil {
                 if !chosen.isEmpty && !styling { list.append(ActionInfo("applyStyle")) }
             } else if !chosen.isEmpty {
-                list += [ActionInfo("share", ["ids": "[photo id]", "original": "bool"]), ActionInfo("save", ["ids": "[photo id]"]), ActionInfo("delete", ["ids": "[photo id]"])]
+                list += [ActionInfo("share", ["ids": "[photo id]", "original": "bool"]), ActionInfo("save", ["ids": "[photo id]"]), ActionInfo("delete", ["ids": "[photo id]", "from": "photo id?"])]
             }
         }
         return list
