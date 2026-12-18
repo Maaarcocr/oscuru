@@ -1,0 +1,172 @@
+import CAndroidHost
+import Foundation
+import OscuruCore
+import OscuruFlow
+import OscuruGPU
+import OscuruRaw
+import OscuruScripting
+
+/// The engine on Android: Oscuru's own RAW developer and renderer (OscuruRaw, OscuruGPU), on the
+/// phone's Vulkan through WebGPU. The same stages the iPhone draws with, without Apple's parts:
+/// RAW files only for now (a JPEG or HEIC needs Android's decoder handed in, as ImageIO is on the
+/// iPhone), and no masks found by models, depth or frame merges.
+public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
+    /// A picture as this engine makes it: 8-bit sRGB, RGBA, top row first.
+    public final class Bitmap: @unchecked Sendable {
+        public let pixels: Data
+        public let width: Int
+        public let height: Int
+
+        init(pixels: Data, width: Int, height: Int) {
+            self.pixels = pixels
+            self.width = width
+            self.height = height
+        }
+    }
+
+    public struct CannotOpen: Error, CustomStringConvertible {
+        public let description: String
+    }
+
+    private final class Photo {
+        let info: PhotoInfo
+        let facts: RawFacts
+        let developments: KeptDevelopments
+
+        init(info: PhotoInfo, facts: RawFacts, developments: KeptDevelopments) {
+            self.info = info
+            self.facts = facts
+            self.developments = developments
+        }
+    }
+
+    private let lock = NSLock()
+    private var photos: [String: Photo] = [:]
+    /// One render at a time on the graphics processor.
+    private let drawing = NSLock()
+    private var made: Renderer?
+
+    public init() {}
+
+    private func renderer() throws -> Renderer {
+        if let made { return made }
+        let renderer = try Renderer(gpu: GPU.shared())
+        made = renderer
+        return renderer
+    }
+
+    public func open(id: String, url: URL) throws -> PhotoInfo {
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        let source: RawSource
+        do {
+            source = try RawSource(data: data)
+        } catch {
+            throw CannotOpen(description: "\(url.lastPathComponent) is not a RAW file Oscuru reads on Android yet (\(error))")
+        }
+        let facts = source.facts
+        var info = PhotoInfo(
+            fileName: url.lastPathComponent, typeIdentifier: "com.adobe.raw-image", isRaw: true, width: source.width, height: source.height,
+            defaults: facts.photoDefaults)
+        info.make = facts.make
+        info.model = facts.model
+        info.lens = facts.capture.lensModel
+        info.iso = facts.capture.iso
+        info.exposureTime = facts.capture.exposureTime
+        info.aperture = facts.capture.fNumber
+        info.focalLength = facts.capture.focalLength
+        info.focalLength35mm = facts.capture.focalLength35mm
+        info.dateTaken = facts.capture.dateTimeOriginal
+        let photo = Photo(info: info, facts: facts, developments: KeptDevelopments(source))
+        lock.withLock { photos[id] = photo }
+        return info
+    }
+
+    public func close(id: String) {
+        _ = lock.withLock { photos.removeValue(forKey: id) }
+    }
+
+    public func with<T>(_ url: URL, _ work: (String, PhotoInfo) throws -> T) throws -> T {
+        let id = "with-\(UUID().uuidString)"
+        let info = try open(id: id, url: url)
+        defer { close(id: id) }
+        return try work(id, info)
+    }
+
+    private func photo(_ id: String) throws -> Photo {
+        guard let photo = lock.withLock({ photos[id] }) else { throw CannotOpen(description: "photo \(id) is not open") }
+        return photo
+    }
+
+    private func plan(_ photo: Photo, _ state: EditingState, _ defaults: PhotoDefaults) -> RenderPlan {
+        RenderPlan(
+            state: state, defaults: defaults, aspect: Double(photo.info.width) / Double(photo.info.height), camera: photo.facts.make,
+            orientation: (1...8).contains(photo.facts.orientation) ? photo.facts.orientation : 1, output: RenderPlan.Output(space: .sRGB),
+            rawFacts: photo.facts, focalLength35mm: photo.info.focalLength35mm)
+    }
+
+    /// The photo with `state`, at most `maxEdge` on its long side, `region` of it or all of it.
+    public func render(id: String, state: EditingState, defaults: PhotoDefaults, maxEdge: Double, region: ScriptRegion? = nil) throws -> Bitmap {
+        let photo = try photo(id)
+        let plan = plan(photo, state, defaults)
+        let shown = region.map { OscuruGPU.FrameRegion(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
+        let picture = try drawing.withLock {
+            try renderer().picture(plan, source: photo.developments, maxEdge: maxEdge, region: shown)
+        }
+        return Bitmap(pixels: picture.pixels, width: picture.width, height: picture.height)
+    }
+
+    public func picture(id: String, state: EditingState, defaults: PhotoDefaults, edge: Double) throws -> Picture {
+        let bitmap = try render(id: id, state: state, defaults: defaults, maxEdge: edge)
+        return Picture(width: bitmap.width, height: bitmap.height, image: bitmap)
+    }
+
+    public func jpeg(id: String, state: EditingState, defaults: PhotoDefaults, maxEdge: Double, region: ScriptRegion?, quality: Double) throws -> Data {
+        try AndroidEngine.jpeg(render(id: id, state: state, defaults: defaults, maxEdge: maxEdge, region: region), quality: quality)
+    }
+
+    /// Encodes where the host has no encoder (the Linux check): the bytes only need to be kept.
+    nonisolated(unsafe) public static var fallbackEncoder: ((Bitmap) -> Data)?
+
+    /// Android's own JPEG encoder, through the host.
+    static func jpeg(_ bitmap: Bitmap, quality: Double) throws -> Data {
+        if let fallbackEncoder { return fallbackEncoder(bitmap) }
+        var length = 0
+        let encoded = bitmap.pixels.withUnsafeBytes { bytes in
+            oscuru_host_jpeg(bytes.bindMemory(to: UInt8.self).baseAddress, Int32(bitmap.width), Int32(bitmap.height), Int32(quality * 100), &length)
+        }
+        guard let encoded else { throw CannotOpen(description: "no JPEG encoder on this host") }
+        defer { free(encoded) }
+        return Data(bytes: encoded, count: length)
+    }
+
+    public func bitmap(id: String, state: EditingState, defaults: PhotoDefaults) throws -> (pixels: Data, width: Int, height: Int) {
+        let bitmap = try render(id: id, state: state, defaults: defaults, maxEdge: 256)
+        return (bitmap.pixels, bitmap.width, bitmap.height)
+    }
+
+    public func maskPreview(id: String, state: EditingState, defaults: PhotoDefaults, mask: Mask, maxEdge: Double, region: ScriptRegion?) throws -> (
+        jpeg: Data, coverage: Double
+    ) {
+        let photo = try photo(id)
+        var plan = plan(photo, state, defaults)
+        plan.masks.append(RenderPlan.MaskPlan(mask: mask))
+        let shown = region.map { OscuruGPU.FrameRegion(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
+        let picture = try drawing.withLock {
+            try renderer().picture(plan, source: photo.developments, maxEdge: maxEdge, region: shown, showing: plan.masks.count - 1)
+        }
+        let jpeg = try AndroidEngine.jpeg(Bitmap(pixels: picture.pixels, width: picture.width, height: picture.height), quality: 0.85)
+        return (jpeg, picture.coverage ?? 0)
+    }
+
+    public func depth(id: String, state: EditingState, defaults: PhotoDefaults, maxEdge: Double, region: ScriptRegion?) throws -> Data? { nil }
+
+    public func frameReports(id: String, state: EditingState) throws -> [Int: FrameReport]? { nil }
+
+    public func export(id: String, state: EditingState, defaults: PhotoDefaults, to url: URL) throws {
+        try jpeg(id: id, state: state, defaults: defaults, maxEdge: 0, region: nil, quality: 0.92).write(to: url)
+    }
+
+    public func letGo() {
+        drawing.withLock { made?.letGo() }
+    }
+}

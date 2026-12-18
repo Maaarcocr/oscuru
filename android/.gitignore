@@ -1,0 +1,7 @@
+.gradle/
+build/
+local.properties
+# Made by build-swift.sh: Oscuru's library, Swift's runtime and the package's files.
+app/src/main/jniLibs/
+app/src/main/assets/oscuru/
+OscuruAndroid/.build/

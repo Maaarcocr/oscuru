@@ -9,7 +9,8 @@
 #     ios/Packages/OscuruKit/Vendor/WGPUNative.xcframework (static libraries).
 #   - Linux: the same release's library as published in the wgpu package on PyPI, for the tests;
 #     Mesa's software Vulkan (lavapipe, `mesa-vulkan-drivers`) runs it without a graphics card.
-#   - Android: the official release archive for arm64 phones, into Vendor/android-aarch64, for
+#   - Android: the official release archives for arm64 phones and the x86_64 emulator, into
+#     Vendor/android-aarch64 and Vendor/android-x86_64, for
 #     cross-building the platform-free modules with Swift's Android SDK.
 #
 # Builds and CI call it; safe to run again: what is already there and correct is kept.
@@ -232,17 +233,23 @@ apple() {
 }
 
 android() {
-  local expected="721741f1b05a20c1738166bedf7a5efb2ba4b382da689526d3fc33de22bdd573" name="wgpu-android-aarch64-release.zip"
-  local out="$VENDOR/android-aarch64"
-  if [[ -f "$out/libwgpu_native.so" && -f "$out/.source" && "$(cat "$out/.source")" == "$expected" ]]; then return; fi
-  download "$expected" "$name" "https://github.com/gfx-rs/wgpu-native/releases/download/v$VERSION/$name"
-  rm -rf "$out" && mkdir -p "$out"
-  python3 -I -c '
+  # arm64 for phones, x86_64 for the emulator on a PC.
+  local entry
+  for entry in \
+    "aarch64 721741f1b05a20c1738166bedf7a5efb2ba4b382da689526d3fc33de22bdd573" \
+    "x86_64 ef16fc0644bf0e308a39ac4516742da8e22d8c201d3a542cc5baf533d272c491"; do
+    local arch="${entry%% *}" expected="${entry#* }"
+    local name="wgpu-android-$arch-release.zip" out="$VENDOR/android-$arch"
+    if [[ -f "$out/libwgpu_native.so" && -f "$out/.source" && "$(cat "$out/.source")" == "$expected" ]]; then continue; fi
+    download "$expected" "$name" "https://github.com/gfx-rs/wgpu-native/releases/download/v$VERSION/$name"
+    rm -rf "$out" && mkdir -p "$out"
+    python3 -I -c '
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as archive, open(sys.argv[2], "wb") as out:
     out.write(archive.read("lib/libwgpu_native.so"))' "$CACHE/$name" "$out/libwgpu_native.so"
-  echo "$expected" > "$out/.source"
-  echo "wgpu-native $VERSION for Android: $out"
+    echo "$expected" > "$out/.source"
+    echo "wgpu-native $VERSION for Android ($arch): $out"
+  done
 }
 
 # Camera files other than DNG. Build only the objects in the upstream unpack-only

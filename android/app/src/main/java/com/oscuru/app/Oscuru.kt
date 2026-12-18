@@ -1,0 +1,125 @@
+package com.oscuru.app
+
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
+
+/**
+ * Oscuru's shared Swift (liboscuru.so): the application's screens, their state and their actions.
+ * Kotlin only draws what the tree says and sends the actions the person takes, as the iPhone's
+ * SwiftUI views do. Everything here runs on the main thread, which is also Swift's main actor.
+ */
+object Oscuru {
+    init {
+        System.loadLibrary("oscuru")
+    }
+
+    @JvmStatic private external fun start(root: String, resources: String)
+    @JvmStatic private external fun request(id: Int, json: ByteArray)
+    @JvmStatic private external fun picture(id: Int, turn: String, edge: Double)
+
+    /** The tree of screens, from the application to the one in focus. */
+    var tree by mutableStateOf<Screen?>(null)
+        private set
+
+    private var started = false
+    private var next = 0
+    private val answers = HashMap<Int, (JSONObject) -> Unit>()
+    private val pictures = HashMap<Int, (Bitmap?) -> Unit>()
+    private var refreshing = false
+    private var refreshAgain = false
+    private val main = Handler(Looper.getMainLooper())
+
+    fun start(root: java.io.File, resources: java.io.File) {
+        if (started) return
+        started = true
+        start(root.path, resources.path)
+    }
+
+    /** One request of the driver's protocol: `{"ls": {}}`, `{"do": {"action": ..., "arguments": ...}}`. */
+    suspend fun send(request: JSONObject): JSONObject = suspendCancellableCoroutine { done ->
+        val id = next++
+        answers[id] = { answer ->
+            answer.optJSONObject("tree")?.let { tree = Screen(it) }
+            done.resume(answer)
+        }
+        request(id, request.toString().toByteArray())
+    }
+
+    suspend fun act(action: String, arguments: JSONObject? = null): JSONObject =
+        send(JSONObject().put("do", JSONObject().put("action", action).apply { if (arguments != null) put("arguments", arguments) }))
+
+    /** The version a turn of the open photo's conversation made, `edge` pixels on its long side. */
+    suspend fun picture(turn: String, edge: Double): Bitmap? = suspendCancellableCoroutine { done ->
+        val id = next++
+        pictures[id] = { done.resume(it) }
+        picture(id, turn, edge)
+    }
+
+    // Called from Swift.
+
+    @JvmStatic fun answered(id: Int, json: ByteArray) {
+        answers.remove(id)?.invoke(JSONObject(String(json)))
+    }
+
+    /** Something on the screens changed: the tree is asked for again, at most one request at a time. */
+    @JvmStatic fun changed() {
+        if (refreshing) {
+            refreshAgain = true
+            return
+        }
+        refreshing = true
+        val id = next++
+        answers[id] = { answer ->
+            answer.optJSONObject("tree")?.let { tree = Screen(it) }
+            refreshing = false
+            if (refreshAgain) {
+                refreshAgain = false
+                main.post { changed() }
+            }
+        }
+        request(id, """{"ls": {}}""".toByteArray())
+    }
+
+    @JvmStatic fun pictured(id: Int, rgba: ByteArray?, width: Int, height: Int) {
+        val bitmap = rgba?.let {
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(ByteBuffer.wrap(it)) }
+        }
+        pictures.remove(id)?.invoke(bitmap)
+    }
+
+    /** Android's own JPEG encoder, for the engine (thumbnails, what the assistant is shown). Any thread. */
+    @JvmStatic fun jpeg(rgba: ByteArray, width: Int, height: Int, quality: Int): ByteArray {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        bitmap.recycle()
+        return out.toByteArray()
+    }
+}
+
+/** A screen of the tree: its name, what it shows, the actions it takes now, and the screen in front of it. */
+class Screen(json: JSONObject) {
+    val name: String = json.getString("name")
+    val state: JSONObject = json.optJSONObject("state") ?: JSONObject()
+    val actions: List<String> = json.optJSONArray("actions").strings().map { it.substringBefore("(") }
+    val child: Screen? = json.optJSONObject("child")?.let { Screen(it) }
+
+    /** This screen and every one in front of it, the one in focus last. */
+    val chain: List<Screen> get() = listOf(this) + (child?.chain ?: emptyList())
+    fun find(name: String): Screen? = chain.firstOrNull { it.name == name }
+    fun takes(action: String) = action in actions
+}
+
+fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).map { getString(it) }
+fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
