@@ -9,8 +9,9 @@ import OscuruScripting
 /// The engine on Android: Oscuru's own RAW developer and renderer (OscuruRaw, OscuruGPU), on the
 /// phone's Vulkan through WebGPU. The same stages the iPhone draws with, without Apple's parts:
 /// RAW files through Oscuru's own developer, other pictures (JPEG, HEIC, PNG, WebP) decoded by
-/// Android (ImageDecoder) as ImageIO decodes them on the iPhone; no masks found by models, depth or
-/// frame merges yet.
+/// Android (ImageDecoder) as ImageIO decodes them on the iPhone. Masks of the subject, people, sky and
+/// tapped objects come from `finder` (SAM 3.1 on LiteRT), as `PhotoFindings` asks for them; no
+/// depth or frame merges yet.
 public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
     /// A picture as this engine makes it: 8-bit sRGB, RGBA, top row first.
     public final class Bitmap: @unchecked Sendable {
@@ -34,6 +35,8 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
         /// What Oscuru's developer read of a RAW file; nil for a picture.
         let facts: RawFacts?
         let developments: KeptDevelopments
+        /// What the finder found in it.
+        let findings = PhotoFindings()
 
         init(info: PhotoInfo, facts: RawFacts?, developments: KeptDevelopments) {
             self.info = info
@@ -44,11 +47,16 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
 
     private let lock = NSLock()
     private var photos: [String: Photo] = [:]
-    /// One render at a time on the graphics processor.
-    private let drawing = NSLock()
+    /// One render at a time on the graphics processor; a render may draw the pictures its masks
+    /// are found in, inside it.
+    private let drawing = NSRecursiveLock()
     private var made: Renderer?
+    /// What finds the subject, people, sky and tapped objects; nil: no masks found by models.
+    private let finder: (any Finder)?
 
-    public init() {}
+    public init(finder: (any Finder)? = nil) {
+        self.finder = finder
+    }
 
     private func renderer() throws -> Renderer {
         if let made { return made }
@@ -137,13 +145,37 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
             rawFacts: photo.facts, focalLength35mm: photo.info.focalLength35mm)
     }
 
+    /// What the finder finds in the photo, for the masks of a render of `state`: the subject, people
+    /// and sky in the photo as opened (uncropped and unturned, at most 1024 pixels on its long
+    /// edge), tapped objects in it as opened and framed as `state` frames it. Called inside `drawing`.
+    private func mattes(_ photo: Photo, _ state: EditingState, _ defaults: PhotoDefaults) -> PhotoMattes {
+        guard let finder else { return PhotoMattes() }
+        return photo.findings.mattes(
+            finder: finder, framing: "\(state.crop)",
+            analysis: { [unowned self] in
+                var opened = EditingState(defaults: photo.info.defaults)
+                opened.crop = Crop()
+                var plan = self.plan(photo, opened, photo.info.defaults)
+                plan.stages.removeAll {
+                    if case .geometry = $0 { return true }
+                    return false
+                }
+                return try? self.renderer().picture(plan, source: photo.developments, maxEdge: 1024)
+            },
+            framed: { [unowned self] in
+                var opened = EditingState(defaults: defaults)
+                opened.crop = state.crop
+                return try? self.renderer().picture(self.plan(photo, opened, defaults), source: photo.developments, maxEdge: 1024)
+            })
+    }
+
     /// The photo with `state`, at most `maxEdge` on its long side, `region` of it or all of it.
     public func render(id: String, state: EditingState, defaults: PhotoDefaults, maxEdge: Double, region: ScriptRegion? = nil) throws -> Bitmap {
         let photo = try photo(id)
         let plan = plan(photo, state, defaults)
         let shown = region.map { OscuruGPU.FrameRegion(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
         let picture = try drawing.withLock {
-            try renderer().picture(plan, source: photo.developments, maxEdge: maxEdge, region: shown)
+            try renderer().picture(plan, source: photo.developments, maxEdge: maxEdge, region: shown, mattes: mattes(photo, state, defaults))
         }
         return Bitmap(pixels: picture.pixels, width: picture.width, height: picture.height)
     }
@@ -185,7 +217,8 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
         plan.masks.append(RenderPlan.MaskPlan(mask: mask))
         let shown = region.map { OscuruGPU.FrameRegion(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
         let picture = try drawing.withLock {
-            try renderer().picture(plan, source: photo.developments, maxEdge: maxEdge, region: shown, showing: plan.masks.count - 1)
+            try renderer().picture(
+                plan, source: photo.developments, maxEdge: maxEdge, region: shown, mattes: mattes(photo, state, defaults), showing: plan.masks.count - 1)
         }
         let jpeg = try AndroidEngine.jpeg(Bitmap(pixels: picture.pixels, width: picture.width, height: picture.height), quality: 0.85)
         return (jpeg, picture.coverage ?? 0)
@@ -200,6 +233,10 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
     }
 
     public func letGo() {
-        drawing.withLock { made?.letGo() }
+        drawing.withLock {
+            made?.letGo()
+            for photo in lock.withLock({ Array(photos.values) }) { photo.findings.forgetPictures() }
+        }
+        finder?.letGo()
     }
 }

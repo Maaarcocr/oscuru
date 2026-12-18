@@ -48,7 +48,7 @@ object Oscuru {
 
     private lateinit var context: Context
 
-    fun start(context: Context, root: java.io.File, resources: java.io.File) {
+    fun start(context: Context, root: java.io.File, resources: java.io.File, masks: java.io.File?) {
         if (started) return
         started = true
         this.context = context.applicationContext
@@ -58,6 +58,7 @@ object Oscuru {
             .put("app", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             .put("device", android.os.Build.MODEL)
             .put("system", "Android ${android.os.Build.VERSION.RELEASE}")
+            .apply { if (masks != null) put("masks", masks.path) }
         start(root.path, resources.path, config.toString())
     }
 
@@ -109,6 +110,8 @@ object Oscuru {
     /** A call Swift waits on (Host.kt answers it). */
     @JvmStatic fun call(id: Int, json: ByteArray, body: ByteArray?) {
         val request = JSONObject(String(json))
+        // Asked for inside a render, which may be waiting on the main thread's work: answered on a thread of its own.
+        if (request.optString("call") == "masks") return Masks.call(id, request, body)
         if (Looper.myLooper() == Looper.getMainLooper()) Host.call(id, request, body) else main.post { Host.call(id, request, body) }
     }
 

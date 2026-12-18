@@ -119,7 +119,8 @@ class MainActivity : ComponentActivity() {
                     var ready by remember { mutableStateOf(false) }
                     LaunchedEffect(Unit) {
                         val resources = withContext(Dispatchers.IO) { unpackResources(context) }
-                        Oscuru.start(context, File(context.filesDir, "oscuru"), resources)
+                        val masks = withContext(Dispatchers.IO) { Masks.prepare(context) }
+                        Oscuru.start(context, File(context.filesDir, "oscuru"), resources, masks)
                         ready = true
                     }
                     val tree = Oscuru.tree
@@ -341,6 +342,8 @@ private fun Thread(conversation: Screen) {
                         Text("Editing…", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     status.startsWith("failed") -> Text(status, color = MaterialTheme.colorScheme.error)
+                    // A turn that changed nothing has no version of its own to show.
+                    kind != "original" && !turn.optBoolean("edited") -> {}
                     else -> Version(turn, kind, pictures)
                 }
             }

@@ -4,6 +4,7 @@ import Observation
 import OscuruCore
 import OscuruFixtures
 import OscuruFlow
+import OscuruONNX
 
 /// Oscuru's application, for an Android host: its screens (OscuruFlow), drawn by Kotlin from the
 /// tree the driver reports and sent their actions over the same JSON protocol the command line and
@@ -21,6 +22,8 @@ public final class AndroidApp {
         public var app: String = "Android"
         public var device: String = "Android"
         public var system: String = "Android"
+        /// Where the host keeps SAM 3.1's files for LiteRT (`Masks.kt`); nil: no masks found by models.
+        public var masks: String?
 
         public init(fixtures: Bool = false) {
             self.fixtures = fixtures
@@ -34,11 +37,12 @@ public final class AndroidApp {
 
     /// `root` keeps the library between launches; `resources` holds the package's files
     /// (`<resources>/<module>/...`) when the host unpacks them itself, as an app package needs.
-    public init(root: URL, resources: URL?, config: Config = Config(fixtures: true), modelDelay: Double = 1.5) {
+    /// `finder` stands in for SAM 3.1 (the Linux check).
+    public init(root: URL, resources: URL?, config: Config = Config(fixtures: true), modelDelay: Double = 1.5, finder: (any Finder)? = nil) {
         if let resources { Resources.loader = FolderResources(root: resources) }
         fixtures = Fixtures(root: root, consented: config.fixtures)
         var services = fixtures.services(model: ScriptedModel(delay: modelDelay))
-        services.engine = AndroidEngine()
+        services.engine = AndroidEngine(finder: finder ?? Self.finder(config))
         #if os(Android)
         services.photoLibrary = AndroidPhotoLibrary()
         #endif
@@ -55,6 +59,21 @@ public final class AndroidApp {
         app = AppModel(services: services)
         driver = Driver(app: app)
         channel = DriverProtocol(driver: driver)
+    }
+
+    /// SAM 3.1 on LiteRT, when the host has its files.
+    private static func finder(_ config: Config) -> (any Finder)? {
+        guard let path = config.masks, LiteRTMasks.available(in: URL(fileURLWithPath: path, isDirectory: true)) else {
+            oscuru_host_log("Masks: this build has no SAM 3.1")
+            return nil
+        }
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        do {
+            return try SAM3Finder(models: folder, library: nil, accelerator: LiteRTMasks(folder: folder))
+        } catch {
+            oscuru_host_log("Masks: SAM 3.1 cannot run: \(error)")
+            return nil
+        }
     }
 
     public func start() async {
@@ -91,13 +110,14 @@ public final class AndroidApp {
 
 extension AndroidApp.Config {
     public init(from decoder: Decoder) throws {
-        enum Keys: String, CodingKey { case fixtures, app, device, system }
+        enum Keys: String, CodingKey { case fixtures, app, device, system, masks }
         let values = try decoder.container(keyedBy: Keys.self)
         self.init(fixtures: false)
         fixtures = try values.decodeIfPresent(Bool.self, forKey: .fixtures) ?? false
         app = try values.decodeIfPresent(String.self, forKey: .app) ?? app
         device = try values.decodeIfPresent(String.self, forKey: .device) ?? device
         system = try values.decodeIfPresent(String.self, forKey: .system) ?? system
+        masks = try values.decodeIfPresent(String.self, forKey: .masks)
     }
 }
 

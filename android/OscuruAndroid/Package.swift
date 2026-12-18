@@ -31,6 +31,8 @@ let package = Package(
                 .product(name: "OscuruScripting", package: "OscuruKit"),
                 .product(name: "OscuruFlow", package: "OscuruKit"),
                 .product(name: "OscuruFixtures", package: "OscuruKit"),
+                // SAM3Finder, its models run by LiteRT (LiteRTMasks); ONNX Runtime is never loaded.
+                .product(name: "OscuruONNX", package: "OscuruKit"),
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "OscuruAndroidCheck", dependencies: ["OscuruAndroid"], swiftSettings: [.swiftLanguageMode(.v5)]),

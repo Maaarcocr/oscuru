@@ -6,6 +6,9 @@ import OscuruCore
 /// opened, edited by the played-back assistant, and each version drawn by the real engine.
 ///
 ///     swift run OscuruAndroidCheck photo.dng [out-folder]
+///
+/// OSCURU_PROMPT asks for something else ("Darken the sky": a masked edit; the sky is the top
+/// third, standing in for SAM 3.1).
 let arguments = CommandLine.arguments
 guard arguments.count >= 2 else {
     FileHandle.standardError.write(Data("usage: OscuruAndroidCheck photo.dng [out-folder]\n".utf8))
@@ -15,7 +18,19 @@ let out = URL(fileURLWithPath: arguments.count > 2 ? arguments[2] : FileManager.
 let root = FileManager.default.temporaryDirectory.appending(path: "oscuru-android-check-\(UUID().uuidString)")
 // Thumbnails are kept, never looked at, here: their bytes need not be a JPEG.
 AndroidEngine.fallbackEncoder = { $0.pixels }
-let app = AndroidApp(root: root, resources: nil, modelDelay: 0.02)
+/// The top third of any picture as its sky, nothing else.
+final class TopThird: Finder, @unchecked Sendable {
+    let name = "top third"
+    func subject(in picture: FinderPicture) -> ReferenceMatte? { nil }
+    func people(in picture: FinderPicture) -> ReferenceMatte? { nil }
+    func object(in picture: FinderPicture, points: [[Double]], exclude: [[Double]]) -> ReferenceMatte? { nil }
+    func depth(in picture: FinderPicture) -> DepthMap? { nil }
+    func sky(in picture: FinderPicture) -> ReferenceMatte? {
+        ReferenceMatte(width: 3, height: 3, values: [1, 1, 1, 0, 0, 0, 0, 0, 0])
+    }
+}
+let prompt = ProcessInfo.processInfo.environment["OSCURU_PROMPT"] ?? "Make it cinematic"
+let app = AndroidApp(root: root, resources: nil, modelDelay: 0.02, finder: TopThird())
 await app.start()
 
 func run(_ request: String) async -> JSONValue {
@@ -35,7 +50,7 @@ _ = await run(#"{"do": {"action": "addFromFiles"}}"#)
 _ = await run(JSONValue.object(["do": ["action": "pick", "arguments": ["paths": [.string(arguments[1])]]]]).text())
 let added = await run(#"{"settle": {"timeout": 600}}"#)
 print("after adding:", added["tree"]?["child"]?["state"]?.text() ?? "")
-_ = await run(#"{"do": {"action": "type", "arguments": {"text": "Make it cinematic"}}}"#)
+_ = await run(#"{"do": {"action": "type", "arguments": {"text": "\#(prompt)"}}}"#)
 _ = await run(#"{"do": {"action": "send"}}"#)
 let home = await run(#"{"ls": {}}"#)
 print("home:", home["tree"]?["child"]?["state"]?.text() ?? "")

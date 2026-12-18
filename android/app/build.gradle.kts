@@ -37,8 +37,10 @@ android {
         buildConfig = true
     }
     packaging { jniLibs { useLegacyPackaging = false } }
+    // SAM 3.1's files (masks/): in the app bundle Google Play installs; a local APK has none (Masks.kt).
+    assetPacks += listOf(":masks")
     // The camera colour library and the kernels are read as files: kept whole, unpacked once.
-    androidResources { noCompress += listOf("bin", "wgsl", "plist") }
+    androidResources { noCompress += listOf("bin", "wgsl", "plist", "tflite") }
 }
 
 dependencies {
@@ -55,4 +57,7 @@ dependencies {
     implementation("com.google.android.libraries.identity.googleid:googleid:1.2.1")
     // Credit packs on Google Play.
     implementation("com.android.billingclient:billing-ktx:9.2.1")
+    // SAM 3.1 for masks (Masks.kt), on the graphics chip through OpenCL or OpenGL where the phone has them.
+    implementation("com.google.ai.edge.litert:litert:2.5.0")
+    implementation("com.google.ai.edge.litert:litert-gpu:2.5.0")
 }

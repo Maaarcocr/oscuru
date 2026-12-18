@@ -14,3 +14,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "Oscuru"
 include(":app")
+// SAM 3.1 for masks, installed with the app by Google Play (an install-time asset pack).
+include(":masks")

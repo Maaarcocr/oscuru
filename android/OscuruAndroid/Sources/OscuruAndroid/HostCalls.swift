@@ -23,16 +23,20 @@ public final class HostCalls: @unchecked Sendable {
 
     private let lock = NSLock()
     private var next: Int32 = 1
-    private var waiting: [Int32: AsyncThrowingStream<Reply, Error>.Continuation] = [:]
+    /// What to do with each reply of a call: an error, a reply, and whether it is the last.
+    private var waiting: [Int32: (Result<Reply, Error>, Bool) -> Void] = [:]
 
     /// Sends a call, and hands back its replies as they come.
     public func stream(_ call: [String: JSONValue], body: Data? = nil) -> AsyncThrowingStream<Reply, Error> {
         let (stream, continuation) = AsyncThrowingStream.makeStream(of: Reply.self)
-        let id = lock.withLock {
-            let id = next
-            next = next == Int32.max ? 1 : next + 1
-            waiting[id] = continuation
-            return id
+        let id = send(call, body: body) { result, last in
+            switch result {
+            case .success(let reply):
+                continuation.yield(reply)
+                if last { continuation.finish() }
+            case .failure(let error):
+                continuation.finish(throwing: error)
+            }
         }
         // A call given up on (a request stopped) is given up on by Kotlin too.
         continuation.onTermination = { [weak self] reason in
@@ -40,6 +44,45 @@ public final class HostCalls: @unchecked Sendable {
             self.lock.withLock { _ = self.waiting.removeValue(forKey: id) }
             let cancel = Data(#"{"call":"cancel","id":\#(id)}"#.utf8)
             cancel.withUnsafeBytes { oscuru_host_call(0, $0.bindMemory(to: CChar.self).baseAddress, $0.count, nil, 0) }
+        }
+        return stream
+    }
+
+    /// Sends a call and waits for its one reply.
+    public func once(_ call: [String: JSONValue], body: Data? = nil) async throws -> Reply {
+        for try await reply in stream(call, body: body) { return reply }
+        throw Failure(message: "The host did not answer", cancelled: false)
+    }
+
+    /// Sends a call and blocks this thread until its one reply: for work that must answer where it
+    /// is asked (a model run inside a render). The call goes out from this thread and Kotlin answers
+    /// it from one of its own, so nothing it waits for needs a thread of Swift's concurrency pool;
+    /// never call it from the main thread, which Kotlin may need.
+    public func wait(_ call: [String: JSONValue], body: Data? = nil) throws -> Reply {
+        guard !Thread.isMainThread else { throw Failure(message: "a host call waited on from the main thread", cancelled: false) }
+        let done = DispatchSemaphore(value: 0)
+        let answer = Answer()
+        send(call, body: body) { result, _ in
+            guard answer.result == nil else { return }
+            answer.result = result
+            done.signal()
+        }
+        done.wait()
+        return try answer.result!.get()
+    }
+
+    private final class Answer: @unchecked Sendable {
+        var result: Result<Reply, Error>?
+    }
+
+    /// Sends a call from this thread; `handle` gets each reply, on the thread Kotlin answers from.
+    @discardableResult
+    private func send(_ call: [String: JSONValue], body: Data?, _ handle: @escaping (Result<Reply, Error>, Bool) -> Void) -> Int32 {
+        let id = lock.withLock {
+            let id = next
+            next = next == Int32.max ? 1 : next + 1
+            waiting[id] = handle
+            return id
         }
         let json = (try? JSONEncoder().encode(JSONValue.object(call))) ?? Data("{}".utf8)
         json.withUnsafeBytes { text in
@@ -55,27 +98,20 @@ public final class HostCalls: @unchecked Sendable {
         #if !os(Android)
         reply(id, json: Data(#"{"error":"no Android host here","last":true}"#.utf8), body: nil)
         #endif
-        return stream
-    }
-
-    /// Sends a call and waits for its one reply.
-    public func once(_ call: [String: JSONValue], body: Data? = nil) async throws -> Reply {
-        for try await reply in stream(call, body: body) { return reply }
-        throw Failure(message: "The host did not answer", cancelled: false)
+        return id
     }
 
     /// A reply from Kotlin.
     func reply(_ id: Int32, json: Data, body: Data?) {
         let object = (try? JSONDecoder().decode(JSONValue.self, from: json))?.objectValue ?? [:]
         let last = object["last"] == .bool(true) || object["error"] != nil
-        let continuation = lock.withLock { last ? waiting.removeValue(forKey: id) : waiting[id] }
-        guard let continuation else { return }
+        let handle = lock.withLock { last ? waiting.removeValue(forKey: id) : waiting[id] }
+        guard let handle else { return }
         if let message = object["error"]?.stringValue {
-            continuation.finish(throwing: Failure(message: message, cancelled: object["cancelled"] == .bool(true)))
+            handle(.failure(Failure(message: message, cancelled: object["cancelled"] == .bool(true))), true)
             return
         }
-        continuation.yield(Reply(json: object, body: body))
-        if last { continuation.finish() }
+        handle(.success(Reply(json: object, body: body)), last)
     }
 }
 
