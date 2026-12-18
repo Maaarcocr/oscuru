@@ -71,22 +71,42 @@ public final class AndroidApp {
             ("levels", within("tone_display", "if (global != NONE) { c = tone_levels(c, global); }", "")),
             ("balance", within("tone_display", "if (balance != NONE) { c = tone_balance(c, balance, position); }", "")),
         ]
-        let skeleton = chain([keeping(["TONE_CURVE"])] + parts.map(\.1))
-        var variants = [GPUProbe.Variant(name: "tone curve skeleton", edit: skeleton)]
-        for (name, _) in parts {
-            variants.append(GPUProbe.Variant(name: "skeleton + \(name)", edit: chain([keeping(["TONE_CURVE"])] + parts.filter { $0.0 != name }.map(\.1))))
+        /// The tone curve alone with only `part` of its four parts, then `edits`.
+        func with(_ part: String, _ edits: [@Sendable (String) -> String] = []) -> @Sendable (String) -> String {
+            chain([keeping(["TONE_CURVE"])] + parts.filter { $0.0 != part }.map(\.1) + edits)
         }
-        let pieces: [(String, @Sendable (String) -> String)] = [
-            ("no rate", within("tone_curve", "if (rate < 0.0) {", "if (false) {")),
-            ("no lift", within("tone_curve", "if (lift > 0.0) {", "if (false) {")),
-            ("no camera finish", within("tone_display", "if (data[o + 6u] != NONE) { c = camera_finish(c, data[o + 6u]); }", "")),
-            ("no local loop", within("tone_display", "let count = data[o + 3u];", "let count = 0u;")),
-            ("no base tone", within("tone_display", "var c = base_tone(scene, data[o], real(o + 4u), real(o + 5u));", "var c = scene;")),
-            ("returns at once", within("tone_curve", "var scene = p;", "return p;\n    var scene = p;")),
+        let noLocals = within("tone_display", "let count = data[o + 3u];", "let count = 0u;")
+        let variants = [
+            GPUProbe.Variant(name: "raised", edit: with("raised")),
+            GPUProbe.Variant(name: "raised, no local loop", edit: with("raised", [noLocals])),
+            GPUProbe.Variant(name: "raised, whole only", edit: with("raised", [
+                within("raised_whites", "let r = tone_display(raised_scene(p, own.r, o), o, rest, position).r;", "let r = whole.r;"),
+                within("raised_whites", "let g = tone_display(raised_scene(p, own.g, o), o, rest, position).g;", "let g = whole.g;"),
+                within("raised_whites", "let b = tone_display(raised_scene(p, own.b, o), o, rest, position).b;", "let b = whole.b;"),
+            ])),
+            GPUProbe.Variant(name: "raised, no tone display", edit: with("raised", [
+                within("raised_whites", "tone_display(", "tone_skip("),
+                { $0 + "\nfn tone_skip(scene: vec3f, o: u32, global: u32, position: vec2i) -> vec3f { return scene; }\n" },
+            ])),
+            GPUProbe.Variant(name: "levels", edit: with("levels")),
+            GPUProbe.Variant(name: "levels, interp without its loop", edit: with("levels", [
+                within("interp", "while (high - low > 1u) {", "if (false) {"),
+            ])),
+            GPUProbe.Variant(name: "levels, interp loop bounded", edit: with("levels", [
+                within("interp", "while (high - low > 1u) {", "for (var step = 0u; step < 16u; step++) {\n        if (high - low <= 1u) { break; }"),
+            ])),
+            GPUProbe.Variant(name: "levels, Blacks lowered only", edit: with("levels", [
+                within("tone_levels", "if (lift || level_active(setting, 1u)) {", "if (false) {"),
+                within("tone_levels", "if (!level_active(setting, 2u)) { return p; }", "if (true) { return p; }"),
+            ])),
+            GPUProbe.Variant(name: "levels, Contrast only", edit: with("levels", [
+                within("tone_levels", "if (lower) {", "if (false) {"),
+                within("tone_levels", "if (lift || level_active(setting, 1u)) {", "if (false) {"),
+            ])),
+            GPUProbe.Variant(name: "levels, no white map", edit: with("levels", [
+                within("tone_levels", "if (raised == 2u || raised == 3u) { p = white_map(p, toned); }", ""),
+            ])),
         ]
-        for (name, edit) in pieces {
-            variants.append(GPUProbe.Variant(name: "skeleton, \(name)", edit: chain([skeleton, edit])))
-        }
         GPUProbe.run(file: "render", entry: "run", constants: ["FORMAT": "rgba32float"], variants: variants) { oscuru_host_log($0) }
         oscuru_host_log("GPU probe: done")
     }
