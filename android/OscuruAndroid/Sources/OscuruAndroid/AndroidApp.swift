@@ -38,6 +38,36 @@ public final class AndroidApp {
 
     /// `root` keeps the library between launches; `resources` holds the package's files
     /// (`<resources>/<module>/...`) when the host unpacks them itself, as an app package needs.
+    /// Compiles the renderer's fused kernel whole, unchecked, and with each of its operations taken
+    /// out or left alone, each on a device of its own, telling logcat which compile.
+    nonisolated public static func probeRenderer() {
+        let operations = ["EXPOSURE", "PROFILE", "ADAPTIVE_TONE", "TONE_CURVE", "CUBE", "LOCAL_CUBES", "DETAIL", "VIGNETTE", "HALATION", "GRAIN", "OUTPUT"]
+        /// The kernel with only `kept` of its operations: the others' lines emptied.
+        func keeping(_ kept: Set<String>) -> @Sendable (String) -> String {
+            { source in
+                source.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
+                    for name in operations where !kept.contains(name) && line.contains("case OP_\(name): {") && line.hasSuffix("}") {
+                        return "            case OP_\(name): {}"
+                    }
+                    return String(line)
+                }.joined(separator: "\n")
+            }
+        }
+        var variants = [
+            GPUProbe.Variant(name: "whole"),
+            GPUProbe.Variant(name: "whole, unchecked", checked: false),
+            GPUProbe.Variant(name: "no operations", edit: keeping([])),
+        ]
+        for name in operations {
+            variants.append(GPUProbe.Variant(name: "only \(name)", edit: keeping([name])))
+        }
+        for name in operations {
+            variants.append(GPUProbe.Variant(name: "without \(name)", edit: keeping(Set(operations).subtracting([name]))))
+        }
+        GPUProbe.run(file: "render", entry: "run", constants: ["FORMAT": "rgba32float"], variants: variants) { oscuru_host_log($0) }
+        oscuru_host_log("GPU probe: done")
+    }
+
     /// `finder` stands in for SAM 3.1 (the Linux check).
     public init(root: URL, resources: URL?, config: Config = Config(fixtures: true), modelDelay: Double = 1.5, finder: (any Finder)? = nil) {
         if let resources { Resources.loader = FolderResources(root: resources) }
@@ -46,6 +76,11 @@ public final class AndroidApp {
         GPU.log = { oscuru_host_log($0) }
         // Each kernel and submission too, while the phone builds are being brought up.
         if config.fixtures { GPU.trace = { oscuru_host_log($0) } }
+        // A test build with a file named gpu-probe beside the library finds which part of the
+        // renderer's kernel the phone's driver refuses.
+        if config.fixtures, FileManager.default.fileExists(atPath: root.appending(path: "gpu-probe").path) {
+            Thread.detachNewThread { Self.probeRenderer() }
+        }
         #endif
         fixtures = Fixtures(root: root, consented: config.fixtures)
         var services = fixtures.services(model: ScriptedModel(delay: modelDelay))

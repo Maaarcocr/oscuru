@@ -9,6 +9,10 @@ import OscuruCore
 ///
 /// OSCURU_PROMPT asks for something else ("Darken the sky": a masked edit; the sky is the top
 /// third, standing in for SAM 3.1).
+if ProcessInfo.processInfo.environment["OSCURU_GPU_PROBE"] != nil {
+    AndroidApp.probeRenderer()
+    exit(0)
+}
 let arguments = CommandLine.arguments
 guard arguments.count >= 2 else {
     FileHandle.standardError.write(Data("usage: OscuruAndroidCheck photo.dng [out-folder]\n".utf8))

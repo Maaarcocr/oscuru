@@ -51,7 +51,7 @@ public final class GPU: @unchecked Sendable {
     }
 
     /// One run at a time: WebGPU's error scopes belong to the device, so a run's errors are its own.
-    private let lock = NSLock()
+    let lock = NSLock()
     private let state: DeviceState
 
     /// A task-scoped observer for tests of texture reuse and mask uploads.
