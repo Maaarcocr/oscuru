@@ -44,6 +44,8 @@ public final class AndroidApp {
         #if os(Android)
         // The graphics processor's own warnings, the device it opens and any loss, in logcat.
         GPU.log = { oscuru_host_log($0) }
+        // Each kernel and submission too, while the phone builds are being brought up.
+        if config.fixtures { GPU.trace = { oscuru_host_log($0) } }
         #endif
         fixtures = Fixtures(root: root, consented: config.fixtures)
         var services = fixtures.services(model: ScriptedModel(delay: modelDelay))

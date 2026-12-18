@@ -131,6 +131,10 @@ public final class GPU: @unchecked Sendable {
         }
     }
 
+    /// Where each kernel compiled and each submission run is told, with its time: for finding which
+    /// step a phone's driver refuses. Nil (nothing told) unless a host asks.
+    nonisolated(unsafe) public static var trace: (@Sendable (String) -> Void)?
+
     /// Opens the most capable graphics processor with everything the renderer uses.
     public static func open() throws -> GPU {
         guard let instance = wgpuCreateInstance(nil) else { throw GPUError.unavailable("WebGPU could not start") }
@@ -297,6 +301,9 @@ public final class GPU: @unchecked Sendable {
         return try lock.withLock {
             // A second photo may have compiled the same variant while we waited.
             if let cached = kernelLock.withLock({ kernels[key] }) { return cached }
+            let compiling = DispatchTime.now().uptimeNanoseconds
+            GPU.trace?("GPU: compiling \(name)")
+            defer { GPU.trace?("GPU: compiled \(name) in \((DispatchTime.now().uptimeNanoseconds - compiling) / 1_000_000) ms") }
             let kernel = try checked("compiling \(name)") {
                 let module: WGPUShaderModule? = withStringView(resolved) { code in
                     var wgsl = WGPUShaderSourceWGSL()
@@ -436,6 +443,7 @@ public final class GPU: @unchecked Sendable {
             rowBytes >= region.width * texture.format.bytesPerPixel, bytes.count >= rowBytes * (region.height - 1) + region.width * texture.format.bytesPerPixel
         else { throw GPUError.invalid("writing \(region) into a texture of \(texture.width) × \(texture.height)") }
         GPU.observeResources?(.upload(bytes.count))
+        GPU.trace?("GPU: writing \(region.width)×\(region.height) into \(texture.format) texture, \(bytes.count) bytes")
         try lock.withLock {
             try checked("writing a texture") {
                 var destination = CWebGPUTexelCopyTextureInfo()
@@ -498,6 +506,9 @@ public final class GPU: @unchecked Sendable {
     public func run(_ commands: Commands, label: String = "") throws {
         guard !commands.operations.isEmpty else { return }
         try lock.withLock {
+            let started = DispatchTime.now().uptimeNanoseconds
+            GPU.trace?("GPU: running \(label.isEmpty ? "work" : label), \(commands.operations.count) steps")
+            defer { GPU.trace?("GPU: ran \(label.isEmpty ? "work" : label) in \((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000) ms") }
             let readbacks = try checked(label.isEmpty ? "running work" : label) {
                 try encodeAndSubmit(commands, label: label)
             }
