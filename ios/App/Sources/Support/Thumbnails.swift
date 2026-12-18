@@ -1,5 +1,6 @@
 import ImageIO
 import UIKit
+import OscuruFlow
 
 enum Thumbnails {
     /// A small picture of an image file of any kind iOS reads, RAW included, the right way up.

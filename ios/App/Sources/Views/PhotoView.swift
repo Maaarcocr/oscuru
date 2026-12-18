@@ -1,49 +1,34 @@
 import OscuruCore
+import OscuruFlow
 import SwiftUI
 
 /// A photo, as a conversation: the original, what you asked for, and every version since.
 struct PhotoView: View {
     @Environment(AppModel.self) private var model
-    let document: PhotoDocument
-    @State private var editor: PhotoEditor?
-    @State private var problem: String?
+    let screen: PhotoScreen
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let editor {
-                ThreadView(editor: editor)
-            } else if let problem {
+            if let conversation = screen.conversation {
+                ThreadView(conversation: conversation)
+            } else if let problem = screen.problem {
                 ContentUnavailableView(.photoUnreadable, systemImage: "exclamationmark.triangle", description: Text(problem))
             } else {
                 ProgressView().tint(.white)
             }
         }
-        .navigationTitle((document.name as NSString).deletingPathExtension)
+        .navigationTitle(screen.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if editor != nil {
+            if screen.conversation != nil {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    SaveButton(photos: [document.id])
-                    ShareButton(photos: [document.id])
+                    SaveButton(photos: [screen.document.id])
+                    ShareButton(photos: [screen.document.id], owner: screen.screenName)
                 }
             }
         }
-        .task {
-            guard editor == nil else { return }
-            do {
-                let opened = try await model.open(document)
-                // Left before it opened: let it go again.
-                guard !Task.isCancelled else { return model.close(opened) }
-                editor = opened
-            } catch {
-                problem = String(describing: error)
-            }
-        }
-        .onDisappear {
-            if let editor { model.close(editor) }
-            editor = nil
-        }
+        .asking(for: screen.screenName)
     }
 }
 
@@ -51,10 +36,10 @@ struct PhotoView: View {
 /// the one a style is made in (`attaching`: pictures go with the words). Tapping a version opens
 /// it full screen.
 struct ThreadView: View {
-    let editor: PhotoEditor
-    var attaching = false
-    @State private var viewing: Viewed?
+    let conversation: EditorScreen
     @FocusState private var composing: Bool
+
+    private var editor: PhotoEditor { conversation.editor }
 
     private static let end = "end"
 
@@ -63,7 +48,7 @@ struct ThreadView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
                     ForEach(editor.turns) { turn in
-                        TurnView(turn: turn, editor: editor, open: open)
+                        TurnView(turn: turn, conversation: conversation, open: open)
                             .id(turn.id)
                     }
                     if let sending = editor.sending {
@@ -107,22 +92,22 @@ struct ThreadView: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                Composer(editor: editor, focused: $composing, attaching: attaching)
+                Composer(conversation: conversation, focused: $composing)
             }
             // Kept clear of the top edge so the thread stops at the title bar instead of sliding under it.
             .padding(.top, 1)
         }
         .background(Color.black)
         .sensoryFeedback(.success, trigger: editor.completedRuns)
-        .fullScreenCover(item: $viewing) { item in
-            PhotoViewer(editor: editor, item: item)
+        .fullScreenCover(item: Binding(get: { conversation.viewer }, set: { if $0 == nil { conversation.dismissOverlay() } })) { viewer in
+            PhotoViewer(screen: viewer)
         }
+        .asking(for: conversation.screenName)
     }
 
     private func open(_ turn: Turn) {
-        guard let state = turn.result else { return }
         composing = false
-        viewing = Viewed(state: state, before: editor.resultBefore(turn), isCurrent: state == editor.state)
+        Task { await conversation.send(.openTurn(id: turn.id)) }
     }
 }
 
@@ -130,8 +115,10 @@ struct ThreadView: View {
 
 private struct TurnView: View {
     let turn: Turn
-    let editor: PhotoEditor
+    let conversation: EditorScreen
     let open: (Turn) -> Void
+
+    private var editor: PhotoEditor { conversation.editor }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -207,7 +194,7 @@ private struct TurnView: View {
             default: EmptyView()
             }
             if editor.canContinue, turn.id == editor.turns.last?.id {
-                Button(.threadContinue) { editor.continueRun() }
+                Button(.threadContinue) { Task { await conversation.send(.continue) } }
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
                     .tint(.white)
@@ -329,7 +316,7 @@ private struct PhotoCard: View {
     var body: some View {
         // The picture it last drew, or one the editor already has (a tapped style's tile until the
         // version is drawn at full size); a new version fades in over it.
-        let image = image ?? editor.keptPicture(of: state) ?? editor.standIn(for: state)
+        let image = image ?? editor.keptPicture(of: state)?.cgImage ?? editor.standIn(for: state)?.cgImage
         return ZStack {
             if let image {
                 Image(decorative: image, scale: 1)
@@ -346,7 +333,7 @@ private struct PhotoCard: View {
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .frame(maxWidth: .infinity)
         .task(id: state) {
-            if let picture = await editor.picture(of: state) { self.image = picture }
+            if let picture = await editor.picture(of: state) { self.image = picture.cgImage }
         }
     }
 }

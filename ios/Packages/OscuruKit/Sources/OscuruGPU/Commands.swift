@@ -1,6 +1,10 @@
 import CWebGPU
 import Foundation
 
+#if canImport(Android)
+    import Android
+#endif
+
 /// What a kernel is given, in the order of its `@binding`s in group 0.
 public enum Binding: Sendable {
     /// Its parameters, a `var<uniform>` struct (see `Params`).

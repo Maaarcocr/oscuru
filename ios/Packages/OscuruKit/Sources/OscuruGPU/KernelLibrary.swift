@@ -1,14 +1,25 @@
 import Foundation
+import OscuruCore
 
 /// OscuruGPU's WGSL, kept as files in `Kernels/` and read once.
 enum KernelLibrary {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var sources: [String: String] = [:]
 
+    /// This module's own files, as SwiftPM packs them.
+    static let bundle = Bundle.module
+
+    /// Where `Kernels/<name>.wgsl` is read from: the host's loader when it has one, else the bundle.
+    static func url(_ name: String) -> URL? {
+        Resources.url(module: "OscuruGPU", name: "\(name).wgsl", subdirectory: "Kernels") {
+            bundle.url(forResource: name, withExtension: "wgsl", subdirectory: "Kernels")
+        }
+    }
+
     /// The text of `Kernels/<name>.wgsl`.
     static func source(_ name: String) throws -> String {
         if let cached = lock.withLock({ sources[name] }) { return cached }
-        guard let url = Bundle.module.url(forResource: name, withExtension: "wgsl", subdirectory: "Kernels"),
+        guard let url = url(name),
             let text = try? String(contentsOf: url, encoding: .utf8)
         else { throw GPUError.invalid("there is no kernel file \(name).wgsl") }
         lock.withLock { sources[name] = text }

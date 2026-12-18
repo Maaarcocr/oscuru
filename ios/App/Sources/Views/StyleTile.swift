@@ -1,4 +1,5 @@
 import SwiftUI
+import OscuruFlow
 
 /// A style wherever styles are shown: a picture and its name. Also the "+" tile that starts one.
 struct StyleTile: View {

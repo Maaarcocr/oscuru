@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import OscuruCore
+import OscuruFlow
 import SwiftUI
 
 /// The camera, in the app's own terms: a viewfinder card like the photos in a thread, the lenses
@@ -9,10 +10,11 @@ import SwiftUI
 /// the lenses (pinch, or tap a stop), and a histogram of the live picture. Under the viewfinder,
 /// the exposure as a line of values: each is the camera's until it is tapped and set on its dial.
 struct CameraView: View {
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
-    @State private var camera: Camera
-    /// Opens a photo's conversation.
+    let camera: Camera
+    /// Closes the camera.
+    let close: () -> Void
+    /// Closes the camera and opens a photo's conversation.
     let open: (String) -> Void
 
     @State private var focusPoint: CGPoint?
@@ -36,11 +38,6 @@ struct CameraView: View {
     /// What a choice just made means, shown for a moment under the top bar.
     @State private var hint: String?
 
-    init(library: Library, simulated: Bool, open: @escaping (String) -> Void) {
-        _camera = State(initialValue: Camera(library: library, simulated: simulated))
-        self.open = open
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             topBar
@@ -55,7 +52,6 @@ struct CameraView: View {
         }
         .background(Color.black.ignoresSafeArea())
         .statusBarHidden()
-        .task { await camera.start() }
         .onDisappear {
             camera.stop()
             level.stop()
@@ -94,7 +90,7 @@ struct CameraView: View {
         .alert(.cameraFailed, isPresented: Binding(get: { camera.problem != nil }, set: { if !$0 { camera.problem = nil } })) {
             Button(.commonOk, role: .cancel) {}
         } message: {
-            Text(camera.problem ?? "")
+            Text(problemText)
         }
     }
 
@@ -103,7 +99,7 @@ struct CameraView: View {
     private var topBar: some View {
         HStack {
             Button {
-                dismiss()
+                close()
             } label: {
                 Image(systemName: "xmark").font(.body.weight(.semibold)).frame(width: 30, height: 30)
             }
@@ -263,7 +259,7 @@ struct CameraView: View {
                 // Where that point is in the lens's whole picture, before the viewfinder's zoom.
                 let middle = CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2)
                 let scale = camera.magnification * (loupe ? 2.5 : 1)
-                camera.focus(at: CGPoint(x: middle.x + (location.x - middle.x) / scale, y: middle.y + (location.y - middle.y) / scale))
+                camera.focus(at: (x: middle.x + (location.x - middle.x) / scale, y: middle.y + (location.y - middle.y) / scale))
                 show(focusAt: location)
             }
             .simultaneousGesture(
@@ -372,6 +368,17 @@ struct CameraView: View {
             value *= pow(2, 1.0 / 8)
         }
         return marks
+    }
+
+    /// What went wrong, in words.
+    private var problemText: String {
+        switch camera.problem {
+        case .noRAW: String(localized: .cameraNoRAW)
+        case .failed: String(localized: .cameraFailed)
+        case .framesFailed: String(localized: .cameraFramesFailed)
+        case .other(let text): text
+        case nil: ""
+        }
     }
 
     /// Closes the dial that is open when it has not been used for a while.
@@ -580,8 +587,10 @@ struct CameraView: View {
     /// no stops, only its nearest and its farthest.
     private func marks(_ value: CameraValue) -> [DialMark] {
         if value == .focus {
-            return (0...20).map { step in
-                DialMark(position: Double(step) * 3 / 20, symbol: step == 0 ? "camera.macro" : step == 20 ? "mountain.2.fill" : nil)
+            return (0...20).map { (step: Int) -> DialMark in
+                let symbol: String? = step == 0 ? "camera.macro" : step == 20 ? "mountain.2.fill" : nil
+                let position: Double = Double(step) * 3 / 20
+                return DialMark(position: position, symbol: symbol)
             }
         }
         let stops = camera.stops(value)
@@ -816,9 +825,10 @@ private struct PreviewLayerView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PreviewView {
         let view = PreviewView()
-        view.previewLayer.session = camera.service.session
+        let phone = camera.device as? PhoneCamera
+        view.previewLayer.session = phone?.service.session
         view.previewLayer.videoGravity = .resizeAspectFill
-        camera.previewLayer = view.previewLayer
+        phone?.previewLayer = view.previewLayer
         return view
     }
 

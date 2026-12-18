@@ -2,6 +2,9 @@ import XCTest
 
 /// The app against sample photos and a played-back model (-ui-testing). Elements are found by
 /// accessibility identifier, never by text, so the same tests run in English and Italian.
+/// What the app does is tested on Linux, by the journeys in OscuruFlowTests; these keep only what
+/// needs the phone's own screens: the app starts and its screens are wired to the flow (opening a
+/// preset), and touch on the library's grid (choosing photos with a finger).
 /// Screenshots are kept in the result bundle and exported by CI, which is how the app is reviewed
 /// without a Mac.
 final class OscuruUITests: XCTestCase {
@@ -93,40 +96,5 @@ final class OscuruUITests: XCTestCase {
         // itself would let XCTest scroll it into view even if the strip covered it.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.0 / 3)).tap()
         XCTAssertTrue(element(app, "viewer.close").waitForExistence(timeout: 15), "the photo remains in reach")
-    }
-
-    /// Select a DNG in the style composer. Only its embedded preset should be kept.
-    @MainActor
-    func testPickingADNGAsALightroomPreset() throws {
-        continueAfterFailure = false
-        let xmp = """
-            <rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/">
-              <crs:Preset><rdf:Description crs:Name="Winter Light">
-                <crs:Parameters><rdf:Description crs:Contrast2012="+24"/></crs:Parameters>
-              </rdf:Description></crs:Preset>
-            </rdf:Description>
-            """
-        // A little-endian TIFF directory with two entries, XMP and DNGVersion, then the XMP.
-        var dng = Data([73, 73, 42, 0, 8, 0, 0, 0, 2, 0, 0xbc, 0x02, 1, 0])
-        dng += withUnsafeBytes(of: UInt32(xmp.utf8.count).littleEndian) { Data($0) }
-        dng += Data([38, 0, 0, 0, 0x12, 0xc6, 1, 0, 4, 0, 0, 0, 1, 4, 0, 0, 0, 0, 0, 0])
-        dng += Data(xmp.utf8)
-
-        let app = XCUIApplication()
-        app.launchArguments = ["-ui-testing"]
-        app.launchEnvironment["OSCURU_PICKED_DNG"] = dng.base64EncodedString()
-        app.launch()
-        XCTAssertTrue(element(app, "library.photo").waitForExistence(timeout: 120))
-        element(app, "library.newStyle").tap()
-        XCTAssertTrue(element(app, "composer.attach").waitForExistence(timeout: 60))
-        element(app, "composer.attach").tap()
-        XCTAssertTrue(element(app, "composer.attach.preset").waitForExistence(timeout: 10))
-        element(app, "composer.attach.preset").tap()
-        XCTAssertTrue(app.navigationBars["Winter Light"].waitForExistence(timeout: 30))
-        element(app, "style.done").tap()
-        let saved = element(app, "library.style")
-        XCTAssertTrue(saved.waitForExistence(timeout: 30))
-        XCTAssertEqual(saved.label, "Winter Light")
-        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "library.photo").count, 1)
     }
 }

@@ -1,6 +1,10 @@
 import Dispatch
 import Foundation
 
+#if canImport(Android)
+    import Android
+#endif
+
 /// Merging frames onto a finer grid than the sensor's (super-resolution, after Wronski and others,
 /// "Handheld multi-frame super-resolution", 2019). A hand never holds still: between frames the
 /// camera moves by fractions of a photosite, so the frames' samples of the scene fall at different

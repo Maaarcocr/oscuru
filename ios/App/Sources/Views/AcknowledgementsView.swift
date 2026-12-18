@@ -1,4 +1,5 @@
 import SwiftUI
+import OscuruFlow
 
 /// The work of others that ships inside Oscuru, with the licence that asks to be shown with it:
 /// the depth model (`scripts/fetch-models.sh`), under the Apache License 2.0, whose text is

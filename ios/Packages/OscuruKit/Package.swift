@@ -21,6 +21,9 @@ var products: [Product] = [
     .library(name: "OscuruScripting", targets: ["OscuruScripting"]),
     .library(name: "OscuruGPU", targets: ["OscuruGPU"]),
     .library(name: "OscuruRaw", targets: ["OscuruRaw"]),
+    .library(name: "OscuruFlow", targets: ["OscuruFlow"]),
+    .library(name: "OscuruFixtures", targets: ["OscuruFixtures"]),
+    .executable(name: "oscuru-cli", targets: ["OscuruCLI"]),
     .library(name: "OscuruONNX", targets: ["OscuruONNX"]),
 ]
 var targets: [Target] = [
@@ -36,10 +39,20 @@ var targets: [Target] = [
     .target(name: "CUnpack", cxxSettings: [.headerSearchPath("LibRaw")], linkerSettings: [.linkedLibrary("z")]),
     .target(name: "OscuruRaw", dependencies: ["OscuruCore", "OscuruGPU", "CUnpack"], resources: [.copy("Kernels")]),
     .testTarget(name: "OscuruRawTests", dependencies: ["OscuruRaw", "RawTestFiles", "CUnpack"]),
+    // The application without its screens: every screen's state and actions, the services the
+    // platform provides behind protocols, and the driver the command line and journeys use.
+    .target(name: "OscuruFlow", dependencies: ["OscuruCore", "OscuruScripting"], swiftSettings: [.swiftLanguageMode(.v5)]),
+    // Hosts that are not a phone: an engine that draws nothing, Oscuru's server, the App Store,
+    // the camera and a model all played back, for the command line, the journeys and UI tests.
+    .target(name: "OscuruFixtures", dependencies: ["OscuruFlow"], swiftSettings: [.swiftLanguageMode(.v5)]),
+    .executableTarget(name: "OscuruCLI", dependencies: ["OscuruFlow", "OscuruFixtures"], swiftSettings: [.swiftLanguageMode(.v5)]),
+    .testTarget(name: "OscuruFlowTests", dependencies: ["OscuruFlow", "OscuruFixtures"], swiftSettings: [.swiftLanguageMode(.v5)]),
     .target(name: "OscuruONNX", dependencies: ["OscuruCore", "CONNXRuntime"]),
     .testTarget(name: "OscuruONNXTests", dependencies: ["OscuruONNX", "FinderReference"]),
 ]
 
+// `#if` here is the machine building, not the one built for: a Linux machine also cross-builds
+// for Android (Swift's Android SDK), so the library is chosen per platform built for.
 #if os(Linux)
 // ONNX Runtime is loaded when first wanted (dlopen): scripts/fetch-webgpu.sh fetches it for Linux.
 targets.append(.target(name: "CONNXRuntime", exclude: ["onnxruntime/LICENSE"], linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux, .android]))]))
@@ -48,7 +61,8 @@ targets.append(
         name: "CWebGPU",
         linkerSettings: [
             .linkedLibrary("wgpu_native"),
-            .unsafeFlags(["-L\(vendor)/linux", "-Xlinker", "-rpath", "-Xlinker", "\(vendor)/linux"]),
+            .unsafeFlags(["-L\(vendor)/linux", "-Xlinker", "-rpath", "-Xlinker", "\(vendor)/linux"], .when(platforms: [.linux])),
+            .unsafeFlags(["-L\(vendor)/android-aarch64"], .when(platforms: [.android])),
         ]))
 #else
 // On iPhone ONNX Runtime is linked in, from the static framework scripts/fetch-webgpu.sh fetches;

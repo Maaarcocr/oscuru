@@ -14,4 +14,8 @@ targets:
       - package: OscuruKit
         product: OscuruScripting
       - package: OscuruKit
+        product: OscuruFlow
+      - package: OscuruKit
+        product: OscuruFixtures
+      - package: OscuruKit
         product: OscuruONNX

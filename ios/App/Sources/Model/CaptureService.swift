@@ -2,13 +2,7 @@ import AVFoundation
 import Foundation
 import ImageIO
 import OscuruCore
-
-/// What a change of lens or of mode leaves the camera with.
-struct LensState: Sendable {
-    var limits = ExposureLimits()
-    /// The exposure in force: what was set, as far as the new lens can take it.
-    var exposure = ExposureSettings()
-}
+import OscuruFlow
 
 /// The capture session and everything that touches it, on one queue of its own.
 final class CaptureService: @unchecked Sendable {
@@ -577,14 +571,6 @@ private final class FrameMeter: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     }
 }
 
-/// One RAW frame as the camera gave it: its DNG, the exposure it says it was taken at (0 where it
-/// does not say), and when, in seconds on the camera's clock.
-struct TakenFrame: Sendable {
-    var data: Data
-    var time: Double
-    var iso: Double
-    var at: Double
-}
 
 /// Collects the photos of one capture request: one, or the frames of a bracket.
 private final class PhotoCapture: NSObject, AVCapturePhotoCaptureDelegate {

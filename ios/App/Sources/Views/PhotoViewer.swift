@@ -1,24 +1,20 @@
 import OscuruCore
+import OscuruFlow
 import SwiftUI
 import UIKit
 
-/// A version of the photo opened full screen.
-struct Viewed: Identifiable {
-    let id = UUID()
-    let state: EditingState
-    /// The version before it, for comparing; nil for the original.
-    let before: EditingState?
-    let isCurrent: Bool
-}
-
 /// One version, filling the screen: zoom in, hold Before to compare, or bring it back.
 struct PhotoViewer: View {
-    @Environment(\.dismiss) private var dismiss
-    let editor: PhotoEditor
-    let item: Viewed
+    let screen: ViewerScreen
     @State private var image: CGImage?
     @State private var beforeImage: CGImage?
-    @State private var comparing = false
+
+    private var editor: PhotoEditor { screen.editor }
+    private var comparing: Bool { screen.comparing }
+
+    private func send(_ action: ViewerScreen.Action) {
+        Task { await screen.send(action) }
+    }
 
     var body: some View {
         ZStack {
@@ -33,7 +29,7 @@ struct PhotoViewer: View {
         .overlay(alignment: .top) {
             HStack {
                 Button {
-                    dismiss()
+                    send(.close)
                 } label: {
                     Image(systemName: "xmark").font(.body.weight(.semibold)).frame(width: 30, height: 30)
                 }
@@ -57,23 +53,20 @@ struct PhotoViewer: View {
         }
         .overlay(alignment: .bottom) {
             HStack {
-                if item.before != nil {
+                if screen.before != nil {
                     Text(.photoBefore)
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 18)
                         .padding(.vertical, 12)
                         .glassEffect(.regular.interactive(), in: .capsule)
-                        .onLongPressGesture(minimumDuration: 0, maximumDistance: 60, perform: {}, onPressingChanged: { comparing = $0 })
+                        .onLongPressGesture(minimumDuration: 0, maximumDistance: 60, perform: {}, onPressingChanged: { send(.compare(on: $0)) })
                         .accessibilityAddTraits(.isButton)
                         .accessibilityHint(.photoBeforeHint)
                         .accessibilityIdentifier("viewer.compare")
                 }
                 Spacer()
-                if !item.isCurrent {
-                    Button(.viewerRestore) {
-                        editor.restore(item.state)
-                        dismiss()
-                    }
+                if !screen.isCurrent {
+                    Button(.viewerRestore) { send(.restore) }
                     .font(.subheadline.weight(.semibold))
                     .buttonStyle(.glassProminent)
                     .controlSize(.large)
@@ -87,10 +80,10 @@ struct PhotoViewer: View {
         .statusBarHidden()
         .task {
             // The thread's own pictures of the versions at once, then each drawn to fill the screen.
-            image = editor.keptPicture(of: item.state)
-            beforeImage = item.before.flatMap { editor.keptPicture(of: $0) }
-            if let filling = await editor.picture(of: item.state, filling: true) { image = filling }
-            if let before = item.before, let filling = await editor.picture(of: before, filling: true) { beforeImage = filling }
+            image = editor.keptPicture(of: screen.version)?.cgImage
+            beforeImage = screen.before.flatMap { editor.keptPicture(of: $0)?.cgImage }
+            if let filling = await editor.picture(of: screen.version, filling: true) { image = filling.cgImage }
+            if let before = screen.before, let filling = await editor.picture(of: before, filling: true) { beforeImage = filling.cgImage }
         }
     }
 }

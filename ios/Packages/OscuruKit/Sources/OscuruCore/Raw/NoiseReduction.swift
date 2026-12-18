@@ -1,5 +1,9 @@
 import Foundation
 
+#if canImport(Android)
+    import Android
+#endif
+
 /// Luminance and colour noise reduction, stage 1 of docs/pipeline.md: on white-balanced camera RGB
 /// right after the demosaic, driven by the sensor's own noise.
 ///

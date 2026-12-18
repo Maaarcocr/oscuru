@@ -1,4 +1,5 @@
 import SwiftUI
+import OscuruFlow
 
 /// What the app is doing right now, refreshed every second: the connection, the processor and
 /// memory, each photo's assistant, what the engine is drawing or waiting for, the mask model's
@@ -35,7 +36,7 @@ struct DiagnosticsView: View {
                     Text(.diagnosticsMasksTest)
                 }
                 Section {
-                    ForEach(diagnostics.events.suffix(80).reversed()) { event in
+                    ForEach(Self.latest(diagnostics.events)) { (event: EventLog.Event) in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(event.date.formatted(date: .omitted, time: .standard))
                                 .font(.caption2.monospacedDigit())
@@ -54,7 +55,7 @@ struct DiagnosticsView: View {
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     do {
-                        shared = SharedFiles([try diagnostics.reportFile(model: model)])
+                        shared = SharedFiles(urls: [try diagnostics.reportFile(model: model)])
                     } catch {
                         problem = error.localizedDescription
                     }
@@ -73,6 +74,11 @@ struct DiagnosticsView: View {
         } message: {
             Text(problem ?? "")
         }
+    }
+
+    /// The latest events, newest first.
+    private static func latest(_ events: [EventLog.Event]) -> [EventLog.Event] {
+        Array(events.suffix(80).reversed())
     }
 
     private func lines(_ title: LocalizedStringResource, _ lines: [Diagnostics.Line], empty: LocalizedStringResource?) -> some View {

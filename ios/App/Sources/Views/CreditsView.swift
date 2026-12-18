@@ -1,24 +1,20 @@
 import OscuruCore
+import OscuruFlow
 import StoreKit
 import SwiftUI
 
 /// The person's credits: what is left, and the packs that buy more. The one place they are bought,
 /// reached from Settings, and from the composer when there is no credit left.
 struct CreditsView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
+    @Bindable var screen: CreditsScreen
     /// Opened on its own (from the composer) rather than from Settings: it then closes with Done.
-    private let standalone: Bool
-    /// The pack being bought, while the App Store and the server handle it.
-    @State private var buying: Product.ID? = nil
-    @State private var verifying = false
-    @State private var problem: String? = nil
+    var standalone = false
 
-    init(standalone: Bool = false) {
-        self.standalone = standalone
+    private var account: Account { screen.account }
+
+    private func send(_ action: CreditsScreen.Action) {
+        Task { await screen.send(action) }
     }
-
-    private var account: Account { model.account }
 
     var body: some View {
         ScrollView {
@@ -40,17 +36,16 @@ struct CreditsView: View {
         .toolbar {
             if standalone {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(.commonDone) { dismiss() }
+                    Button(.commonDone) { send(.done) }
                         .accessibilityIdentifier("credits.done")
                 }
             }
         }
-        .alert(.creditsFailed, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+        .alert(.creditsFailed, isPresented: Binding(get: { screen.problem != nil }, set: { if !$0 { screen.problem = nil } })) {
             Button(.commonOk, role: .cancel) {}
         } message: {
-            Text(problem ?? "")
+            Text(screen.problem ?? "")
         }
-        .task { await account.refresh() }
     }
 
     /// What is left, large: before the App Store has said who the person is, a dash.
@@ -82,46 +77,22 @@ struct CreditsView: View {
                 ProductView(id: id)
             }
         }
-        .productViewStyle(CreditTile(buying: buying))
-        .onInAppPurchaseStart { product in buying = product.id }
-        .onInAppPurchaseCompletion { _, result in
-            do {
-                if case .success(let verification) = try result.get() { try await account.deliver(verification) }
-            } catch let error as ModelError {
-                problem = L10n.message(for: error)
-            } catch {
-                problem = error.localizedDescription
-            }
-            buying = nil
-        }
+        .productViewStyle(CreditTile(buying: screen.buying) { send(.buy(pack: $0)) })
     }
 
     private var verifyButton: some View {
-        Button(action: verify) {
+        Button { send(.verify) } label: {
             HStack(spacing: 8) {
                 Text(.creditsVerify)
-                if verifying { ProgressView() }
+                if screen.verifying { ProgressView() }
             }
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.capsule)
         .controlSize(.large)
-        .disabled(verifying)
+        .disabled(screen.verifying)
         .accessibilityIdentifier("credits.verify")
-    }
-
-    private func verify() {
-        guard !verifying else { return }
-        verifying = true
-        Task {
-            defer { verifying = false }
-            do {
-                try await account.verify()
-            } catch {
-                problem = error.localizedDescription
-            }
-        }
     }
 }
 
@@ -129,6 +100,8 @@ struct CreditsView: View {
 private struct CreditTile: ProductViewStyle {
     /// The pack being bought; the others wait.
     let buying: Product.ID?
+    /// Buys a pack, through `CreditsScreen` (the App Store, then the server).
+    let buy: (Product.ID) -> Void
 
     @ViewBuilder
     func makeBody(configuration: Configuration) -> some View {
@@ -136,7 +109,7 @@ private struct CreditTile: ProductViewStyle {
         case .success(let product):
             let credits = CreditPack.credits(product.id)
             Button {
-                configuration.purchase()
+                buy(product.id)
             } label: {
                 tile {
                     if buying == product.id {

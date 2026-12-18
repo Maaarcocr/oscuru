@@ -9,9 +9,11 @@
 #     ios/Packages/OscuruKit/Vendor/WGPUNative.xcframework (static libraries).
 #   - Linux: the same release's library as published in the wgpu package on PyPI, for the tests;
 #     Mesa's software Vulkan (lavapipe, `mesa-vulkan-drivers`) runs it without a graphics card.
+#   - Android: the official release archive for arm64 phones, into Vendor/android-aarch64, for
+#     cross-building the platform-free modules with Swift's Android SDK.
 #
 # Builds and CI call it; safe to run again: what is already there and correct is kept.
-# WEBGPU_PLATFORMS="apple linux" chooses what to fetch (default: this machine's).
+# WEBGPU_PLATFORMS="apple linux android" chooses what to fetch (default: this machine's).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENDOR="$ROOT/ios/Packages/OscuruKit/Vendor"
@@ -229,6 +231,20 @@ apple() {
   echo "wgpu-native $VERSION for Apple: $out"
 }
 
+android() {
+  local expected="721741f1b05a20c1738166bedf7a5efb2ba4b382da689526d3fc33de22bdd573" name="wgpu-android-aarch64-release.zip"
+  local out="$VENDOR/android-aarch64"
+  if [[ -f "$out/libwgpu_native.so" && -f "$out/.source" && "$(cat "$out/.source")" == "$expected" ]]; then return; fi
+  download "$expected" "$name" "https://github.com/gfx-rs/wgpu-native/releases/download/v$VERSION/$name"
+  rm -rf "$out" && mkdir -p "$out"
+  python3 -I -c '
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as archive, open(sys.argv[2], "wb") as out:
+    out.write(archive.read("lib/libwgpu_native.so"))' "$CACHE/$name" "$out/libwgpu_native.so"
+  echo "$expected" > "$out/.source"
+  echo "wgpu-native $VERSION for Android: $out"
+}
+
 # Camera files other than DNG. Build only the objects in the upstream unpack-only
 # makefile. No LibRaw development, image writing, demosaic or colour processing.
 camera_raw() {
@@ -305,6 +321,7 @@ for platform in $platforms; do
   case "$platform" in
     apple) apple; onnxruntime_apple ;;
     linux) linux; onnxruntime ;;
-    *) echo "Unknown platform $platform (apple or linux)" >&2; exit 1 ;;
+    android) android ;;
+    *) echo "Unknown platform $platform (apple, linux or android)" >&2; exit 1 ;;
   esac
 done

@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import OscuruCore
-import OscuruEngine
 
 /// A photo kept in the app. Its folder in the documents directory holds:
 ///
@@ -9,22 +8,22 @@ import OscuruEngine
 ///     doc.json         this record: what the engine reported, and a copy of the photo's settings now
 ///     thumb.jpg        the library thumbnail
 ///     conversation/    the thread with the assistant: transcript.jsonl and the pictures it was sent
-struct PhotoDocument: Codable, Identifiable, Equatable {
-    var id: String
-    var name: String
-    var addedAt: Date
-    var originalFile: String
-    var info: PhotoInfo
+public struct PhotoDocument: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var addedAt: Date
+    public var originalFile: String
+    public var info: PhotoInfo
     /// The photo's settings now: a copy of what its conversation last recorded, kept here so the
     /// library can show and export photos without opening their conversations.
-    var state: EditingState
+    public var state: EditingState
     /// Changes when the thumbnail is redrawn, so views showing it reload.
-    var thumbnailStamp = 0
+    public var thumbnailStamp = 0
 }
 
 extension PhotoDocument {
     /// The photo's name, usable as a file name (without an extension).
-    var fileName: String {
+    public var fileName: String {
         let name = (name as NSString).deletingPathExtension
             .replacingOccurrences(of: ":", with: ".")
             .replacingOccurrences(of: "/", with: "-")
@@ -33,7 +32,7 @@ extension PhotoDocument {
 
     /// When the photo was taken, from its capture details (the camera's local time); when it has
     /// none, when it was added. The library is ordered and split into days by it, as in Photos.
-    @MainActor var takenAt: Date {
+    @MainActor public var takenAt: Date {
         guard let text = info.dateTaken else { return addedAt }
         if let known = PhotoDocument.captureTimes[text] { return known ?? addedAt }
         let parsed = PhotoDocument.captureTime.date(from: text)
@@ -42,7 +41,7 @@ extension PhotoDocument {
     }
 
     /// Newest first: by when taken, then by when added.
-    @MainActor func isBefore(_ other: PhotoDocument) -> Bool {
+    @MainActor public func isBefore(_ other: PhotoDocument) -> Bool {
         (takenAt, addedAt) > (other.takenAt, other.addedAt)
     }
 
@@ -60,22 +59,22 @@ extension PhotoDocument {
 
 @MainActor
 @Observable
-final class Library {
-    private(set) var photos: [PhotoDocument] = []
+public final class Library {
+    public private(set) var photos: [PhotoDocument] = []
     private let root: URL
-    private let engine: Engine
+    private let engine: any PhotoEngine
 
-    init(root: URL, engine: Engine) {
+    public init(root: URL, engine: any PhotoEngine) {
         self.root = root
         self.engine = engine
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         load()
     }
 
-    func folder(_ id: String) -> URL { root.appending(path: id, directoryHint: .isDirectory) }
-    func originalURL(_ document: PhotoDocument) -> URL { folder(document.id).appending(path: document.originalFile) }
-    func thumbnailURL(_ id: String) -> URL { folder(id).appending(path: "thumb.jpg") }
-    func document(_ id: String) -> PhotoDocument? { photos.first { $0.id == id } }
+    public func folder(_ id: String) -> URL { root.appending(path: id, directoryHint: .isDirectory) }
+    public func originalURL(_ document: PhotoDocument) -> URL { folder(document.id).appending(path: document.originalFile) }
+    public func thumbnailURL(_ id: String) -> URL { folder(id).appending(path: "thumb.jpg") }
+    public func document(_ id: String) -> PhotoDocument? { photos.first { $0.id == id } }
 
     private func load() {
         let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
@@ -102,7 +101,7 @@ final class Library {
     /// `framing` is the crop a camera zoomed between lenses framed it with; `shot`, the RAW frames
     /// the camera merged into the file, when it took more than one: they are kept beside it
     /// (`FrameSet`), so that the assistant can merge them another way.
-    func add(from source: URL, name: String? = nil, framing: Crop? = nil, shot: (set: FrameSet, frames: [Data])? = nil) async throws -> PhotoDocument {
+    public func add(from source: URL, name: String? = nil, framing: Crop? = nil, shot: (set: FrameSet, frames: [Data])? = nil) async throws -> PhotoDocument {
         let originalFile = "original.\(source.pathExtension.isEmpty ? "img" : source.pathExtension.lowercased())"
         let set = shot?.set
         let frames = shot?.frames ?? []
@@ -137,8 +136,7 @@ final class Library {
                     if let framing { info.defaults.framing = framing }
                     info.frames = frames
                     let start = EditingState(defaults: info.defaults)
-                    let jpeg = try engine.jpeg(
-                        id: session, state: start, defaults: info.defaults, options: RenderOptions(maxEdge: PhotoRenderer.thumbnailEdge), quality: 0.8)
+                    let jpeg = try engine.jpeg(id: session, state: start, defaults: info.defaults, maxEdge: PhotoRenderer.thumbnailEdge, region: nil, quality: 0.8)
                     return (originalFile, info, start, jpeg)
                 }
             }
@@ -160,13 +158,13 @@ final class Library {
     }
 
     /// Keeps the photo's settings after a change.
-    func save(id: String, state: EditingState) {
+    public func save(id: String, state: EditingState) {
         guard var document = document(id), document.state != state else { return }
         document.state = state
         write(document)
     }
 
-    func saveThumbnail(id: String, jpeg: Data) {
+    public func saveThumbnail(id: String, jpeg: Data) {
         guard var document = document(id) else { return }
         try? jpeg.write(to: thumbnailURL(id), options: .atomic)
         document.thumbnailStamp += 1
@@ -174,9 +172,9 @@ final class Library {
     }
 
     /// Where the photo's conversation with the assistant is kept (see `Transcript`).
-    func conversationFolder(_ id: String) -> URL { folder(id).appending(path: "conversation", directoryHint: .isDirectory) }
+    public func conversationFolder(_ id: String) -> URL { folder(id).appending(path: "conversation", directoryHint: .isDirectory) }
 
-    func delete(id: String) {
+    public func delete(id: String) {
         try? FileManager.default.removeItem(at: folder(id))
         photos.removeAll { $0.id == id }
     }
@@ -193,7 +191,7 @@ final class Library {
     }
 
     /// How much room the kept frames take, in bytes.
-    func keptFramesSize() async -> Int64 {
+    public func keptFramesSize() async -> Int64 {
         let root = root
         return await Task.detached {
             Library.keptFrames(in: root).reduce(Int64(0)) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
@@ -202,7 +200,7 @@ final class Library {
 
     /// Lets go of every photo's kept frames. Each photo stays as it is merged now (the merges already
     /// made are kept); its frames can no longer be merged another way.
-    func discardKeptFrames() async {
+    public func discardKeptFrames() async {
         let root = root
         await Task.detached {
             for frame in Library.keptFrames(in: root) {

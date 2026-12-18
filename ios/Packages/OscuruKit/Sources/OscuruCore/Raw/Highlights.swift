@@ -1,5 +1,9 @@
 import Foundation
 
+#if canImport(Android)
+    import Android
+#endif
+
 /// Highlight reconstruction, stage 1 of docs/pipeline.md: the photosites that reached the sensor's
 /// clip get back a value from the channels that didn't, before demosaic.
 ///

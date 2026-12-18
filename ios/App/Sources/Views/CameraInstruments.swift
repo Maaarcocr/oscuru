@@ -1,6 +1,7 @@
 import CoreMotion
 import OscuruCore
 import SwiftUI
+import OscuruFlow
 
 /// How the frame's tones are spread, darkest on the left. Its right edge lights up when part of
 /// the frame is blown.

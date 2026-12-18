@@ -31,6 +31,7 @@ Status: first prototype (0.1).
 
 ## Engineering rules
 
+- **Screens are models; views draw them.** Every screen's state and actions live in `OscuruFlow` (platform-free), and its SwiftUI view reads the model and sends its actions, deciding nothing. What only a platform can do is a protocol in `Services`, given at launch; a system screen (picker, share sheet) is asked for through `PlatformRequests`. A new flow gets a journey in `OscuruFlowTests` before its view.
 - **One way to do each thing.** One editing path (`PhotoEditor.set`), one history (the transcript), one way to get pictures of a photo (`PhotoRenderer`), one way to turn a style into settings (`Style.applied`), one way out of the app (`AppModel.export`, which saving to Photos builds on), and on screen one Save button, one Share button, one style tile and one naming alert. Before adding a second way to do something, change the first.
 - **The transcript is the conversation.** A photo's thread and what the model is told are read from its append-only `Transcript`; nothing is kept beside it, and every step is written before it is shown. The loop starts from whatever the transcript says, so it can always pick up where it stopped (see `docs/architecture.md`, Agent).
 - **Scripts reach only `photo` and `console`.** All of the API goes through the single native bridge in `ScriptRuntime`.
@@ -45,11 +46,12 @@ Status: first prototype (0.1).
 ```sh
 ./scripts/fetch-models.sh                               # the on-device depth model (about 25 MB, not in git); builds call it
 ./scripts/fetch-webgpu.sh                               # pinned wgpu-native, LibRaw and QuickJS-ng sources for the package
-swift test --package-path ios/Packages/OscuruKit        # core, scripting and GPU on Linux and macOS, plus the Apple engine on macOS
+swift test --package-path ios/Packages/OscuruKit        # core, scripting, GPU and the app's journeys on Linux and macOS, plus the Apple engine on macOS
+swift run --package-path ios/Packages/OscuruKit oscuru-cli ls   # the app without its screens, on fixtures (docs/architecture.md)
 UPDATE_API_DOCS=1 swift test --package-path ios/Packages/OscuruKit   # after changing the photo API
 python3 scripts/check-strings.py
 (cd ios && xcodegen generate)
-./scripts/test-ios.sh                                    # macOS: UI tests in English and Italian
+./scripts/test-ios.sh                                    # macOS: app UI tests (CI: English only; UI_TEST_RUNS=en:US:light)
 ./scripts/app-store-screenshots.sh                      # macOS: the App Store's captures; node scripts/app-store/compose.js captions them
 (cd server && npm ci && npm run check && npm test)      # the server (Node 22.18+); end-to-end run in server/README.md
 ```
@@ -62,7 +64,7 @@ python3 scripts/check-strings.py
 - Change the renderer or what a stage does: `OscuruGPUTests`, against the reference renderer (`docs/pipeline.md` is the contract between the stages).
 - Change the engine (opening photos, sizes, colour spaces, directions, masks, exports, RAW decoding): `OscuruEngineTests`.
 - Change the scripting environment or the photo API: `OscuruScriptingTests`.
-- New user-facing flows: extend `OscuruUITests` (it runs against a sample photo and a played-back model, `-ui-testing`), finding elements by accessibility identifier.
+- New user-facing flows, or a change to what a screen does: a journey in `OscuruFlowTests` (Linux, fast), and extend `OscuruUITests` (it runs against a sample photo and a played-back model, `-ui-testing`), finding elements by accessibility identifier.
 - A change to a screen the App Store shows: run the App Store screenshots workflow (`AppStoreScreenshots`, on the photos in `ios/Tests/Showcase`; words in `scripts/app-store/captions.json`), and see `docs/app-store.md`.
 
 ## Git
