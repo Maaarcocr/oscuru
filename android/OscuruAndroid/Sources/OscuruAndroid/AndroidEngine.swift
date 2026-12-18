@@ -66,7 +66,7 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
         return renderer
     }
 
-    /// Opens the graphics processor and compiles the renderer's kernels, so the first photo doesn't
+    /// Opens the graphics processor and compiles the renderer's and decoder's kernels, so the first photo doesn't
     /// wait for them. On a thread of its own, at launch; a render meanwhile waits only for the kernel
     /// it needs.
     public func warmUp() {
@@ -74,6 +74,14 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
         do {
             let renderer = try drawing.withLock { try self.renderer() }
             try renderer.warmUp()
+            // Then a made-up camera file opened and drawn as a photo is, for the decoder's kernels.
+            let file = FileManager.default.temporaryDirectory.appending(path: "oscuru-warm-up.dng")
+            try RawSource.madeUpFile().write(to: file)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let id = "warm-up"
+            let info = try open(id: id, url: file)
+            defer { close(id: id) }
+            _ = try render(id: id, state: EditingState(defaults: info.defaults), defaults: info.defaults, maxEdge: 256)
             oscuru_host_log("Engine: warmed up in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
         } catch {
             oscuru_host_log("Engine: could not warm up: \(error)")

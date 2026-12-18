@@ -1,14 +1,22 @@
 import Foundation
 import OscuruAndroid
 import OscuruCore
+import OscuruGPU
 
 /// What the Android app does, headless on Linux (Mesa's software Vulkan): a RAW file added,
 /// opened, edited by the played-back assistant, and each version drawn by the real engine.
 ///
 ///     swift run OscuruAndroidCheck photo.dng [out-folder]
 ///
+/// OSCURU_WARM_UP=1 runs the launch's warm-up alone, naming each kernel it compiles.
 /// OSCURU_PROMPT asks for something else ("Darken the sky": a masked edit; the sky is the top
 /// third, standing in for SAM 3.1).
+if ProcessInfo.processInfo.environment["OSCURU_WARM_UP"] != nil {
+    // What the app compiles at launch, each kernel by name.
+    GPU.trace = { print($0) }
+    AndroidEngine().warmUp()
+    exit(0)
+}
 if ProcessInfo.processInfo.environment["OSCURU_GPU_PROBE"] != nil {
     AndroidApp.probeRenderer()
     exit(0)
