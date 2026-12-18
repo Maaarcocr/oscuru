@@ -21,7 +21,7 @@ extern void _dispatch_main_queue_callback_4CF(void *message);
 
 static JavaVM *vm;
 static jclass hostClass;
-static jmethodID answeredMethod, changedMethod, picturedMethod, jpegMethod;
+static jmethodID answeredMethod, changedMethod, picturedMethod, jpegMethod, decodeMethod, saveMethod;
 
 static JNIEnv *env_here(void) {
     JNIEnv *env = NULL;
@@ -51,6 +51,8 @@ JNIEXPORT void JNICALL Java_com_oscuru_app_Oscuru_start(JNIEnv *env, jclass cls,
     changedMethod = (*env)->GetStaticMethodID(env, cls, "changed", "()V");
     picturedMethod = (*env)->GetStaticMethodID(env, cls, "pictured", "(I[BII)V");
     jpegMethod = (*env)->GetStaticMethodID(env, cls, "jpeg", "([BIII)[B");
+    decodeMethod = (*env)->GetStaticMethodID(env, cls, "decode", "(Ljava/lang/String;[I)[B");
+    saveMethod = (*env)->GetStaticMethodID(env, cls, "save", "(Ljava/lang/String;)Z");
     // Swift's main actor is Android's main thread: the main queue is drained by its looper.
     ALooper *looper = ALooper_forThread();
     ALooper_addFd(looper, _dispatch_get_main_queue_handle_4CF(), ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, drain_main_queue, NULL);
@@ -120,6 +122,42 @@ uint8_t *oscuru_host_jpeg(const uint8_t *rgba, int32_t width, int32_t height, in
     return out;
 }
 
+uint16_t *oscuru_host_decode(const char *path, int32_t *width, int32_t *height) {
+    JNIEnv *env = env_here();
+    if (!env) return NULL;
+    jstring file = (*env)->NewStringUTF(env, path);
+    jintArray size = (*env)->NewIntArray(env, 2);
+    jbyteArray pixels = (jbyteArray)(*env)->CallStaticObjectMethod(env, hostClass, decodeMethod, file, size);
+    (*env)->DeleteLocalRef(env, file);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    uint16_t *out = NULL;
+    if (pixels) {
+        jint wh[2];
+        (*env)->GetIntArrayRegion(env, size, 0, 2, wh);
+        jsize n = (*env)->GetArrayLength(env, pixels);
+        out = malloc((size_t)n);
+        (*env)->GetByteArrayRegion(env, pixels, 0, n, (jbyte *)out);
+        *width = wh[0];
+        *height = wh[1];
+        (*env)->DeleteLocalRef(env, pixels);
+    }
+    (*env)->DeleteLocalRef(env, size);
+    return out;
+}
+
+int32_t oscuru_host_save(const char *path) {
+    JNIEnv *env = env_here();
+    if (!env) return 0;
+    jstring file = (*env)->NewStringUTF(env, path);
+    jboolean saved = (*env)->CallStaticBooleanMethod(env, hostClass, saveMethod, file);
+    (*env)->DeleteLocalRef(env, file);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        return 0;
+    }
+    return saved ? 1 : 0;
+}
+
 void oscuru_host_log(const char *message) { __android_log_write(ANDROID_LOG_INFO, "Oscuru", message); }
 
 #else
@@ -128,6 +166,8 @@ void oscuru_host_answer(int32_t id, const char *json, size_t length) {}
 void oscuru_host_changed(void) {}
 void oscuru_host_picture(int32_t id, const uint8_t *rgba, int32_t width, int32_t height) {}
 uint8_t *oscuru_host_jpeg(const uint8_t *rgba, int32_t width, int32_t height, int32_t quality, size_t *length) { return NULL; }
+uint16_t *oscuru_host_decode(const char *path, int32_t *width, int32_t *height) { return NULL; }
+int32_t oscuru_host_save(const char *path) { return 0; }
 void oscuru_host_log(const char *message) { fprintf(stderr, "%s\n", message); }
 
 #endif

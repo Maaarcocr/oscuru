@@ -8,8 +8,9 @@ import OscuruScripting
 
 /// The engine on Android: Oscuru's own RAW developer and renderer (OscuruRaw, OscuruGPU), on the
 /// phone's Vulkan through WebGPU. The same stages the iPhone draws with, without Apple's parts:
-/// RAW files only for now (a JPEG or HEIC needs Android's decoder handed in, as ImageIO is on the
-/// iPhone), and no masks found by models, depth or frame merges.
+/// RAW files through Oscuru's own developer, other pictures (JPEG, HEIC, PNG, WebP) decoded by
+/// Android (ImageDecoder) as ImageIO decodes them on the iPhone; no masks found by models, depth or
+/// frame merges yet.
 public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
     /// A picture as this engine makes it: 8-bit sRGB, RGBA, top row first.
     public final class Bitmap: @unchecked Sendable {
@@ -30,10 +31,11 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
 
     private final class Photo {
         let info: PhotoInfo
-        let facts: RawFacts
+        /// What Oscuru's developer read of a RAW file; nil for a picture.
+        let facts: RawFacts?
         let developments: KeptDevelopments
 
-        init(info: PhotoInfo, facts: RawFacts, developments: KeptDevelopments) {
+        init(info: PhotoInfo, facts: RawFacts?, developments: KeptDevelopments) {
             self.info = info
             self.facts = facts
             self.developments = developments
@@ -55,14 +57,25 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
         return renderer
     }
 
+    private static let rawExtensions: Set<String> = [
+        "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "srw", "3fr", "erf", "mos", "mrw", "x3f", "iiq", "gpr", "raw",
+    ]
+
     public func open(id: String, url: URL) throws -> PhotoInfo {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
-        let source: RawSource
-        do {
-            source = try RawSource(data: data)
-        } catch {
-            throw CannotOpen(description: "\(url.lastPathComponent) is not a RAW file Oscuru reads on Android yet (\(error))")
+        let photo: Photo
+        if let source = try? RawSource(data: data) {
+            photo = Self.raw(source, url: url)
+        } else if !Self.rawExtensions.contains(url.pathExtension.lowercased()), let picture = try Self.picture(url) {
+            photo = picture
+        } else {
+            throw CannotOpen(description: "\(url.lastPathComponent) is not a photo Oscuru reads on Android yet")
         }
+        lock.withLock { photos[id] = photo }
+        return photo.info
+    }
+
+    private static func raw(_ source: RawSource, url: URL) -> Photo {
         let facts = source.facts
         var info = PhotoInfo(
             fileName: url.lastPathComponent, typeIdentifier: "com.adobe.raw-image", isRaw: true, width: source.width, height: source.height,
@@ -76,9 +89,29 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
         info.focalLength = facts.capture.focalLength
         info.focalLength35mm = facts.capture.focalLength35mm
         info.dateTaken = facts.capture.dateTimeOriginal
-        let photo = Photo(info: info, facts: facts, developments: KeptDevelopments(source))
-        lock.withLock { photos[id] = photo }
-        return info
+        return Photo(info: info, facts: facts, developments: KeptDevelopments(source))
+    }
+
+    /// A picture Android decodes: upright, in extended linear sRGB half floats, kept whole while open.
+    private static func picture(_ url: URL) throws -> Photo? {
+        var width: Int32 = 0
+        var height: Int32 = 0
+        guard let decoded = oscuru_host_decode(url.path, &width, &height), width > 0, height > 0 else { return nil }
+        let pixels = Data(bytesNoCopy: decoded, count: Int(width) * Int(height) * 8, deallocator: .free)
+        let w = Int(width), h = Int(height)
+        let source = RasterSource(width: w, height: h, orientation: 1) { _, _ in
+            RasterSource.Raster(width: w, height: h) { region, buffer in
+                pixels.withUnsafeBytes { all in
+                    for row in 0..<region.height {
+                        let from = ((region.y + row) * w + region.x) * 8
+                        buffer.baseAddress!.advanced(by: row * region.width * 8).copyMemory(from: all.baseAddress!.advanced(by: from), byteCount: region.width * 8)
+                    }
+                }
+            }
+        }
+        let types = ["heic": "public.heic", "heif": "public.heif", "png": "public.png", "webp": "org.webmproject.webp"]
+        let info = PhotoInfo(fileName: url.lastPathComponent, typeIdentifier: types[url.pathExtension.lowercased()] ?? "public.jpeg", isRaw: false, width: w, height: h)
+        return Photo(info: info, facts: nil, developments: KeptDevelopments(source))
     }
 
     public func close(id: String) {
@@ -99,8 +132,8 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
 
     private func plan(_ photo: Photo, _ state: EditingState, _ defaults: PhotoDefaults) -> RenderPlan {
         RenderPlan(
-            state: state, defaults: defaults, aspect: Double(photo.info.width) / Double(photo.info.height), camera: photo.facts.make,
-            orientation: (1...8).contains(photo.facts.orientation) ? photo.facts.orientation : 1, output: RenderPlan.Output(space: .sRGB),
+            state: state, defaults: defaults, aspect: Double(photo.info.width) / Double(photo.info.height), camera: photo.facts?.make,
+            orientation: photo.facts.map { (1...8).contains($0.orientation) ? $0.orientation : 1 } ?? 1, output: RenderPlan.Output(space: .sRGB),
             rawFacts: photo.facts, focalLength35mm: photo.info.focalLength35mm)
     }
 

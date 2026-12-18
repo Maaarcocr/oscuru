@@ -223,11 +223,14 @@ public final class RequestScreen: Screen {
         var kind: String
         var owner: String
         var files: [String]?
+        /// The files to share, where they are: what a host hands its share sheet.
+        var paths: [String]?
         var busy: Bool
     }
 
     public var state: State {
         var files: [String]?
+        var paths: [String]?
         let kind: String
         switch request.kind {
         case .photos: kind = "photos"
@@ -237,8 +240,9 @@ public final class RequestScreen: Screen {
         case .share(let urls):
             kind = "share"
             files = urls.map(\.lastPathComponent)
+            paths = urls.map(\.path)
         }
-        return State(kind: kind, owner: request.owner, files: files, busy: false)
+        return State(kind: kind, owner: request.owner, files: files, paths: paths, busy: false)
     }
 
     public var actions: [ActionInfo] {

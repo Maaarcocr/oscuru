@@ -14,5 +14,11 @@ void oscuru_host_picture(int32_t id, const uint8_t *rgba, int32_t width, int32_t
 /// RGBA8 encoded as a JPEG by Android's own encoder (Bitmap.compress). Returns a malloc'd buffer
 /// the caller frees, or null.
 uint8_t *oscuru_host_jpeg(const uint8_t *rgba, int32_t width, int32_t height, int32_t quality, size_t *length);
+/// A JPEG, HEIC, PNG or WebP picture decoded by Android (ImageDecoder), upright, in extended linear
+/// sRGB as premultiplied RGBA half floats, top row first. Returns a malloc'd buffer the caller
+/// frees, or null when Android cannot read it.
+uint16_t *oscuru_host_decode(const char *path, int32_t *width, int32_t *height);
+/// Adds a photo file to the person's gallery (MediaStore, Pictures/Oscuru). 1 when added.
+int32_t oscuru_host_save(const char *path);
 /// A line in Android's log (logcat, tag "Oscuru").
 void oscuru_host_log(const char *message);

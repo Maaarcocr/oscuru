@@ -10,8 +10,8 @@ android {
     }
     defaultConfig {
         applicationId = "com.oscuru.app"
-        // Swift's SDK for Android builds for API 28 and later.
-        minSdk = 28
+        // Swift's SDK for Android builds for API 28 and later; 29 adds to the gallery without a permission.
+        minSdk = 29
         targetSdk = 36
         versionCode = 1
         versionName = "0.1"
@@ -38,4 +38,5 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.ui:ui")
+    implementation("androidx.core:core-ktx:1.19.0")
 }

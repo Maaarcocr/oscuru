@@ -1,6 +1,8 @@
 package com.oscuru.app
 
 import android.content.Context
+import android.content.Intent
+import androidx.core.content.FileProvider
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
@@ -41,6 +43,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -56,6 +60,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
@@ -98,7 +104,7 @@ class MainActivity : ComponentActivity() {
                     var ready by remember { mutableStateOf(false) }
                     LaunchedEffect(Unit) {
                         val resources = withContext(Dispatchers.IO) { unpackResources(context) }
-                        Oscuru.start(File(context.filesDir, "oscuru"), resources)
+                        Oscuru.start(context, File(context.filesDir, "oscuru"), resources)
                         ready = true
                     }
                     val tree = Oscuru.tree
@@ -178,7 +184,7 @@ private fun HomeScreen(home: Screen, root: File) {
             if (photos.isEmpty() && styles.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        "Add a RAW photo and tell Oscuru how you want it to look.",
+                        "Add a photo and tell Oscuru how you want it to look.",
                         style = MaterialTheme.typography.bodyLarge,
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -243,7 +249,18 @@ private fun Thumbnail(file: File, photo: JSONObject, open: () -> Unit) {
 private fun PhotoScreen(tree: Screen, photo: Screen) {
     val scope = rememberCoroutineScope()
     val conversation = tree.find("conversation")
+    val snackbars = remember { SnackbarHostState() }
+    val saved = photo.state.optInt("saved")
+    var savedBefore by remember { mutableStateOf(saved) }
+    LaunchedEffect(saved) {
+        if (saved > savedBefore) snackbars.showSnackbar("Saved to Pictures › Oscuru")
+        savedBefore = saved
+    }
+    LaunchedEffect(photo.state.optString("exportProblem")) {
+        if (!photo.state.isNull("exportProblem")) snackbars.showSnackbar(photo.state.optString("exportProblem"))
+    }
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbars) },
         topBar = {
             CenterAlignedTopAppBar(
                 title = { Text(photo.state.optString("title")) },
@@ -252,11 +269,22 @@ private fun PhotoScreen(tree: Screen, photo: Screen) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
+                actions = {
+                    if (photo.takes("save")) {
+                        IconButton(onClick = { scope.launch { Oscuru.act("save") } }) { Icon(Icons.Outlined.SaveAlt, contentDescription = "Save") }
+                    }
+                    if (photo.takes("share")) {
+                        IconButton(onClick = { scope.launch { Oscuru.act("share", JSONObject().put("original", false)) } }) {
+                            Icon(Icons.Filled.Share, contentDescription = "Share")
+                        }
+                    }
+                },
             )
         },
         bottomBar = { if (conversation != null) Composer(conversation) },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
+            if (photo.state.optBoolean("busy") && conversation != null) LinearProgressIndicator(Modifier.fillMaxWidth())
             when {
                 conversation != null -> Thread(conversation)
                 !photo.state.isNull("problem") ->
@@ -392,12 +420,29 @@ private fun PlatformRequest(request: Screen) {
             }
         }
     }
+    val sheet = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        scope.launch { Oscuru.act("done") }
+    }
     LaunchedEffect(request.state.toString()) {
         when (kind) {
             "photos", "photoFiles" -> picker.launch(arrayOf("image/*", "application/octet-stream"))
+            "share" -> sheet.launch(shareIntent(context, request.state.optJSONArray("paths").strings().map(::File)))
             else -> Oscuru.act(if (request.takes("cancel")) "cancel" else "done")
         }
     }
+}
+
+/** Android's share sheet for the files the application made. */
+private fun shareIntent(context: Context, files: List<File>): Intent {
+    val uris = ArrayList(files.map { FileProvider.getUriForFile(context, "com.oscuru.app.files", it) })
+    val send = if (uris.size == 1) {
+        Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+    } else {
+        Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+    }
+    send.type = files.firstOrNull()?.let { Oscuru.mimeType(it) } ?: "image/jpeg"
+    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    return Intent.createChooser(send, null)
 }
 
 private fun copyPicked(context: Context, uri: Uri): File {

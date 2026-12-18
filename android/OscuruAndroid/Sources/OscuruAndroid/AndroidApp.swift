@@ -25,6 +25,9 @@ public final class AndroidApp {
         fixtures = Fixtures(root: root)
         var services = fixtures.services(model: ScriptedModel(delay: modelDelay))
         services.engine = AndroidEngine()
+        #if os(Android)
+        services.photoLibrary = AndroidPhotoLibrary()
+        #endif
         app = AppModel(services: services)
         driver = Driver(app: app)
         channel = DriverProtocol(driver: driver)

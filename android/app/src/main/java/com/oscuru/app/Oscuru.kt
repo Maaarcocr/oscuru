@@ -1,6 +1,12 @@
 package com.oscuru.app
 
+import android.content.ContentValues
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorSpace
+import android.graphics.ImageDecoder
+import android.provider.MediaStore
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.getValue
@@ -39,9 +45,12 @@ object Oscuru {
     private var refreshAgain = false
     private val main = Handler(Looper.getMainLooper())
 
-    fun start(root: java.io.File, resources: java.io.File) {
+    private lateinit var context: Context
+
+    fun start(context: Context, root: java.io.File, resources: java.io.File) {
         if (started) return
         started = true
+        this.context = context.applicationContext
         start(root.path, resources.path)
     }
 
@@ -105,6 +114,55 @@ object Oscuru {
         bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
         bitmap.recycle()
         return out.toByteArray()
+    }
+
+    /**
+     * A JPEG, HEIC, PNG or WebP picture for the engine, decoded by Android in its own colour space and
+     * drawn upright into extended linear sRGB half floats. `size` gets its width and height. Any thread.
+     */
+    @JvmStatic fun decode(path: String, size: IntArray): ByteArray? = try {
+        val decoded = ImageDecoder.decodeBitmap(ImageDecoder.createSource(java.io.File(path))) { decoder, _, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+        val linear = Bitmap.createBitmap(
+            decoded.width, decoded.height, Bitmap.Config.RGBA_F16, true, ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB),
+        )
+        Canvas(linear).drawBitmap(decoded, 0f, 0f, null)
+        decoded.recycle()
+        val bytes = ByteBuffer.allocate(linear.byteCount)
+        linear.copyPixelsToBuffer(bytes)
+        size[0] = linear.width
+        size[1] = linear.height
+        linear.recycle()
+        bytes.array()
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Adds a file to the person's gallery, in Pictures/Oscuru. Any thread. */
+    @JvmStatic fun save(path: String): Boolean {
+        val file = java.io.File(path)
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
+            put(MediaStore.Images.Media.MIME_TYPE, mimeType(file))
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Oscuru")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values) ?: return false
+        resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } } ?: return false
+        values.clear()
+        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+        return true
+    }
+
+    fun mimeType(file: java.io.File): String = when (file.extension.lowercase()) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "dng" -> "image/x-adobe-dng"
+        "heic", "heif" -> "image/heic"
+        "png" -> "image/png"
+        else -> "application/octet-stream"
     }
 }
 
