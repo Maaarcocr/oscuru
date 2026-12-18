@@ -77,6 +77,8 @@ public final class AndroidApp {
         }
         let noLocals = within("tone_display", "let count = data[o + 3u];", "let count = 0u;")
         let variants = [
+            GPUProbe.Variant(name: "whole"),
+            GPUProbe.Variant(name: "only TONE_CURVE", edit: keeping(["TONE_CURVE"])),
             GPUProbe.Variant(name: "raised", edit: with("raised")),
             GPUProbe.Variant(name: "raised, no local loop", edit: with("raised", [noLocals])),
             GPUProbe.Variant(name: "raised, whole only", edit: with("raised", [

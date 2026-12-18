@@ -453,17 +453,23 @@ fn level_active(setting: u32, slider: u32) -> bool {
 
 fn level_adjust(e: f32, s: u32, setting: u32) -> f32 {
     let at = setting + 1u + 3u * s;
-    let row_a = data[at + 1u];
-    let row_b = data[at + 2u];
-    if (row_a == NONE && row_b == NONE) { return e; }
+    let rows = vec2u(data[at + 1u], data[at + 2u]);
+    if (rows.x == NONE && rows.y == NONE) { return e; }
     let w = real(at);
-    let a = tone_level_row(e, s, row_a, data[setting]);
-    let b = tone_level_row(e, s, row_b, data[setting]);
-    return clamp((1.0 - w) * a + w * b, 0.0, 1.0);
+    var ends = vec2f(0.0);
+    for (var r = 0u; r < rolled(2u); r++) { ends[r] = tone_level_row(e, s, rows[r], data[setting]); }
+    return clamp((1.0 - w) * ends.x + w * ends.y, 0.0, 1.0);
 }
 
 fn lower_black(v: f32, setting: u32) -> f32 {
     return srgb_decode(level_adjust(srgb_encode(max(0.0, v)), 0u, setting));
+}
+
+// A loop's length the compiler cannot see, so it keeps the loop: the PowerVR compiler on the Pixel
+// 10 Pro loses the device when the tone curve's parts (tone_display, the levels' rows) are written
+// out once per call, but compiles them called from a loop.
+fn rolled(n: u32) -> u32 {
+    return min(n, arrayLength(&data));
 }
 
 // ReferenceRenderer.whiteMap: a colour whose largest channel passes 1 moves towards the grey of
@@ -482,7 +488,9 @@ fn tone_levels(c: vec3f, setting: u32) -> vec3f {
     var p = c;
     let lower = data[setting + 2u] < 2u;
     if (lower) {
-        p = vec3f(lower_black(p.r, setting), lower_black(p.g, setting), lower_black(p.b, setting));
+        var lowered = p;
+        for (var i = 0u; i < rolled(3u); i++) { lowered[i] = lower_black(p[i], setting); }
+        p = lowered;
     }
     let lift = !lower && level_active(setting, 0u);
     if (lift || level_active(setting, 1u)) {
@@ -507,8 +515,11 @@ fn tone_levels(c: vec3f, setting: u32) -> vec3f {
     if (!level_active(setting, 2u)) { return p; }
     let low = min(p.r, min(p.g, p.b));
     let high = max(p.r, max(p.g, p.b));
-    let a = srgb_decode(level_adjust(srgb_encode(max(0.0, low)), 2u, setting));
-    let b = srgb_decode(level_adjust(srgb_encode(max(0.0, high)), 2u, setting));
+    let span = vec2f(low, high);
+    var ends = vec2f(0.0);
+    for (var i = 0u; i < rolled(2u); i++) { ends[i] = srgb_decode(level_adjust(srgb_encode(max(0.0, span[i])), 2u, setting)); }
+    let a = ends.x;
+    let b = ends.y;
     if (high == low) { return vec3f(a); }
     return vec3f(a) + (p - vec3f(low)) / (high - low) * (b - a);
 }
@@ -624,13 +635,18 @@ fn raised_scene(p: vec3f, gain: f32, o: u32) -> vec3f {
 fn raised_whites(p: vec3f, o: u32, white: f32, shift: f32, position: vec2i) -> vec3f {
     let stretch = real(o + 15u) * max(0.0, real(o + 16u) - (white + shift + log2(real(o + 7u))));
     let rest = data[o + 17u];
-    let whole = tone_display(raised_scene(p, raised_gain(luminance(p), o, white, stretch), o), o, rest, position);
     let own = select(vec3f(1.0), vec3f(raised_gain(p.r, o, white, stretch), raised_gain(p.g, o, white, stretch),
                                        raised_gain(p.b, o, white, stretch)), p > vec3f(0.0));
-    let r = tone_display(raised_scene(p, own.r, o), o, rest, position).r;
-    let g = tone_display(raised_scene(p, own.g, o), o, rest, position).g;
-    let b = tone_display(raised_scene(p, own.b, o), o, rest, position).b;
-    return 0.5 * whole + 0.5 * vec3f(r, g, b);
+    // The whole picture, then each channel: one tone_display in a loop (`rolled`).
+    var whole = vec3f(0.0);
+    var each = vec3f(0.0);
+    for (var i = 0u; i < rolled(4u); i++) {
+        var gain = 0.0;
+        if (i == 0u) { gain = raised_gain(luminance(p), o, white, stretch); } else { gain = own[i - 1u]; }
+        let toned = tone_display(raised_scene(p, gain, o), o, rest, position);
+        if (i == 0u) { whole = toned; } else { each[i - 1u] = toned[i - 1u]; }
+    }
+    return 0.5 * whole + 0.5 * each;
 }
 
 // ReferenceRenderer.toneDisplay: the curve's output for scene light `scene`, then `global` levels (or NONE).
