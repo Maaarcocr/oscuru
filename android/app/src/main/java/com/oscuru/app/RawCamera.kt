@@ -619,6 +619,7 @@ object RawCamera {
                 }
                 done(Result.success(Triple(out.toByteArray(), metadata.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L, metadata.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0)))
             } catch (e: Exception) {
+                Log.w("Oscuru", "Camera: could not write the DNG", e)
                 done(Result.failure(e))
             } finally {
                 shot.close()
@@ -645,7 +646,10 @@ object RawCamera {
 
     private fun capture(id: Int) {
         shoot(null, { reply(id, JSONObject().put("shutter", true)) }) { result ->
-            result.fold({ last(id, JSONObject(), it.first) }, { fail(id, it.message ?: "The shot failed") })
+            result.fold({ last(id, JSONObject(), it.first) }, {
+                Log.w("Oscuru", "Camera: the shot failed", it)
+                fail(id, it.message ?: "The shot failed")
+            })
         }
     }
 

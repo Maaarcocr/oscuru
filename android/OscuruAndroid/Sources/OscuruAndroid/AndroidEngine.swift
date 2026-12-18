@@ -128,9 +128,18 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
 
     public func with<T>(_ url: URL, _ work: (String, PhotoInfo) throws -> T) throws -> T {
         let id = "with-\(UUID().uuidString)"
-        let info = try open(id: id, url: url)
-        defer { close(id: id) }
-        return try work(id, info)
+        let started = Date()
+        do {
+            let info = try open(id: id, url: url)
+            defer { close(id: id) }
+            let result = try work(id, info)
+            oscuru_host_log("Engine: \(url.lastPathComponent) \(info.width)×\(info.height) opened and drawn in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+            return result
+        } catch {
+            // Logcat is all a phone test has to go on.
+            oscuru_host_log("Engine: \(url.lastPathComponent) could not be opened: \(error)")
+            throw error
+        }
     }
 
     private func photo(_ id: String) throws -> Photo {
