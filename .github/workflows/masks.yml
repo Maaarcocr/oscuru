@@ -1,7 +1,8 @@
 name: Masks
 # Scores the app's mask finder, SAM 3.1 with its image pass and detector on Core ML (what the
 # iPhone's graphics chip runs), on the reference photos (ios/Tests/MaskReference) against its ONNX
-# files' scores, and Vision (with the depth model's sky), the baseline, against FinderReference.vision.
+# files' scores, Vision (with the depth model's sky), the baseline, against FinderReference.vision,
+# and SAM 3.1 with its image pass in our own GPU kernels (OscuruNeural, on Metal).
 # It takes minutes on a Mac, so it runs only when what it measures changes: our finders, a
 # week of new macOS and Xcode images (Apple ships its models with the OS), or by hand. The models
 # Oscuru carries (ONNX) are scored on every push, in Verify's Linux job.
@@ -18,6 +19,8 @@ on:
       - ios/Packages/OscuruKit/Tests/FinderReference/**
       - ios/Packages/OscuruKit/Tests/OscuruEngineTests/VisionFinderTests.swift
       - ios/Packages/OscuruKit/Sources/OscuruONNX/**
+      - ios/Packages/OscuruKit/Sources/OscuruNeural/**
+      - ios/Packages/OscuruKit/Tests/OscuruNeuralTests/**
       - ios/Packages/OscuruKit/Tests/OscuruONNXTests/SAM3CoreMLTests.swift
       - ios/Tests/MaskReference/**
       - scripts/fetch-models.sh
@@ -78,3 +81,27 @@ jobs:
             head -c 60000 "$report"
             echo
           done
+
+  sam3-gpu:
+    name: SAM 3.1 on the GPU (our kernels, Metal) on the reference photos (macOS)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: On-device models (SAM 3.1 as ONNX files, which our kernels read)
+        env:
+          SAM3_ONNX: "1"
+        run: ./scripts/fetch-models.sh
+      - name: WebGPU, LibRaw, QuickJS-ng and ONNX Runtime
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/fetch-webgpu.sh
+      - name: How long each step of SAM 3.1's picture read takes on the GPU
+        env:
+          OSCURU_SAM3_GPU: "1"
+        run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter "SAM3GPUTests.testTheStepTimes"
+      - name: Every reference photo through SAM 3.1, its picture read on the GPU (32-bit and 16-bit matmuls), scored
+        env:
+          OSCURU_SAM3_GPU: "1"
+          OSCURU_MASK_REPORT: "1"
+        run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter "SAM3GPUTests.testTheReferencePhotos"

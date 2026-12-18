@@ -5,14 +5,16 @@ import Foundation
 public final class ONNXModel: @unchecked Sendable {
     public struct Failure: Error, CustomStringConvertible {
         public let description: String
+
+        public init(description: String) { self.description = description }
     }
 
     /// An input: its name, shape and values.
     public struct Input {
-        let name: String
-        let shape: [Int64]
-        let floats: [Float]?
-        let integers: [Int64]?
+        public let name: String
+        public let shape: [Int64]
+        public let floats: [Float]?
+        public let integers: [Int64]?
 
         public init(_ name: String, shape: [Int], _ values: [Float]) {
             precondition(shape.reduce(1, *) == values.count, "\(name): \(values.count) values for shape \(shape)")
@@ -35,6 +37,11 @@ public final class ONNXModel: @unchecked Sendable {
     public struct Output {
         public let shape: [Int]
         public let values: [Float]
+
+        public init(shape: [Int], values: [Float]) {
+            self.shape = shape
+            self.values = values
+        }
     }
 
     private let model: OpaquePointer

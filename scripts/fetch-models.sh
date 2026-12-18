@@ -13,7 +13,8 @@
 # SAM3DetectPass, about 270 MB, compiled into ios/Models like the depth model), and tap.onnx,
 # prompts.bin and the licence in ios/Models/SAM3. Elsewhere the ONNX files for all of it,
 # image.onnx (+ _data) and detect.onnx (+ _data) too (about 370 MB), into ios/ModelSources/onnx/sam3,
-# for the tests. SAM3_MODELS=0 leaves it out (CI's UI tests, where the app falls back to Vision).
+# for the tests (SAM3_ONNX=1 fetches those on macOS too, for our own GPU kernels, which read
+# image.onnx). SAM3_MODELS=0 leaves it out (CI's UI tests, where the app falls back to Vision).
 #
 # With ONNX (the default on Linux, or ONNX_MODELS=1), also the models Oscuru carries for masks
 # (`ONNXFinder`, chosen by their scores on ios/Tests/MaskReference), into ios/ModelSources/onnx:
@@ -128,7 +129,7 @@ fi
 
 if [[ -z "$SAM3_URL" || "${SAM3_MODELS:-1}" == "0" ]]; then
   echo "SAM 3.1: skipped"
-elif [[ "$(uname -s)" == "Darwin" ]]; then
+elif [[ "$(uname -s)" == "Darwin" && "${SAM3_ONNX:-0}" != "1" ]]; then
   fetch_from "$COMPILED/SAM3" "$SAM3_URL" "${SAM3_APP[@]}"
   # Left from builds that bundled every ONNX file.
   rm -f "$COMPILED"/SAM3/{image,detect}.onnx{,_data}

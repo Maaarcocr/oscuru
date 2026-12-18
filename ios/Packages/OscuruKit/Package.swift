@@ -13,6 +13,8 @@ import PackageDescription
 // OscuruScripting uses the same QuickJS-ng interpreter on every platform.
 // OscuruONNX finds subjects, people, the sky, tapped objects and depth with models Oscuru carries,
 // on ONNX Runtime, the same on every platform (scored against Vision on ios/Tests/MaskReference).
+// OscuruNeural runs neural networks' heaviest parts on the graphics processor with its own WGSL
+// kernels, on OscuruGPU's WebGPU (SAM 3.1's image pass), from the same ONNX files.
 // OscuruEngine (ImageIO, Vision, Core ML and the remaining camera fallback) is Apple-only.
 let vendor = Context.packageDirectory + "/Vendor"
 
@@ -25,6 +27,7 @@ var products: [Product] = [
     .library(name: "OscuruFixtures", targets: ["OscuruFixtures"]),
     .executable(name: "oscuru-cli", targets: ["OscuruCLI"]),
     .library(name: "OscuruONNX", targets: ["OscuruONNX"]),
+    .library(name: "OscuruNeural", targets: ["OscuruNeural"]),
 ]
 var targets: [Target] = [
     .target(name: "OscuruCore", resources: [.copy("CameraResponses.plist"), .copy("CameraLibrary.bin")]),
@@ -49,6 +52,8 @@ var targets: [Target] = [
     .testTarget(name: "OscuruFlowTests", dependencies: ["OscuruFlow", "OscuruFixtures"], swiftSettings: [.swiftLanguageMode(.v5)]),
     .target(name: "OscuruONNX", dependencies: ["OscuruCore", "CONNXRuntime"]),
     .testTarget(name: "OscuruONNXTests", dependencies: ["OscuruONNX", "FinderReference"]),
+    .target(name: "OscuruNeural", dependencies: ["OscuruCore", "OscuruGPU", "OscuruONNX"], resources: [.copy("Kernels")]),
+    .testTarget(name: "OscuruNeuralTests", dependencies: ["OscuruNeural", "FinderReference"], resources: [.copy("Fixtures")]),
 ]
 
 // `#if` here is the machine building, not the one built for: a Linux machine also cross-builds

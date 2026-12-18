@@ -128,6 +128,7 @@ public struct Commands: Sendable {
         case dispatch(Kernel, groups: (Int, Int, Int), bindings: [Binding])
         case copy(Texture, PixelRect, to: Texture, at: (x: Int, y: Int), layer: Int)
         case read(Texture, Readback, layer: Int)
+        case readBuffer(Buffer, BufferReadback)
     }
 
     var operations: [Operation] = []
@@ -166,6 +167,13 @@ public struct Commands: Sendable {
         return readback
     }
 
+    /// Reads the first `bytes` of a buffer back; they are in the result once the run is done.
+    public mutating func read(_ buffer: Buffer, bytes: Int? = nil) -> BufferReadback {
+        let readback = BufferReadback(bytes: min(buffer.size, bytes ?? buffer.size))
+        operations.append(.readBuffer(buffer, readback))
+        return readback
+    }
+
     /// Adds work recorded elsewhere, to run after what is already here.
     public mutating func append(_ other: Commands) {
         operations += other.operations
@@ -173,11 +181,24 @@ public struct Commands: Sendable {
     }
 }
 
-/// A picture read back by a run: the kept buffer it was copied into, and that buffer's row length.
+/// Bytes of a buffer read back by a run, ready when the run returns.
+public final class BufferReadback: @unchecked Sendable {
+    public let bytes: Int
+    public internal(set) var data = Data()
+
+    init(bytes: Int) { self.bytes = bytes }
+
+    /// The bytes as 32-bit floats.
+    public var floats: [Float] { data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) } }
+}
+
+/// A picture read back by a run: the kept buffer it was copied into, and that buffer's row length
+/// (or a buffer's bytes, for `buffer`).
 struct Collected {
-    let readback: Readback
+    let readback: Readback?
     let buffer: Buffer
     let rowBytes: Int
+    var bufferReadback: BufferReadback? = nil
 }
 
 extension GPU {
@@ -290,6 +311,12 @@ extension GPU {
                 var size = CWebGPUExtent3D(UInt32(region.width), UInt32(region.height), 1)
                 wgpuCommandEncoderCopyTextureToBuffer(encoder, &from, &to, &size)
                 readbacks.append(Collected(readback: readback, buffer: buffer, rowBytes: rowBytes))
+            case .readBuffer(let source, let readback):
+                endPass()
+                let size = (readback.bytes + 3) / 4 * 4
+                let buffer = try readable(bytes: size)
+                wgpuCommandEncoderCopyBufferToBuffer(encoder, source.buffer, 0, buffer.buffer, 0, UInt64(size))
+                readbacks.append(Collected(readback: nil, buffer: buffer, rowBytes: 0, bufferReadback: readback))
             }
         }
         endPass()
@@ -339,7 +366,16 @@ extension GPU {
     /// Holding `lock`.
     func finish(_ readbacks: [Collected]) throws {
         for collected in readbacks {
-            let readback = collected.readback
+            if let bufferReadback = collected.bufferReadback {
+                var data = Data(count: bufferReadback.bytes)
+                try mapped(collected.buffer) { bytes in
+                    data.withUnsafeMutableBytes { $0.baseAddress!.copyMemory(from: bytes, byteCount: bufferReadback.bytes) }
+                }
+                bufferReadback.data = data
+                readables.give(collected.buffer)
+                continue
+            }
+            guard let readback = collected.readback else { continue }
             let row = readback.region.width * readback.format.bytesPerPixel
             var data = Data(count: row * readback.region.height)
             try mapped(collected.buffer) { pixels in

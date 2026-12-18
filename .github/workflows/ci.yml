@@ -93,10 +93,10 @@ jobs:
       # What ships is optimised, and code that leans on undefined behaviour can work in a debug
       # build and fail in an optimised one (a shader's source once went missing that way). The mask
       # models run here too: every reference photo through each, scored against its true mask.
-      - name: Scripting, GPU renderer, RAW development and mask models in an optimised build
+      - name: Scripting, GPU renderer, RAW development, mask models and SAM 3.1 on the GPU in an optimised build
         env:
           OSCURU_MASK_REPORT: "1"
-        run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter "OscuruScriptingTests|OscuruGPUTests|OscuruRawTests|OscuruONNXTests"
+        run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter "OscuruScriptingTests|OscuruGPUTests|OscuruRawTests|OscuruONNXTests|OscuruNeuralTests"
 
   android:
     name: Platform-free modules, the app's flow and their tests build for Android
