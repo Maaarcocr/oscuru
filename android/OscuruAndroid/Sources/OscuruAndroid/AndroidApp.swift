@@ -53,20 +53,39 @@ public final class AndroidApp {
                 }.joined(separator: "\n")
             }
         }
-        // The tone curve's parts, each taken out of the tone curve alone.
-        let parts = [
-            "toe": "if (data[o + 18u] != 0u) { c = toe(c, o + 18u); }",
-            "raised Whites": "if (blend > 0.0) { raised = raised_whites(scene, o, textureLoad(levels, vec2i(13, 0), 0).x, white_shift, position); }",
-            "tone levels": "if (global != NONE) { c = tone_levels(c, global); }",
-            "balance": "if (balance != NONE) { c = tone_balance(c, balance, position); }",
+        /// `source` with `old` replaced by `new` inside function `function` only.
+        func within(_ function: String, _ old: String, _ new: String) -> @Sendable (String) -> String {
+            { source in
+                guard let start = source.range(of: "fn \(function)(") else { return source }
+                let end = source.range(of: "\nfn ", range: start.upperBound..<source.endIndex)?.lowerBound ?? source.endIndex
+                return source.replacingCharacters(in: start.lowerBound..<end, with: String(source[start.lowerBound..<end]).replacingOccurrences(of: old, with: new))
+            }
+        }
+        func chain(_ edits: [@Sendable (String) -> String]) -> @Sendable (String) -> String {
+            { source in edits.reduce(source) { $1($0) } }
+        }
+        // The tone curve's parts: the tone curve alone keeps any of them.
+        let parts: [(String, @Sendable (String) -> String)] = [
+            ("toe", within("tone_display", "if (data[o + 18u] != 0u) { c = toe(c, o + 18u); }", "")),
+            ("raised", within("tone_curve", "if (blend > 0.0) { raised = raised_whites(scene, o, textureLoad(levels, vec2i(13, 0), 0).x, white_shift, position); }", "")),
+            ("levels", within("tone_display", "if (global != NONE) { c = tone_levels(c, global); }", "")),
+            ("balance", within("tone_display", "if (balance != NONE) { c = tone_balance(c, balance, position); }", "")),
         ]
-        var variants = [
-            GPUProbe.Variant(name: "whole"),
-            GPUProbe.Variant(name: "only TONE_CURVE", edit: keeping(["TONE_CURVE"])),
+        let skeleton = chain([keeping(["TONE_CURVE"])] + parts.map(\.1))
+        var variants = [GPUProbe.Variant(name: "tone curve skeleton", edit: skeleton)]
+        for (name, _) in parts {
+            variants.append(GPUProbe.Variant(name: "skeleton + \(name)", edit: chain([keeping(["TONE_CURVE"])] + parts.filter { $0.0 != name }.map(\.1))))
+        }
+        let pieces: [(String, @Sendable (String) -> String)] = [
+            ("no rate", within("tone_curve", "if (rate < 0.0) {", "if (false) {")),
+            ("no lift", within("tone_curve", "if (lift > 0.0) {", "if (false) {")),
+            ("no camera finish", within("tone_display", "if (data[o + 6u] != NONE) { c = camera_finish(c, data[o + 6u]); }", "")),
+            ("no local loop", within("tone_display", "let count = data[o + 3u];", "let count = 0u;")),
+            ("no base tone", within("tone_display", "var c = base_tone(scene, data[o], real(o + 4u), real(o + 5u));", "var c = scene;")),
+            ("returns at once", within("tone_curve", "var scene = p;", "return p;\n    var scene = p;")),
         ]
-        for (name, line) in parts.sorted(by: { $0.key < $1.key }) {
-            let only = keeping(["TONE_CURVE"])
-            variants.append(GPUProbe.Variant(name: "only TONE_CURVE without \(name)") { only($0).replacingOccurrences(of: line, with: "") })
+        for (name, edit) in pieces {
+            variants.append(GPUProbe.Variant(name: "skeleton, \(name)", edit: chain([skeleton, edit])))
         }
         GPUProbe.run(file: "render", entry: "run", constants: ["FORMAT": "rgba32float"], variants: variants) { oscuru_host_log($0) }
         oscuru_host_log("GPU probe: done")
