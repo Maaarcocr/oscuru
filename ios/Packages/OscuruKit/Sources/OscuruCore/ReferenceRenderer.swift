@@ -325,6 +325,8 @@ public enum ReferenceRenderer {
     ) -> ReferenceImage {
         var image = framed
         var gains: [Float]?
+        // Raised Whites' stretch follows the frame's white after negative Highlights (`adaptiveTone`).
+        var whiteShift = 0.0
         func weight(_ mask: Int) -> [Float]? { mask < weights.count ? weights[mask] : nil }
         func coarseInput(_ index: Int) -> ReferenceImage {
             let input = coarse?[index] ?? proxy(image, edge: proxyEdge)
@@ -342,8 +344,9 @@ public enum ReferenceRenderer {
                 if index + 1 < stages.count, case .vignette(let vignette) = stages[index + 1] {
                     keepGain = vignette.light != nil
                 }
-                gains = adaptiveTone(&image, tone, weight: weight, coarse: input, meter: meter, keepGain: keepGain)
-            case .toneCurve(let curve): toneCurve(&image, curve, levels: levels, weight: weight)
+                gains = adaptiveTone(&image, tone, weight: weight, coarse: input, meter: meter, keepGain: keepGain,
+                                     white: levels?.white) { whiteShift = $0 }
+            case .toneCurve(let curve): toneCurve(&image, curve, levels: levels, whiteShift: whiteShift, weight: weight)
             case .creativeProfile(let cube): apply(cube, to: &image)
             case .pointColor(let colour):
                 if let cube = colour.cube { apply(cube, to: &image) }
@@ -1070,9 +1073,10 @@ public enum ReferenceRenderer {
 
     /// Raised Whites' scene gains (`RenderPlan.SceneLevels`) on scene light `p`, for the frame's
     /// white `white` (log2, `FittedModel.ImageLevels.white`): one for luminance, and each
-    /// channel's own (1 for a channel at or below 0).
-    static func raisedGains(_ p: [Double], _ range: RenderPlan.SceneLevels, white: Double) -> (whole: Double, own: [Double]) {
-        let stretch = range.whiteStretch * Swift.max(0, range.whiteCeiling - (white + log2(range.whiteScale)))
+    /// channel's own (1 for a channel at or below 0). The stretch takes the frame's white after
+    /// negative Highlights, `white` + `shift` (`adaptiveTone`).
+    static func raisedGains(_ p: [Double], _ range: RenderPlan.SceneLevels, white: Double, shift: Double = 0) -> (whole: Double, own: [Double]) {
+        let stretch = range.whiteStretch * Swift.max(0, range.whiteCeiling - (white + shift + log2(range.whiteScale)))
         func gain(_ level: Double) -> Double {
             exp2(range.whiteGain * exp2(range.whiteFall * Swift.min(0, log2(Swift.max(1e-12, level)) - white)) + stretch)
         }
@@ -1113,7 +1117,11 @@ public enum ReferenceRenderer {
     /// ordinary one, with Whites on the display side, and the scene response's, rendered with
     /// the display controls but Whites: half the picture through the luminance gain
     /// (`raisedGains`), half each channel taken from the picture through that channel's gain.
-    static func toneCurve(_ image: inout ReferenceImage, _ tone: RenderPlan.ToneCurve, levels: FittedModel.ImageLevels? = nil, weight: (Int) -> [Float]?) {
+    /// `whiteShift`: the change at the frame's white from negative Highlights (`adaptiveTone`).
+    static func toneCurve(
+        _ image: inout ReferenceImage, _ tone: RenderPlan.ToneCurve, levels: FittedModel.ImageLevels? = nil, whiteShift: Double = 0,
+        weight: (Int) -> [Float]?
+    ) {
         let finish = tone.response?.finish
         var raised: (range: RenderPlan.SceneLevels, white: Double, settings: RenderPlan.Levels?)?
         if let range = tone.scene, range.whiteBlend > 0, let white = levels?.white {
@@ -1133,7 +1141,7 @@ public enum ReferenceRenderer {
                     scene = scene.map { $0 * gain }
                 }
                 if let raised {
-                    let gains = raisedGains(scene, raised.range, white: raised.white)
+                    let gains = raisedGains(scene, raised.range, white: raised.white, shift: whiteShift)
                     raisedScenes = ([gains.whole] + gains.own).map { g in scene.map { $0 * g } }
                 }
                 if range.blackLift > 0 {
@@ -1476,10 +1484,14 @@ public enum ReferenceRenderer {
     /// - remove haze in incoming light, before multiplying by 2^ΔL. Positive global
     ///   Dehaze is scaled by `AdaptiveTone.dehazeStrength` of the metered 90th percentile.
     ///   Negative Dehaze adds haze after the gain.
+    /// - with negative global Highlights and the frame's white `white` (log2, as
+    ///   `FittedModel.ImageLevels.white`), `whiteShift` gets the global change in stops at that
+    ///   level (at most 0): raised Whites' stretch follows the frame's white after this gain.
     @discardableResult
     static func adaptiveTone(
         _ image: inout ReferenceImage, _ tone: RenderPlan.AdaptiveTone, weight: (Int) -> [Float]?,
-        coarse: ReferenceImage, meter: ReferenceImage? = nil, keepGain: Bool = false
+        coarse: ReferenceImage, meter: ReferenceImage? = nil, keepGain: Bool = false,
+        white: Double? = nil, whiteShift: ((Double) -> Void)? = nil
     ) -> [Float]? {
         let (width, height) = (image.width, image.height)
         let count = width * height
@@ -1606,6 +1618,11 @@ public enum ReferenceRenderer {
                                   extra: extra, recovery: recovery, p99: p99, spread: range, dark: dark, saturation: saturation) {
                 gain($0, peak: $0, highlights: global.highlights, shadows: $1)
             }
+        }
+        if let white, let whiteShift, global.highlights < 0 {
+            let change = curve.map { $0.sample(white).x }
+                ?? gain(white, peak: white, highlights: global.highlights, shadows: global.shadows)
+            whiteShift(Swift.min(0, change))
         }
         let toe = Swift.max(0, tone.shadowBalance) * dim
         for index in 0..<count {
