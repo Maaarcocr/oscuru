@@ -468,12 +468,15 @@ object RawCamera {
 
     /**
      * The BaselineExposure (EV) at which the engine opens a RAW frame of mean light `raw` as bright
-     * as a viewfinder of mean level `shown`. The engine's default rendering, measured on the Pixel's
-     * shots: a photo of mean light L opens at a mean screen level of about 1.80 L^0.608.
+     * as a viewfinder of mean level `shown`. The engine's default rendering, measured on three Pixel
+     * shots: a photo of mean light L opens at a mean screen level S with
+     * ln S = -0.1520 (ln L)² - 0.2115 ln L - 0.2346, rising up to L of about 0.5.
      */
     private fun baseline(raw: Double, shown: Double): Double {
-        val wanted = (shown / 1.80).pow(1 / 0.608)
-        return (ln(wanted / raw) / ln(2.0)).coerceIn(-2.0, 4.0)
+        val (a, b, c) = Triple(-0.1519642, -0.21151978, -0.23457123)
+        val discriminant = b * b - 4 * a * (c - ln(shown))
+        val light = kotlin.math.exp(if (discriminant < 0) -b / (2 * a) else (-b + kotlin.math.sqrt(discriminant)) / (2 * a))
+        return (ln(light / raw) / ln(2.0)).coerceIn(-2.0, 4.0)
     }
 
     /**
