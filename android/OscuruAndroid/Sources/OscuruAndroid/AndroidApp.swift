@@ -4,6 +4,7 @@ import Observation
 import OscuruCore
 import OscuruFixtures
 import OscuruFlow
+import OscuruGPU
 import OscuruONNX
 
 /// Oscuru's application, for an Android host: its screens (OscuruFlow), drawn by Kotlin from the
@@ -40,6 +41,10 @@ public final class AndroidApp {
     /// `finder` stands in for SAM 3.1 (the Linux check).
     public init(root: URL, resources: URL?, config: Config = Config(fixtures: true), modelDelay: Double = 1.5, finder: (any Finder)? = nil) {
         if let resources { Resources.loader = FolderResources(root: resources) }
+        #if os(Android)
+        // The graphics processor's own warnings, the device it opens and any loss, in logcat.
+        GPU.log = { oscuru_host_log($0) }
+        #endif
         fixtures = Fixtures(root: root, consented: config.fixtures)
         var services = fixtures.services(model: ScriptedModel(delay: modelDelay))
         services.engine = AndroidEngine(finder: finder ?? Self.finder(config))

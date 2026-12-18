@@ -59,7 +59,8 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
     }
 
     private func renderer() throws -> Renderer {
-        if let made { return made }
+        // A device the system took away (a reset, a hang) is opened again, with a renderer of its own.
+        if let made, made.gpu.lostReason == nil { return made }
         let renderer = try Renderer(gpu: GPU.shared())
         made = renderer
         return renderer

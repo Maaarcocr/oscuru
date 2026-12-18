@@ -118,6 +118,19 @@ public final class GPU: @unchecked Sendable {
         }
     }
 
+    /// Where wgpu's own warnings and errors, the device chosen and a device's loss are told, for a
+    /// host whose only record is a log (Android's logcat). Set before the first device is opened.
+    nonisolated(unsafe) public static var log: (@Sendable (String) -> Void)? {
+        didSet {
+            guard log != nil else { return wgpuSetLogCallback(nil, nil) }
+            wgpuSetLogCallback({ level, message, _ in
+                let name = [WGPULogLevel_Error: "error", WGPULogLevel_Warn: "warning", WGPULogLevel_Info: "info"][level] ?? "debug"
+                GPU.log?("GPU: wgpu \(name): \(message.string)")
+            }, nil)
+            wgpuSetLogLevel(WGPULogLevel_Warn)
+        }
+    }
+
     /// Opens the most capable graphics processor with everything the renderer uses.
     public static func open() throws -> GPU {
         guard let instance = wgpuCreateInstance(nil) else { throw GPUError.unavailable("WebGPU could not start") }
@@ -156,6 +169,7 @@ public final class GPU: @unchecked Sendable {
             let state = Unmanaged<DeviceState>.fromOpaque(userdata!).takeUnretainedValue()
             // Released on purpose when the device goes away with its GPU: not a loss.
             if reason == WGPUDeviceLostReason_Destroyed || reason == WGPUDeviceLostReason_CallbackCancelled { return }
+            GPU.log?("GPU: device lost (reason \(reason.rawValue)): \(message.string)")
             state.lose(message.string.isEmpty ? "reason \(reason.rawValue)" : message.string)
         }
         descriptor.uncapturedErrorCallbackInfo.userdata1 = statePointer
@@ -186,7 +200,16 @@ public final class GPU: @unchecked Sendable {
             wgpuInstanceRelease(instance)
             throw GPUError.unavailable(deviceBox.value.1.isEmpty ? "no device" : deviceBox.value.1)
         }
-        return GPU(instance: instance, adapter: adapter, device: device, state: state, hasF16: hasF16)
+        let gpu = GPU(instance: instance, adapter: adapter, device: device, state: state, hasF16: hasF16)
+        if let log {
+            var info = WGPUAdapterInfo()
+            wgpuAdapterGetInfo(adapter, &info)
+            log("GPU: opened \(gpu.name) on \(gpu.backend), driver \(info.description.string), vendor \(info.vendorID), f16 \(hasF16); "
+                + "limits: 2D \(gpu.limits.maxTextureDimension2D), buffer \(gpu.limits.maxBufferSize), storage binding \(gpu.limits.maxStorageBufferBindingSize), "
+                + "workgroup storage \(gpu.limits.maxComputeWorkgroupStorageSize), invocations \(gpu.limits.maxComputeInvocationsPerWorkgroup)")
+            wgpuAdapterInfoFreeMembers(info)
+        }
+        return gpu
     }
 
     /// Why the device stopped working, or nil while it works.
