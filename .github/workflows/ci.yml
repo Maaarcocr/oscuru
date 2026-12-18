@@ -145,7 +145,6 @@ jobs:
         timeout-minutes: 60
         run: |
           ./scripts/test-ios.sh > ui-tests.log 2>&1 || {
-            grep -E '^== ' ui-tests.log
             grep -E 'error:|XCTAssert|failed|Failing tests' ui-tests.log | sort -u | head -80
             tail -40 ui-tests.log
             exit 1
