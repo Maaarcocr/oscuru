@@ -470,7 +470,7 @@ final class LibraryController: UIViewController, UICollectionViewDelegate {
 
     // MARK: Deleting
 
-    /// Asks before deleting, out of the photo pressed, at once: straight from the menu's Delete, as
+    /// Asks before deleting, over the photo pressed, at once: straight from the menu's Delete, as
     /// Photos does, with Home told at the same moment (its answer, Delete or Cancel, goes to Home).
     private func askBeforeDeleting(_ ids: [String], from pressed: String) {
         let cell = dataSource.indexPath(for: .photo(pressed)).flatMap { collectionView.cellForItem(at: $0) }
@@ -482,8 +482,10 @@ final class LibraryController: UIViewController, UICollectionViewDelegate {
         question.addAction(UIAlertAction(title: String(localized: .commonDelete), style: .destructive) { _ in act(.confirmDelete) })
         question.addAction(UIAlertAction(title: String(localized: .commonCancel), style: .cancel) { _ in act(.cancelDelete) })
         if let cell, let popover = question.popoverPresentationController {
+            // Over the photo, centred on it, with no arrow.
             popover.sourceView = cell
             popover.sourceRect = cell.bounds
+            popover.permittedArrowDirections = []
         }
         question.view.accessibilityIdentifier = "library.deleteQuestion"
         deleteQuestion = question
