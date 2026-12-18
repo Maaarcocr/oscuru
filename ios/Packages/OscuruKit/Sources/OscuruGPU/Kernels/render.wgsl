@@ -535,16 +535,39 @@ fn tone_balance(p: vec3f, b: u32, position: vec2i) -> vec3f {
 
 // RenderPlan.Toe: an L* offset on the darkest tones, scaled by the picture's 1st percentile
 // (`levels` texel 0). [mode (1 display light, 2 encoded), alpha, beta, weight, fixed or −1].
+// The offsets run straight between knots of L* (0, 2, 5, 10, 15, 20, 30, 40, 50, 60, 80, 100), one
+// segment at a time: no arrays indexed at run time (the Pixel 10 Pro's PowerVR compiler loses the
+// device on them).
+fn toe_segment(lightness: f32, x0: f32, x1: f32, a0: f32, a1: f32) -> f32 {
+    return a0 + (a1 - a0) * (lightness - x0) / (x1 - x0);
+}
+
 fn toe_offset(lightness: f32, encoded: bool) -> f32 {
-    var knots = array<f32, 12>(0.0, 2.0, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0, 80.0, 100.0);
-    var matrix = array<f32, 12>(0.0, -0.278, -0.513, -0.725, -0.787, -0.744, -0.613, -0.457, -0.323, -0.197, -0.024, 0.0);
-    var library = array<f32, 12>(0.0, -0.14, -0.18, -0.295, -0.321, -0.279, -0.236, -0.186, -0.136, -0.08, -0.031, 0.0);
     if (lightness <= 0.0 || lightness >= 100.0) { return 0.0; }
-    var i = 1u;
-    while (lightness > knots[i]) { i++; }
-    let t = (lightness - knots[i - 1u]) / (knots[i] - knots[i - 1u]);
-    if (encoded) { return library[i - 1u] + (library[i] - library[i - 1u]) * t; }
-    return matrix[i - 1u] + (matrix[i] - matrix[i - 1u]) * t;
+    if (encoded) {
+        if (lightness <= 2.0) { return toe_segment(lightness, 0.0, 2.0, 0.0, -0.14); }
+        if (lightness <= 5.0) { return toe_segment(lightness, 2.0, 5.0, -0.14, -0.18); }
+        if (lightness <= 10.0) { return toe_segment(lightness, 5.0, 10.0, -0.18, -0.295); }
+        if (lightness <= 15.0) { return toe_segment(lightness, 10.0, 15.0, -0.295, -0.321); }
+        if (lightness <= 20.0) { return toe_segment(lightness, 15.0, 20.0, -0.321, -0.279); }
+        if (lightness <= 30.0) { return toe_segment(lightness, 20.0, 30.0, -0.279, -0.236); }
+        if (lightness <= 40.0) { return toe_segment(lightness, 30.0, 40.0, -0.236, -0.186); }
+        if (lightness <= 50.0) { return toe_segment(lightness, 40.0, 50.0, -0.186, -0.136); }
+        if (lightness <= 60.0) { return toe_segment(lightness, 50.0, 60.0, -0.136, -0.08); }
+        if (lightness <= 80.0) { return toe_segment(lightness, 60.0, 80.0, -0.08, -0.031); }
+        return toe_segment(lightness, 80.0, 100.0, -0.031, 0.0);
+    }
+    if (lightness <= 2.0) { return toe_segment(lightness, 0.0, 2.0, 0.0, -0.278); }
+    if (lightness <= 5.0) { return toe_segment(lightness, 2.0, 5.0, -0.278, -0.513); }
+    if (lightness <= 10.0) { return toe_segment(lightness, 5.0, 10.0, -0.513, -0.725); }
+    if (lightness <= 15.0) { return toe_segment(lightness, 10.0, 15.0, -0.725, -0.787); }
+    if (lightness <= 20.0) { return toe_segment(lightness, 15.0, 20.0, -0.787, -0.744); }
+    if (lightness <= 30.0) { return toe_segment(lightness, 20.0, 30.0, -0.744, -0.613); }
+    if (lightness <= 40.0) { return toe_segment(lightness, 30.0, 40.0, -0.613, -0.457); }
+    if (lightness <= 50.0) { return toe_segment(lightness, 40.0, 50.0, -0.457, -0.323); }
+    if (lightness <= 60.0) { return toe_segment(lightness, 50.0, 60.0, -0.323, -0.197); }
+    if (lightness <= 80.0) { return toe_segment(lightness, 60.0, 80.0, -0.197, -0.024); }
+    return toe_segment(lightness, 80.0, 100.0, -0.024, 0.0);
 }
 
 fn toe_level(value: f32, amplitude: f32, encoded: bool) -> f32 {

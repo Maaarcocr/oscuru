@@ -53,16 +53,20 @@ public final class AndroidApp {
                 }.joined(separator: "\n")
             }
         }
+        // The tone curve's parts, each taken out of the tone curve alone.
+        let parts = [
+            "toe": "if (data[o + 18u] != 0u) { c = toe(c, o + 18u); }",
+            "raised Whites": "if (blend > 0.0) { raised = raised_whites(scene, o, textureLoad(levels, vec2i(13, 0), 0).x, white_shift, position); }",
+            "tone levels": "if (global != NONE) { c = tone_levels(c, global); }",
+            "balance": "if (balance != NONE) { c = tone_balance(c, balance, position); }",
+        ]
         var variants = [
             GPUProbe.Variant(name: "whole"),
-            GPUProbe.Variant(name: "whole, unchecked", checked: false),
-            GPUProbe.Variant(name: "no operations", edit: keeping([])),
+            GPUProbe.Variant(name: "only TONE_CURVE", edit: keeping(["TONE_CURVE"])),
         ]
-        for name in operations {
-            variants.append(GPUProbe.Variant(name: "only \(name)", edit: keeping([name])))
-        }
-        for name in operations {
-            variants.append(GPUProbe.Variant(name: "without \(name)", edit: keeping(Set(operations).subtracting([name]))))
+        for (name, line) in parts.sorted(by: { $0.key < $1.key }) {
+            let only = keeping(["TONE_CURVE"])
+            variants.append(GPUProbe.Variant(name: "only TONE_CURVE without \(name)") { only($0).replacingOccurrences(of: line, with: "") })
         }
         GPUProbe.run(file: "render", entry: "run", constants: ["FORMAT": "rgba32float"], variants: variants) { oscuru_host_log($0) }
         oscuru_host_log("GPU probe: done")
