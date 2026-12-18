@@ -105,7 +105,7 @@ final class ImageFileTests: XCTestCase {
       width: 3, height: 2, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: 4,
       space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
-    let matte = try XCTUnwrap(Finding.matte(of: mask))
+    let matte = try XCTUnwrap(VisionFinder.matte(of: mask))
     XCTAssertEqual(matte.values, [0, 128, 255, 192, 64, 32].map { Float($0) / 255 })
   }
 }

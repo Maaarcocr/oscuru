@@ -64,7 +64,7 @@ jobs:
     name: Core, scripting and GPU renderer tests (Linux)
     runs-on: ubuntu-latest
     container: swift:6.2
-    timeout-minutes: 25
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - name: Mesa's software Vulkan (lavapipe), which runs the GPU renderer without a graphics card
@@ -74,7 +74,7 @@ jobs:
       - name: WebGPU, LibRaw and QuickJS-ng
         run: ./scripts/fetch-webgpu.sh
       - name: Editing state, colour pipeline, styles, transcript, agent loop, server client, GPU renderer, stage 1 against the reference, and the app's journeys
-        run: swift test --package-path ios/Packages/OscuruKit
+        run: swift test --package-path ios/Packages/OscuruKit --skip OscuruONNXTests
       # The app without its screens, driven as a person would from the command line: a photo
       # added and edited by the played-back assistant. Nothing reaches the network.
       - name: The app from the command line
@@ -83,10 +83,20 @@ jobs:
           swift run --package-path ios/Packages/OscuruKit oscuru-cli \
             do addFromFiles -- do pick '{"paths": ["/tmp/Lake.dng"]}' -- do type '{"text": "Make it cinematic"}' -- do send -- ls | tee /tmp/cli.txt
           grep -q '"Highlights2012":-45' /tmp/cli.txt
+      - name: Mask models (ONNX), cached by the script that pins them
+        uses: actions/cache@v4
+        with:
+          path: ios/ModelSources
+          key: models-linux-${{ hashFiles('scripts/fetch-models.sh') }}
+      - name: Fetch the mask models
+        run: ./scripts/fetch-models.sh
       # What ships is optimised, and code that leans on undefined behaviour can work in a debug
-      # build and fail in an optimised one (a shader's source once went missing that way).
-      - name: Scripting, GPU renderer and RAW development in an optimised build
-        run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter "OscuruScriptingTests|OscuruGPUTests|OscuruRawTests"
+      # build and fail in an optimised one (a shader's source once went missing that way). The mask
+      # models run here too: every reference photo through each, scored against its true mask.
+      - name: Scripting, GPU renderer, RAW development and mask models in an optimised build
+        env:
+          OSCURU_MASK_REPORT: "1"
+        run: swift test --package-path ios/Packages/OscuruKit -c release -Xswiftc -enable-testing --filter "OscuruScriptingTests|OscuruGPUTests|OscuruRawTests|OscuruONNXTests"
 
   android:
     name: Platform-free modules, the app's flow and their tests build for Android
@@ -129,7 +139,11 @@ jobs:
     name: Engine on Metal, app builds and starts (macOS)
     needs: [strings]
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 80
+    env:
+      # SAM 3.1 (about 600 MB) is only timed in Diagnostics; nothing here needs it. Job-wide,
+      # because scripts/test-ios.sh fetches the models again for the simulator build.
+      SAM3_MODELS: "0"
     steps:
       - uses: actions/checkout@v4
       - name: Tool versions and project generator
@@ -148,7 +162,7 @@ jobs:
         run: swift test --package-path ios/Packages/OscuruKit
       # A run that hangs stops here, short of the job's limit, so its log is still saved.
       - name: Build the app and run its UI tests
-        timeout-minutes: 30
+        timeout-minutes: 45
         env:
           UI_TEST_RUNS: en:US:light
         run: |

@@ -2,8 +2,8 @@ import SwiftUI
 import OscuruFlow
 
 /// What the app is doing right now, refreshed every second: the connection, the processor and
-/// memory, each photo's assistant, what the engine is drawing or waiting for, and
-/// the latest events. Share sends all of it as a text file. For finding out why something is slow
+/// memory, each photo's assistant, what the engine is drawing or waiting for, the mask model's
+/// speed test, and the latest events. Share sends all of it as a text file. For finding out why something is slow
 /// or stuck.
 struct DiagnosticsView: View {
     @Environment(AppModel.self) private var model
@@ -18,6 +18,23 @@ struct DiagnosticsView: View {
                 lines(.diagnosticsAssistants, diagnostics.assistants(model: model), empty: .diagnosticsNoPhotos)
                 lines(.diagnosticsEngine, diagnostics.engine(model: model), empty: .diagnosticsEngineIdle)
                 lines(.diagnosticsSlow, diagnostics.slow(model: model), empty: .diagnosticsNothingSlow)
+                Section {
+                    Text(.diagnosticsMasksTestAbout).font(.caption).foregroundStyle(.secondary)
+                    Button(.diagnosticsRunMasksTest) { diagnostics.testMasks(.sam3) }
+                        .disabled(diagnostics.isTestingMasks)
+                        .accessibilityIdentifier("diagnostics.masksTest")
+                    Button(.diagnosticsRunMasksTestVision) { diagnostics.testMasks(.vision) }
+                        .disabled(diagnostics.isTestingMasks)
+                        .accessibilityIdentifier("diagnostics.masksTestVision")
+                    ForEach(diagnostics.masksTestLines()) { line in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(line.title).font(.subheadline.weight(.semibold))
+                            Text(line.detail).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                    }
+                } header: {
+                    Text(.diagnosticsMasksTest)
+                }
                 Section {
                     ForEach(Self.latest(diagnostics.events)) { (event: EventLog.Event) in
                         VStack(alignment: .leading, spacing: 2) {

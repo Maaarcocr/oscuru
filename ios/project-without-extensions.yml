@@ -17,3 +17,5 @@ targets:
         product: OscuruFlow
       - package: OscuruKit
         product: OscuruFixtures
+      - package: OscuruKit
+        product: OscuruONNX

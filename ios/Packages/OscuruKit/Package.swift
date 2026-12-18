@@ -11,6 +11,8 @@ import PackageDescription
 // files both are tested on.
 // LibRaw unpacks native sensor sites. Oscuru handles demosaic, including the X-Trans tile.
 // OscuruScripting uses the same QuickJS-ng interpreter on every platform.
+// OscuruONNX finds subjects, people, the sky, tapped objects and depth with models Oscuru carries,
+// on ONNX Runtime, the same on every platform (scored against Vision on ios/Tests/MaskReference).
 // OscuruEngine (ImageIO, Vision, Core ML and the remaining camera fallback) is Apple-only.
 let vendor = Context.packageDirectory + "/Vendor"
 
@@ -22,6 +24,7 @@ var products: [Product] = [
     .library(name: "OscuruFlow", targets: ["OscuruFlow"]),
     .library(name: "OscuruFixtures", targets: ["OscuruFixtures"]),
     .executable(name: "oscuru-cli", targets: ["OscuruCLI"]),
+    .library(name: "OscuruONNX", targets: ["OscuruONNX"]),
 ]
 var targets: [Target] = [
     .target(name: "OscuruCore", resources: [.copy("CameraResponses.plist"), .copy("CameraLibrary.bin")]),
@@ -29,7 +32,8 @@ var targets: [Target] = [
     .target(name: "OscuruScripting", dependencies: ["OscuruCore", "CQuickJS"]),
     .testTarget(name: "OscuruScriptingTests", dependencies: ["OscuruScripting"], swiftSettings: [.swiftLanguageMode(.v5)]),
     .target(name: "RawTestFiles", dependencies: ["OscuruCore"], path: "Tests/RawTestFiles"),
-    .testTarget(name: "OscuruCoreTests", dependencies: ["OscuruCore", "RawTestFiles"]),
+    .target(name: "FinderReference", dependencies: ["OscuruCore"], path: "Tests/FinderReference"),
+    .testTarget(name: "OscuruCoreTests", dependencies: ["OscuruCore", "RawTestFiles", "FinderReference"]),
     .target(name: "OscuruGPU", dependencies: ["OscuruCore", "CWebGPU"], resources: [.copy("Kernels")]),
     .testTarget(name: "OscuruGPUTests", dependencies: ["OscuruGPU"], resources: [.copy("pattern.wgsl")]),
     .target(name: "CUnpack", cxxSettings: [.headerSearchPath("LibRaw")], linkerSettings: [.linkedLibrary("z")]),
@@ -43,11 +47,15 @@ var targets: [Target] = [
     .target(name: "OscuruFixtures", dependencies: ["OscuruFlow"], swiftSettings: [.swiftLanguageMode(.v5)]),
     .executableTarget(name: "OscuruCLI", dependencies: ["OscuruFlow", "OscuruFixtures"], swiftSettings: [.swiftLanguageMode(.v5)]),
     .testTarget(name: "OscuruFlowTests", dependencies: ["OscuruFlow", "OscuruFixtures"], swiftSettings: [.swiftLanguageMode(.v5)]),
+    .target(name: "OscuruONNX", dependencies: ["OscuruCore", "CONNXRuntime"]),
+    .testTarget(name: "OscuruONNXTests", dependencies: ["OscuruONNX", "FinderReference"]),
 ]
 
 // `#if` here is the machine building, not the one built for: a Linux machine also cross-builds
 // for Android (Swift's Android SDK), so the library is chosen per platform built for.
 #if os(Linux)
+// ONNX Runtime is loaded when first wanted (dlopen): scripts/fetch-webgpu.sh fetches it for Linux.
+targets.append(.target(name: "CONNXRuntime", exclude: ["onnxruntime/LICENSE"], linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux, .android]))]))
 targets.append(
     .target(
         name: "CWebGPU",
@@ -57,6 +65,16 @@ targets.append(
             .unsafeFlags(["-L\(vendor)/android-aarch64"], .when(platforms: [.android])),
         ]))
 #else
+// On iPhone ONNX Runtime is linked in, from the static framework scripts/fetch-webgpu.sh fetches;
+// on the Mac it is loaded when first wanted (dlopen), as on Linux.
+targets.append(.binaryTarget(name: "ONNXRuntime", path: "Vendor/onnxruntime.xcframework"))
+targets.append(
+    .target(
+        name: "CONNXRuntime", dependencies: [.target(name: "ONNXRuntime", condition: .when(platforms: [.iOS]))], exclude: ["onnxruntime/LICENSE"],
+        linkerSettings: [
+            .linkedLibrary("c++", .when(platforms: [.iOS])), .linkedFramework("CoreML", .when(platforms: [.iOS])),
+            .linkedFramework("Foundation", .when(platforms: [.iOS])),
+        ]))
 targets.append(.binaryTarget(name: "WGPUNative", path: "Vendor/WGPUNative.xcframework"))
 targets.append(
     .target(
@@ -66,8 +84,8 @@ targets.append(
             .linkedLibrary("objc"),
         ]))
 products.append(.library(name: "OscuruEngine", targets: ["OscuruEngine"]))
-targets.append(.target(name: "OscuruEngine", dependencies: ["OscuruCore", "OscuruGPU", "OscuruRaw"], swiftSettings: [.swiftLanguageMode(.v5)]))
-targets.append(.testTarget(name: "OscuruEngineTests", dependencies: ["OscuruEngine", "RawTestFiles"], swiftSettings: [.swiftLanguageMode(.v5)]))
+targets.append(.target(name: "OscuruEngine", dependencies: ["OscuruCore", "OscuruGPU", "OscuruRaw", "OscuruONNX"], swiftSettings: [.swiftLanguageMode(.v5)]))
+targets.append(.testTarget(name: "OscuruEngineTests", dependencies: ["OscuruEngine", "RawTestFiles", "FinderReference"], swiftSettings: [.swiftLanguageMode(.v5)]))
 #endif
 
 let package = Package(

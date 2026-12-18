@@ -1,9 +1,12 @@
+import CoreML
 import Darwin
 import Foundation
 import Network
 import Observation
+import OscuruCore
 import OscuruEngine
 import OscuruFlow
+import OscuruONNX
 import UIKit
 import os
 
@@ -232,6 +235,10 @@ final class Diagnostics {
         section("Assistants", assistants(model: model))
         section("Engine", engine(model: model))
         section("Slow engine work", slow(model: model))
+        if !masksTest.isEmpty {
+            text += "\nMask speed test\n"
+            for line in masksTestLines() { text += "  \(line.title):\n    \(line.detail.replacingOccurrences(of: "\n", with: "\n    "))\n" }
+        }
         text += "\nLog\n"
         for event in events { text += "  \(event.date.formatted(date: .omitted, time: .standard))  \(event.text)\n" }
         return text
@@ -245,4 +252,125 @@ final class Diagnostics {
         try Data(report(model: model).utf8).write(to: file)
         return file
     }
+
+    // MARK: The mask model's speed test
+
+    /// The mask models' speed test (`Finder.speedTest`), run from Settings → Diagnostics on the
+    /// phone itself: what each run reported, by the way it ran, or what it is on now.
+    enum MasksTest: Equatable {
+        case running(String, since: Date)
+        case done(String)
+        case failed(String)
+    }
+
+    /// The ways the speed test runs: SAM 3.1 as the app runs it (`Engine.sam3`), and Vision with
+    /// the depth model for the sky, as the app ran before, for a baseline.
+    enum MasksWay: CaseIterable, Sendable {
+        case sam3, vision
+
+        var title: String {
+            switch self {
+            case .sam3: "SAM 3.1 (the app’s masks)"
+            case .vision: "Vision (the masks before)"
+            }
+        }
+    }
+
+    private(set) var masksTest: [MasksWay: MasksTest] = [:]
+
+    struct NoSAM3: Error, CustomStringConvertible {
+        var description: String { "This build has no SAM 3.1 files." }
+    }
+
+    var isTestingMasks: Bool {
+        masksTest.values.contains { if case .running = $0 { return true } else { return false } }
+    }
+
+    /// The bundle's Models folder (scripts/fetch-models.sh): the depth model, SAM 3.1's tap model
+    /// and prompts in SAM3, and its image pass and detector compiled for Core ML.
+    static var models: URL? { Bundle.main.url(forResource: "Models", withExtension: nil) }
+
+    /// The finder `way` times; throws when this build lacks its files.
+    nonisolated static func finder(_ way: MasksWay, models: URL?) throws -> any Finder {
+        switch way {
+        case .vision: return VisionFinder(models: models)
+        case .sam3:
+            guard let finder = Engine.sam3(models: models) else { throw NoSAM3() }
+            return finder
+        }
+    }
+
+    /// Times `way` on this phone, on the same picture every way.
+    func testMasks(_ way: MasksWay) {
+        guard !isTestingMasks else { return }
+        masksTest[way] = .running("starting", since: Date())
+        log("Mask speed test started (\(way.title))")
+        let models = Self.models
+        Task.detached(priority: .userInitiated) {
+            let result: MasksTest
+            do {
+                let finder = try Self.finder(way, models: models)
+                var report = finder.speedTest(picture: Self.testPicture) { step in
+                    Task { @MainActor in Diagnostics.shared.masksTestReached(step, way: way) }
+                }
+                if way == .sam3, let models {
+                    Task { @MainActor in Diagnostics.shared.masksTestReached("asking Core ML where each step runs", way: way) }
+                    for (file, what) in [(SAM3Finder.File.image, "reads the photo"), (.detect, "runs the detector")] {
+                        guard let compiled = SAM3CoreML.url(file, in: models) else { continue }
+                        do {
+                            report += "\nWhere Core ML \(what):\n" + (try await SAM3CoreML.computePlan(compiled: compiled, units: .cpuAndGPU))
+                        } catch {
+                            report += "\nWhere Core ML \(what): unknown (\(error))"
+                        }
+                    }
+                }
+                result = .done(report)
+            } catch {
+                result = .failed("\(error)")
+            }
+            await MainActor.run {
+                Diagnostics.shared.masksTest[way] = result
+                if case .failed(let reason) = result {
+                    Diagnostics.shared.log("Mask speed test failed (\(way.title)): \(reason)")
+                } else {
+                    Diagnostics.shared.log("Mask speed test finished (\(way.title))")
+                }
+            }
+        }
+    }
+
+    private func masksTestReached(_ step: String, way: MasksWay) {
+        guard case .running(_, let since) = masksTest[way] else { return }
+        masksTest[way] = .running(step, since: since)
+    }
+
+    /// The speed test as lines, one for each way it ran.
+    func masksTestLines() -> [Line] {
+        MasksWay.allCases.compactMap { way in
+            switch masksTest[way] {
+            case nil: return nil
+            case .running(let step, let since):
+                return Line(id: "masks-\(way)", title: "\(way.title), running for \(Diagnostics.elapsed(since: since))", detail: step)
+            case .done(let report): return Line(id: "masks-\(way)", title: way.title, detail: report)
+            case .failed(let reason): return Line(id: "masks-\(way)", title: "\(way.title), failed", detail: reason)
+            }
+        }
+    }
+
+    /// A 1024 × 768 picture of soft shapes, the size the engine hands the finders a 4:3 photo at:
+    /// how long the models take does not depend much on what is in the photo.
+    nonisolated static let testPicture: FinderPicture = {
+        let (width, height) = (1024, 768)
+        var rgb = [UInt8](repeating: 0, count: width * height * 3)
+        for y in 0..<height {
+            for x in 0..<width {
+                let (u, v) = (Double(x) / Double(width), Double(y) / Double(height))
+                let base = (y * width + x) * 3
+                rgb[base] = UInt8(127 + 120 * sin(u * 9 + v * 3))
+                rgb[base + 1] = UInt8(127 + 120 * sin(v * 7 - u * 2))
+                rgb[base + 2] = UInt8(127 + 120 * cos((u - 0.5) * (v - 0.5) * 40))
+            }
+        }
+        return FinderPicture(width: width, height: height, rgb: rgb)
+    }()
 }

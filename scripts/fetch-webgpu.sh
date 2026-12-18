@@ -55,9 +55,9 @@ download() {
   mv "$target.part" "$target"
 }
 
-# The URL of a file of the pinned wheel on PyPI.
+# wheel_url <file name> [package] [version]: the URL of a file of a pinned wheel on PyPI.
 wheel_url() {
-  curl -fsSL "https://pypi.org/pypi/wgpu/$WHEEL_VERSION/json" | python3 -I -c '
+  curl -fsSL "https://pypi.org/pypi/${2:-wgpu}/${3:-$WHEEL_VERSION}/json" | python3 -I -c '
 import json, sys
 name = sys.argv[1]
 print(next(f["url"] for f in json.load(sys.stdin)["urls"] if f["filename"] == name))' "$1"
@@ -81,6 +81,108 @@ with zipfile.ZipFile(sys.argv[1]) as wheel, open(sys.argv[2], "wb") as out:
     out.write(wheel.read("wgpu/resources/libwgpu_native-release.so"))' "$CACHE/$name" "$out/libwgpu_native.so"
   echo "$expected" > "$out/.source"
   echo "wgpu-native $VERSION for Linux: $out"
+}
+
+# ONNX Runtime for Linux, which runs the mask models' tests (OscuruONNX). The library from
+# Microsoft's onnxruntime wheel on PyPI (MIT); it needs only the C and C++ runtimes. OscuruONNX
+# opens it at run time, so builds don't need it.
+ORT_VERSION="1.29.0"
+ORT_X86_64="e2128f31f449e922c62dbe5d8b6b7b079f0bcaf2d56a102fa203cb6e5bb5ab19 onnxruntime-$ORT_VERSION-cp313-cp313-manylinux_2_28_x86_64.whl"
+ORT_AARCH64="d67673c5367727860922c5262d724472f1b5539fb7ccf4c81a638f9b71719803 onnxruntime-$ORT_VERSION-cp313-cp313-manylinux_2_28_aarch64.whl"
+
+onnxruntime() {
+  local entry
+  case "$(uname -m)" in
+    x86_64) entry="$ORT_X86_64" ;;
+    aarch64 | arm64) entry="$ORT_AARCH64" ;;
+    *) echo "No ONNX Runtime library for Linux on $(uname -m)" >&2; exit 1 ;;
+  esac
+  local expected="${entry%% *}" name="${entry#* }" out="$VENDOR/onnxruntime"
+  if [[ -f "$out/libonnxruntime.so" && -f "$out/.source" && "$(cat "$out/.source")" == "$expected" ]]; then return; fi
+  download "$expected" "$name" "$(wheel_url "$name" onnxruntime "$ORT_VERSION")"
+  rm -rf "$out" && mkdir -p "$out"
+  python3 -I -c '
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as wheel, open(sys.argv[2], "wb") as out:
+    out.write(wheel.read("onnxruntime/capi/libonnxruntime.so." + sys.argv[3]))' "$CACHE/$name" "$out/libonnxruntime.so" "$ORT_VERSION"
+  echo "$expected" > "$out/.source"
+  echo "ONNX Runtime $ORT_VERSION for Linux: $out"
+}
+
+# ONNX Runtime for iPhone, linked into the app (an app may not load libraries of its own): the
+# static library Microsoft publishes inside its NuGet package (MIT), the same release as Linux's,
+# with Core ML's execution provider. It comes as frameworks around static archives, which Xcode
+# would copy into the app (and App Store Connect refuses); repackaged as a library XCFramework
+# (device and simulator), it is only linked in.
+ORT_NUGET="4557021fec4da3924e2e12ff44b1cc50b176de0d2c5c7daa89ab11c208b3a454 microsoft.ml.onnxruntime.$ORT_VERSION.nupkg"
+
+onnxruntime_apple() {
+  local expected="${ORT_NUGET%% *}" name="${ORT_NUGET#* }" out="$VENDOR/onnxruntime.xcframework" stamp="$VENDOR/.onnxruntime-apple-source"
+  if [[ -d "$out" && -f "$stamp" && "$(cat "$stamp")" == "$expected library and Mac" ]]; then return; fi
+  download "$expected" "$name" "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/$ORT_VERSION/$name"
+  local work="$CACHE/onnxruntime-apple"
+  rm -rf "$work" "$out" && mkdir -p "$work"
+  (cd "$work" && unzip -q "$CACHE/$name" runtimes/ios/native/onnxruntime.xcframework.zip && unzip -q runtimes/ios/native/onnxruntime.xcframework.zip)
+  local slice
+  for slice in ios-arm64 ios-arm64_x86_64-simulator; do
+    local binary="$work/onnxruntime.xcframework/$slice/onnxruntime.framework/onnxruntime"
+    [[ -f "$binary" ]] || { echo "$name holds no $slice ONNX Runtime" >&2; exit 1; }
+    mkdir -p "$out/$slice"
+    cp "$binary" "$out/$slice/libonnxruntime.a"
+  done
+  cat > "$out/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AvailableLibraries</key>
+	<array>
+		<dict>
+			<key>BinaryPath</key>
+			<string>libonnxruntime.a</string>
+			<key>LibraryIdentifier</key>
+			<string>ios-arm64</string>
+			<key>LibraryPath</key>
+			<string>libonnxruntime.a</string>
+			<key>SupportedArchitectures</key>
+			<array>
+				<string>arm64</string>
+			</array>
+			<key>SupportedPlatform</key>
+			<string>ios</string>
+		</dict>
+		<dict>
+			<key>BinaryPath</key>
+			<string>libonnxruntime.a</string>
+			<key>LibraryIdentifier</key>
+			<string>ios-arm64_x86_64-simulator</string>
+			<key>LibraryPath</key>
+			<string>libonnxruntime.a</string>
+			<key>SupportedArchitectures</key>
+			<array>
+				<string>arm64</string>
+				<string>x86_64</string>
+			</array>
+			<key>SupportedPlatform</key>
+			<string>ios</string>
+			<key>SupportedPlatformVariant</key>
+			<string>simulator</string>
+		</dict>
+	</array>
+	<key>CFBundlePackageType</key>
+	<string>XFWK</string>
+	<key>XCFrameworkFormatVersion</key>
+	<string>1.0</string>
+</dict>
+</plist>
+PLIST
+  # The Mac's, for the package's tests (loaded when first wanted, as on Linux).
+  (cd "$work" && unzip -q "$CACHE/$name" runtimes/osx-arm64/native/libonnxruntime.dylib)
+  mkdir -p "$VENDOR/onnxruntime"
+  mv "$work/runtimes/osx-arm64/native/libonnxruntime.dylib" "$VENDOR/onnxruntime/libonnxruntime.dylib"
+  rm -rf "$work"
+  echo "$expected library and Mac" > "$stamp"
+  echo "ONNX Runtime $ORT_VERSION for iPhone: $out"
 }
 
 # The sha256 GitHub lists for an asset of the pinned release, to check a new pin against.
@@ -217,8 +319,8 @@ quickjs
 platforms="${WEBGPU_PLATFORMS:-$([[ "$(uname -s)" == "Darwin" ]] && echo apple || echo linux)}"
 for platform in $platforms; do
   case "$platform" in
-    apple) apple ;;
-    linux) linux ;;
+    apple) apple; onnxruntime_apple ;;
+    linux) linux; onnxruntime ;;
     android) android ;;
     *) echo "Unknown platform $platform (apple, linux or android)" >&2; exit 1 ;;
   esac

@@ -1,0 +1,1502 @@
+[
+ {
+  "photo": "coco-000000000885.png",
+  "source": "http://farm4.staticflickr.com/3715/9639200419_ee41490b2a_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000000885.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000000885-people.png",
+  "sky": null,
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.5383,
+      0.5726
+     ]
+    ],
+    "exclude": [
+     [
+      0.5617,
+      0.3267
+     ]
+    ],
+    "mask": "coco-000000000885-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000054931.png",
+  "source": "http://farm4.staticflickr.com/3707/9707884793_36195de2b5_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000054931.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000054931-people.png",
+  "sky": null,
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.6897,
+      0.4242
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000054931-object-1.png"
+   },
+   {
+    "category": "horse",
+    "points": [
+     [
+      0.0948,
+      0.2492
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000054931-object-2.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000056545.png",
+  "source": "http://farm3.staticflickr.com/2894/9470927378_921b919b7e_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000056545.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": "coco-000000056545-sky.png",
+  "subject": "coco-000000056545-subject.png",
+  "objects": [
+   {
+    "category": "bird",
+    "points": [
+     [
+      0.4743,
+      0.5008
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000056545-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000084477.png",
+  "source": "http://farm9.staticflickr.com/8454/7897786544_4e902801e3_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000084477.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000084477-people.png",
+  "sky": "coco-000000084477-sky.png",
+  "objects": [
+   {
+    "category": "umbrella",
+    "points": [
+     [
+      0.7133,
+      0.2611
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000084477-object-1.png"
+   },
+   {
+    "category": "chair",
+    "points": [
+     [
+      0.4836,
+      0.6991
+     ]
+    ],
+    "exclude": [
+     [
+      0.4586,
+      0.5258
+     ]
+    ],
+    "mask": "coco-000000084477-object-2.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000085772.png",
+  "source": "http://farm6.staticflickr.com/5206/5724188680_6c2980c45e_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000085772.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000085772-people.png",
+  "sky": null,
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.4555,
+      0.5375
+     ]
+    ],
+    "exclude": [
+     [
+      0.093,
+      0.144
+     ]
+    ],
+    "mask": "coco-000000085772-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000090891.png",
+  "source": "http://farm7.staticflickr.com/6145/5938772497_5a89d3ec7c_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000090891.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000090891-people.png",
+  "sky": null,
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.1633,
+      0.681
+     ]
+    ],
+    "exclude": [
+     [
+      0.9992,
+      0.9988
+     ]
+    ],
+    "mask": "coco-000000090891-object-1.png"
+   },
+   {
+    "category": "person",
+    "points": [
+     [
+      0.4664,
+      0.732
+     ]
+    ],
+    "exclude": [
+     [
+      0.9992,
+      0.9988
+     ]
+    ],
+    "mask": "coco-000000090891-object-2.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000096549.png",
+  "source": "http://farm9.staticflickr.com/8265/8622452992_833365e25c_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000096549.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": "coco-000000096549-sky.png",
+  "objects": [
+   {
+    "category": "airplane",
+    "points": [
+     [
+      0.2617,
+      0.479
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000096549-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000130586.png",
+  "source": "http://farm4.staticflickr.com/3587/3392836274_5d866f582b_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000130586.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000130586-people.png",
+  "sky": "coco-000000130586-sky.png",
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.5984,
+      0.5914
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000130586-object-1.png"
+   },
+   {
+    "category": "kite",
+    "points": [
+     [
+      0.233,
+      0.1836
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000130586-object-2.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000134856.png",
+  "source": "http://farm2.staticflickr.com/1169/540238894_b0becf48b3_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000134856.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000134856-people.png",
+  "sky": "coco-000000134856-sky.png",
+  "objects": []
+ },
+ {
+  "photo": "coco-000000136915.png",
+  "source": "http://farm4.staticflickr.com/3467/3402056386_bac84cf09b_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000136915.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000136915-people.png",
+  "sky": null,
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.2414,
+      0.5843
+     ]
+    ],
+    "exclude": [
+     [
+      0.4633,
+      0.6686
+     ]
+    ],
+    "mask": "coco-000000136915-object-1.png"
+   },
+   {
+    "category": "person",
+    "points": [
+     [
+      0.7742,
+      0.8232
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000136915-object-2.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000154000.png",
+  "source": "http://farm8.staticflickr.com/7098/7345318588_d85c0761a3_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000154000.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": "coco-000000154000-sky.png",
+  "subject": "coco-000000154000-subject.png",
+  "objects": [
+   {
+    "category": "truck",
+    "points": [
+     [
+      0.5992,
+      0.5115
+     ]
+    ],
+    "exclude": [
+     [
+      0.843,
+      0.4302
+     ]
+    ],
+    "mask": "coco-000000154000-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000163155.png",
+  "source": "http://farm7.staticflickr.com/6239/6277328008_142760d74c_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000163155.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": null,
+  "subject": "coco-000000163155-subject.png",
+  "objects": [
+   {
+    "category": "cat",
+    "points": [
+     [
+      0.4914,
+      0.6569
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000163155-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000167902.png",
+  "source": "http://farm4.staticflickr.com/3582/3682650179_e990e0cdf7_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000167902.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": null,
+  "subject": "coco-000000167902-subject.png",
+  "objects": [
+   {
+    "category": "bird",
+    "points": [
+     [
+      0.561,
+      0.532
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000167902-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000170099.png",
+  "source": "http://farm3.staticflickr.com/2280/1812763231_06381c802c_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000170099.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000170099-people.png",
+  "sky": null,
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.3961,
+      0.75
+     ]
+    ],
+    "exclude": [
+     [
+      0.7727,
+      0.7605
+     ]
+    ],
+    "mask": "coco-000000170099-object-1.png"
+   },
+   {
+    "category": "couch",
+    "points": [
+     [
+      0.7727,
+      0.7605
+     ]
+    ],
+    "exclude": [
+     [
+      0.3961,
+      0.75
+     ]
+    ],
+    "mask": "coco-000000170099-object-2.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000183500.png",
+  "source": "http://farm8.staticflickr.com/7038/6872556356_e60411dca8_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000183500.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000183500-people.png",
+  "sky": "coco-000000183500-sky.png",
+  "subject": "coco-000000183500-subject.png",
+  "objects": [
+   {
+    "category": "airplane",
+    "points": [
+     [
+      0.3773,
+      0.5128
+     ]
+    ],
+    "exclude": [
+     [
+      0.493,
+      0.5151
+     ]
+    ],
+    "mask": "coco-000000183500-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000188592.png",
+  "source": "http://farm9.staticflickr.com/8061/8185288357_5c7d3840ae_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000188592.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000188592-people.png",
+  "sky": null,
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.4385,
+      0.7883
+     ]
+    ],
+    "exclude": [
+     [
+      0.5031,
+      0.5539
+     ]
+    ],
+    "mask": "coco-000000188592-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000196759.png",
+  "source": "http://farm8.staticflickr.com/7324/9356649003_5cf8fb57b3_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000196759.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": "coco-000000196759-sky.png",
+  "subject": "coco-000000196759-subject.png",
+  "objects": [
+   {
+    "category": "truck",
+    "points": [
+     [
+      0.6352,
+      0.5552
+     ]
+    ],
+    "exclude": [
+     [
+      0.8711,
+      0.4969
+     ]
+    ],
+    "mask": "coco-000000196759-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000230362.png",
+  "source": "http://farm8.staticflickr.com/7441/10326362663_c59dffe12b_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000230362.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": "coco-000000230362-sky.png",
+  "objects": []
+ },
+ {
+  "photo": "coco-000000234607.png",
+  "source": "http://farm2.staticflickr.com/1437/559863781_93c23c76d0_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000234607.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000234607-people.png",
+  "sky": null,
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.8093,
+      0.501
+     ]
+    ],
+    "exclude": [
+     [
+      0.1853,
+      0.593
+     ]
+    ],
+    "mask": "coco-000000234607-object-1.png"
+   },
+   {
+    "category": "person",
+    "points": [
+     [
+      0.1853,
+      0.593
+     ]
+    ],
+    "exclude": [
+     [
+      0.8093,
+      0.501
+     ]
+    ],
+    "mask": "coco-000000234607-object-2.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000248752.png",
+  "source": "http://farm3.staticflickr.com/2548/3817943990_7969c218e9_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000248752.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000248752-people.png",
+  "sky": null,
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.559,
+      0.556
+     ]
+    ],
+    "exclude": [
+     [
+      0.469,
+      0.2707
+     ]
+    ],
+    "mask": "coco-000000248752-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000261888.png",
+  "source": "http://farm5.staticflickr.com/4079/4918743472_0b684750c4_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000261888.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000261888-people.png",
+  "sky": "coco-000000261888-sky.png",
+  "objects": [
+   {
+    "category": "bicycle",
+    "points": [
+     [
+      0.7695,
+      0.7688
+     ]
+    ],
+    "exclude": [
+     [
+      0.6461,
+      0.4002
+     ]
+    ],
+    "mask": "coco-000000261888-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000263969.png",
+  "source": "http://farm8.staticflickr.com/7307/8735597371_053c077264_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000263969.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000263969-people.png",
+  "sky": null,
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.8273,
+      0.7467
+     ]
+    ],
+    "exclude": [
+     [
+      0.5555,
+      0.85
+     ]
+    ],
+    "mask": "coco-000000263969-object-1.png"
+   },
+   {
+    "category": "person",
+    "points": [
+     [
+      0.5555,
+      0.85
+     ]
+    ],
+    "exclude": [
+     [
+      0.8273,
+      0.7467
+     ]
+    ],
+    "mask": "coco-000000263969-object-2.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000269314.png",
+  "source": "http://farm4.staticflickr.com/3492/3178700644_5c55c28a4c_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000269314.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": "coco-000000269314-sky.png",
+  "objects": [
+   {
+    "category": "banana",
+    "points": [
+     [
+      0.343,
+      0.8344
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000269314-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000270705.png",
+  "source": "http://farm7.staticflickr.com/6024/6009338149_c4084ec013_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000270705.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": "coco-000000270705-sky.png",
+  "subject": "coco-000000270705-subject.png",
+  "objects": [
+   {
+    "category": "bird",
+    "points": [
+     [
+      0.5253,
+      0.3539
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000270705-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000270908.png",
+  "source": "http://farm4.staticflickr.com/3474/3875628760_a9c353f71a_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000270908.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000270908-people.png",
+  "sky": null,
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.405,
+      0.4565
+     ]
+    ],
+    "exclude": [
+     [
+      0.879,
+      0.7809
+     ]
+    ],
+    "mask": "coco-000000270908-object-1.png"
+   },
+   {
+    "category": "tennis racket",
+    "points": [
+     [
+      0.879,
+      0.7809
+     ]
+    ],
+    "exclude": [
+     [
+      0.405,
+      0.4565
+     ]
+    ],
+    "mask": "coco-000000270908-object-2.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000274219.png",
+  "source": "http://farm9.staticflickr.com/8471/8143525766_b2ccbd2728_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000274219.jpg",
+  "licence": "No known copyright restrictions (Flickr Commons)",
+  "people": "coco-000000274219-people.png",
+  "sky": null,
+  "subject": "coco-000000274219-subject.png",
+  "objects": []
+ },
+ {
+  "photo": "coco-000000283520.png",
+  "source": "http://farm5.staticflickr.com/4002/4509187424_dcc08316ed_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000283520.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000283520-people.png",
+  "sky": null,
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.5773,
+      0.466
+     ]
+    ],
+    "exclude": [
+     [
+      0.7195,
+      0.5974
+     ]
+    ],
+    "mask": "coco-000000283520-object-1.png"
+   },
+   {
+    "category": "person",
+    "points": [
+     [
+      0.3164,
+      0.5505
+     ]
+    ],
+    "exclude": [
+     [
+      0.3758,
+      0.4754
+     ]
+    ],
+    "mask": "coco-000000283520-object-2.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000313588.png",
+  "source": "http://farm9.staticflickr.com/8209/8253725562_84e76ed5e9_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000313588.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000313588-people.png",
+  "sky": "coco-000000313588-sky.png",
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.8052,
+      0.5773
+     ]
+    ],
+    "exclude": [
+     [
+      0.9365,
+      0.3758
+     ]
+    ],
+    "mask": "coco-000000313588-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000326128.png",
+  "source": "http://farm3.staticflickr.com/2176/2277537216_e2ddde599b_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000326128.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000326128-people.png",
+  "sky": "coco-000000326128-sky.png",
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.6302,
+      0.5602
+     ]
+    ],
+    "exclude": [
+     [
+      0.3135,
+      0.8898
+     ]
+    ],
+    "mask": "coco-000000326128-object-1.png"
+   },
+   {
+    "category": "snowboard",
+    "points": [
+     [
+      0.3135,
+      0.8898
+     ]
+    ],
+    "exclude": [
+     [
+      0.6302,
+      0.5602
+     ]
+    ],
+    "mask": "coco-000000326128-object-2.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000328238.png",
+  "source": "http://farm1.staticflickr.com/72/195124056_e466628448_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000328238.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000328238-people.png",
+  "sky": null,
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.4898,
+      0.6467
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000328238-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000331075.png",
+  "source": "http://farm4.staticflickr.com/3790/9178299324_d12a3582e0_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000331075.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": null,
+  "subject": "coco-000000331075-subject.png",
+  "objects": [
+   {
+    "category": "dog",
+    "points": [
+     [
+      0.4477,
+      0.6031
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000331075-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000345261.png",
+  "source": "http://farm4.staticflickr.com/3535/3213959630_fe4b76a727_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000345261.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": "coco-000000345261-sky.png",
+  "objects": []
+ },
+ {
+  "photo": "coco-000000352760.png",
+  "source": "http://farm9.staticflickr.com/8290/7885970872_9b4c310757_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000352760.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000352760-people.png",
+  "sky": "coco-000000352760-sky.png",
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.4421,
+      0.243
+     ]
+    ],
+    "exclude": [
+     [
+      0.6994,
+      0.4695
+     ]
+    ],
+    "mask": "coco-000000352760-object-1.png"
+   },
+   {
+    "category": "skis",
+    "points": [
+     [
+      0.6994,
+      0.4695
+     ]
+    ],
+    "exclude": [
+     [
+      0.4421,
+      0.243
+     ]
+    ],
+    "mask": "coco-000000352760-object-2.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000358195.png",
+  "source": "http://farm3.staticflickr.com/2749/4222767499_919d266f71_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000358195.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000358195-people.png",
+  "sky": null,
+  "subject": "coco-000000358195-subject.png",
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.5642,
+      0.4508
+     ]
+    ],
+    "exclude": [
+     [
+      0.5952,
+      0.8352
+     ]
+    ],
+    "mask": "coco-000000358195-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000365655.png",
+  "source": "http://farm4.staticflickr.com/3788/9708425604_ea76a33375_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000365655.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000365655-people.png",
+  "sky": "coco-000000365655-sky.png",
+  "subject": "coco-000000365655-subject.png",
+  "objects": [
+   {
+    "category": "bus",
+    "points": [
+     [
+      0.5836,
+      0.5726
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000365655-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000367818.png",
+  "source": "http://farm8.staticflickr.com/7395/9711101074_12b299b7d3_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000367818.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000367818-people.png",
+  "sky": "coco-000000367818-sky.png",
+  "objects": [
+   {
+    "category": "horse",
+    "points": [
+     [
+      0.5008,
+      0.4672
+     ]
+    ],
+    "exclude": [
+     [
+      0.2273,
+      0.4977
+     ]
+    ],
+    "mask": "coco-000000367818-object-1.png"
+   },
+   {
+    "category": "person",
+    "points": [
+     [
+      0.2273,
+      0.4977
+     ]
+    ],
+    "exclude": [
+     [
+      0.5008,
+      0.4672
+     ]
+    ],
+    "mask": "coco-000000367818-object-2.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000374369.png",
+  "source": "http://farm9.staticflickr.com/8228/8349316842_0d6dd5fdbf_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000374369.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000374369-people.png",
+  "sky": null,
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.5008,
+      0.5948
+     ]
+    ],
+    "exclude": [
+     [
+      0.3492,
+      0.726
+     ]
+    ],
+    "mask": "coco-000000374369-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000400803.png",
+  "source": "http://farm2.staticflickr.com/1153/4611657921_86a8cab295_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000400803.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000400803-people.png",
+  "sky": null,
+  "subject": "coco-000000400803-subject.png",
+  "objects": [
+   {
+    "category": "boat",
+    "points": [
+     [
+      0.3055,
+      0.4742
+     ]
+    ],
+    "exclude": [
+     [
+      0.3195,
+      0.6593
+     ]
+    ],
+    "mask": "coco-000000400803-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000407002.png",
+  "source": "http://farm8.staticflickr.com/7156/6842071389_bd9154b1e1_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000407002.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000407002-people.png",
+  "sky": "coco-000000407002-sky.png",
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.576,
+      0.5492
+     ]
+    ],
+    "exclude": [
+     [
+      0.1948,
+      0.9133
+     ]
+    ],
+    "mask": "coco-000000407002-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000410712.png",
+  "source": "http://farm6.staticflickr.com/5222/5604256830_b3d1d096cc_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000410712.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000410712-people.png",
+  "sky": "coco-000000410712-sky.png",
+  "objects": []
+ },
+ {
+  "photo": "coco-000000433515.png",
+  "source": "http://farm5.staticflickr.com/4047/4510111045_c62aaeb98a_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000433515.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000433515-people.png",
+  "sky": "coco-000000433515-sky.png",
+  "objects": []
+ },
+ {
+  "photo": "coco-000000440507.png",
+  "source": "http://farm1.staticflickr.com/38/81948760_02d1403c1f_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000440507.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": null,
+  "subject": "coco-000000440507-subject.png",
+  "objects": [
+   {
+    "category": "suitcase",
+    "points": [
+     [
+      0.651,
+      0.6147
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000440507-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000442456.png",
+  "source": "http://farm9.staticflickr.com/8264/8602459939_be3c670999_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000442456.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000442456-people.png",
+  "sky": null,
+  "objects": [
+   {
+    "category": "car",
+    "points": [
+     [
+      0.5414,
+      0.4396
+     ]
+    ],
+    "exclude": [
+     [
+      0.2539,
+      0.4312
+     ]
+    ],
+    "mask": "coco-000000442456-object-1.png"
+   },
+   {
+    "category": "person",
+    "points": [
+     [
+      0.2539,
+      0.4312
+     ]
+    ],
+    "exclude": [
+     [
+      0.0508,
+      0.3497
+     ]
+    ],
+    "mask": "coco-000000442456-object-2.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000463037.png",
+  "source": "http://farm6.staticflickr.com/5228/5601865726_2e1a8966e9_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000463037.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": "coco-000000463037-sky.png",
+  "subject": "coco-000000463037-subject.png",
+  "objects": [
+   {
+    "category": "airplane",
+    "points": [
+     [
+      0.5508,
+      0.5117
+     ]
+    ],
+    "exclude": [
+     [
+      0.9992,
+      0.589
+     ]
+    ],
+    "mask": "coco-000000463037-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000490413.png",
+  "source": "http://farm9.staticflickr.com/8010/7228076248_0a54e97446_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000490413.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": "coco-000000490413-sky.png",
+  "subject": "coco-000000490413-subject.png",
+  "objects": [
+   {
+    "category": "airplane",
+    "points": [
+     [
+      0.8789,
+      0.4979
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000490413-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000490470.png",
+  "source": "http://farm8.staticflickr.com/7026/6581099761_42d4fb4197_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000490470.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": "coco-000000490470-sky.png",
+  "objects": [
+   {
+    "category": "boat",
+    "points": [
+     [
+      0.7758,
+      0.526
+     ]
+    ],
+    "exclude": [
+     [
+      0.5883,
+      0.5323
+     ]
+    ],
+    "mask": "coco-000000490470-object-1.png"
+   },
+   {
+    "category": "boat",
+    "points": [
+     [
+      0.0492,
+      0.576
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000490470-object-2.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000492282.png",
+  "source": "http://farm4.staticflickr.com/3086/2567250393_eb51096d65_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000492282.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000492282-people.png",
+  "sky": "coco-000000492282-sky.png",
+  "objects": [
+   {
+    "category": "horse",
+    "points": [
+     [
+      0.2573,
+      0.5898
+     ]
+    ],
+    "exclude": [
+     [
+      0.4219,
+      0.5148
+     ]
+    ],
+    "mask": "coco-000000492282-object-1.png"
+   },
+   {
+    "category": "horse",
+    "points": [
+     [
+      0.7781,
+      0.5867
+     ]
+    ],
+    "exclude": [
+     [
+      0.849,
+      0.5039
+     ]
+    ],
+    "mask": "coco-000000492282-object-2.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000516173.png",
+  "source": "http://farm5.staticflickr.com/4026/4390072668_db704274f8_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000516173.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000516173-people.png",
+  "sky": null,
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.2831,
+      0.543
+     ]
+    ],
+    "exclude": [
+     [
+      0.4669,
+      0.5789
+     ]
+    ],
+    "mask": "coco-000000516173-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000519522.png",
+  "source": "http://farm8.staticflickr.com/7127/7014010645_8b20027f68_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000519522.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": "coco-000000519522-sky.png",
+  "objects": []
+ },
+ {
+  "photo": "coco-000000538364.png",
+  "source": "http://farm9.staticflickr.com/8042/7933423348_c30bd9bd4e_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000538364.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000538364-people.png",
+  "sky": null,
+  "objects": [
+   {
+    "category": "motorcycle",
+    "points": [
+     [
+      0.807,
+      0.6677
+     ]
+    ],
+    "exclude": [
+     [
+      0.7523,
+      0.4448
+     ]
+    ],
+    "mask": "coco-000000538364-object-1.png"
+   },
+   {
+    "category": "person",
+    "points": [
+     [
+      0.7523,
+      0.4448
+     ]
+    ],
+    "exclude": [
+     [
+      0.807,
+      0.6677
+     ]
+    ],
+    "mask": "coco-000000538364-object-2.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000552902.png",
+  "source": "http://farm9.staticflickr.com/8538/8603855827_320e7fbb3c_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000552902.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": null,
+  "subject": "coco-000000552902-subject.png",
+  "objects": [
+   {
+    "category": "zebra",
+    "points": [
+     [
+      0.4086,
+      0.3782
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000552902-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000553094.png",
+  "source": "http://farm8.staticflickr.com/7206/6900911875_109313c9a8_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000553094.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": "coco-000000553094-sky.png",
+  "objects": [
+   {
+    "category": "airplane",
+    "points": [
+     [
+      0.4758,
+      0.6373
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000553094-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000558073.png",
+  "source": "http://farm1.staticflickr.com/90/208357409_c000a120af_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000558073.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": null,
+  "subject": "coco-000000558073-subject.png",
+  "objects": [
+   {
+    "category": "cat",
+    "points": [
+     [
+      0.419,
+      0.5347
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000558073-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000560880.png",
+  "source": "http://farm4.staticflickr.com/3544/4603281590_fbf40d4e92_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000560880.jpg",
+  "licence": "No known copyright restrictions (Flickr Commons)",
+  "people": "coco-000000560880-people.png",
+  "sky": "coco-000000560880-sky.png",
+  "objects": []
+ },
+ {
+  "photo": "coco-000000566758.png",
+  "source": "http://farm9.staticflickr.com/8476/8369612010_fc2424973c_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000566758.jpg",
+  "licence": "CC BY 2.0",
+  "people": null,
+  "sky": null,
+  "subject": "coco-000000566758-subject.png",
+  "objects": [
+   {
+    "category": "bus",
+    "points": [
+     [
+      0.5398,
+      0.4615
+     ]
+    ],
+    "exclude": [],
+    "mask": "coco-000000566758-object-1.png"
+   }
+  ]
+ },
+ {
+  "photo": "coco-000000576566.png",
+  "source": "http://farm4.staticflickr.com/3381/3412884049_337839d219_z.jpg",
+  "coco": "http://images.cocodataset.org/val2017/000000576566.jpg",
+  "licence": "CC BY 2.0",
+  "people": "coco-000000576566-people.png",
+  "sky": "coco-000000576566-sky.png",
+  "objects": [
+   {
+    "category": "person",
+    "points": [
+     [
+      0.5789,
+      0.3758
+     ]
+    ],
+    "exclude": [
+     [
+      0.323,
+      0.5602
+     ]
+    ],
+    "mask": "coco-000000576566-object-1.png"
+   }
+  ]
+ }
+]

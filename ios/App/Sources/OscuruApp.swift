@@ -78,10 +78,6 @@ struct OscuruApp: App {
                     }
                     if let preset = UITesting.samplePreset() { open(preset) }
                 }
-                // Vision's model for selecting an object by tapping it, fetched once, before it is wanted.
-                .task(priority: .background) {
-                    if !UITesting.isActive { await ObjectSelection.prepare() }
-                }
         }
     }
 

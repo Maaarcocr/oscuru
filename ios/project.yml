@@ -55,6 +55,8 @@ targets:
         product: OscuruFlow
       - package: OscuruKit
         product: OscuruFixtures
+      - package: OscuruKit
+        product: OscuruONNX
       # What lets the Camera Control, the Action button and Control Center open Oscuru's camera.
       - target: OscuruCapture
       - target: OscuruControls
