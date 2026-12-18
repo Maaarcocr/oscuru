@@ -7,11 +7,25 @@ import OscuruFlow
 
 /// Oscuru's application, for an Android host: its screens (OscuruFlow), drawn by Kotlin from the
 /// tree the driver reports and sent their actions over the same JSON protocol the command line and
-/// the journeys use. Oscuru's server, the store and the assistant are the fixtures the journeys
-/// run on, until Android has a sign-in and purchases of its own; the engine is the real one.
+/// the journeys use. The engine is the real one. Oscuru's server is reached through Android's HTTP
+/// client, the person is their Google account and credits are bought on Google Play
+/// (GoogleAccount.swift); with `fixtures` (the emulator, the checks) the server, store and assistant
+/// are the fixtures the journeys run on, with a played-back conversation.
 @MainActor
 public final class AndroidApp {
     public static var current: AndroidApp?
+
+    /// What the host says about itself at launch.
+    public struct Config: Decodable {
+        public var fixtures: Bool = false
+        public var app: String = "Android"
+        public var device: String = "Android"
+        public var system: String = "Android"
+
+        public init(fixtures: Bool = false) {
+            self.fixtures = fixtures
+        }
+    }
 
     public let fixtures: Fixtures
     public let app: AppModel
@@ -20,14 +34,24 @@ public final class AndroidApp {
 
     /// `root` keeps the library between launches; `resources` holds the package's files
     /// (`<resources>/<module>/...`) when the host unpacks them itself, as an app package needs.
-    public init(root: URL, resources: URL?, modelDelay: Double = 1.5) {
+    public init(root: URL, resources: URL?, config: Config = Config(fixtures: true), modelDelay: Double = 1.5) {
         if let resources { Resources.loader = FolderResources(root: resources) }
-        fixtures = Fixtures(root: root)
+        fixtures = Fixtures(root: root, consented: config.fixtures)
         var services = fixtures.services(model: ScriptedModel(delay: modelDelay))
         services.engine = AndroidEngine()
         #if os(Android)
         services.photoLibrary = AndroidPhotoLibrary()
         #endif
+        if !config.fixtures {
+            let server = ServerAccess(transport: AndroidHTTP.transport, stream: AndroidHTTP.stream)
+            let identity = GoogleIdentity(folder: root, server: server)
+            services.server = server
+            services.identity = identity
+            services.purchases = PlayPurchases(identity: identity)
+            services.store = FileStore(file: root.appending(path: "settings.plist"))
+            services.host = HostInfo(app: config.app, device: config.device, system: config.system)
+            services.model = nil
+        }
         app = AppModel(services: services)
         driver = Driver(app: app)
         channel = DriverProtocol(driver: driver)
@@ -65,14 +89,27 @@ public final class AndroidApp {
     }
 }
 
+extension AndroidApp.Config {
+    public init(from decoder: Decoder) throws {
+        enum Keys: String, CodingKey { case fixtures, app, device, system }
+        let values = try decoder.container(keyedBy: Keys.self)
+        self.init(fixtures: false)
+        fixtures = try values.decodeIfPresent(Bool.self, forKey: .fixtures) ?? false
+        app = try values.decodeIfPresent(String.self, forKey: .app) ?? app
+        device = try values.decodeIfPresent(String.self, forKey: .device) ?? device
+        system = try values.decodeIfPresent(String.self, forKey: .system) ?? system
+    }
+}
+
 // MARK: Called from the host (CAndroidHost), on Android's main thread.
 
 @_cdecl("oscuru_swift_start")
-public func oscuruStart(_ root: UnsafePointer<CChar>, _ resources: UnsafePointer<CChar>) {
+public func oscuruStart(_ root: UnsafePointer<CChar>, _ resources: UnsafePointer<CChar>, _ config: UnsafePointer<CChar>) {
     let root = URL(fileURLWithPath: String(cString: root), isDirectory: true)
     let resources = String(cString: resources)
+    let config = (try? JSONDecoder().decode(AndroidApp.Config.self, from: Data(String(cString: config).utf8))) ?? AndroidApp.Config()
     Task { @MainActor in
-        let app = AndroidApp(root: root, resources: resources.isEmpty ? nil : URL(fileURLWithPath: resources, isDirectory: true))
+        let app = AndroidApp(root: root, resources: resources.isEmpty ? nil : URL(fileURLWithPath: resources, isDirectory: true), config: config)
         AndroidApp.current = app
         await app.start()
         oscuru_host_changed()

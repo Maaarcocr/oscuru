@@ -263,6 +263,7 @@ try {
   assert.equal(signedIn.status, 200, await signedIn.clone().text());
   const session = await signedIn.json();
   assert.match(session.token, /^oscuru-session\./);
+  assert.equal(session.account, `google:${sub}`);
   close(session.balance, STARTING);
   const asGoogle = (path, init) => call(path, init, session.token);
   const googleBalance = async (bearer = session.token) => (await (await call("/v1/balance", {}, bearer)).json()).balance;

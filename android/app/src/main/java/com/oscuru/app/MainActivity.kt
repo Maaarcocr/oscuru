@@ -48,6 +48,10 @@ import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Card
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
@@ -94,8 +98,19 @@ import org.json.JSONObject
 import java.io.File
 
 class MainActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        Host.activity = this
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (Host.activity === this) Host.activity = null
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Host.activity = this
         enableEdgeToEdge()
         setContent {
             val context = LocalContext.current
@@ -283,6 +298,7 @@ private fun PhotoScreen(tree: Screen, photo: Screen) {
         },
         bottomBar = { if (conversation != null) Composer(conversation) },
     ) { padding ->
+        conversation?.let { Overlays(tree, it) }
         Box(Modifier.padding(padding).fillMaxSize()) {
             if (photo.state.optBoolean("busy") && conversation != null) LinearProgressIndicator(Modifier.fillMaxWidth())
             when {
@@ -366,6 +382,15 @@ private fun Composer(conversation: Screen) {
     val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
     val working = conversation.state.optBoolean("working")
+    // No credit, or not signed in yet: the way to get some, where the instruction would go.
+    if (conversation.takes("openCredits") && !conversation.takes("send")) {
+        Column(Modifier.navigationBarsPadding().padding(16.dp).fillMaxWidth()) {
+            Button(onClick = { scope.launch { Oscuru.act("openCredits") } }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (conversation.state.optBoolean("verified")) "Buy credits to start" else "Sign in with Google to start")
+            }
+        }
+        return
+    }
     Column(Modifier.navigationBarsPadding().imePadding()) {
         val prompts = if (conversation.state.isNull("prompts")) emptyList() else conversation.state.optJSONArray("prompts").strings()
         if (prompts.isNotEmpty() && !working) {
@@ -402,6 +427,101 @@ private fun Composer(conversation: Screen) {
     }
 }
 
+// MARK: Over the conversation: the assistant's consent and credits
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Overlays(tree: Screen, conversation: Screen) {
+    val scope = rememberCoroutineScope()
+    when (conversation.state.optString("overlay")) {
+        "consent" -> AlertDialog(
+            onDismissRequest = { scope.launch { Oscuru.act("notNow") } },
+            title = { Text("The assistant needs to see your photo") },
+            text = {
+                Text(
+                    "Each time you ask the assistant something, Oscuru sends your words, previews of the photo, its settings and " +
+                        "its capture details, and any pictures you give it for a style, to an AI model made by OpenAI, through " +
+                        "Oscuru's server. Nothing is sent until you allow it.",
+                )
+            },
+            confirmButton = { TextButton(onClick = { scope.launch { Oscuru.act("allow") } }) { Text("Allow") } },
+            dismissButton = { TextButton(onClick = { scope.launch { Oscuru.act("notNow") } }) { Text("Not now") } },
+        )
+        "credits" -> tree.find("credits")?.let { Credits(it) }
+    }
+}
+
+/** Credits: the balance, signing in with Google, and the packs on Google Play. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Credits(credits: Screen) {
+    val scope = rememberCoroutineScope()
+    val state = credits.state
+    val verified = state.optBoolean("verified")
+    val packs = state.optJSONArray("packs").strings()
+    LaunchedEffect(packs) { Host.loadPrices(packs) }
+    ModalBottomSheet(onDismissRequest = { scope.launch { Oscuru.act("done") } }) {
+        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Credits", style = MaterialTheme.typography.headlineSmall)
+            if (verified) {
+                val balance = if (state.isNull("balance")) null else state.optDouble("balance")
+                Text(
+                    when {
+                        balance == null -> "Balance: …"
+                        balance > 0 && balance < 0.01 -> "Balance: less than 1 credit"
+                        else -> "Balance: ${kotlin.math.floor(balance * 100).toInt()} credits"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                packs.forEach { pack ->
+                    val count = pack.substringAfterLast(".")
+                    ListItem(
+                        headlineContent = { Text("$count credits") },
+                        trailingContent = {
+                            FilledTonalButton(
+                                enabled = credits.takes("buy") && !state.optBoolean("busy"),
+                                onClick = { scope.launch { Oscuru.act("buy", JSONObject().put("pack", pack)) } },
+                            ) {
+                                if (state.optString("buying") == pack) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                else Text(Host.prices[pack] ?: "Buy")
+                            }
+                        },
+                    )
+                }
+                if (state.optBoolean("waitingForApproval")) {
+                    Text("Your purchase is waiting to be paid. Its credits arrive once it is.", style = MaterialTheme.typography.bodyMedium)
+                }
+            } else {
+                Text(
+                    "Sign in with your Google account to get your credits. They stay with your Google account on every Android phone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Button(
+                    enabled = credits.takes("verify"),
+                    onClick = { scope.launch { Oscuru.act("verify") } },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (state.optBoolean("verifying")) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Text("Sign in with Google")
+                }
+            }
+            Text(
+                "Credits pay for the assistant. They belong to your Google account and never expire.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+    if (!state.isNull("problem") && state.optString("problem").isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { scope.launch { Oscuru.act("dismissProblem") } },
+            confirmButton = { TextButton(onClick = { scope.launch { Oscuru.act("dismissProblem") } }) { Text("OK") } },
+            title = { Text("Credits") },
+            text = { Text(state.optString("problem")) },
+        )
+    }
+}
+
 // MARK: The platform's screens
 
 /** A picker the application asked for: Android's own document picker, its files copied for Swift to read. */
@@ -434,7 +554,7 @@ private fun PlatformRequest(request: Screen) {
 
 /** Android's share sheet for the files the application made. */
 private fun shareIntent(context: Context, files: List<File>): Intent {
-    val uris = ArrayList(files.map { FileProvider.getUriForFile(context, "com.oscuru.app.files", it) })
+    val uris = ArrayList(files.map { FileProvider.getUriForFile(context, "${context.packageName}.files", it) })
     val send = if (uris.size == 1) {
         Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
     } else {

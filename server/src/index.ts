@@ -37,7 +37,7 @@ import {
 //   POST /v1/responses       the assistant's requests, charged to the caller's credit (chat.ts)
 //   GET  /v1/balance         { balance } in US dollars (the app shows a hundred credits to the dollar)
 //   POST /v1/purchases       { transaction }: StoreKit's signed transaction, or Google Play's purchase token; a credit pack, counted once
-//   POST /v1/google/session  { idToken } from Sign in with Google: { token, balance }
+//   POST /v1/google/session  { idToken } from Sign in with Google: { token, account, balance }
 //   POST /apple/notifications App Store Server Notifications V2: purchases, refunds, reversed refunds
 //   every hour               Google Play's refunds (voided purchases) take their credit back
 
@@ -146,7 +146,7 @@ async function handleNotification(request: Request, env: Env): Promise<Response>
 
 /**
  * POST /v1/google/session: `{ idToken }`, the ID token Sign in with Google gave the app for Oscuru's
- * web client ID. Answers a session token for the person's Google account, and gives a new account its
+ * web client ID. Answers a session token and the account (google:<sub>), and gives a new account its
  * starting credit.
  */
 async function handleGoogleSession(request: Request, env: Env): Promise<Response> {
@@ -157,7 +157,7 @@ async function handleGoogleSession(request: Request, env: Env): Promise<Response
   if (!account) return error(401, "authentication_error", "Google could not confirm who you are. Sign in again.");
   await giveStartingCredit(env.DB, startingCredit(account, env.STARTING_CREDITS, "Google"));
   const token = await startSession(env.DB, account);
-  return Response.json({ token, balance: (await balance(env.DB, account)) / 1e6 });
+  return Response.json({ token, account, balance: (await balance(env.DB, account)) / 1e6 });
 }
 
 /** A Google Play purchase, by its token: counted once Play says it is paid for and was bought by the caller. */

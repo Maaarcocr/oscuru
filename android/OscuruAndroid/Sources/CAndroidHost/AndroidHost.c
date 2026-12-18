@@ -10,7 +10,8 @@
 #include <sys/eventfd.h>
 
 // Swift's side (OscuruAndroid/Bridge.swift).
-extern void oscuru_swift_start(const char *root, const char *resources);
+extern void oscuru_swift_start(const char *root, const char *resources, const char *config);
+extern void oscuru_swift_reply(int32_t id, const uint8_t *json, size_t length, const uint8_t *body, size_t bodyLength);
 extern void oscuru_swift_request(int32_t id, const char *json);
 extern void oscuru_swift_picture(int32_t id, const char *turn, double edge);
 
@@ -21,7 +22,7 @@ extern void _dispatch_main_queue_callback_4CF(void *message);
 
 static JavaVM *vm;
 static jclass hostClass;
-static jmethodID answeredMethod, changedMethod, picturedMethod, jpegMethod, decodeMethod, saveMethod;
+static jmethodID answeredMethod, changedMethod, picturedMethod, jpegMethod, decodeMethod, saveMethod, callMethod;
 
 static JNIEnv *env_here(void) {
     JNIEnv *env = NULL;
@@ -45,7 +46,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *loaded, void *reserved) {
     return JNI_VERSION_1_6;
 }
 
-JNIEXPORT void JNICALL Java_com_oscuru_app_Oscuru_start(JNIEnv *env, jclass cls, jstring root, jstring resources) {
+JNIEXPORT void JNICALL Java_com_oscuru_app_Oscuru_start(JNIEnv *env, jclass cls, jstring root, jstring resources, jstring config) {
     hostClass = (*env)->NewGlobalRef(env, cls);
     answeredMethod = (*env)->GetStaticMethodID(env, cls, "answered", "(I[B)V");
     changedMethod = (*env)->GetStaticMethodID(env, cls, "changed", "()V");
@@ -53,14 +54,27 @@ JNIEXPORT void JNICALL Java_com_oscuru_app_Oscuru_start(JNIEnv *env, jclass cls,
     jpegMethod = (*env)->GetStaticMethodID(env, cls, "jpeg", "([BIII)[B");
     decodeMethod = (*env)->GetStaticMethodID(env, cls, "decode", "(Ljava/lang/String;[I)[B");
     saveMethod = (*env)->GetStaticMethodID(env, cls, "save", "(Ljava/lang/String;)Z");
+    callMethod = (*env)->GetStaticMethodID(env, cls, "call", "(I[B[B)V");
     // Swift's main actor is Android's main thread: the main queue is drained by its looper.
     ALooper *looper = ALooper_forThread();
     ALooper_addFd(looper, _dispatch_get_main_queue_handle_4CF(), ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, drain_main_queue, NULL);
     const char *r = (*env)->GetStringUTFChars(env, root, NULL);
     const char *s = (*env)->GetStringUTFChars(env, resources, NULL);
-    oscuru_swift_start(r, s);
+    const char *c = (*env)->GetStringUTFChars(env, config, NULL);
+    oscuru_swift_start(r, s, c);
     (*env)->ReleaseStringUTFChars(env, root, r);
     (*env)->ReleaseStringUTFChars(env, resources, s);
+    (*env)->ReleaseStringUTFChars(env, config, c);
+}
+
+JNIEXPORT void JNICALL Java_com_oscuru_app_Oscuru_reply(JNIEnv *env, jclass cls, jint id, jbyteArray json, jbyteArray body) {
+    jsize length = (*env)->GetArrayLength(env, json);
+    jbyte *text = (*env)->GetByteArrayElements(env, json, NULL);
+    jbyte *bytes = body ? (*env)->GetByteArrayElements(env, body, NULL) : NULL;
+    jsize bodyLength = body ? (*env)->GetArrayLength(env, body) : 0;
+    oscuru_swift_reply(id, (const uint8_t *)text, (size_t)length, (const uint8_t *)bytes, (size_t)bodyLength);
+    if (bytes) (*env)->ReleaseByteArrayElements(env, body, bytes, JNI_ABORT);
+    (*env)->ReleaseByteArrayElements(env, json, text, JNI_ABORT);
 }
 
 JNIEXPORT void JNICALL Java_com_oscuru_app_Oscuru_request(JNIEnv *env, jclass cls, jint id, jbyteArray json) {
@@ -158,6 +172,22 @@ int32_t oscuru_host_save(const char *path) {
     return saved ? 1 : 0;
 }
 
+void oscuru_host_call(int32_t id, const char *json, size_t length, const uint8_t *body, size_t bodyLength) {
+    JNIEnv *env = env_here();
+    if (!env) return;
+    jbyteArray text = (*env)->NewByteArray(env, (jsize)length);
+    (*env)->SetByteArrayRegion(env, text, 0, (jsize)length, (const jbyte *)json);
+    jbyteArray bytes = NULL;
+    if (body) {
+        bytes = (*env)->NewByteArray(env, (jsize)bodyLength);
+        (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)bodyLength, (const jbyte *)body);
+    }
+    (*env)->CallStaticVoidMethod(env, hostClass, callMethod, id, text, bytes);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, text);
+    if (bytes) (*env)->DeleteLocalRef(env, bytes);
+}
+
 void oscuru_host_log(const char *message) { __android_log_write(ANDROID_LOG_INFO, "Oscuru", message); }
 
 #else
@@ -168,6 +198,7 @@ void oscuru_host_picture(int32_t id, const uint8_t *rgba, int32_t width, int32_t
 uint8_t *oscuru_host_jpeg(const uint8_t *rgba, int32_t width, int32_t height, int32_t quality, size_t *length) { return NULL; }
 uint16_t *oscuru_host_decode(const char *path, int32_t *width, int32_t *height) { return NULL; }
 int32_t oscuru_host_save(const char *path) { return 0; }
+void oscuru_host_call(int32_t id, const char *json, size_t length, const uint8_t *body, size_t bodyLength) {}
 void oscuru_host_log(const char *message) { fprintf(stderr, "%s\n", message); }
 
 #endif

@@ -29,7 +29,8 @@ object Oscuru {
         System.loadLibrary("oscuru")
     }
 
-    @JvmStatic private external fun start(root: String, resources: String)
+    @JvmStatic private external fun start(root: String, resources: String, config: String)
+    @JvmStatic external fun reply(id: Int, json: ByteArray, body: ByteArray?)
     @JvmStatic private external fun request(id: Int, json: ByteArray)
     @JvmStatic private external fun picture(id: Int, turn: String, edge: Double)
 
@@ -51,7 +52,13 @@ object Oscuru {
         if (started) return
         started = true
         this.context = context.applicationContext
-        start(root.path, resources.path)
+        Host.start(context)
+        val config = JSONObject()
+            .put("fixtures", BuildConfig.FIXTURES)
+            .put("app", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+            .put("device", android.os.Build.MODEL)
+            .put("system", "Android ${android.os.Build.VERSION.RELEASE}")
+        start(root.path, resources.path, config.toString())
     }
 
     /** One request of the driver's protocol: `{"ls": {}}`, `{"do": {"action": ..., "arguments": ...}}`. */
@@ -97,6 +104,12 @@ object Oscuru {
             }
         }
         request(id, """{"ls": {}}""".toByteArray())
+    }
+
+    /** A call Swift waits on (Host.kt answers it). */
+    @JvmStatic fun call(id: Int, json: ByteArray, body: ByteArray?) {
+        val request = JSONObject(String(json))
+        if (Looper.myLooper() == Looper.getMainLooper()) Host.call(id, request, body) else main.post { Host.call(id, request, body) }
     }
 
     @JvmStatic fun pictured(id: Int, rgba: ByteArray?, width: Int, height: Int) {

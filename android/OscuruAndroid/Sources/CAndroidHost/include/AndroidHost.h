@@ -20,5 +20,8 @@ uint8_t *oscuru_host_jpeg(const uint8_t *rgba, int32_t width, int32_t height, in
 uint16_t *oscuru_host_decode(const char *path, int32_t *width, int32_t *height);
 /// Adds a photo file to the person's gallery (MediaStore, Pictures/Oscuru). 1 when added.
 int32_t oscuru_host_save(const char *path);
+/// A call Swift waits on (HostCalls.swift): JSON naming it, and bytes beside it (an HTTP body), to
+/// Kotlin's `Oscuru.call`. Kotlin replies with `Oscuru.reply` to the same id.
+void oscuru_host_call(int32_t id, const char *json, size_t length, const uint8_t *body, size_t bodyLength);
 /// A line in Android's log (logcat, tag "Oscuru").
 void oscuru_host_log(const char *message);
