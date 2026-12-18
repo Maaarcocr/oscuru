@@ -26,9 +26,10 @@ import java.util.concurrent.Executors
  * - `letGo`: drops the models and the reading.
  *
  * The files come in the `masks` asset pack (Google Play installs it with the app; scripts/fetch-models.sh
- * fetches them for a build), as `sam31/<file>`; a file in `<files>/masks/sam31` is used first (a build
- * without the pack, files pushed by adb). Each call is answered from one thread of its own, never Android's
- * main thread, as Swift waits for it inside a render.
+ * fetches them for a build), as `sam31/<file>`; a file in `<files>/masks/sam31` is used first. A debug
+ * build installed without the pack (a plain APK, small enough to pass around for testing) fetches them
+ * there from [HOSTED] on its first start, checked against the folder's SHA256SUMS. Each call is answered
+ * from one thread of its own, never Android's main thread, as Swift waits for it inside a render.
  */
 object Masks {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "Oscuru masks") }
@@ -41,7 +42,7 @@ object Masks {
     private var reading = 0
 
     private const val PACKED = "sam31"
-        private val FEATURES = listOf("d0", "d1", "d2", "t0", "t1", "t2")
+    private val FEATURES = listOf("d0", "d1", "d2", "t0", "t1", "t2")
     /**
      * The tracker's places for points: a file has a fixed number, and the places not used are labelled
      * -2, which the file leaves out of every attention, so the masks are those of the points given alone.
@@ -50,22 +51,78 @@ object Masks {
 
     /**
      * Where Swift finds SAM 3.1 (`prompts.bin`, unpacked from the asset pack there): the folder, or
-     * null when this build has no SAM 3.1. On a worker thread: it may copy a file.
+     * null when this build has no SAM 3.1. On a worker thread: it may copy or fetch a file.
      */
     fun prepare(context: Context): File? {
         this.context = context.applicationContext
         val folder = File(context.filesDir, "masks/$PACKED")
+        folder.mkdirs()
         val prompts = File(folder, "prompts.bin")
-        if (!prompts.exists()) {
-            try {
-                folder.mkdirs()
-                context.assets.open("$PACKED/prompts.bin").use { input -> prompts.outputStream().use { input.copyTo(it) } }
-            } catch (e: java.io.IOException) {
+        val packed = try {
+            context.assets.open("$PACKED/prompts.bin").close()
+            true
+        } catch (e: java.io.IOException) {
+            false
+        }
+        try {
+            if (packed) {
+                if (!prompts.exists()) context.assets.open("$PACKED/prompts.bin").use { input -> prompts.outputStream().use { input.copyTo(it) } }
+            } else if (BuildConfig.DEBUG) {
+                fetch(folder)
+            } else {
                 return null
             }
+        } catch (e: java.io.IOException) {
+            Log.w("Oscuru", "Masks: no SAM 3.1 (${e.message})")
+            return null
         }
         this.folder = folder
         return folder
+    }
+
+    /** Where a debug build without the asset pack fetches the files: models.oscuru.com, as the iPhone's build does. */
+    private const val HOSTED = "https://models.oscuru.com/sam31-android-v1"
+    private val fetcher = Executors.newSingleThreadExecutor { Thread(it, "Oscuru masks fetch") }
+    /** The model files being fetched, by name: a model waits for its own. */
+    private val fetching = HashMap<String, java.util.concurrent.Future<*>>()
+
+    /**
+     * Fetches what is missing from `folder`: the prompts now (Swift needs them to start), the models
+     * in the background, smallest first, each kept only once its checksum matches.
+     */
+    private fun fetch(folder: File) {
+        val sums = java.net.URL("$HOSTED/SHA256SUMS").readText().lines()
+            .mapNotNull { line -> line.split(Regex("\\s+")).takeIf { it.size == 2 }?.let { it[1] to it[0] } }.toMap()
+        fun get(file: String) {
+            val target = File(folder, file)
+            if (target.exists()) return
+            val sum = sums[file] ?: throw java.io.IOException("$file is not in SHA256SUMS")
+            val part = File(folder, "$file.part")
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            val started = System.nanoTime()
+            java.net.URL("$HOSTED/$file").openStream().use { input ->
+                part.outputStream().use { output ->
+                    val buffer = ByteArray(1 shl 20)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        digest.update(buffer, 0, count)
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+            val got = digest.digest().joinToString("") { "%02x".format(it) }
+            if (got != sum) {
+                part.delete()
+                throw java.io.IOException("$file arrived damaged")
+            }
+            part.renameTo(target)
+            Log.i("Oscuru", "Masks: fetched $file in ${(System.nanoTime() - started) / 1_000_000} ms")
+        }
+        get("prompts.bin")
+        for (name in listOf("tap", "detect", "image3", "image2", "image1", "image0")) {
+            synchronized(fetching) { fetching[name] = fetcher.submit { get("$name.tflite") } }
+        }
     }
 
     fun call(id: Int, json: JSONObject, body: ByteArray?) = worker.execute {
@@ -100,6 +157,8 @@ object Masks {
      */
     private fun model(name: String): CompiledModel = models.getOrPut(name) {
         val environment = environment ?: Environment.create(context).also { environment = it }
+        // A file still being fetched: waited for (a failed fetch fails the mask, and is tried again next start).
+        synchronized(fetching) { fetching[name] }?.get()
         val pushed = File(folder, "$name.tflite")
         fun compile(options: CompiledModel.Options) =
             if (pushed.exists()) CompiledModel.create(pushed.path, options, environment)

@@ -17,7 +17,8 @@ android {
         versionCode = 1
         versionName = "0.1"
         // ../build-swift.sh puts liboscuru.so and Swift's runtime in src/main/jniLibs/<abi>.
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        // -Poscuru.abis=arm64-v8a: a build for phones alone (half the size), without the emulator's.
+        ndk { abiFilters += providers.gradleProperty("oscuru.abis").getOrElse("arm64-v8a,x86_64").split(",") }
         // The OAuth client ID (type Web application) Google's sign-in gives ID tokens for: the server's
         // GOOGLE_CLIENT_ID (server/README.md, Android). Empty until it exists: signing in then says it isn't set up.
         buildConfigField("String", "GOOGLE_CLIENT_ID", "\"${providers.gradleProperty("oscuru.googleClientId").getOrElse("")}\"")
