@@ -60,6 +60,8 @@ object RawCamera {
     private val thread = HandlerThread("Oscuru camera").apply { start() }
     private val handler = Handler(thread.looper)
     private val executor = Executor { handler.post(it) }
+    /** The instruments' frames are measured on a thread of their own, so the camera never waits for them. */
+    private val meterHandler = Handler(HandlerThread("Oscuru camera meter").apply { start() }.looper)
     private val manager by lazy { context.getSystemService(CameraManager::class.java) }
 
     /** Asks for camera access over the activity; answers with whether it was given. Set by MainActivity. */
@@ -79,6 +81,9 @@ object RawCamera {
             characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let { it.lower / 1e9..it.upper / 1e9 } ?: (1.0 / 8000)..1.0
         val isos: ClosedFloatingPointRange<Double> get() =
             characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.let { it.lower.toDouble()..it.upper.toDouble() } ?: 50.0..3200.0
+        /** The shortest time a frame can take with the RAW stream running (a time set shorter still takes this long). */
+        val shortestFrame: Long get() = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!
+            .getOutputMinFrameDuration(ImageFormat.RAW_SENSOR, rawSize)
         val apertures: FloatArray get() = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES) ?: floatArrayOf(1.8f)
     }
 
@@ -100,8 +105,8 @@ object RawCamera {
         private set
 
     // What the person set: nil is the camera's.
-    private var time: Long? = null
-    private var iso: Int? = null
+    @Volatile private var time: Long? = null
+    @Volatile private var iso: Int? = null
     private var bias = 0.0
     /** A focus set by hand, as a lens position (0 nearest, 1 farthest). */
     private var focus: Double? = null
@@ -109,7 +114,7 @@ object RawCamera {
     private var region: MeteringRectangle? = null
     /** What the camera is doing now, from the latest frame. */
     private var last: CaptureResult? = null
-    private var observer: Int? = null
+    @Volatile private var observer: Int? = null
     private var lastReading = 0L
     private var lastStatistics = 0L
     /** The way the phone is held, in degrees clockwise from upright, for the shot's orientation. */
@@ -344,8 +349,14 @@ object RawCamera {
         val rawSize = lens.rawSize
         raw = ImageReader.newInstance(rawSize.width, rawSize.height, ImageFormat.RAW_SENSOR, 4)
         // The instruments' frames: small, the lens's shape.
-        meter = ImageReader.newInstance(320, (320.0 * rawSize.height / rawSize.width).roundToInt() / 2 * 2, ImageFormat.YUV_420_888, 2).apply {
-            setOnImageAvailableListener({ reader -> reader.acquireLatestImage()?.use { measure(it) } }, handler)
+        meter = ImageReader.newInstance(320, (320.0 * rawSize.height / rawSize.width).roundToInt() / 2 * 2, ImageFormat.YUV_420_888, 3).apply {
+            setOnImageAvailableListener({ reader ->
+                // A reader closed meanwhile (the lens changed): that frame is simply not measured.
+                try {
+                    reader.acquireLatestImage()?.use { measure(it) }
+                } catch (e: IllegalStateException) {
+                }
+            }, meterHandler)
         }
         fun output(surface: Surface) = OutputConfiguration(surface).apply { lens.physical?.let { setPhysicalCameraId(it) } }
         val outputs = listOf(output(surface), output(meter!!.surface), output(raw!!.surface))
@@ -393,7 +404,7 @@ object RawCamera {
             val exposure = time ?: shown?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 16_666_666L
             set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure)
             set(CaptureRequest.SENSOR_SENSITIVITY, iso ?: shown?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 100)
-            set(CaptureRequest.SENSOR_FRAME_DURATION, exposure)
+            set(CaptureRequest.SENSOR_FRAME_DURATION, max(exposure, lens.shortestFrame))
         } else {
             set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
             val step = lens.characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toDouble() ?: (1.0 / 3)
@@ -490,7 +501,6 @@ object RawCamera {
                 .coerceIn(lens.isos.start, lens.isos.endInclusive).roundToInt()
         }
         repeat()
-        Log.d("OscuruDebug", "apply $json -> ${exposure()}")
         last(id, exposure())
     }
 
@@ -515,7 +525,7 @@ object RawCamera {
     }
 
     /** How far the live picture is from a mid grey, in stops, while the exposure is set by hand. */
-    private var offset = 0.0
+    @Volatile private var offset = 0.0
 
     /** A live frame, for the histogram and the blown-highlight marks: its luma and its chroma planes. */
     private fun measure(image: Image) {
@@ -523,23 +533,29 @@ object RawCamera {
         if (now - lastStatistics < 120_000_000L) return
         lastStatistics = now
         val id = observer ?: return
-        val luma = image.planes[0]
+        // The planes copied whole and the frame handed straight back, so the camera never waits for a buffer.
         val width = image.width
         val height = image.height
-        val lumaBytes = ByteArray(luma.rowStride * (height - 1) + width).also { luma.buffer.get(it, 0, min(it.size, luma.buffer.remaining())) }
+        val planes = image.planes.map { plane -> Triple(ByteArray(plane.buffer.remaining()).also { plane.buffer.get(it) }, plane.rowStride, plane.pixelStride) }
+        image.close()
+        val (lumaPlane, lumaRow, _) = planes[0]
+        val lumaBytes = lumaPlane.copyOf(min(lumaPlane.size, lumaRow * (height - 1) + width))
         // Cb and Cr side by side at half size, as the iPhone's frames come (Android's planes may be apart or interleaved).
-        val cb = image.planes[1]
-        val cr = image.planes[2]
-        val chromaBytes = ByteArray(width / 2 * 2 * (height / 2))
-        for (y in 0 until height / 2) for (x in 0 until width / 2) {
-            chromaBytes[y * width + 2 * x] = cb.buffer.get(y * cb.rowStride + x * cb.pixelStride)
-            chromaBytes[y * width + 2 * x + 1] = cr.buffer.get(y * cr.rowStride + x * cr.pixelStride)
+        val (cbBytes, cbRow, cbStride) = planes[1]
+        val (crBytes, crRow, crStride) = planes[2]
+        val chromaBytes = ByteArray(width * (height / 2))
+        for (y in 0 until height / 2) {
+            val row = y * width
+            for (x in 0 until width / 2) {
+                chromaBytes[row + 2 * x] = cbBytes.getOrElse(y * cbRow + x * cbStride) { 0 }
+                chromaBytes[row + 2 * x + 1] = crBytes.getOrElse(y * crRow + x * crStride) { 0 }
+            }
         }
         if (time != null || iso != null) {
             var sum = 0.0
             var count = 0
             for (y in 0 until height step 8) for (x in 0 until width step 8) {
-                val level = (lumaBytes[y * luma.rowStride + x].toInt() and 0xff) / 255.0
+                val level = (lumaBytes[y * lumaRow + x].toInt() and 0xff) / 255.0
                 sum += if (level <= 0.04045) level / 12.92 else ((level + 0.055) / 1.055).pow(2.4)
                 count++
             }
@@ -548,7 +564,7 @@ object RawCamera {
             offset = 0.0
         }
         val json = JSONObject().put("statistics", JSONObject()
-            .put("width", width).put("height", height).put("lumaRow", luma.rowStride).put("chromaRow", width / 2 * 2)
+            .put("width", width).put("height", height).put("lumaRow", lumaRow).put("chromaRow", width)
             .put("lumaBytes", lumaBytes.size))
         reply(id, json, lumaBytes + chromaBytes)
     }
@@ -576,7 +592,7 @@ object RawCamera {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
             builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure.first)
             builder.set(CaptureRequest.SENSOR_SENSITIVITY, exposure.second)
-            builder.set(CaptureRequest.SENSOR_FRAME_DURATION, exposure.first)
+            builder.set(CaptureRequest.SENSOR_FRAME_DURATION, max(exposure.first, lens.shortestFrame))
             lens.physical?.let {
                 builder.setPhysicalCameraKey(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure.first, it)
                 builder.setPhysicalCameraKey(CaptureRequest.SENSOR_SENSITIVITY, exposure.second, it)
@@ -592,6 +608,7 @@ object RawCamera {
             val shot = image ?: return
             val metadata = result ?: return
             if (finished) return
+            Log.i("Oscuru", "Camera: shot ${shot.width}×${shot.height} at ${metadata.get(CaptureResult.SENSOR_EXPOSURE_TIME)} ns, ISO ${metadata.get(CaptureResult.SENSOR_SENSITIVITY)}")
             finished = true
             reader.setOnImageAvailableListener(null, null)
             try {

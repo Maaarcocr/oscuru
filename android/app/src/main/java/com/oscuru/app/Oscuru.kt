@@ -116,7 +116,6 @@ object Oscuru {
     /** A call Swift waits on (Host.kt answers it). */
     @JvmStatic fun call(id: Int, json: ByteArray, body: ByteArray?) {
         val request = JSONObject(String(json))
-        android.util.Log.d("OscuruDebug", "call ${String(json).take(200)}")
         // Asked for inside a render, which may be waiting on the main thread's work: answered on a thread of its own.
         if (request.optString("call") == "masks") return Masks.call(id, request, body)
         // The camera answers from its own thread.

@@ -98,7 +98,8 @@ fun CameraScreen(camera: Screen, root: File) {
     fun act(action: String, arguments: JSONObject? = null) {
         scope.launch { Oscuru.act(action, arguments) }
     }
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    // Over the screens behind it: a tap anywhere on it is the camera's.
+    Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) { detectTapGestures { } }) {
         Column(Modifier.fillMaxSize().systemBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { act("closeCamera") }) { Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White) }
@@ -269,7 +270,6 @@ private fun Controls(camera: Screen, act: (String, JSONObject?) -> Unit) {
     val settable = state.optJSONArray("settable").strings()
     val order = listOf("aperture", "time", "iso", "focus", "frames").filter { values.has(it) }
     val manual = state.optBoolean("manual")
-    android.util.Log.d("OscuruDebug", "camera set=${state.optJSONArray("set")} manual=$manual values=${state.optJSONObject("values")}")
     var chosen by remember { mutableStateOf<String?>(null) }
     LazyRow(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp)) {
         items(order + "bias") { value ->
