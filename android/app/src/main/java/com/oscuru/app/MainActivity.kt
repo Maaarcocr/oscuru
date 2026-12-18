@@ -301,6 +301,16 @@ private fun Thread(conversation: Screen) {
                 }
             }
         }
+        // Sent, and not yet a turn of the conversation: shown as it goes.
+        if (!conversation.state.isNull("sending")) {
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)) {
+                        Text(conversation.state.optString("sending"), Modifier.padding(horizontal = 14.dp, vertical = 10.dp).widthIn(max = 280.dp))
+                    }
+                }
+            }
+        }
     }
 }
 
