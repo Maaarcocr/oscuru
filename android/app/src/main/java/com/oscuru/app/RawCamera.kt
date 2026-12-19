@@ -182,7 +182,8 @@ object RawCamera {
                 }
                 "focus" -> {
                     focus = if (json.isNull("position")) null else json.getDouble("position")
-                    if (focus != null) region = null
+                    // By hand, or handed back to the camera's continuous focus over the whole frame: the tapped point goes.
+                    region = null
                     repeat()
                     last(id)
                 }

@@ -174,6 +174,9 @@ private fun Refused(text: String, settings: Boolean) {
 private fun Viewfinder(camera: Screen, modifier: Modifier, focus: (Double, Double) -> Unit) {
     val state = camera.state
     var tapped by remember { mutableStateOf<Offset?>(null) }
+    // A focus set by hand, or handed back to the camera, leaves the tapped point behind.
+    val focusSet = state.optJSONArray("set")?.let { set -> (0 until set.length()).any { set.optString(it) == "focus" } } ?: false
+    LaunchedEffect(focusSet) { tapped = null }
     Box(modifier.clip(RoundedCornerShape(4.dp)).pointerInput(Unit) {
         detectTapGestures { offset ->
             tapped = offset
