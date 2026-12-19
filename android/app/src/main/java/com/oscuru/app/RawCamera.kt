@@ -279,6 +279,11 @@ object RawCamera {
     }
 
     private fun configure(id: Int) {
+        // A camera opened again starts on the camera's own exposure and focus.
+        time = null
+        iso = null
+        focus = null
+        region = null
         lenses = findLenses()
         lens = lenses.firstOrNull { it.zoom == 1.0 } ?: lenses.firstOrNull()
         val json = JSONObject()
@@ -463,6 +468,9 @@ object RawCamera {
     }
 
     /** A request for the lens in use, with what the person set. */
+    /** The longest frame the viewfinder shows: a longer time set is shown at this time with the ISO raised to match. */
+    private const val LONGEST_VIEWFINDER_FRAME = 125_000_000L
+
     private fun request(template: Int, exposure: Pair<Long, Int>? = null): CaptureRequest.Builder {
         val device = device!!
         val lens = lens!!
@@ -476,9 +484,14 @@ object RawCamera {
         // The viewfinder shows exactly the shot's frame: no stabilizing crop (the Pixel's preview template has one).
         set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
         val shown = last
-        val manual = exposure ?: if (time != null || iso != null) {
+        var manual = exposure ?: if (time != null || iso != null) {
             (time ?: shown?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 16_666_666L) to (iso ?: shown?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 100)
         } else null
+        if (template == CameraDevice.TEMPLATE_PREVIEW) manual = manual?.let { (t, i) ->
+            // A viewfinder of 15-second frames can't be framed with: as bright, at a frame a live view can take.
+            if (t <= LONGEST_VIEWFINDER_FRAME) t to i
+            else LONGEST_VIEWFINDER_FRAME to (i.toDouble() * t / LONGEST_VIEWFINDER_FRAME).coerceIn(lens.isos.start, lens.isos.endInclusive).roundToInt()
+        }
         if (manual != null) {
             // Camera2 cannot leave one to the camera beside the other: what isn't set holds where it was.
             set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
@@ -568,13 +581,18 @@ object RawCamera {
         }
     }
 
-    /** Applies what Swift says is set: a time or an ISO set holds the other where it is. */
+    /**
+     * Applies what Swift says is set. Camera2 has no ISO left to the camera beside a time set by hand
+     * (or the other way round): setting one (`holding`) holds the other where it is; handing one back
+     * to the camera hands back both, as on the iPhone where its lens can't leave one to the camera.
+     */
     private fun apply(id: Int, json: JSONObject) {
         val lens = lens ?: return fail(id, "no lens")
         val wantsTime = if (json.isNull("time") || !json.has("time")) null else json.getDouble("time")
         val wantsISO = if (json.isNull("iso") || !json.has("iso")) null else json.getDouble("iso")
+        val holding = json.optBoolean("holding", true)
         val shown = last
-        if (wantsTime == null && wantsISO == null) {
+        if ((wantsTime == null && wantsISO == null) || (!holding && (wantsTime == null || wantsISO == null))) {
             time = null
             iso = null
         } else {
