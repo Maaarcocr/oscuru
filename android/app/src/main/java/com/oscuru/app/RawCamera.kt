@@ -473,6 +473,8 @@ object RawCamera {
             builder.set(key, value)
             if (physical != null && key in physicalKeys) builder.setPhysicalCameraKey(key, value, physical)
         }
+        // The viewfinder shows exactly the shot's frame: no stabilizing crop (the Pixel's preview template has one).
+        set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
         val shown = last
         val manual = exposure ?: if (time != null || iso != null) {
             (time ?: shown?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 16_666_666L) to (iso ?: shown?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 100)
