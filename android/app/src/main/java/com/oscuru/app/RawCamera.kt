@@ -692,7 +692,7 @@ object RawCamera {
     // MARK: Shots
 
     /** A shot: its DNG, and the time and ISO it was taken at. */
-    class Shot(val dng: ByteArray, val time: Long, val iso: Int)
+    class Shot(val dng: ByteArray, val time: Long, val iso: Int, val viewfinder: Double)
 
     /** The way up the shot is, for its file, in EXIF's numbers: the sensor's orientation and how the phone was held. */
     private fun exifOrientation(lens: Lens): Int = when ((lens.orientation + held) % 360) {
@@ -758,7 +758,7 @@ object RawCamera {
                 val baseline = if (exposure == null && rawLevel != null && rawLevel > 0 && seen > 0) baseline(rawLevel, seen) else 0.0
                 val dng = if (abs(baseline) > 0.05) Dng.withBaselineExposure(out.toByteArray(), baseline) else out.toByteArray()
                 Log.i("Oscuru", "Camera: shot ${shot.width}×${shot.height} on ${lens.id} at $time ns, ISO $iso, RAW level ${rawLevel?.let { "%.4f".format(java.util.Locale.ROOT, it) }}, viewfinder ${"%.4f".format(java.util.Locale.ROOT, seen)}, baseline ${"%.2f".format(java.util.Locale.ROOT, baseline)} EV, EXIF orientation $orientation, ${dng.size / 1_000_000} MB DNG in ${(System.nanoTime() - began) / 1_000_000} ms")
-                Result.success(Shot(dng, time, iso))
+                Result.success(Shot(dng, time, iso, seen))
             } catch (e: Throwable) {
                 // DngCreator throws AssertionError, not only exceptions: never lose the app over a shot.
                 Log.w("Oscuru", "Camera: could not write the DNG", e)
@@ -801,7 +801,8 @@ object RawCamera {
 
     private fun capture(id: Int) {
         shoot(null, { reply(id, JSONObject().put("shutter", true)) }) { result ->
-            result.fold({ last(id, JSONObject(), it.dng) }, { fail(id, it.message ?: "The shot failed") })
+            // The viewfinder's level goes with it: the engine sets the photo as bright (AndroidEngine.matchingBrightness).
+            result.fold({ last(id, JSONObject().put("viewfinder", it.viewfinder), it.dng) }, { fail(id, it.message ?: "The shot failed") })
         }
     }
 

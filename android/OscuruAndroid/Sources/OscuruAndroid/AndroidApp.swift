@@ -146,6 +146,7 @@ public final class AndroidApp {
         #if os(Android)
         services.photoLibrary = AndroidPhotoLibrary()
         services.camera = { AndroidCamera() }
+        AndroidCamera.matchBrightness = { engine.matchingBrightness(of: $0, to: $1) }
         #endif
         if !config.fixtures {
             let server = ServerAccess(transport: AndroidHTTP.transport, stream: AndroidHTTP.stream)

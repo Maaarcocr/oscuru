@@ -17,6 +17,16 @@ if ProcessInfo.processInfo.environment["OSCURU_WARM_UP"] != nil {
     AndroidEngine().warmUp()
     exit(0)
 }
+if let match = ProcessInfo.processInfo.environment["OSCURU_MATCH"] {
+    // OSCURU_MATCH=<dng>:<viewfinder level>: the shot matched to the viewfinder, as a capture is.
+    let parts = match.split(separator: ":")
+    let dng = try! Data(contentsOf: URL(fileURLWithPath: String(parts[0])))
+    let engine = AndroidEngine()
+    let matched = engine.matchingBrightness(of: dng, to: Double(parts[1])!)
+    // Matched again, it needs nothing more.
+    _ = engine.matchingBrightness(of: matched, to: Double(parts[1])!)
+    exit(0)
+}
 if ProcessInfo.processInfo.environment["OSCURU_GPU_PROBE"] != nil {
     AndroidApp.probeRenderer()
     exit(0)
