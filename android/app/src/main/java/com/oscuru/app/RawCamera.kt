@@ -599,7 +599,7 @@ object RawCamera {
         val time = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: return
         val distance = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: 0f
         val reading = JSONObject()
-            .put("aperture", (result.get(CaptureResult.LENS_APERTURE) ?: lens.apertures.first()).toDouble())
+            .put("aperture", (if (lens.physical != null || lens.apertures.size == 1) lens.apertures.first() else result.get(CaptureResult.LENS_APERTURE) ?: lens.apertures.first()).toDouble())
             .put("time", time / 1e9)
             .put("iso", (result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 100).toDouble())
             .put("offset", offset)
@@ -611,6 +611,8 @@ object RawCamera {
     @Volatile private var offset = 0.0
     /** The live picture's mean level on screen (its luma, 0 to 1), as the camera showed it. */
     @Volatile private var shown = 0.0
+    /** The live picture's median level on screen (its luma, 0 to 1). */
+    @Volatile private var shownMedian = 0.0
 
     /**
      * The BaselineExposure (EV) at which the engine opens a RAW frame of mean light `raw` as bright
@@ -676,13 +678,19 @@ object RawCamera {
         var sum = 0.0
         var levels = 0.0
         var count = 0
+        val histogram = IntArray(256)
         for (y in 0 until height step 8) for (x in 0 until width step 8) {
-            val level = (lumaBytes[y * lumaRow + x].toInt() and 0xff) / 255.0
+            val byte = lumaBytes[y * lumaRow + x].toInt() and 0xff
+            histogram[byte]++
+            val level = byte / 255.0
             levels += level
             sum += if (level <= 0.04045) level / 12.92 else ((level + 0.055) / 1.055).pow(2.4)
             count++
         }
         shown = levels / max(count, 1)
+        // The middle of the picture, untouched by how bright a lamp or a screen in it is drawn.
+        var below = 0
+        shownMedian = (0 until 256).first { below += histogram[it]; below * 2 >= count } / 255.0
         val light = sum / max(count, 1)
         offset = if (time != null || iso != null) (ln(max(light, 1e-4) / 0.18) / ln(2.0) * 10).roundToInt() / 10.0 else 0.0
         val json = JSONObject().put("statistics", JSONObject()
@@ -722,6 +730,7 @@ object RawCamera {
         lens.physical?.let { builder.setPhysicalCameraKey(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON, it) }
         val orientation = exifOrientation(lens)
         val seen = shown
+        val seenMedian = shownMedian
         // Both met on the RAW thread: the frame and the camera's record of it.
         var result: CaptureResult? = null
         var image: Image? = null
@@ -760,7 +769,7 @@ object RawCamera {
                 val baseline = if (exposure == null && rawLevel != null && rawLevel > 0 && seen > 0) baseline(rawLevel, seen) else 0.0
                 val dng = if (abs(baseline) > 0.05) Dng.withBaselineExposure(out.toByteArray(), baseline) else out.toByteArray()
                 Log.i("Oscuru", "Camera: shot ${shot.width}×${shot.height} on ${lens.id} at $time ns, ISO $iso, RAW level ${rawLevel?.let { "%.4f".format(java.util.Locale.ROOT, it) }}, viewfinder ${"%.4f".format(java.util.Locale.ROOT, seen)}, baseline ${"%.2f".format(java.util.Locale.ROOT, baseline)} EV, EXIF orientation $orientation, ${dng.size / 1_000_000} MB DNG in ${(System.nanoTime() - began) / 1_000_000} ms")
-                Result.success(Shot(dng, time, iso, seen))
+                Result.success(Shot(dng, time, iso, seenMedian))
             } catch (e: Throwable) {
                 // DngCreator throws AssertionError, not only exceptions: never lose the app over a shot.
                 Log.w("Oscuru", "Camera: could not write the DNG", e)

@@ -94,7 +94,8 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
     }
 
     /// `dng` (a shot) with its BaselineExposure set so the engine opens it as bright as the viewfinder
-    /// showed it: `shown`, the viewfinder's mean luma (0 to 1, as encoded). Phones' RAW frames sit stops
+    /// showed it: `shown`, the viewfinder's median luma (0 to 1, as encoded; a median, since a phone's
+    /// viewfinder draws a bright screen or sky in the frame its own way). Phones' RAW frames sit stops
     /// below what they show, by a gap no curve of mean light predicts (the engine's tone depends on
     /// the scene), so the engine's own small render is measured and the exposure found by secant steps.
     public func matchingBrightness(of dng: Data, to shown: Double) -> Data {
@@ -113,15 +114,20 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
                 try state.set(["Exposure2012": .number(ev)])
                 let bitmap = try render(id: id, state: state, defaults: info.defaults, maxEdge: 256)
                 renders += 1
+                // The median luma, as the viewfinder's is measured.
                 return bitmap.pixels.withUnsafeBytes { raw -> Double in
                     let p = raw.bindMemory(to: UInt8.self)
-                    var sum = 0.0
+                    var histogram = [Int](repeating: 0, count: 256)
                     var i = 0
                     while i + 3 < p.count {
-                        sum += 0.299 * Double(p[i]) + 0.587 * Double(p[i + 1]) + 0.114 * Double(p[i + 2])
+                        let luma = 0.299 * Double(p[i]) + 0.587 * Double(p[i + 1]) + 0.114 * Double(p[i + 2])
+                        histogram[min(255, Int(luma.rounded()))] += 1
                         i += 4
                     }
-                    return sum / Double(max(p.count / 4, 1)) / 255
+                    let count = p.count / 4
+                    var below = 0
+                    let median = (0..<256).first { below += histogram[$0]; return below * 2 >= count } ?? 0
+                    return Double(median) / 255
                 }
             }
             let target = log(shown)
