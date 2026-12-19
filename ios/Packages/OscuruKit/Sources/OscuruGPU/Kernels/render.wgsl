@@ -453,17 +453,23 @@ fn level_active(setting: u32, slider: u32) -> bool {
 
 fn level_adjust(e: f32, s: u32, setting: u32) -> f32 {
     let at = setting + 1u + 3u * s;
-    let row_a = data[at + 1u];
-    let row_b = data[at + 2u];
-    if (row_a == NONE && row_b == NONE) { return e; }
+    let rows = vec2u(data[at + 1u], data[at + 2u]);
+    if (rows.x == NONE && rows.y == NONE) { return e; }
     let w = real(at);
-    let a = tone_level_row(e, s, row_a, data[setting]);
-    let b = tone_level_row(e, s, row_b, data[setting]);
-    return clamp((1.0 - w) * a + w * b, 0.0, 1.0);
+    var ends = vec2f(0.0);
+    for (var r = 0u; r < rolled(2u); r++) { ends[r] = tone_level_row(e, s, rows[r], data[setting]); }
+    return clamp((1.0 - w) * ends.x + w * ends.y, 0.0, 1.0);
 }
 
 fn lower_black(v: f32, setting: u32) -> f32 {
     return srgb_decode(level_adjust(srgb_encode(max(0.0, v)), 0u, setting));
+}
+
+// A loop's length the compiler cannot see, so it keeps the loop: the PowerVR compiler on the Pixel
+// 10 Pro loses the device when the tone curve's parts (tone_display, the levels' rows) are written
+// out once per call, but compiles them called from a loop.
+fn rolled(n: u32) -> u32 {
+    return min(n, arrayLength(&data));
 }
 
 // ReferenceRenderer.whiteMap: a colour whose largest channel passes 1 moves towards the grey of
@@ -482,7 +488,9 @@ fn tone_levels(c: vec3f, setting: u32) -> vec3f {
     var p = c;
     let lower = data[setting + 2u] < 2u;
     if (lower) {
-        p = vec3f(lower_black(p.r, setting), lower_black(p.g, setting), lower_black(p.b, setting));
+        var lowered = p;
+        for (var i = 0u; i < rolled(3u); i++) { lowered[i] = lower_black(p[i], setting); }
+        p = lowered;
     }
     let lift = !lower && level_active(setting, 0u);
     if (lift || level_active(setting, 1u)) {
@@ -507,8 +515,11 @@ fn tone_levels(c: vec3f, setting: u32) -> vec3f {
     if (!level_active(setting, 2u)) { return p; }
     let low = min(p.r, min(p.g, p.b));
     let high = max(p.r, max(p.g, p.b));
-    let a = srgb_decode(level_adjust(srgb_encode(max(0.0, low)), 2u, setting));
-    let b = srgb_decode(level_adjust(srgb_encode(max(0.0, high)), 2u, setting));
+    let span = vec2f(low, high);
+    var ends = vec2f(0.0);
+    for (var i = 0u; i < rolled(2u); i++) { ends[i] = srgb_decode(level_adjust(srgb_encode(max(0.0, span[i])), 2u, setting)); }
+    let a = ends.x;
+    let b = ends.y;
     if (high == low) { return vec3f(a); }
     return vec3f(a) + (p - vec3f(low)) / (high - low) * (b - a);
 }
@@ -535,16 +546,39 @@ fn tone_balance(p: vec3f, b: u32, position: vec2i) -> vec3f {
 
 // RenderPlan.Toe: an L* offset on the darkest tones, scaled by the picture's 1st percentile
 // (`levels` texel 0). [mode (1 display light, 2 encoded), alpha, beta, weight, fixed or −1].
+// The offsets run straight between knots of L* (0, 2, 5, 10, 15, 20, 30, 40, 50, 60, 80, 100), one
+// segment at a time: no arrays indexed at run time (the Pixel 10 Pro's PowerVR compiler loses the
+// device on them).
+fn toe_segment(lightness: f32, x0: f32, x1: f32, a0: f32, a1: f32) -> f32 {
+    return a0 + (a1 - a0) * (lightness - x0) / (x1 - x0);
+}
+
 fn toe_offset(lightness: f32, encoded: bool) -> f32 {
-    var knots = array<f32, 12>(0.0, 2.0, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0, 80.0, 100.0);
-    var matrix = array<f32, 12>(0.0, -0.278, -0.513, -0.725, -0.787, -0.744, -0.613, -0.457, -0.323, -0.197, -0.024, 0.0);
-    var library = array<f32, 12>(0.0, -0.14, -0.18, -0.295, -0.321, -0.279, -0.236, -0.186, -0.136, -0.08, -0.031, 0.0);
     if (lightness <= 0.0 || lightness >= 100.0) { return 0.0; }
-    var i = 1u;
-    while (lightness > knots[i]) { i++; }
-    let t = (lightness - knots[i - 1u]) / (knots[i] - knots[i - 1u]);
-    if (encoded) { return library[i - 1u] + (library[i] - library[i - 1u]) * t; }
-    return matrix[i - 1u] + (matrix[i] - matrix[i - 1u]) * t;
+    if (encoded) {
+        if (lightness <= 2.0) { return toe_segment(lightness, 0.0, 2.0, 0.0, -0.14); }
+        if (lightness <= 5.0) { return toe_segment(lightness, 2.0, 5.0, -0.14, -0.18); }
+        if (lightness <= 10.0) { return toe_segment(lightness, 5.0, 10.0, -0.18, -0.295); }
+        if (lightness <= 15.0) { return toe_segment(lightness, 10.0, 15.0, -0.295, -0.321); }
+        if (lightness <= 20.0) { return toe_segment(lightness, 15.0, 20.0, -0.321, -0.279); }
+        if (lightness <= 30.0) { return toe_segment(lightness, 20.0, 30.0, -0.279, -0.236); }
+        if (lightness <= 40.0) { return toe_segment(lightness, 30.0, 40.0, -0.236, -0.186); }
+        if (lightness <= 50.0) { return toe_segment(lightness, 40.0, 50.0, -0.186, -0.136); }
+        if (lightness <= 60.0) { return toe_segment(lightness, 50.0, 60.0, -0.136, -0.08); }
+        if (lightness <= 80.0) { return toe_segment(lightness, 60.0, 80.0, -0.08, -0.031); }
+        return toe_segment(lightness, 80.0, 100.0, -0.031, 0.0);
+    }
+    if (lightness <= 2.0) { return toe_segment(lightness, 0.0, 2.0, 0.0, -0.278); }
+    if (lightness <= 5.0) { return toe_segment(lightness, 2.0, 5.0, -0.278, -0.513); }
+    if (lightness <= 10.0) { return toe_segment(lightness, 5.0, 10.0, -0.513, -0.725); }
+    if (lightness <= 15.0) { return toe_segment(lightness, 10.0, 15.0, -0.725, -0.787); }
+    if (lightness <= 20.0) { return toe_segment(lightness, 15.0, 20.0, -0.787, -0.744); }
+    if (lightness <= 30.0) { return toe_segment(lightness, 20.0, 30.0, -0.744, -0.613); }
+    if (lightness <= 40.0) { return toe_segment(lightness, 30.0, 40.0, -0.613, -0.457); }
+    if (lightness <= 50.0) { return toe_segment(lightness, 40.0, 50.0, -0.457, -0.323); }
+    if (lightness <= 60.0) { return toe_segment(lightness, 50.0, 60.0, -0.323, -0.197); }
+    if (lightness <= 80.0) { return toe_segment(lightness, 60.0, 80.0, -0.197, -0.024); }
+    return toe_segment(lightness, 80.0, 100.0, -0.024, 0.0);
 }
 
 fn toe_level(value: f32, amplitude: f32, encoded: bool) -> f32 {
@@ -601,13 +635,18 @@ fn raised_scene(p: vec3f, gain: f32, o: u32) -> vec3f {
 fn raised_whites(p: vec3f, o: u32, white: f32, shift: f32, position: vec2i) -> vec3f {
     let stretch = real(o + 15u) * max(0.0, real(o + 16u) - (white + shift + log2(real(o + 7u))));
     let rest = data[o + 17u];
-    let whole = tone_display(raised_scene(p, raised_gain(luminance(p), o, white, stretch), o), o, rest, position);
     let own = select(vec3f(1.0), vec3f(raised_gain(p.r, o, white, stretch), raised_gain(p.g, o, white, stretch),
                                        raised_gain(p.b, o, white, stretch)), p > vec3f(0.0));
-    let r = tone_display(raised_scene(p, own.r, o), o, rest, position).r;
-    let g = tone_display(raised_scene(p, own.g, o), o, rest, position).g;
-    let b = tone_display(raised_scene(p, own.b, o), o, rest, position).b;
-    return 0.5 * whole + 0.5 * vec3f(r, g, b);
+    // The whole picture, then each channel: one tone_display in a loop (`rolled`).
+    var whole = vec3f(0.0);
+    var each = vec3f(0.0);
+    for (var i = 0u; i < rolled(4u); i++) {
+        var gain = 0.0;
+        if (i == 0u) { gain = raised_gain(luminance(p), o, white, stretch); } else { gain = own[i - 1u]; }
+        let toned = tone_display(raised_scene(p, gain, o), o, rest, position);
+        if (i == 0u) { whole = toned; } else { each[i - 1u] = toned[i - 1u]; }
+    }
+    return 0.5 * whole + 0.5 * each;
 }
 
 // ReferenceRenderer.toneDisplay: the curve's output for scene light `scene`, then `global` levels (or NONE).

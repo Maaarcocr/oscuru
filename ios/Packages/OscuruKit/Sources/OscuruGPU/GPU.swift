@@ -51,7 +51,7 @@ public final class GPU: @unchecked Sendable {
     }
 
     /// One run at a time: WebGPU's error scopes belong to the device, so a run's errors are its own.
-    private let lock = NSLock()
+    let lock = NSLock()
     private let state: DeviceState
 
     /// A task-scoped observer for tests of texture reuse and mask uploads.
@@ -70,6 +70,11 @@ public final class GPU: @unchecked Sendable {
     private var kernels: [KernelKey: Kernel] = [:]
     /// The buffers pictures are read back into, kept from run to run.
     let readables = ReadableBuffers()
+
+    /// The compiled pipelines kept in `GPU.pipelineCacheFile`, when the library and device can keep them.
+    private var pipelineCache: CWebGPUPipelineCache?
+    /// The size of the data last written, so a compile that added nothing writes nothing.
+    private var pipelineCacheSaved = 0
 
     private init(instance: WGPUInstance, adapter: WGPUAdapter, device: WGPUDevice, state: DeviceState, hasF16: Bool) {
         self.instance = instance
@@ -95,6 +100,7 @@ public final class GPU: @unchecked Sendable {
     }
 
     deinit {
+        CWebGPUPipelineCacheRelease(pipelineCache)
         wgpuQueueRelease(queue)
         wgpuDeviceRelease(device)
         wgpuAdapterRelease(adapter)
@@ -117,6 +123,32 @@ public final class GPU: @unchecked Sendable {
             return gpu
         }
     }
+
+    /// Where wgpu's own warnings and errors, the device chosen and a device's loss are told, for a
+    /// host whose only record is a log (Android's logcat). Set before the first device is opened.
+    nonisolated(unsafe) public static var log: (@Sendable (String) -> Void)? {
+        didSet {
+            guard log != nil else { return wgpuSetLogCallback(nil, nil) }
+            wgpuSetLogCallback({ level, message, _ in
+                let name = [WGPULogLevel_Error: "error", WGPULogLevel_Warn: "warning", WGPULogLevel_Info: "info"][level] ?? "debug"
+                GPU.log?("GPU: wgpu \(name): \(message.string)")
+            }, nil)
+            wgpuSetLogLevel(WGPULogLevel_Warn)
+        }
+    }
+
+    /// Where each kernel compiled and each submission run is told, with its time: for finding which
+    /// step a phone's driver refuses. Nil (nothing told) unless a host asks.
+    nonisolated(unsafe) public static var trace: (@Sendable (String) -> Void)?
+
+    /// Where to keep compiled pipelines between launches, so a kernel the driver compiled once (the
+    /// renderer's takes seconds on a phone) opens at once next time; nil keeps none. Only where the
+    /// wgpu-native build and device can (Oscuru's own build for Android, on Vulkan). The data says
+    /// which adapter and driver made it, and other data starts an empty cache.
+    nonisolated(unsafe) public static var pipelineCacheFile: URL?
+
+    /// Whether this wgpu-native build can keep pipelines at all.
+    static var canKeepPipelines: Bool { CWebGPUHasPipelineCaches() }
 
     /// Opens the most capable graphics processor with everything the renderer uses.
     public static func open() throws -> GPU {
@@ -145,6 +177,9 @@ public final class GPU: @unchecked Sendable {
         let hasF16 = wgpuAdapterHasFeature(adapter, WGPUFeatureName_ShaderF16) != 0
         if hasF16 { features.append(WGPUFeatureName_ShaderF16) }
         if wgpuAdapterHasFeature(adapter, WGPUFeatureName_Float32Filterable) != 0 { features.append(WGPUFeatureName_Float32Filterable) }
+        let cacheFeature = WGPUFeatureName(rawValue: WGPUNativeFeature_PipelineCache.rawValue)
+        let cacheFile = pipelineCacheFile.flatMap { CWebGPUHasPipelineCaches() && wgpuAdapterHasFeature(adapter, cacheFeature) != 0 ? $0 : nil }
+        if cacheFile != nil { features.append(cacheFeature) }
 
         let state = DeviceState()
         let statePointer = Unmanaged.passRetained(state).toOpaque()
@@ -156,6 +191,7 @@ public final class GPU: @unchecked Sendable {
             let state = Unmanaged<DeviceState>.fromOpaque(userdata!).takeUnretainedValue()
             // Released on purpose when the device goes away with its GPU: not a loss.
             if reason == WGPUDeviceLostReason_Destroyed || reason == WGPUDeviceLostReason_CallbackCancelled { return }
+            GPU.log?("GPU: device lost (reason \(reason.rawValue)): \(message.string)")
             state.lose(message.string.isEmpty ? "reason \(reason.rawValue)" : message.string)
         }
         descriptor.uncapturedErrorCallbackInfo.userdata1 = statePointer
@@ -186,7 +222,22 @@ public final class GPU: @unchecked Sendable {
             wgpuInstanceRelease(instance)
             throw GPUError.unavailable(deviceBox.value.1.isEmpty ? "no device" : deviceBox.value.1)
         }
-        return GPU(instance: instance, adapter: adapter, device: device, state: state, hasF16: hasF16)
+        let gpu = GPU(instance: instance, adapter: adapter, device: device, state: state, hasF16: hasF16)
+        if let cacheFile {
+            let data = (try? Data(contentsOf: cacheFile)) ?? Data()
+            gpu.pipelineCache = data.withUnsafeBytes { CWebGPUUsePipelineCache(device, $0.baseAddress, $0.count) }
+            gpu.pipelineCacheSaved = data.count
+            log?("GPU: pipeline cache \(gpu.pipelineCache == nil ? "refused" : "opened"), \(data.count / 1024) KB kept")
+        }
+        if let log {
+            var info = WGPUAdapterInfo()
+            wgpuAdapterGetInfo(adapter, &info)
+            log("GPU: opened \(gpu.name) on \(gpu.backend), driver \(info.description.string), vendor \(info.vendorID), f16 \(hasF16); "
+                + "limits: 2D \(gpu.limits.maxTextureDimension2D), buffer \(gpu.limits.maxBufferSize), storage binding \(gpu.limits.maxStorageBufferBindingSize), "
+                + "workgroup storage \(gpu.limits.maxComputeWorkgroupStorageSize), invocations \(gpu.limits.maxComputeInvocationsPerWorkgroup)")
+            wgpuAdapterInfoFreeMembers(info)
+        }
+        return gpu
     }
 
     /// Why the device stopped working, or nil while it works.
@@ -274,6 +325,9 @@ public final class GPU: @unchecked Sendable {
         return try lock.withLock {
             // A second photo may have compiled the same variant while we waited.
             if let cached = kernelLock.withLock({ kernels[key] }) { return cached }
+            let compiling = DispatchTime.now().uptimeNanoseconds
+            GPU.trace?("GPU: compiling \(name)")
+            defer { GPU.trace?("GPU: compiled \(name) in \((DispatchTime.now().uptimeNanoseconds - compiling) / 1_000_000) ms") }
             let kernel = try checked("compiling \(name)") {
                 let module: WGPUShaderModule? = withStringView(resolved) { code in
                     var wgsl = WGPUShaderSourceWGSL()
@@ -306,7 +360,26 @@ public final class GPU: @unchecked Sendable {
                 return Kernel(pipeline: Pipeline(pipeline), workgroupSize: size, label: name)
             }
             kernelLock.withLock { kernels[key] = kernel }
+            savePipelineCache()
             return kernel
+        }
+    }
+
+    /// Writes the compiled pipelines to `GPU.pipelineCacheFile` (whole, so a reader never sees half).
+    private func savePipelineCache() {
+        guard let pipelineCache, let file = GPU.pipelineCacheFile else { return }
+        let size = CWebGPUPipelineCacheData(pipelineCache, nil, 0)
+        guard size > 0, size != pipelineCacheSaved else { return }
+        var data = Data(count: size)
+        let written = data.withUnsafeMutableBytes { CWebGPUPipelineCacheData(pipelineCache, $0.baseAddress, size) }
+        guard written == size else { return }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file, options: .atomic)
+            pipelineCacheSaved = size
+            GPU.trace?("GPU: pipeline cache saved, \(size / 1024) KB")
+        } catch {
+            GPU.log?("GPU: pipeline cache not saved: \(error)")
         }
     }
 
@@ -413,6 +486,7 @@ public final class GPU: @unchecked Sendable {
             rowBytes >= region.width * texture.format.bytesPerPixel, bytes.count >= rowBytes * (region.height - 1) + region.width * texture.format.bytesPerPixel
         else { throw GPUError.invalid("writing \(region) into a texture of \(texture.width) × \(texture.height)") }
         GPU.observeResources?(.upload(bytes.count))
+        GPU.trace?("GPU: writing \(region.width)×\(region.height) into \(texture.format) texture, \(bytes.count) bytes")
         try lock.withLock {
             try checked("writing a texture") {
                 var destination = CWebGPUTexelCopyTextureInfo()
@@ -475,6 +549,9 @@ public final class GPU: @unchecked Sendable {
     public func run(_ commands: Commands, label: String = "") throws {
         guard !commands.operations.isEmpty else { return }
         try lock.withLock {
+            let started = DispatchTime.now().uptimeNanoseconds
+            GPU.trace?("GPU: running \(label.isEmpty ? "work" : label), \(commands.operations.count) steps")
+            defer { GPU.trace?("GPU: ran \(label.isEmpty ? "work" : label) in \((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000) ms") }
             let readbacks = try checked(label.isEmpty ? "running work" : label) {
                 try encodeAndSubmit(commands, label: label)
             }

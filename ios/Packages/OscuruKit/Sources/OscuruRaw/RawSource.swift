@@ -398,3 +398,23 @@ struct RawField {
         return coarse
     }
 }
+
+extension RawSource {
+    /// A small made-up camera file laid out as phones write theirs (a 16-bit mosaic of 10-bit
+    /// samples, a black level), for developing once at launch so the kernels a first photo needs are
+    /// compiled before one is opened.
+    public static func madeUpFile(width: Int = 1536, height: Int = 1152) -> Data {
+        var writer = DNGWriter(width: width, height: height)
+        writer.black = 64
+        writer.white = 1023
+        writer.make = "Oscuru"
+        writer.model = "Warm-up"
+        var samples = [UInt16](repeating: 0, count: width * height)
+        for y in 0..<height {
+            for x in 0..<width {
+                samples[y * width + x] = UInt16(64 + (x * 900 / width + y * 50 / height) % 960)
+            }
+        }
+        return writer.data(samples: samples)
+    }
+}

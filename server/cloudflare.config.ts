@@ -1,5 +1,6 @@
-import { bindings, defineConfig } from "cf/config";
+import { bindings, defineConfig, triggers } from "cf/config";
 import { TEST_ROOT_CA } from "./test/apple-test-ca/root.ts";
+import { TEST_SERVICE_ACCOUNT } from "./test/google-test-service-account.ts";
 
 // Oscuru's server (README.md): Apple IDs, their credits, and the assistant's requests, passed on to AI
 // Gateway as they come. Deploy with `npx cf deploy`.
@@ -20,6 +21,8 @@ export default defineConfig(({ mode }) => ({
     // Our own error lines only, which name no one: no invocation logs, which would keep each
     // request's details (its headers and where it came from) for days.
     observability: { enabled: true, logs: { invocationLogs: false } },
+    // Every hour, Google Play's refunds of the last two days (src/google.ts). Does nothing until Play is set up.
+    triggers: [triggers.scheduled({ schedule: "17 * * * *" })],
     env: {
       // Purchases and what each Apple ID has spent. Created by the first deploy; the Worker makes its tables.
       DB: bindings.d1({ id: "ea3414bc-383f-4a98-82dd-472746eb19f4", name: "oscuru" }),
@@ -40,6 +43,16 @@ export default defineConfig(({ mode }) => ({
       // The test mode's is its own, which the end-to-end test expects.
       STARTING_CREDITS: bindings.text(mode === "test" ? "50" : "100"),
       APPLE_TEST_ROOT_CA: mode === "test" && bindings.text(TEST_ROOT_CA),
+      // Android (src/google.ts). The OAuth client ID, of type Web application, that the app asks Google's sign-in
+      // for ID tokens for: empty until it is made in Google Cloud, and until then signing in with Google answers 503.
+      // Several may be given, comma-separated. Google Play purchases also need the Worker secret PLAY_SERVICE_ACCOUNT
+      // (server/README.md, Android), put in with `npx cf workers secrets update`; it is not declared here, so a deploy
+      // never waits for it.
+      GOOGLE_CLIENT_ID: bindings.text(mode === "test" ? "oscuru-test.apps.googleusercontent.com" : ""),
+      PLAY_PACKAGE: bindings.text("com.rudilosso.oscuru"),
+      // The end-to-end test's fake of Google's certificates, OAuth token endpoint and Play Developer API (on port 8788).
+      GOOGLE_TEST_API: mode === "test" && bindings.text("http://127.0.0.1:8788/google"),
+      PLAY_SERVICE_ACCOUNT: mode === "test" && bindings.text(TEST_SERVICE_ACCOUNT),
     },
   },
 }));

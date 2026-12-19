@@ -65,6 +65,17 @@ public struct ScriptedModel: ModelClient {
             if callsSoFar == 0 { return call("photo.styles.save(\"Dusk\");\nphoto.styles.list();", saying: "") }
             return note(say("Saved this look as the style “Dusk”. You can put it on any photo.", "Ho salvato questo look come stile “Dusk”. Puoi metterlo su qualsiasi foto."))
         }
+        // The sky alone, through a mask the phone's models find: what shows masks working on a device.
+        if instruction.lowercased().contains("sky") || instruction.lowercased().contains("cielo") {
+            if callsSoFar == 0 {
+                return call(
+                    """
+                    photo.current.local.set("Sky", { mask: { area: { type: "sky" } }, settings: { LocalExposure2012: -0.5, LocalSaturation: 12, LocalTemperature: -8 } });
+                    photo.show("mask", { mask: "Sky" });
+                    """, saying: say("Finding the sky and deepening it.", "Trovo il cielo e lo rendo più profondo."))
+            }
+            return note(say("The sky is half a stop darker and a little bluer; the rest is as it was.", "Il cielo è mezzo stop più scuro e un po’ più blu; il resto è com’era."))
+        }
         switch callsSoFar {
         case 0:
             return call(

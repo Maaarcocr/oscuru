@@ -1,6 +1,7 @@
 import type { AppleEnv } from "./apple";
+import type { GoogleEnv } from "./google";
 
-export interface Env extends AppleEnv {
+export interface Env extends AppleEnv, GoogleEnv {
   DB: D1Database;
   /** Cloudflare's API for the account: api.cloudflare.com/client/v4/accounts/<account>. */
   CF_API: string;
@@ -10,7 +11,7 @@ export interface Env extends AppleEnv {
   GATEWAY_ID: string;
   /** The model every request is given (chat.ts): a name AI Gateway knows, by default an alias on the gateway. */
   MODEL: string;
-  /** The credits an Apple ID is given the first time the server sees it (`startingCredit` in store.ts). */
+  /** The credits an Apple ID or Google account is given the first time the server sees it (`startingCredit` in store.ts). */
   STARTING_CREDITS: string;
 }
 

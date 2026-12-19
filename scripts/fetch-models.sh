@@ -24,6 +24,10 @@
 #   - SkySeg (MIT, about 175 MB): the sky.
 #   - Depth Anything V2 small (Apache-2.0, about 100 MB): depth.
 #
+# With --android, only SAM 3.1 for Android's masks (Masks.kt): the same model as LiteRT files (8-bit
+# weights, about 540 MB, SAM_ANDROID_URL to change where from), into the app's install-time asset
+# pack, android/masks/src/main/assets/sam31.
+#
 # The packages go to ios/ModelSources. On macOS they are also compiled into ios/Models, which the app
 # bundles. Both folders are ignored by git. Safe to run again: files that are already there and
 # correct are kept.
@@ -104,6 +108,24 @@ SAM3_COREML_DETECT=(
   "bd260b572ca1246d6c3885ec8437110921d27b95161acdb891f2dd7a28bc51f1 Data/com.apple.CoreML/model.mlmodel"
   "fff225129bf54d59030dacb7e42939e61903491679075bcf4c2a9e7e694864df Data/com.apple.CoreML/weights/weight.bin"
 )
+
+# SAM 3.1 as LiteRT files, for Android.
+SAM_ANDROID_URL="${SAM_ANDROID_URL:-https://models.oscuru.com/sam31-android-v1}"
+SAM_ANDROID=(
+  "4ebf02514b25511245d49f3f88d3b6b8f8636ce4e84e7b76dfadeb64175ed0bd image0.tflite"
+  "3f3fc724d1813482f9aea4f8722b8182455b2ff48064f089f15d1d4b1b6a2a15 image1.tflite"
+  "9e0d1c5f3edc89ab70b8ba23f5f73e35eb5250c7da4076249cf84b763bee6f0f image2.tflite"
+  "0d407e8f57a25aca1a6c6c7cba30b01ec9ec69faaf732e35f2f3ae1b2bd808f6 image3.tflite"
+  "445fac2410683d5ac0f7bad7f16f69bf023bb15eff177f0eb42a6dfe81a15077 detect.tflite"
+  "40b0434ee8bbbb26582964cd41d08d1686b3e4ff9263ea9ba25bf1076332a389 tap.tflite"
+  "1c3e559929311a44ad038042141a55f67a2b73533d762e3e1425cb9478ea68ca prompts.bin"
+  "bec48f70bd37bf8280a9d1ebf01642d26086f6122ba735baa08fe03c5a6e7448 SAM-LICENSE.txt"
+)
+if [[ "${1:-}" == "--android" ]]; then
+  fetch_from "$ROOT/android/masks/src/main/assets/sam31" "$SAM_ANDROID_URL" "${SAM_ANDROID[@]}"
+  echo "SAM 3.1 for Android: $ROOT/android/masks/src/main/assets/sam31"
+  exit 0
+fi
 
 fetch "apple/coreml-depth-anything-v2-small" "cfef6f6f2a70783dedc0bfae40cecbc2052285d3" "${DEPTH[@]}"
 echo "Model sources: $SOURCES"
