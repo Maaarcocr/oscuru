@@ -245,7 +245,14 @@ object RawCamera {
             }
         }
         val reference = main?.let { fullFrame(it) }?.takeIf { it > 0 } ?: return emptyList()
-        return found.map { (camera, physical) ->
+        // The Pixel also lists crops of its lenses as cameras of their own (its 2× and 9×: the same lens
+        // over the middle of the sensor). Only the lenses are offered: for each focal length, the
+        // camera with the whole sensor.
+        fun sensorArea(c: CameraCharacteristics) = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.let { it.width * it.height } ?: 0f
+        fun focal(c: CameraCharacteristics) = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 0f
+        val whole = found.groupBy { (camera, physical) -> "$camera/${focal(manager.getCameraCharacteristics(physical ?: camera))}" }
+            .values.map { same -> same.maxBy { (camera, physical) -> sensorArea(manager.getCameraCharacteristics(physical ?: camera)) } }
+        return whole.map { (camera, physical) ->
             val characteristics = manager.getCameraCharacteristics(physical ?: camera)
             val zoom = fullFrame(characteristics) / reference
             Lens(if (physical == null) camera else "$camera:$physical", camera, physical, if (abs(zoom - 1) < 0.05) 1.0 else zoom, characteristics)
