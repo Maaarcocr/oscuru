@@ -6,7 +6,8 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.Settings
 import android.util.Base64
-import androidx.camera.view.PreviewView
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -168,7 +169,7 @@ private fun Refused(text: String, settings: Boolean) {
     }
 }
 
-/** The live picture (CameraX's PreviewView), the guides, the stripes and the histogram. */
+/** The live picture (a SurfaceView the camera draws into), the guides, the stripes and the histogram. */
 @Composable
 private fun Viewfinder(camera: Screen, modifier: Modifier, focus: (Double, Double) -> Unit) {
     val state = camera.state
@@ -179,16 +180,26 @@ private fun Viewfinder(camera: Screen, modifier: Modifier, focus: (Double, Doubl
             focus(offset.x.toDouble() / this.size.width, offset.y.toDouble() / this.size.height)
         }
     }) {
+        // A SurfaceView, as Camera2 is meant to be shown: Android turns the camera's frames upright in
+        // it. Its frames are the lens's preview size (RawCamera says which), the box the frame's shape.
+        val size = RawCamera.previewSize
         AndroidView(
             factory = { context ->
-                PreviewView(context).apply {
-                    // A TextureView inside, so the viewfinder clips and lies under the instruments like any view.
-                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                    scaleType = PreviewView.ScaleType.FILL_CENTER
-                    RawCamera.viewfinder = this
+                SurfaceView(context).apply {
+                    holder.addCallback(object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) {}
+
+                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                            RawCamera.viewfinder(holder.surface, android.util.Size(width, height))
+                        }
+
+                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                            RawCamera.viewfinder(null, null)
+                        }
+                    })
                 }
             },
-            onRelease = { if (RawCamera.viewfinder === it) RawCamera.viewfinder = null },
+            update = { view -> size?.let { view.holder.setFixedSize(it.width, it.height) } },
             modifier = Modifier.fillMaxSize(),
         )
         Blown(state, Modifier.fillMaxSize())

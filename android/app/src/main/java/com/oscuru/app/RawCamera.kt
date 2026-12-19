@@ -4,46 +4,39 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.ImageFormat
+import android.graphics.Rect
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.DngCreator
 import android.hardware.camera2.TotalCaptureResult
-import android.graphics.ImageFormat
+import android.hardware.camera2.params.MeteringRectangle
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
+import android.media.Image
+import android.media.ImageReader
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
 import android.util.Size
 import android.view.OrientationEventListener
 import android.view.Surface
-import androidx.camera.camera2.interop.applyCamera2InteropAsync
-import androidx.camera.camera2.interop.camera2Interop
-import androidx.camera.camera2.interop.toCameraSelector
-import androidx.camera.core.Camera
-import androidx.camera.core.ExperimentalGetImage
-import androidx.camera.core.FocusMeteringAction
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.ImageCapture
-import androidx.camera.core.ImageCaptureException
-import androidx.camera.core.ImageProxy
-import androidx.camera.core.Preview
-import androidx.camera.core.SessionConfig
-import androidx.camera.core.UseCase
-import androidx.camera.core.resolutionselector.AspectRatioStrategy
-import androidx.camera.core.resolutionselector.ResolutionSelector
-import androidx.camera.core.resolutionselector.ResolutionStrategy
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
+import android.view.SurfaceHolder
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.LifecycleOwner
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executor
-import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.ln
@@ -53,30 +46,33 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * The phone's camera, through CameraX, for the shared Swift's `Camera` (OscuruAndroid/AndroidCamera.swift):
+ * The phone's camera, through Camera2, for the shared Swift's `Camera` (OscuruAndroid/AndroidCamera.swift):
  * Swift decides what the person set and when to shoot; this runs the camera and hands back what it
- * did. CameraX runs the camera (sessions, the viewfinder in a PreviewView, focus and metering, the
- * phone's rotation); what it doesn't do (a time, an ISO or a focus set by hand) goes to the camera
- * through its Camera2 interop. Shots are the sensor's RAW frames with nothing done to them, written
- * as DNG by Android's own DngCreator with the lens's own characteristics and shading map.
+ * did. Shots are the sensor's RAW frames with nothing done to them, written as DNG by Android's own
+ * DngCreator with the characteristics of the sensor that took them and its shading map.
  *
  * Lenses: each back camera that gives RAW. A logical camera (one made of several, as on Pixels)
- * stands for its own main lens, and each of its other lenses that gives RAW is offered by itself,
- * its frames asked of that lens alone.
+ * stands for its own main lens, and each of its other lenses is offered by itself, its streams
+ * asked of that lens alone at that lens's own sizes. (CameraX can't: it sizes a lens's streams by
+ * the logical camera's, and zooming keeps the Pixel on its main sensor while RAW runs.) The crops
+ * a Pixel also lists as cameras (its 2× and 9×) are left out.
  *
- * Calls (`"call": "camera"`), each answered on the main thread (CameraX's own):
+ * The viewfinder is a SurfaceView (CameraScreen's) at the lens's preview size: Android turns the
+ * frames upright in it, so nothing here transforms them.
+ *
+ * Calls (`"call": "camera"`), each answered on the main thread, where the camera runs:
  * `access`, `configure`, `observe` (stays open: readings and live frames for the instruments),
  * `start`, `stop`, `use`, `focusAt`, `focus`, `bias`, `apply`, `capture`, `burst`.
  */
-@SuppressLint("UnsafeOptInUsageError")
+@SuppressLint("MissingPermission")
 object RawCamera {
     private lateinit var context: Context
     private val main = Handler(Looper.getMainLooper())
     private val onMain = Executor { main.post(it) }
     /** The instruments' frames are measured on a thread of their own, so the camera never waits for them. */
-    private val meterThread = Executors.newSingleThreadExecutor { Thread(it, "Oscuru camera meter") }
-    /** The camera's readings of each frame, and the shots' DNGs, written away from the main thread. */
-    private val workThread = Executors.newSingleThreadExecutor { Thread(it, "Oscuru camera") }
+    private val meterHandler = Handler(HandlerThread("Oscuru camera meter").apply { start() }.looper)
+    /** The shots' frames and the camera's records of them, met and written as DNG away from the main thread. */
+    private val rawHandler = Handler(HandlerThread("Oscuru camera").apply { start() }.looper)
     private val manager by lazy { context.getSystemService(CameraManager::class.java) }
 
     /** Asks for camera access over the activity; answers with whether it was given. Set by MainActivity. */
@@ -88,35 +84,52 @@ object RawCamera {
     ) {
         // Long lenses by whole numbers, as phones name them (the Pixel's telephoto is 4.6×: "5").
         val label: String get() = (if (zoom < 0.8) 0.5 else if (zoom >= 3) zoom.roundToInt().toDouble() else (zoom * 2).roundToInt() / 2.0).let { if (it == it.toInt().toDouble()) "${it.toInt()}" else "$it" }
-        val rawSize: Size get() = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!
-            .getOutputSizes(ImageFormat.RAW_SENSOR).maxBy { it.width.toLong() * it.height }
+        private val map get() = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!
+        val rawSize: Size get() = map.getOutputSizes(ImageFormat.RAW_SENSOR).maxBy { it.width.toLong() * it.height }
+        /** The viewfinder's frames: the RAW frame's shape, as large as a phone screen shows. */
+        val previewSize: Size get() {
+            val aspect = rawSize.width.toDouble() / rawSize.height
+            return map.getOutputSizes(SurfaceHolder::class.java)
+                .filter { abs(it.width.toDouble() / it.height - aspect) < 0.02 && it.width <= 1920 }
+                .maxByOrNull { it.width.toLong() * it.height } ?: Size(1440, 1080)
+        }
+        /** The instruments' frames: small, the RAW frame's shape. */
+        val meterSize: Size get() {
+            val aspect = rawSize.width.toDouble() / rawSize.height
+            return map.getOutputSizes(ImageFormat.YUV_420_888)
+                .filter { abs(it.width.toDouble() / it.height - aspect) < 0.02 && it.width >= 240 }
+                .minByOrNull { it.width.toLong() * it.height } ?: Size(320, 240)
+        }
         val nearest: Float get() = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         val times: ClosedFloatingPointRange<Double> get() =
             characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let { it.lower / 1e9..it.upper / 1e9 } ?: (1.0 / 8000)..1.0
         val isos: ClosedFloatingPointRange<Double> get() =
             characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.let { it.lower.toDouble()..it.upper.toDouble() } ?: 50.0..3200.0
         /** The shortest time a frame can take with the RAW stream running (a time set shorter still takes this long). */
-        val shortestFrame: Long get() = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!
-            .getOutputMinFrameDuration(ImageFormat.RAW_SENSOR, rawSize)
+        val shortestFrame: Long get() = map.getOutputMinFrameDuration(ImageFormat.RAW_SENSOR, rawSize)
         val apertures: FloatArray get() = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES) ?: floatArrayOf(1.8f)
         val orientation: Int get() = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        /** The sensor's active area, where focus and metering regions are placed. */
+        val sensor: Rect get() = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: Rect(0, 0, rawSize.width, rawSize.height)
     }
 
     private var lenses = listOf<Lens>()
     private var lens: Lens? = null
-    private var provider: ProcessCameraProvider? = null
-    private var camera: Camera? = null
-    private var still: ImageCapture? = null
     private var running = false
-    /** What the bound camera was made for. */
-    private var bound: Pair<Lens, PreviewView>? = null
 
-    /** The viewfinder on screen (CameraScreen's), or none. From the main thread. */
-    var viewfinder: PreviewView? = null
-        set(value) {
-            field = value
-            if (value == null) unbind() else bind()
-        }
+    /** The size the viewfinder's surface should have for the lens in use; CameraScreen sets it. */
+    var previewSize by mutableStateOf<Size?>(null)
+        private set
+    private var surface: Surface? = null
+    private var surfaceSize: Size? = null
+
+    private var device: CameraDevice? = null
+    private var opening = false
+    private var session: CameraCaptureSession? = null
+    /** What the running session was made for. */
+    private var made: Pair<Lens, Surface>? = null
+    private var raw: ImageReader? = null
+    private var meter: ImageReader? = null
 
     // What the person set: nil is the camera's.
     private var time: Long? = null
@@ -124,12 +137,16 @@ object RawCamera {
     private var bias = 0.0
     /** A focus set by hand, as a lens position (0 nearest, 1 farthest). */
     private var focus: Double? = null
+    /** Where the person tapped, for focus and metering. */
+    private var region: MeteringRectangle? = null
     /** What the camera is doing now, from the latest frame. */
     @Volatile private var last: CaptureResult? = null
     @Volatile private var observer: Int? = null
     private var lastReading = 0L
     private var lastStatistics = 0L
     private var orientations: OrientationEventListener? = null
+    /** How the phone is held, in degrees clockwise from upright. */
+    @Volatile private var held = 0
 
     private fun reply(id: Int, json: JSONObject, body: ByteArray? = null) = Oscuru.reply(id, json.toString().toByteArray(), body)
     private fun last(id: Int, json: JSONObject = JSONObject(), body: ByteArray? = null) = reply(id, json.put("last", true), body)
@@ -149,13 +166,13 @@ object RawCamera {
                 "start" -> {
                     running = true
                     watchOrientation(true)
-                    bind()
+                    open()
                     last(id)
                 }
                 "stop" -> {
                     running = false
                     watchOrientation(false)
-                    unbind()
+                    close()
                     last(id)
                 }
                 "use" -> use(id, json.getString("lens"))
@@ -165,12 +182,13 @@ object RawCamera {
                 }
                 "focus" -> {
                     focus = if (json.isNull("position")) null else json.getDouble("position")
-                    options()
+                    if (focus != null) region = null
+                    repeat()
                     last(id)
                 }
                 "bias" -> {
                     bias = json.getDouble("bias")
-                    applyBias()
+                    repeat()
                     last(id)
                 }
                 "apply" -> apply(id, json)
@@ -253,9 +271,7 @@ object RawCamera {
         fun focal(c: CameraCharacteristics) = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 0f
         val whole = found.groupBy { (camera, physical) -> "$camera/${focal(manager.getCameraCharacteristics(physical ?: camera))}" }
             .values.map { same -> same.maxBy { (camera, physical) -> sensorArea(manager.getCameraCharacteristics(physical ?: camera)) } }
-        // CameraX can't take a lens's own RAW frames (it sizes them by the logical camera's, and zoom
-        // stays on the main sensor while RAW runs): for now, only the camera itself.
-        return whole.filter { (_, physical) -> physical == null }.map { (camera, physical) ->
+        return whole.map { (camera, physical) ->
             val characteristics = manager.getCameraCharacteristics(physical ?: camera)
             val zoom = fullFrame(characteristics) / reference
             Lens(if (physical == null) camera else "$camera:$physical", camera, physical, if (abs(zoom - 1) < 0.05) 1.0 else zoom, characteristics)
@@ -269,13 +285,9 @@ object RawCamera {
             .put("lenses", JSONArray(lenses.map { JSONObject().put("id", it.id).put("label", it.label).put("zoom", it.zoom) }))
             .put("rotation", lens?.orientation ?: 90)
         lens?.let { json.put("lens", it.id).put("limits", limits(it)) }
-        Log.i("Oscuru", "Camera: lenses ${lenses.joinToString { "${it.id} ${it.label}× ${it.rawSize}" }}")
-        val future = ProcessCameraProvider.getInstance(context)
-        future.addListener({
-            provider = future.get()
-            bind()
-            last(id, json)
-        }, onMain)
+        Log.i("Oscuru", "Camera: lenses ${lenses.joinToString { "${it.id} ${it.label}× RAW ${it.rawSize}, viewfinder ${it.previewSize}, meter ${it.meterSize}" }}")
+        open()
+        last(id, json)
     }
 
     private fun limits(lens: Lens) = JSONObject()
@@ -291,7 +303,8 @@ object RawCamera {
         time = time?.let { it.coerceIn((next.times.start * 1e9).toLong(), (next.times.endInclusive * 1e9).toLong()) }
         iso = iso?.let { it.coerceIn(next.isos.start.toInt(), next.isos.endInclusive.toInt()) }
         focus = null
-        bind()
+        region = null
+        open()
         last(id, JSONObject().put("limits", limits(next)).put("exposure", exposure()))
     }
 
@@ -302,18 +315,11 @@ object RawCamera {
 
     // MARK: The camera
 
-    /** How the phone is held, for the shots: CameraX turns their orientation by it. */
     private fun watchOrientation(on: Boolean) {
         if (on && orientations == null) {
             orientations = object : OrientationEventListener(context) {
                 override fun onOrientationChanged(degrees: Int) {
-                    if (degrees == ORIENTATION_UNKNOWN) return
-                    still?.targetRotation = when (degrees) {
-                        in 45 until 135 -> Surface.ROTATION_270
-                        in 135 until 225 -> Surface.ROTATION_180
-                        in 225 until 315 -> Surface.ROTATION_90
-                        else -> Surface.ROTATION_0
-                    }
+                    if (degrees != ORIENTATION_UNKNOWN) held = ((degrees + 45) / 90 * 90) % 360
                 }
             }.also { it.enable() }
         } else if (!on) {
@@ -322,131 +328,242 @@ object RawCamera {
         }
     }
 
-    /** Binds the lens in use to the viewfinder on screen: its picture, its RAW shots and the instruments' frames. */
-    private fun bind() {
-        val provider = provider ?: return
+    /** The viewfinder's surface is there at `size`, or gone. From the main thread (SurfaceHolder's callbacks). */
+    fun viewfinder(surface: Surface?, size: Size?) {
+        if (surface == null) {
+            // Nothing may draw into a surface after its holder says it's gone.
+            close()
+            this.surface = null
+            surfaceSize = null
+            return
+        }
+        this.surface = surface
+        surfaceSize = size
+        open()
+    }
+
+    /** Opens the camera for the lens in use, once the viewfinder's surface has that lens's preview size. */
+    private fun open() {
         val lens = lens ?: return
-        val view = viewfinder ?: return
-        val owner = Host.activity as? LifecycleOwner ?: return
         if (!running) return
-        if (bound?.first === lens && bound?.second === view && camera != null) return
-        provider.unbindAll()
-        camera = null
+        if (previewSize != lens.previewSize) {
+            // CameraScreen sizes the surface; its holder calls back with the new size.
+            previewSize = lens.previewSize
+            return
+        }
+        if (surface == null || surfaceSize != lens.previewSize || opening) return
+        val device = device
+        if (device != null && device.id == lens.camera) return createSession()
+        close()
+        opening = true
+        try {
+            manager.openCamera(lens.camera, onMain, object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    opening = false
+                    this@RawCamera.device = camera
+                    Log.i("Oscuru", "Camera: ${camera.id} opened")
+                    if (!running || surface == null) return close()
+                    createSession()
+                }
+
+                override fun onDisconnected(camera: CameraDevice) {
+                    opening = false
+                    Log.w("Oscuru", "Camera: ${camera.id} disconnected")
+                    camera.close()
+                    if (this@RawCamera.device === camera) forget()
+                }
+
+                override fun onError(camera: CameraDevice, error: Int) {
+                    opening = false
+                    Log.w("Oscuru", "Camera: error $error on ${camera.id}")
+                    camera.close()
+                    if (this@RawCamera.device === camera) forget()
+                }
+            })
+        } catch (e: Exception) {
+            opening = false
+            Log.w("Oscuru", "Camera: could not open ${lens.camera}", e)
+        }
+    }
+
+    private fun createSession(withMeter: Boolean = true) {
+        val device = device ?: return
+        val lens = lens ?: return
+        val surface = surface ?: return
+        if (session != null && made?.first === lens && made?.second === surface) return
+        made = lens to surface
+        session?.close()
+        session = null
         last = null
-        val shape = ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY).build()
-        val preview = Preview.Builder()
-            .setResolutionSelector(shape)
-            .build()
-        preview.surfaceProvider = view.surfaceProvider
-        // Every lens through the phone's own camera, switched by zoom as its camera app does: CameraX
-        // sizes a lens's own streams by the logical camera's (the Pixel's ultrawide then gave a
-        // 1920×1080 RAW frame that DngCreator refused).
-        val still = ImageCapture.Builder()
-            .setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW)
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-            .setTargetRotation(view.display?.rotation ?: Surface.ROTATION_0)
-            .camera2Interop {
-                // The lens's shading, written into the DNG for the engine to correct.
-                setStillCaptureRequestOption(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
-                setStillCaptureCallback(workThread, stills)
+        raw?.close()
+        meter?.close()
+        meter = null
+        val rawSize = lens.rawSize
+        val raw = ImageReader.newInstance(rawSize.width, rawSize.height, ImageFormat.RAW_SENSOR, 3).also { this.raw = it }
+        val meter = if (withMeter) ImageReader.newInstance(lens.meterSize.width, lens.meterSize.height, ImageFormat.YUV_420_888, 3).apply {
+            setOnImageAvailableListener({ reader ->
+                // A reader closed meanwhile (the lens changed): that frame is simply not measured.
+                try {
+                    reader.acquireLatestImage()?.let { measure(it) }
+                } catch (e: IllegalStateException) {
+                }
+            }, meterHandler)
+        }.also { this.meter = it } else null
+        fun output(surface: Surface) = OutputConfiguration(surface).apply { lens.physical?.let { setPhysicalCameraId(it) } }
+        val outputs = listOfNotNull(output(surface), meter?.let { output(it.surface) }, output(raw.surface))
+        val started = System.nanoTime()
+        val configuration = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, onMain, object : CameraCaptureSession.StateCallback() {
+            override fun onConfigured(configured: CameraCaptureSession) {
+                if (this@RawCamera.device !== device || made?.first !== lens || this@RawCamera.surface !== surface) return configured.close()
+                session = configured
+                Log.i("Oscuru", "Camera: ${lens.id} running in ${(System.nanoTime() - started) / 1_000_000} ms: RAW $rawSize, viewfinder ${lens.previewSize}, meter ${if (meter != null) lens.meterSize else "none"}")
+                repeat()
             }
-            .build()
-        val meter = ImageAnalysis.Builder()
-            .setResolutionSelector(ResolutionSelector.Builder()
-                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-                .setResolutionStrategy(ResolutionStrategy(Size(320, 240), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
-                .build())
-            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-            .build()
-            .also { it.setAnalyzer(meterThread) { frame -> frame.use { measure(it) } } }
-        fun session(vararg cases: UseCase) = SessionConfig.Builder(cases.toList())
-            .camera2Interop { setRepeatingCaptureCallback(workThread, watching) }
-            .build()
-        camera = try {
-            provider.bindToLifecycle(owner, lens.camera.toCameraSelector(), session(preview, still, meter))
-        } catch (e: IllegalArgumentException) {
-            // A lens that can't give its RAW frames beside the instruments' still gives a viewfinder and its shots.
-            Log.w("Oscuru", "Camera: ${lens.id} without live frames for the instruments", e)
-            provider.bindToLifecycle(owner, lens.camera.toCameraSelector(), session(preview, still))
+
+            override fun onConfigureFailed(failed: CameraCaptureSession) {
+                if (this@RawCamera.device !== device || made?.first !== lens) return
+                made = null
+                if (withMeter) {
+                    // A lens that can't give the instruments' frames beside its RAW ones still gives a viewfinder and shots.
+                    Log.w("Oscuru", "Camera: ${lens.id} can't give RAW, a viewfinder and live frames together; without live frames")
+                    createSession(withMeter = false)
+                } else {
+                    Log.w("Oscuru", "Camera: ${lens.id} can't give RAW with a viewfinder")
+                }
+            }
+        })
+        try {
+            device.createCaptureSession(configuration)
+        } catch (e: Exception) {
+            made = null
+            Log.w("Oscuru", "Camera: could not start ${lens.id}", e)
         }
-        this.still = still
-        bound = lens to view
-        Log.i("Oscuru", "Camera: bound ${lens.id}, RAW ${still.resolutionInfo?.resolution} (sensor gives ${lens.rawSize}), viewfinder ${preview.resolutionInfo?.resolution}")
-        Log.i("Oscuru", "Camera: ${lens.id} bound")
-        camera?.let { camera ->
-            val range = camera.cameraInfo.zoomState.value
-            val ratio = lens.label.toFloat().let { if (range == null) it else it.coerceIn(range.minZoomRatio, range.maxZoomRatio) }
-            Log.i("Oscuru", "Camera: zoom ${ratio}× (the camera allows ${range?.minZoomRatio}–${range?.maxZoomRatio})")
-            camera.cameraControl.setZoomRatio(ratio)
-        }
-        options()
-        applyBias()
     }
 
-    private fun unbind() {
-        provider?.unbindAll()
-        camera = null
-        still = null
-        bound = null
+    /** Lets go of the camera and its session. */
+    private fun close() {
+        try {
+            session?.stopRepeating()
+        } catch (e: Exception) {
+        }
+        session?.close()
+        device?.close()
+        forget()
     }
 
-    /** What the person set by hand, for the viewfinder and the shots alike (CameraX copies it into each shot). */
-    private fun options(override: Pair<Long, Int>? = null): com.google.common.util.concurrent.ListenableFuture<Void>? {
-        val camera = camera ?: return null
-        val lens = lens ?: return null
+    private fun forget() {
+        made = null
+        session = null
+        device = null
+        raw?.close()
+        raw = null
+        meter?.close()
+        meter = null
+        last = null
+    }
+
+    /** A request for the lens in use, with what the person set. */
+    private fun request(template: Int, exposure: Pair<Long, Int>? = null): CaptureRequest.Builder {
+        val device = device!!
+        val lens = lens!!
+        val physical = lens.physical
+        val builder = if (physical != null) device.createCaptureRequest(template, setOf(physical)) else device.createCaptureRequest(template)
+        val physicalKeys = physical?.let { manager.getCameraCharacteristics(lens.camera).availablePhysicalCameraRequestKeys } ?: emptyList()
+        fun <T> set(key: CaptureRequest.Key<T>, value: T) {
+            builder.set(key, value)
+            if (physical != null && key in physicalKeys) builder.setPhysicalCameraKey(key, value, physical)
+        }
         val shown = last
-        val exposure = override ?: if (time != null || iso != null) {
+        val manual = exposure ?: if (time != null || iso != null) {
             (time ?: shown?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 16_666_666L) to (iso ?: shown?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 100)
         } else null
-        val position = focus?.takeIf { lens.nearest > 0 }
-        return camera.cameraControl.applyCamera2InteropAsync {
-            if (exposure != null) {
-                // Camera2 cannot leave one to the camera beside the other: what isn't set holds where it was.
-                setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-                setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure.first)
-                setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, exposure.second)
-                setCaptureRequestOption(CaptureRequest.SENSOR_FRAME_DURATION, max(exposure.first, lens.shortestFrame))
-            } else {
-                clearCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE)
-                clearCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME)
-                clearCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY)
-                clearCaptureRequestOption(CaptureRequest.SENSOR_FRAME_DURATION)
-            }
+        if (manual != null) {
+            // Camera2 cannot leave one to the camera beside the other: what isn't set holds where it was.
+            set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+            set(CaptureRequest.SENSOR_EXPOSURE_TIME, manual.first)
+            set(CaptureRequest.SENSOR_SENSITIVITY, manual.second)
+            // Never shorter than a RAW frame takes, or the camera refuses the request.
+            set(CaptureRequest.SENSOR_FRAME_DURATION, max(manual.first, lens.shortestFrame))
+        } else {
+            set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            val step = lens.characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toDouble() ?: (1.0 / 3)
+            val range = lens.characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+            val steps = (bias / step).roundToInt().let { if (range != null) it.coerceIn(range.lower, range.upper) else it }
+            set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, steps)
+            region?.let { set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(it)) }
+        }
+        val position = focus
+        if (lens.nearest > 0) {
             if (position != null) {
-                setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
-                setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, (lens.nearest * (1 - position)).toFloat())
+                set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+                set(CaptureRequest.LENS_FOCUS_DISTANCE, (lens.nearest * (1 - position)).toFloat())
             } else {
-                clearCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE)
-                clearCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE)
+                val modes = lens.characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
+                val mode = if (region != null && CameraMetadata.CONTROL_AF_MODE_AUTO in modes) CameraMetadata.CONTROL_AF_MODE_AUTO
+                    else if (CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE in modes) CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                    else CameraMetadata.CONTROL_AF_MODE_AUTO
+                set(CaptureRequest.CONTROL_AF_MODE, mode)
+                region?.let { set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
             }
         }
+        return builder
     }
 
-    private fun applyBias() {
-        val camera = camera ?: return
-        val state = camera.cameraInfo.exposureState
-        if (!state.isExposureCompensationSupported) return
-        val step = state.exposureCompensationStep.toDouble().takeIf { it > 0 } ?: return
-        val range = state.exposureCompensationRange
-        camera.cameraControl.setExposureCompensationIndex((bias / step).roundToInt().coerceIn(range.lower, range.upper))
-    }
-
-    /** Focuses and meters on a point of the viewfinder (0…1 across and down, as it is on screen). */
-    private fun focusAt(x: Double, y: Double) {
-        val camera = camera ?: return
-        val view = viewfinder ?: return
-        val lens = lens ?: return
-        if (focus != null) {
-            focus = null
-            options()
+    /** The viewfinder's frames as the camera took them: the lens's own, for a lens of a logical camera. */
+    private val watching = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            val physical = lens?.physical
+            last = physical?.let { result.physicalCameraResults[it] } ?: result
+            read()
         }
-        var flags = 0
-        if (lens.nearest > 0) flags = flags or FocusMeteringAction.FLAG_AF
-        if (time == null && iso == null) flags = flags or FocusMeteringAction.FLAG_AE
-        if (flags == 0) return
-        val point = view.meteringPointFactory.createPoint((x * view.width).toFloat(), (y * view.height).toFloat())
-        camera.cameraControl.startFocusAndMetering(FocusMeteringAction.Builder(point, flags).disableAutoCancel().build())
+    }
+
+    /** The viewfinder's frames, with what is set now. */
+    private fun repeat() {
+        val session = session ?: return
+        val surface = surface ?: return
+        try {
+            val builder = request(CameraDevice.TEMPLATE_PREVIEW)
+            builder.addTarget(surface)
+            meter?.let { builder.addTarget(it.surface) }
+            session.setRepeatingRequest(builder.build(), watching, main)
+        } catch (e: Exception) {
+            Log.w("Oscuru", "Camera: the viewfinder stopped", e)
+        }
+    }
+
+    /** Focuses and meters on a point of the viewfinder (0…1 across and down, the phone upright). */
+    private fun focusAt(x: Double, y: Double) {
+        val lens = lens ?: return
+        val session = session ?: return
+        focus = null
+        // The sensor lies on its side: the point turned back by the sensor's orientation.
+        val (u, v) = when (lens.orientation) {
+            90 -> y to 1 - x
+            180 -> 1 - x to 1 - y
+            270 -> 1 - y to x
+            else -> x to y
+        }
+        val area = lens.sensor
+        val half = (min(area.width(), area.height()) * 0.08).roundToInt()
+        val cx = (u * area.width()).roundToInt()
+        val cy = (v * area.height()).roundToInt()
+        region = MeteringRectangle(
+            Rect(max(0, cx - half), max(0, cy - half), min(area.width() - 1, cx + half), min(area.height() - 1, cy + half)),
+            MeteringRectangle.METERING_WEIGHT_MAX - 1,
+        )
+        repeat()
+        if (lens.nearest > 0) {
+            try {
+                val trigger = request(CameraDevice.TEMPLATE_PREVIEW)
+                surface?.let { trigger.addTarget(it) }
+                trigger.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+                lens.physical?.let { trigger.setPhysicalCameraKey(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START, it) }
+                session.capture(trigger.build(), watching, main)
+            } catch (e: Exception) {
+                Log.w("Oscuru", "Camera: could not focus", e)
+            }
+        }
     }
 
     /** Applies what Swift says is set: a time or an ISO set holds the other where it is. */
@@ -464,24 +581,16 @@ object RawCamera {
             iso = (wantsISO ?: (shown?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 100).toDouble())
                 .coerceIn(lens.isos.start, lens.isos.endInclusive).roundToInt()
         }
-        options()
+        repeat()
         last(id, exposure())
     }
 
     // MARK: Readings and live frames
 
-    /** The viewfinder's frames as the camera took them: the lens's own, for a lens of a logical camera. */
-    private val watching = object : CameraCaptureSession.CaptureCallback() {
-        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-            last = result
-            read()
-        }
-    }
-
     private fun read() {
         val id = observer ?: return
         val result = last ?: return
-        val lens = bound?.first ?: return
+        val lens = lens ?: return
         val now = System.nanoTime()
         if (now - lastReading < 120_000_000L) return
         lastReading = now
@@ -538,15 +647,17 @@ object RawCamera {
         return if (count > 0) sum / count else null
     }
 
-    /** A live frame, for the histogram and the blown-highlight marks: its luma and its chroma planes. */
-    private fun measure(image: ImageProxy) {
+    /** A live frame, for the histogram and the blown-highlight marks: its luma and its chroma planes. On the meter thread. */
+    private fun measure(image: Image) {
         val now = System.nanoTime()
-        if (now - lastStatistics < 120_000_000L) return
+        if (now - lastStatistics < 120_000_000L || observer == null) return image.close()
         lastStatistics = now
-        val id = observer ?: return
+        val id = observer ?: return image.close()
+        // The planes copied whole and the frame handed straight back, so the camera never waits for a buffer.
         val width = image.width
         val height = image.height
         val planes = image.planes.map { plane -> Triple(ByteArray(plane.buffer.remaining()).also { plane.buffer.get(it) }, plane.rowStride, plane.pixelStride) }
+        image.close()
         val (lumaPlane, lumaRow, _) = planes[0]
         val lumaBytes = lumaPlane.copyOf(min(lumaPlane.size, lumaRow * (height - 1) + width))
         // Cb and Cr side by side at half size, as the iPhone's frames come (Android's planes may be apart or interleaved).
@@ -583,99 +694,113 @@ object RawCamera {
     /** A shot: its DNG, and the time and ISO it was taken at. */
     class Shot(val dng: ByteArray, val time: Long, val iso: Int)
 
-    /**
-     * The shots' frames and the camera's records of them, met by their sensor timestamp (CameraX
-     * hands over the frame; the record, for DngCreator, comes from the still capture's callback).
-     * Both on the work thread.
-     */
-    private val records = ArrayDeque<CaptureResult>()
-    private val waiting = mutableMapOf<Long, (CaptureResult) -> Unit>()
-
-    private val stills = object : CameraCaptureSession.CaptureCallback() {
-        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, total: TotalCaptureResult) {
-            val result: CaptureResult = total
-            val timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
-            waiting.remove(timestamp)?.let { return it(result) }
-            records.addLast(result)
-            while (records.size > 8) records.removeFirst()
-        }
+    /** The way up the shot is, for its file, in EXIF's numbers: the sensor's orientation and how the phone was held. */
+    private fun exifOrientation(lens: Lens): Int = when ((lens.orientation + held) % 360) {
+        90 -> 6
+        180 -> 3
+        270 -> 8
+        else -> 1
     }
 
-    /** The camera's record of the frame taken at `timestamp`, as soon as there is one. On the work thread. */
-    private fun record(timestamp: Long, found: (CaptureResult) -> Unit) {
-        records.firstOrNull { it.get(CaptureResult.SENSOR_TIMESTAMP) == timestamp }?.let {
-            records.remove(it)
-            return found(it)
-        }
-        waiting[timestamp] = found
-    }
-
-    /** One RAW frame, as a DNG; `started` once the shutter has closed. Answers on the main thread. */
-    @androidx.annotation.OptIn(ExperimentalGetImage::class)
-    private fun shoot(started: () -> Unit, done: (Result<Shot>) -> Unit) {
-        val still = still ?: return done(Result.failure(IllegalStateException("The camera isn't running")))
+    /** One RAW frame at `exposure` (or what is set), as a DNG; `started` once the shutter has closed. Answers on the main thread. */
+    private fun shoot(exposure: Pair<Long, Int>?, started: () -> Unit, done: (Result<Shot>) -> Unit) {
+        val session = session ?: return done(Result.failure(IllegalStateException("The camera isn't running")))
         val lens = lens!!
+        val reader = raw ?: return done(Result.failure(IllegalStateException("The camera isn't running")))
         val began = System.nanoTime()
-        still.takePicture(workThread, object : ImageCapture.OnImageCapturedCallback() {
-            override fun onCaptureStarted() {
-                main.post(started)
-            }
-
-            override fun onCaptureSuccess(image: ImageProxy) {
-                val timestamp = image.imageInfo.timestamp
-                val degrees = image.imageInfo.rotationDegrees
-                record(timestamp) { metadata ->
-                    val outcome = try {
-                        // The sensor that took it: the one the camera says was active, else the lens's or the camera's own.
-                        val taken = metadata.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
-                        fun fits(c: CameraCharacteristics): Boolean {
-                            val pixels = c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
-                            val active = c.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE)
-                            return (pixels?.width == image.width && pixels.height == image.height) ||
-                                (active?.width() == image.width && active.height() == image.height)
-                        }
-                        val candidates = listOfNotNull(taken?.let { manager.getCameraCharacteristics(it) }, lens.characteristics, manager.getCameraCharacteristics(lens.camera))
-                        val characteristics = candidates.firstOrNull(::fits)
-                        Log.i("Oscuru", "Camera: ${image.width}×${image.height} RAW frame from sensor ${taken ?: "?"} on ${lens.id}${if (characteristics == null) ", which fits no sensor" else ""}")
-                        characteristics ?: throw IllegalStateException("The camera gave a ${image.width}×${image.height} RAW frame that fits none of its sensors")
-                        val out = ByteArrayOutputStream(image.width * image.height * 2 + 65536)
-                        DngCreator(characteristics, metadata).use { creator ->
-                            // EXIF's numbers: 6 turned 90°, 3 turned 180°, 8 turned 270°, 1 upright.
-                            creator.setOrientation(when (degrees) { 90 -> 6; 180 -> 3; 270 -> 8; else -> 1 })
-                            creator.writeImage(out, image.image!!)
-                        }
-                        val time = metadata.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
-                        val iso = metadata.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
-                        // A Pixel meters its RAW frames up to three stops darker than the picture it shows,
-                        // and raises its own pictures afterwards by more than it reports. The DNG's
-                        // BaselineExposure opens the photo as bright as the viewfinder showed it; the
-                        // samples are left as taken.
-                        val raw = rawLevel(image.image!!, metadata, lens)
-                        val seen = shown
-                        val baseline = if (raw != null && raw > 0 && seen > 0) baseline(raw, seen) else 0.0
-                        val dng = if (abs(baseline) > 0.05) Dng.withBaselineExposure(out.toByteArray(), baseline) else out.toByteArray()
-                        Log.i("Oscuru", "Camera: shot ${image.width}×${image.height} on ${lens.id} at $time ns, ISO $iso, RAW level ${raw?.let { "%.4f".format(java.util.Locale.ROOT, it) }}, viewfinder ${"%.4f".format(java.util.Locale.ROOT, seen)}, baseline ${"%.2f".format(java.util.Locale.ROOT, baseline)} EV, turned $degrees°, ${dng.size / 1_000_000} MB DNG in ${(System.nanoTime() - began) / 1_000_000} ms")
-                        Result.success(Shot(dng, time, iso))
-                    } catch (e: Throwable) {
-                        // DngCreator throws AssertionError, not only exceptions: never lose the app over a shot.
-                        Log.w("Oscuru", "Camera: could not write the DNG", e)
-                        Result.failure(e)
-                    } finally {
-                        image.close()
-                    }
-                    main.post { done(outcome) }
+        val builder = try {
+            request(CameraDevice.TEMPLATE_STILL_CAPTURE, exposure)
+        } catch (e: Exception) {
+            return done(Result.failure(e))
+        }
+        builder.addTarget(reader.surface)
+        surface?.let { builder.addTarget(it) }
+        // The lens's shading, written into the DNG for the engine to correct.
+        builder.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
+        lens.physical?.let { builder.setPhysicalCameraKey(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON, it) }
+        val orientation = exifOrientation(lens)
+        val seen = shown
+        // Both met on the RAW thread: the frame and the camera's record of it.
+        var result: CaptureResult? = null
+        var image: Image? = null
+        var finished = false
+        fun finish(outcome: Result<Shot>) {
+            finished = true
+            reader.setOnImageAvailableListener(null, null)
+            main.post { done(outcome) }
+        }
+        fun write() {
+            val shot = image ?: return
+            val metadata = result ?: return
+            if (finished) return
+            val outcome = try {
+                // DngCreator needs the characteristics of the sensor that took the frame.
+                fun fits(c: CameraCharacteristics): Boolean {
+                    val pixels = c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+                    val active = c.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE)
+                    return (pixels?.width == shot.width && pixels.height == shot.height) ||
+                        (active?.width() == shot.width && active.height() == shot.height)
                 }
+                val characteristics = lens.characteristics.takeIf(::fits)
+                    ?: throw IllegalStateException("${lens.label}× gave a ${shot.width}×${shot.height} RAW frame its ${lens.rawSize} sensor can't have")
+                val out = ByteArrayOutputStream(shot.width * shot.height * 2 + 65536)
+                DngCreator(characteristics, metadata).use { creator ->
+                    creator.setOrientation(orientation)
+                    creator.writeImage(out, shot)
+                }
+                val time = metadata.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
+                val iso = metadata.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
+                // A Pixel meters its RAW frames up to three stops darker than the picture it shows,
+                // and raises its own pictures afterwards by more than it reports. The DNG's
+                // BaselineExposure opens the photo as bright as the viewfinder showed it; the
+                // samples are left as taken. (A shot at an exposure of its own, a bracket's, keeps its own.)
+                val rawLevel = rawLevel(shot, metadata, lens)
+                val baseline = if (exposure == null && rawLevel != null && rawLevel > 0 && seen > 0) baseline(rawLevel, seen) else 0.0
+                val dng = if (abs(baseline) > 0.05) Dng.withBaselineExposure(out.toByteArray(), baseline) else out.toByteArray()
+                Log.i("Oscuru", "Camera: shot ${shot.width}×${shot.height} on ${lens.id} at $time ns, ISO $iso, RAW level ${rawLevel?.let { "%.4f".format(java.util.Locale.ROOT, it) }}, viewfinder ${"%.4f".format(java.util.Locale.ROOT, seen)}, baseline ${"%.2f".format(java.util.Locale.ROOT, baseline)} EV, EXIF orientation $orientation, ${dng.size / 1_000_000} MB DNG in ${(System.nanoTime() - began) / 1_000_000} ms")
+                Result.success(Shot(dng, time, iso))
+            } catch (e: Throwable) {
+                // DngCreator throws AssertionError, not only exceptions: never lose the app over a shot.
+                Log.w("Oscuru", "Camera: could not write the DNG", e)
+                Result.failure(e)
+            } finally {
+                shot.close()
             }
+            finish(outcome)
+        }
+        reader.setOnImageAvailableListener({
+            val taken = try { it.acquireNextImage() } catch (e: IllegalStateException) { null } ?: return@setOnImageAvailableListener
+            if (finished || image != null) return@setOnImageAvailableListener taken.close()
+            image = taken
+            write()
+        }, rawHandler)
+        try {
+            session.capture(builder.build(), object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+                    main.post(started)
+                }
 
-            override fun onError(exception: ImageCaptureException) {
-                Log.w("Oscuru", "Camera: the shot failed", exception)
-                main.post { done(Result.failure(exception)) }
-            }
-        })
+                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, total: TotalCaptureResult) {
+                    result = lens.physical?.let { total.physicalCameraResults[it] } ?: total
+                    write()
+                }
+
+                override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                    if (finished) return
+                    Log.w("Oscuru", "Camera: the camera dropped the shot (reason ${failure.reason})")
+                    image?.close()
+                    finish(Result.failure(IllegalStateException("The camera dropped the shot")))
+                }
+            }, rawHandler)
+        } catch (e: Exception) {
+            reader.setOnImageAvailableListener(null, null)
+            Log.w("Oscuru", "Camera: the shot failed", e)
+            done(Result.failure(e))
+        }
     }
 
     private fun capture(id: Int) {
-        shoot({ reply(id, JSONObject().put("shutter", true)) }) { result ->
+        shoot(null, { reply(id, JSONObject().put("shutter", true)) }) { result ->
             result.fold({ last(id, JSONObject(), it.dng) }, { fail(id, it.message ?: "The shot failed") })
         }
     }
@@ -691,37 +816,29 @@ object RawCamera {
         val baseTime = (time ?: shown.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 16_666_666L) / 1e9
         val baseISO = (iso ?: shown.get(CaptureResult.SENSOR_SENSITIVITY) ?: 100).toDouble()
         val started = System.nanoTime()
-        fun exposure(index: Int): Pair<Long, Int> {
+        fun exposure(index: Int): Pair<Long, Int>? {
+            if (bracket == 0.0 && time == null && iso == null) return null
             val stops = bracket * listOf(0.0, -1.0, 1.0)[index % 3]
             val wanted = baseTime * 2.0.pow(stops)
             val taken = wanted.coerceIn(lens.times.start, lens.times.endInclusive)
             val sensitivity = (baseISO * wanted / taken).coerceIn(lens.isos.start, lens.isos.endInclusive)
             return (taken * 1e9).toLong() to sensitivity.roundToInt()
         }
-        fun finish() {
-            // Back to what the person set.
-            options()
-            last(id)
-        }
         fun next(index: Int) {
-            if (index == count) return finish()
+            if (index == count) return last(id)
             val at = (System.nanoTime() - started) / 1e9
             val frame = exposure(index)
-            val set = options(frame) ?: return fail(id, "The camera isn't running")
-            set.addListener({
-                shoot({}) { result ->
-                    result.fold({ shot ->
-                        reply(id, JSONObject().put("frame", index + 1).put("at", at)
-                            .put("time", if (shot.time > 0) shot.time / 1e9 else frame.first / 1e9)
-                            .put("iso", if (shot.iso > 0) shot.iso.toDouble() else frame.second.toDouble()), shot.dng)
-                        if (interval > 0) main.postDelayed({ next(index + 1) }, (interval * 1000).toLong()) else next(index + 1)
-                    }, {
-                        // What was taken before something went wrong is still a picture.
-                        options()
-                        if (index == 0) fail(id, it.message ?: "The shot failed") else last(id)
-                    })
-                }
-            }, onMain)
+            shoot(frame, {}) { result ->
+                result.fold({ shot ->
+                    reply(id, JSONObject().put("frame", index + 1).put("at", at)
+                        .put("time", if (shot.time > 0) shot.time / 1e9 else (frame?.first ?: 0L) / 1e9)
+                        .put("iso", if (shot.iso > 0) shot.iso.toDouble() else (frame?.second ?: 0).toDouble()), shot.dng)
+                    if (interval > 0) main.postDelayed({ next(index + 1) }, (interval * 1000).toLong()) else next(index + 1)
+                }, {
+                    // What was taken before something went wrong is still a picture.
+                    if (index == 0) fail(id, it.message ?: "The shot failed") else last(id)
+                })
+            }
         }
         next(0)
     }
