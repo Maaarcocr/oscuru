@@ -86,7 +86,8 @@ object RawCamera {
         val id: String, val camera: String, val physical: String?, val zoom: Double,
         val characteristics: CameraCharacteristics,
     ) {
-        val label: String get() = (if (zoom < 0.8) 0.5 else (zoom * 2).roundToInt() / 2.0).let { if (it == it.toInt().toDouble()) "${it.toInt()}" else "$it" }
+        // Long lenses by whole numbers, as phones name them (the Pixel's telephoto is 4.6×: "5").
+        val label: String get() = (if (zoom < 0.8) 0.5 else if (zoom >= 3) zoom.roundToInt().toDouble() else (zoom * 2).roundToInt() / 2.0).let { if (it == it.toInt().toDouble()) "${it.toInt()}" else "$it" }
         val rawSize: Size get() = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!
             .getOutputSizes(ImageFormat.RAW_SENSOR).maxBy { it.width.toLong() * it.height }
         val nearest: Float get() = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
