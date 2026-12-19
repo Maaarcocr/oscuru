@@ -253,7 +253,9 @@ object RawCamera {
         fun focal(c: CameraCharacteristics) = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 0f
         val whole = found.groupBy { (camera, physical) -> "$camera/${focal(manager.getCameraCharacteristics(physical ?: camera))}" }
             .values.map { same -> same.maxBy { (camera, physical) -> sensorArea(manager.getCameraCharacteristics(physical ?: camera)) } }
-        return whole.map { (camera, physical) ->
+        // CameraX can't take a lens's own RAW frames (it sizes them by the logical camera's, and zoom
+        // stays on the main sensor while RAW runs): for now, only the camera itself.
+        return whole.filter { (_, physical) -> physical == null }.map { (camera, physical) ->
             val characteristics = manager.getCameraCharacteristics(physical ?: camera)
             val zoom = fullFrame(characteristics) / reference
             Lens(if (physical == null) camera else "$camera:$physical", camera, physical, if (abs(zoom - 1) < 0.05) 1.0 else zoom, characteristics)
