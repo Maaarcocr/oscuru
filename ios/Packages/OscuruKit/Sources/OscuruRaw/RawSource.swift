@@ -403,7 +403,7 @@ extension RawSource {
     /// A small made-up camera file laid out as phones write theirs (a 16-bit mosaic of 10-bit
     /// samples, a black level), for developing once at launch so the kernels a first photo needs are
     /// compiled before one is opened.
-    public static func madeUpFile(width: Int = 256, height: Int = 192) -> Data {
+    public static func madeUpFile(width: Int = 1536, height: Int = 1152) -> Data {
         var writer = DNGWriter(width: width, height: height)
         writer.black = 64
         writer.white = 1023

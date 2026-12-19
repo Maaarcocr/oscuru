@@ -334,19 +334,16 @@ object RawCamera {
         val shape = ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY).build()
         val preview = Preview.Builder()
             .setResolutionSelector(shape)
-            .camera2Interop { lens.physical?.let { physicalCameraId = it } }
             .build()
         preview.surfaceProvider = view.surfaceProvider
-        // The camera offers its streams' sizes for the logical camera; a lens of its own needs its sensor's size.
+        // Every lens through the phone's own camera, switched by zoom as its camera app does: CameraX
+        // sizes a lens's own streams by the logical camera's (the Pixel's ultrawide then gave a
+        // 1920×1080 RAW frame that DngCreator refused).
         val still = ImageCapture.Builder()
-            .setResolutionSelector(ResolutionSelector.Builder()
-                .setResolutionStrategy(ResolutionStrategy(lens.rawSize, ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
-                .build())
             .setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW)
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setTargetRotation(view.display?.rotation ?: Surface.ROTATION_0)
             .camera2Interop {
-                lens.physical?.let { physicalCameraId = it }
                 // The lens's shading, written into the DNG for the engine to correct.
                 setStillCaptureRequestOption(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
                 setStillCaptureCallback(workThread, stills)
@@ -359,7 +356,6 @@ object RawCamera {
                 .build())
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-            .camera2Interop { lens.physical?.let { physicalCameraId = it } }
             .build()
             .also { it.setAnalyzer(meterThread) { frame -> frame.use { measure(it) } } }
         fun session(vararg cases: UseCase) = SessionConfig.Builder(cases.toList())
@@ -376,6 +372,12 @@ object RawCamera {
         bound = lens to view
         Log.i("Oscuru", "Camera: bound ${lens.id}, RAW ${still.resolutionInfo?.resolution} (sensor gives ${lens.rawSize}), viewfinder ${preview.resolutionInfo?.resolution}")
         Log.i("Oscuru", "Camera: ${lens.id} bound")
+        camera?.let { camera ->
+            val range = camera.cameraInfo.zoomState.value
+            val ratio = lens.label.toFloat().let { if (range == null) it else it.coerceIn(range.minZoomRatio, range.maxZoomRatio) }
+            Log.i("Oscuru", "Camera: zoom ${ratio}× (the camera allows ${range?.minZoomRatio}–${range?.maxZoomRatio})")
+            camera.cameraControl.setZoomRatio(ratio)
+        }
         options()
         applyBias()
     }
@@ -469,8 +471,7 @@ object RawCamera {
     /** The viewfinder's frames as the camera took them: the lens's own, for a lens of a logical camera. */
     private val watching = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-            val physical = bound?.first?.physical
-            last = physical?.let { result.physicalCameraResults[it] } ?: result
+            last = result
             read()
         }
     }
@@ -590,9 +591,8 @@ object RawCamera {
 
     private val stills = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, total: TotalCaptureResult) {
-            val physical = bound?.first?.physical
-            val result: CaptureResult = physical?.let { total.physicalCameraResults[it] } ?: total
-            val timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: total.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
+            val result: CaptureResult = total
+            val timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
             waiting.remove(timestamp)?.let { return it(result) }
             records.addLast(result)
             while (records.size > 8) records.removeFirst()
@@ -624,13 +624,20 @@ object RawCamera {
                 val degrees = image.imageInfo.rotationDegrees
                 record(timestamp) { metadata ->
                     val outcome = try {
-                        val pixels = lens.characteristics.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
-                        val active = lens.characteristics.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE)
-                        val fits = (pixels?.width == image.width && pixels.height == image.height) ||
-                            (active?.width() == image.width && active.height() == image.height)
-                        if (!fits) Log.w("Oscuru", "Camera: ${lens.id} gave a ${image.width}×${image.height} RAW frame; its sensor is $pixels, active ${active?.width()}×${active?.height()}; asked for ${lens.rawSize}")
+                        // The sensor that took it: the one the camera says was active, else the lens's or the camera's own.
+                        val taken = metadata.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+                        fun fits(c: CameraCharacteristics): Boolean {
+                            val pixels = c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+                            val active = c.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE)
+                            return (pixels?.width == image.width && pixels.height == image.height) ||
+                                (active?.width() == image.width && active.height() == image.height)
+                        }
+                        val candidates = listOfNotNull(taken?.let { manager.getCameraCharacteristics(it) }, lens.characteristics, manager.getCameraCharacteristics(lens.camera))
+                        val characteristics = candidates.firstOrNull(::fits)
+                        Log.i("Oscuru", "Camera: ${image.width}×${image.height} RAW frame from sensor ${taken ?: "?"} on ${lens.id}${if (characteristics == null) ", which fits no sensor" else ""}")
+                        characteristics ?: throw IllegalStateException("The camera gave a ${image.width}×${image.height} RAW frame that fits none of its sensors")
                         val out = ByteArrayOutputStream(image.width * image.height * 2 + 65536)
-                        DngCreator(lens.characteristics, metadata).use { creator ->
+                        DngCreator(characteristics, metadata).use { creator ->
                             // EXIF's numbers: 6 turned 90°, 3 turned 180°, 8 turned 270°, 1 upright.
                             creator.setOrientation(when (degrees) { 90 -> 6; 180 -> 3; 270 -> 8; else -> 1 })
                             creator.writeImage(out, image.image!!)
@@ -647,7 +654,8 @@ object RawCamera {
                         val dng = if (abs(baseline) > 0.05) Dng.withBaselineExposure(out.toByteArray(), baseline) else out.toByteArray()
                         Log.i("Oscuru", "Camera: shot ${image.width}×${image.height} on ${lens.id} at $time ns, ISO $iso, RAW level ${raw?.let { "%.4f".format(java.util.Locale.ROOT, it) }}, viewfinder ${"%.4f".format(java.util.Locale.ROOT, seen)}, baseline ${"%.2f".format(java.util.Locale.ROOT, baseline)} EV, turned $degrees°, ${dng.size / 1_000_000} MB DNG in ${(System.nanoTime() - began) / 1_000_000} ms")
                         Result.success(Shot(dng, time, iso))
-                    } catch (e: Exception) {
+                    } catch (e: Throwable) {
+                        // DngCreator throws AssertionError, not only exceptions: never lose the app over a shot.
                         Log.w("Oscuru", "Camera: could not write the DNG", e)
                         Result.failure(e)
                     } finally {

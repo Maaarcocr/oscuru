@@ -73,6 +73,8 @@ public final class GPU: @unchecked Sendable {
 
     /// The compiled pipelines kept in `GPU.pipelineCacheFile`, when the library and device can keep them.
     private var pipelineCache: CWebGPUPipelineCache?
+    /// The size of the data last written, so a compile that added nothing writes nothing.
+    private var pipelineCacheSaved = 0
 
     private init(instance: WGPUInstance, adapter: WGPUAdapter, device: WGPUDevice, state: DeviceState, hasF16: Bool) {
         self.instance = instance
@@ -224,6 +226,7 @@ public final class GPU: @unchecked Sendable {
         if let cacheFile {
             let data = (try? Data(contentsOf: cacheFile)) ?? Data()
             gpu.pipelineCache = data.withUnsafeBytes { CWebGPUUsePipelineCache(device, $0.baseAddress, $0.count) }
+            gpu.pipelineCacheSaved = data.count
             log?("GPU: pipeline cache \(gpu.pipelineCache == nil ? "refused" : "opened"), \(data.count / 1024) KB kept")
         }
         if let log {
@@ -366,13 +369,14 @@ public final class GPU: @unchecked Sendable {
     private func savePipelineCache() {
         guard let pipelineCache, let file = GPU.pipelineCacheFile else { return }
         let size = CWebGPUPipelineCacheData(pipelineCache, nil, 0)
-        guard size > 0 else { return }
+        guard size > 0, size != pipelineCacheSaved else { return }
         var data = Data(count: size)
         let written = data.withUnsafeMutableBytes { CWebGPUPipelineCacheData(pipelineCache, $0.baseAddress, size) }
         guard written == size else { return }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: file, options: .atomic)
+            pipelineCacheSaved = size
             GPU.trace?("GPU: pipeline cache saved, \(size / 1024) KB")
         } catch {
             GPU.log?("GPU: pipeline cache not saved: \(error)")

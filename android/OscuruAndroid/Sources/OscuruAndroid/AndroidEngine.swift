@@ -81,7 +81,12 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
             let id = "warm-up"
             let info = try open(id: id, url: file)
             defer { close(id: id) }
-            _ = try render(id: id, state: EditingState(defaults: info.defaults), defaults: info.defaults, maxEdge: 256)
+            // As phone photos open: with noise reduction, drawn small (Home) and large (the editor).
+            var defaults = info.defaults
+            defaults.noiseReduction = max(defaults.noiseReduction, 20)
+            for edge in [256.0, 1536] {
+                _ = try render(id: id, state: EditingState(defaults: defaults), defaults: defaults, maxEdge: edge)
+            }
             oscuru_host_log("Engine: warmed up in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
         } catch {
             oscuru_host_log("Engine: could not warm up: \(error)")
