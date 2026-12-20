@@ -732,11 +732,9 @@ final class RawWork {
 
     private static func vector(_ v: SIMD3<Float>) -> SIMD4<Float> { SIMD4(v.x, v.y, v.z, 0) }
 
-    /// The noise reduction's 5 × 5 steps, which read their taps from lattice tiles in workgroup
-    /// memory (noise_params.wgsl).
-    static let tiled: Set<String> = [
-        "noise_smooth", "noise_luma_guide", "noise_luma_finest", "noise_luma_edge", "noise_luma_keep", "noise_chroma_edge", "noise_chroma_keep",
-    ]
+    /// The noise reduction's steps that read their taps from lattice tiles in workgroup memory
+    /// (noise_params.wgsl); the others read them straight from the textures.
+    static let tiled: Set<String> = ["noise_luma_finest"]
 
     /// The invocations a tiled step runs over a picture of `size` at `spacing` with: one 16 × 16
     /// workgroup for each phase of the spacing's lattice in each square of 16 · spacing pixels.
@@ -961,9 +959,9 @@ final class RawWork {
         let lumaA = t.lumaA!, lumaB = t.lumaB!, lumaLevel = t.lumaLevel!
         let chromaA = t.chromaA!, chromaB = t.chromaB!, chromaLevel = t.chromaLevel!
         func dispatch(_ name: String, format: PixelFormat? = nil, second: PixelFormat? = nil, _ step: NoiseStep, _ bindings: [Binding]) throws {
-            let grid = RawWork.tiled.contains(name) && !RawKernels.direct ? RawWork.lattice(size, spacing: step.spacing) : size
+            let grid = RawWork.tiled.contains(name) ? RawWork.lattice(size, spacing: step.spacing) : size
             commands.dispatch(
-                try RawKernels.kernel(gpu, name, entry: RawKernels.tiledEntry(name), format: format, second: second), width: grid.0, height: grid.1,
+                try RawKernels.kernel(gpu, name, format: format, second: second), width: grid.0, height: grid.1,
                 [.params(noiseParams(size: size, origin: origin, step))] + bindings)
         }
 

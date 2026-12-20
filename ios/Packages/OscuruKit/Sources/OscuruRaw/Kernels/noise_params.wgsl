@@ -47,10 +47,15 @@ fn site(p: vec2i) -> i32 {
 
 fn variance(m: vec3f) -> vec3f { return noise_variance(m, params.scale.xyz, params.offset.xyz); }
 
-// Lattice tiles. The 5 × 5 steps run in workgroups of 16 × 16 pixels `spacing` apart (one phase of
-// the spacing's lattice: RawWork's `lattice` dispatch), so the taps of a workgroup's pixels are the
-// 20 × 20 places around them on the same lattice, each loaded once into workgroup memory rather
-// than 25 times from the texture. Taps beyond the edge use its nearest pixel.
+// The 5 × 5 steps read their taps straight from the textures, in workgroups of 16 × 16
+// neighbouring pixels: at any spacing a workgroup's invocations read neighbouring texels for each
+// tap (on the Pixel 10 Pro this ran the edge steps up to 3.5 times faster than sharing the taps
+// through workgroup memory). Taps beyond the edge use its nearest pixel.
+//
+// Lattice tiles, for the finest luminance step only (its taps are four values wide): workgroups
+// of 16 × 16 pixels `spacing` apart (one phase of the spacing's lattice: RawWork's `lattice`
+// dispatch), whose taps are the 20 × 20 places around them on the same lattice, each loaded once
+// into workgroup memory.
 const tile_side = 16;
 const tile_span = 20;
 const tile_places = 400;
@@ -85,14 +90,7 @@ fn keep(sum: f32, centre: f32) -> f32 {
     return 1.0 - params.amount + params.amount * sp / (sp + params.bar);
 }
 
-// The same taps read straight from the textures (each kernel's `direct` entry): pixel p's tap
-// (kx, ky), the place tile_tap(l, kx, ky) stands for.
+// Pixel p's tap (kx, ky) at the spacing.
 fn direct_at(p: vec2i, kx: i32, ky: i32) -> vec2i {
     return clamp(p + vec2i(kx - 2, ky - 2) * params.spacing, vec2i(0), params.size - 1);
-}
-
-// A direct entry's pixel: workgroups of 16 × 16 neighbouring pixels (not the tiles' lattice), so
-// that at any spacing the invocations of a workgroup read neighbouring texels for each tap.
-fn direct_pixel(group: vec3u, lid: vec3u) -> vec2i {
-    return vec2i(group.xy) * tile_side + vec2i(lid.xy);
 }

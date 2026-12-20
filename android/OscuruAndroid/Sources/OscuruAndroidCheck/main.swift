@@ -19,8 +19,6 @@ import OscuruRaw
 if let resources = ProcessInfo.processInfo.environment["OSCURU_RESOURCES"] {
     Resources.loader = FolderResources(root: URL(fileURLWithPath: resources, isDirectory: true))
 }
-/// OSCURU_NOISE_DIRECT=1: the noise reduction's taps read straight from textures (RawSource.noiseTapsDirect).
-if ProcessInfo.processInfo.environment["OSCURU_NOISE_DIRECT"] != nil { RawSource.noiseTapsDirect = true }
 /// OSCURU_DEVELOPMENTS=<folder> keeps photos' developments there between runs (DevelopmentStore).
 if let folder = ProcessInfo.processInfo.environment["OSCURU_DEVELOPMENTS"] {
     DevelopmentStore.shared = DevelopmentStore(folder: URL(fileURLWithPath: folder, isDirectory: true), version: "check")
