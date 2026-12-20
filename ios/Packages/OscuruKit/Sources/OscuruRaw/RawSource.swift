@@ -26,7 +26,24 @@ public final class RawSource: SceneSource, @unchecked Sendable {
 
     /// The most pixels a work area takes, and so the memory a development holds at once (about 100
     /// bytes a pixel of its work area).
-    public var mostWorkPixels = 3_000_000
+    public static let defaultWorkPixels = 3_000_000
+    public var mostWorkPixels = RawSource.defaultWorkPixels
+
+    /// Makes the working textures every development of a Bayer file with noise reduction shares
+    /// (RawTextures.shared), at the largest work area's size, so that the first development after
+    /// launch doesn't wait for them (36 to 67 ms on the Pixel 10 Pro, and the noise reduction's
+    /// lattices). For a warm-up, when the photos to come are likely camera files.
+    public static func prepareWorkTextures(gpu: GPU) throws {
+        // A work area is at most √mostWorkPixels on a side, and up to 3 more to start on a lattice.
+        let side = Int(Double(defaultWorkPixels).squareRoot()) + 4
+        var need = RawTextures.Need()
+        need.width = side
+        need.height = side
+        need.bayer = true
+        need.reduces = true
+        need.noise = (side, side)
+        _ = try RawTextures.shared(gpu: gpu, need)
+    }
 
     let file: RawFile
     let layout: RawDeveloper.Layout

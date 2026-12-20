@@ -87,6 +87,8 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
             for edge in [256.0, 1536] {
                 _ = try render(id: id, state: EditingState(defaults: defaults), defaults: defaults, maxEdge: edge)
             }
+            // And the textures a photo's development works in, at their largest.
+            try RawSource.prepareWorkTextures(gpu: renderer.gpu)
             oscuru_host_log("Engine: warmed up in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
         } catch {
             oscuru_host_log("Engine: could not warm up: \(error)")
