@@ -100,7 +100,9 @@ if let bench = ProcessInfo.processInfo.environment["OSCURU_BENCH"] {
         print(String(format: "bench: saved in %.0f ms", Date().timeIntervalSince(started) * 1000))
         exit(0)
     }
-    for edge in [1400.0, 0] {
+    // OSCURU_BENCH_EDGES=480,1400,0: other sizes (a shot's thumbnail is 480).
+    let edges = ProcessInfo.processInfo.environment["OSCURU_BENCH_EDGES"]?.split(separator: ",").compactMap { Double($0) } ?? [1400.0, 0]
+    for edge in edges {
         var times: [Double] = []
         for run in 0..<repeats {
             let id = "bench-\(run)-\(edge)"
