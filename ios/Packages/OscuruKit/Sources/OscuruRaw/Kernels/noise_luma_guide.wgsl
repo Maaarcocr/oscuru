@@ -1,8 +1,11 @@
 // Luminance, finest level of a Bayer picture, first: each pixel's own noise variance (from its
 // Bayer site, at the local level), and a 3 × 3 guide weighted by it, with the guide's variance.
+// The local level is the second, made on every second pixel (params.lattice.xy places), linearly
+// between them.
 
 //! raw "raw"
 //! raw "noise_params"
+//! raw "noise_lattice"
 
 @group(0) @binding(1) var state: texture_2d<f32>;
 @group(0) @binding(2) var means: texture_2d<f32>;
@@ -10,7 +13,7 @@
 
 // a…d: each site's luminance variance per unit variance of each colour.
 fn own_variance(q: vec2i) -> f32 {
-    let s = variance(textureLoad(means, q, 0).xyz);
+    let s = variance(between(means, q, 2, params.lattice.xy).xyz);
     var coefficients: vec4f;
     switch site(q) {
         case 0: { coefficients = params.a; }

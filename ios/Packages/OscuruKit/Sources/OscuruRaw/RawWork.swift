@@ -274,7 +274,10 @@ final class RawWork {
                 let x0 = max(0, active.x - lensReach), y0 = max(0, active.y - lensReach)
                 let x1 = min(area.width, active.maxX + lensReach), y1 = min(area.height, active.maxY + lensReach)
                 let w = workingScale, o = blockOrigin
-                let bx0 = max(0, (x0 - o.x) / w - blockMargin), by0 = max(0, (y0 - o.y) / w - blockMargin)
+                // On a multiple of the fine levels' widest lattice step, so that the area's
+                // lattices are the whole picture's.
+                let step = reducesLuma || reducesChroma ? 1 << max(0, NoiseReduction.fineLevels - NoiseReduction.firstLevel(w) - 1) : 1
+                let bx0 = max(0, (x0 - o.x) / w - blockMargin) / step * step, by0 = max(0, (y0 - o.y) / w - blockMargin) / step * step
                 let bx1 = min(working.width, (x1 - o.x + w - 1) / w + blockMargin), by1 = min(working.height, (y1 - o.y + w - 1) / w + blockMargin)
                 let blocks = RawRect(x: bx0, y: by0, width: bx1 - bx0, height: by1 - by0)
                 let nx0 = max(0, (x0 - o.x) / w), ny0 = max(0, (y0 - o.y) / w)
@@ -667,6 +670,8 @@ final class RawWork {
         var d = SIMD4<Float>.zero
         var e = SIMD4<Float>.zero
         var f = SIMD4<Float>.zero
+        /// The lattice steps' places (noise_params.wgsl's `lattice`).
+        var lattice = SIMD4<Int32>.zero
     }
 
     /// One scale of the noise reduction: its levels and their numbers.
@@ -684,6 +689,9 @@ final class RawWork {
         /// Whether the finest luminance level weighs each pixel by its own noise (a Bayer picture's
         /// fine levels).
         var finest: Bool
+        /// Whether the levels after the first are made on their lattices, every 2^j-th pixel and
+        /// the last (the fine levels: NoiseReductionPicture.Lattice), and brought to every pixel.
+        var lattices: Bool
     }
 
     /// NoiseReductionPicture.reduceFine's numbers at the working scale: the fine levels from
@@ -694,7 +702,7 @@ final class RawWork {
         return NoiseScale(
             levels: n - first, detail: tables.detail, difference: tables.difference, lumaBars: Array(r.lumaBars[first..<n]), lumaRange: r.lumaRange,
             lumaPower: r.lumaPower, chromaBars: Array(r.chromaBars[first..<n]), chromaRangeLuma: r.chromaRangeLuma, chromaRangeColour: r.chromaRangeColour,
-            chromaPower: r.chromaPower, finest: bayer && first == 0)
+            chromaPower: r.chromaPower, finest: bayer && first == 0, lattices: true)
     }
 
     /// NoiseReductionPicture.coarse's numbers.
@@ -703,7 +711,7 @@ final class RawWork {
         return NoiseScale(
             levels: NoiseReduction.coarseLevels, detail: tables.coarseDetail, difference: tables.coarseDifference, lumaBars: Array(r.lumaBars[n...]),
             lumaRange: r.lumaCoarseRange, lumaPower: r.lumaCoarsePower, chromaBars: Array(r.chromaBars[n...]), chromaRangeLuma: r.chromaCoarseRangeLuma,
-            chromaRangeColour: r.chromaCoarseRangeColour, chromaPower: r.chromaCoarsePower, finest: false)
+            chromaRangeColour: r.chromaCoarseRangeColour, chromaPower: r.chromaCoarsePower, finest: false, lattices: false)
     }
 
     /// `work`: the work area the step's picture comes from (pixels), for the steps that read or
@@ -732,7 +740,20 @@ final class RawWork {
             p.ivec4(w, 0, 0, 0)
             p.ivec2(size.0, size.1)
         }
+        p.ivec4(Int(s.lattice.x), Int(s.lattice.y), Int(s.lattice.z), Int(s.lattice.w))
         return p
+    }
+
+    /// The fine levels' lattices (NoiseReductionPicture.Lattice) on a work area of `size` blocks
+    /// from `origin`, in places along each axis: every second block of the area and every fourth
+    /// (its first is on both: `cores` starts areas on multiples of 4), and the whole picture's
+    /// last, which a lattice has a place for past the last of its step when the area reaches the
+    /// picture's edge.
+    private func latticePlaces(size: (Int, Int), origin: (Int, Int)) -> (one: (Int, Int), two: (Int, Int)) {
+        func next(_ n: Int, edge: Bool) -> Int { edge ? n / 2 + 1 : (n - 1) / 2 + 1 }
+        let ex = origin.0 + size.0 >= working.width, ey = origin.1 + size.1 >= working.height
+        let one = (next(size.0, edge: ex), next(size.1, edge: ey))
+        return (one, (next(one.0, edge: ex), next(one.1, edge: ey)))
     }
 
     private static func vector(_ v: SIMD3<Float>) -> SIMD4<Float> { SIMD4(v.x, v.y, v.z, 0) }
@@ -971,17 +992,41 @@ final class RawWork {
         let lumaA = t.lumaA!, lumaB = t.lumaB!, lumaLevel = t.lumaLevel!
         let chromaA = t.chromaA!, chromaB = t.chromaB!, chromaLevel = t.chromaLevel!, energy = t.energy!
         let sumsA = t.chromaSumsA!, sumsB = t.chromaSumsB!
-        func dispatch(_ name: String, format: PixelFormat? = nil, second: PixelFormat? = nil, _ step: NoiseStep, _ bindings: [Binding]) throws {
-            let grid = RawWork.tiled.contains(name) ? RawWork.lattice(size, spacing: step.spacing) : size
+        func dispatch(_ name: String, format: PixelFormat? = nil, second: PixelFormat? = nil, on places: (Int, Int)? = nil, _ step: NoiseStep, _ bindings: [Binding]) throws {
+            let grid = places ?? (RawWork.tiled.contains(name) ? RawWork.lattice(size, spacing: step.spacing) : size)
             commands.dispatch(
                 try RawKernels.kernel(gpu, name, format: format, second: second), width: grid.0, height: grid.1,
-                [.params(noiseParams(size: size, origin: origin, step))] + bindings)
+                [.params(noiseParams(size: places ?? size, origin: origin, step))] + bindings)
+        }
+        // The levels after the first on their lattices (every second block and every fourth):
+        // made there, then brought to every pixel by one step for both.
+        let lattice = scale.lattices && scale.levels > 1
+        let full = lattice ? 1 : scale.levels
+        let places = latticePlaces(size: size, origin: origin)
+        let latticeLevels = scale.levels - 1
+        func step(_ places: (Int, Int)) -> SIMD4<Int32> { SIMD4(Int32(places.0), Int32(places.1), 0, 0) }
+        let (one, two) = places
+        let returnPlaces = SIMD4<Int32>(Int32(one.0), Int32(one.1), Int32(two.0), Int32(two.1))
+        /// A local level on lattice j (1 or 2) from the level before (the picture's next local
+        /// level, or lattice 1's).
+        func latticeMeans(_ j: Int, from source: Texture, into output: Texture) throws {
+            var means = NoiseStep()
+            means.lattice = step(j == 1 ? size : one)
+            try dispatch("noise_lattice_means", format: levels, on: j == 1 ? one : two, means, [.texture(source), .storage(output)])
+        }
+        func gain(_ j: Int, bar: Float, power: Float, amount: Float, into output: Texture) throws {
+            var keep = NoiseStep()
+            keep.bar = pow(bar * bar, power)
+            keep.power = power
+            keep.amount = amount
+            try dispatch("noise_lattice_gain", on: j == 1 ? one : two, keep, [.texture(t.latticeEnergy!), .storage(output)])
         }
 
         // Luminance. The local levels K₁, K₂, … are the start smoothed again and again (spacings 1,
         // 2, 4, …), K_i in meansA for odd i and meansB for even (K₀ is the start). Level j reads its
         // noise from K_{j+1}, which its step works out from K_j's taps and writes on when the next
-        // level needs it; the finest level's guide needs K₂ first.
+        // level needs it; the finest level's guide needs K₂ first. On lattices K₂ and K₃ are made
+        // on lattices 1 and 2 from K₁.
         var luma = start
         if reducesLuma {
             var made = 0
@@ -995,17 +1040,24 @@ final class RawWork {
             }
             var state = start
             let range = -1 / (2 * scale.lumaRange * scale.lumaRange)
-            for j in 0..<scale.levels {
+            for j in 0..<full {
                 let spacing = 1 << j
                 if j == 0, scale.finest {
-                    let k2 = try means(2)
                     var guide = NoiseStep()
+                    let local: Texture
+                    if lattice {
+                        try latticeMeans(1, from: try means(1), into: t.latticeMeans1!)
+                        local = t.latticeMeans1!
+                        guide.lattice = step(one)
+                    } else {
+                        local = try means(2)
+                    }
                     guide.a = RawWork.vector(tables.site[0])
                     guide.b = RawWork.vector(tables.site[1])
                     guide.c = RawWork.vector(tables.site[2])
                     guide.d = RawWork.vector(tables.site[3])
                     guide.e = SIMD4(NoiseReduction.guideCorrelation, 0, 0, 0)
-                    try dispatch("noise_luma_guide", guide, [.texture(state), .texture(k2), .storage(t.picture)])
+                    try dispatch("noise_luma_guide", guide, [.texture(state), .texture(local), .storage(t.picture)])
                     var finest = NoiseStep()
                     finest.range = range
                     finest.a = SIMD4(tables.finest[0], tables.finest[1], tables.finest[2], tables.finest[3])
@@ -1019,7 +1071,10 @@ final class RawWork {
                     try dispatch(
                         "noise_luma_edge", format: .rg32Float, second: levels, edge,
                         [.texture(state), .texture(try means(j)), .storage(lumaLevel), .storage(texture(j + 1)), .storage(energy)])
-                    if writes { made = j + 1 }
+                    if writes {
+                        made = j + 1
+                        if lattice { try latticeMeans(1, from: texture(1), into: t.latticeMeans1!) }
+                    }
                 }
                 let bar = scale.lumaBars[j]
                 var keep = NoiseStep(spacing: spacing, flags: j == 0 ? 1 : 0)
@@ -1031,6 +1086,34 @@ final class RawWork {
                 try dispatch("noise_luma_keep", format: .rg32Float, keep, [.texture(state), .texture(lumaLevel), .storage(next), .texture(energy)])
                 state = next
             }
+            if lattice {
+                let pairs = [t.lumaPair1!, t.lumaPair2!], means = [t.latticeMeans1!, t.latticeMeans2!], gains = [t.gain1!, t.gain2!]
+                for l in 0..<latticeLevels {
+                    let j = l + 1
+                    if j == 2 { try latticeMeans(2, from: means[0], into: means[1]) }
+                    var edge = NoiseStep(flags: j == 1 ? 1 : 0)
+                    edge.range = range
+                    edge.a = RawWork.vector(scale.difference[j][0])
+                    edge.b = RawWork.vector(scale.detail[j][0])
+                    edge.lattice = step(j == 1 ? size : one)
+                    try dispatch(
+                        "noise_lattice_luma", format: .rg32Float, on: j == 1 ? one : two, edge,
+                        [.texture(j == 1 ? state : pairs[0]), .texture(means[l]), .storage(pairs[l]), .storage(t.latticeEnergy!)])
+                    try gain(j, bar: scale.lumaBars[j], power: scale.lumaPower, amount: r.lumaAmount, into: gains[l])
+                }
+                let last = latticeLevels - 1
+                var back = NoiseStep(flags: latticeLevels > 1 ? 1 : 0)
+                back.range = range
+                back.a = RawWork.vector(scale.difference[1][0])
+                back.b = RawWork.vector(scale.difference[last + 1][0])
+                back.lattice = returnPlaces
+                let next = state === lumaA ? lumaB : lumaA
+                try dispatch(
+                    "noise_luma_return", format: .rg32Float, back,
+                    [.texture(state), .storage(next), .texture(pairs[0]), .texture(means[0]), .texture(gains[0]), .texture(pairs[last]), .texture(means[last]),
+                     .texture(gains[last])])
+                state = next
+            }
             luma = state
         }
         // The first colour step reads the differences from the start and the luminance from
@@ -1039,14 +1122,16 @@ final class RawWork {
         if reducesChroma {
             // The chain K′₀, K′₁, …: K′_j guides level j, K′_{j+1} is its local level,
             // which its step works out from K′_j's taps and writes on to guide the next level.
-            for j in 0..<scale.levels {
+            let chromaRange = -1 / (2 * scale.chromaRangeLuma * scale.chromaRangeLuma)
+            let colourRange = -1 / (4 * scale.chromaRangeColour * scale.chromaRangeColour)
+            for j in 0..<full {
                 let spacing = 1 << j
                 let guide = j == 0 ? luma : (j % 2 == 0 ? meansA : meansB)
                 let local = j % 2 == 0 ? meansB : meansA
                 var edge = NoiseStep(spacing: spacing, flags: j + 1 < scale.levels ? 1 : 0)
                 if j == 0 { edge.flags |= 2 | (reducesLuma ? 4 : 0) }
-                edge.range = -1 / (2 * scale.chromaRangeLuma * scale.chromaRangeLuma)
-                edge.colourRange = -1 / (4 * scale.chromaRangeColour * scale.chromaRangeColour)
+                edge.range = chromaRange
+                edge.colourRange = colourRange
                 edge.a = RawWork.vector(scale.difference[j][0])
                 edge.b = RawWork.vector(scale.difference[j][1])
                 edge.c = RawWork.vector(scale.difference[j][2])
@@ -1062,6 +1147,50 @@ final class RawWork {
                 try dispatch(
                     "noise_chroma_keep", format: .rg32Float, keep,
                     [.texture(colours), .texture(chromaLevel), .storage(next), .texture(energy), .texture(sums), .storage(nextSums)])
+                colours = next
+                sums = nextSums
+            }
+            if lattice {
+                // K′₁ (meansB, written by the first level) guides the first lattice level; its
+                // local level and the second's are made on their lattices.
+                let first = meansB
+                let pairs = [t.colourPair1!, t.colourPair2!], means = [t.latticeMeans1!, t.latticeMeans2!], gains = [t.gain1!, t.gain2!]
+                let guides = [t.guide1!, t.guide2!]
+                try latticeMeans(1, from: first, into: means[0])
+                for l in 0..<latticeLevels {
+                    let j = l + 1
+                    if j == 2 { try latticeMeans(2, from: means[0], into: means[1]) }
+                    var edge = NoiseStep(flags: j == 1 ? 1 : 0)
+                    edge.range = chromaRange
+                    edge.colourRange = colourRange
+                    edge.a = RawWork.vector(scale.difference[j][0])
+                    edge.b = RawWork.vector(scale.difference[j][1])
+                    edge.c = RawWork.vector(scale.difference[j][2])
+                    edge.d = RawWork.vector(scale.detail[j][1])
+                    edge.e = RawWork.vector(scale.detail[j][2])
+                    edge.lattice = step(j == 1 ? size : one)
+                    try dispatch(
+                        "noise_lattice_chroma", format: states, on: j == 1 ? one : two, edge,
+                        [.texture(j == 1 ? colours : pairs[0]), .texture(j == 1 ? first : means[0]), .texture(means[l]), .storage(pairs[l]),
+                         .storage(t.latticeEnergy!), .storage(guides[l])])
+                    try gain(j, bar: scale.chromaBars[j], power: scale.chromaPower, amount: r.chromaAmount, into: gains[l])
+                }
+                let last = latticeLevels - 1
+                var back = NoiseStep(flags: latticeLevels > 1 ? 1 : 0)
+                back.range = chromaRange
+                back.colourRange = colourRange
+                back.a = RawWork.vector(scale.difference[1][0])
+                back.b = RawWork.vector(scale.difference[1][1])
+                back.c = RawWork.vector(scale.difference[1][2])
+                back.d = RawWork.vector(scale.difference[last + 1][0])
+                back.e = RawWork.vector(scale.difference[last + 1][1])
+                back.f = RawWork.vector(scale.difference[last + 1][2])
+                back.lattice = returnPlaces
+                let next = colours === chromaA ? chromaB : chromaA, nextSums = sums === sumsA ? sumsB : sumsA
+                try dispatch(
+                    "noise_chroma_return", format: .rg32Float, back,
+                    [.texture(colours), .texture(sums), .storage(next), .storage(nextSums), .texture(first), .texture(pairs[0]), .texture(means[0]),
+                     .texture(gains[0]), .texture(guides[0]), .texture(pairs[last]), .texture(means[last]), .texture(gains[last]), .texture(guides[last])])
                 colours = next
                 sums = nextSums
             }
@@ -1178,6 +1307,20 @@ final class RawTextures: @unchecked Sendable {
     let chromaLevel: Texture?
     /// A level's detail energy (one value a place), which its gain step reads 25 times.
     let energy: Texture?
+    /// The fine levels made on lattices (every second block, `…1`, and every fourth, `…2`):
+    /// their local levels, the luminance and the colour differences before and after them, their
+    /// gains and the colour's guide there, and one level's energy at a time.
+    let latticeMeans1: Texture?
+    let latticeMeans2: Texture?
+    let lumaPair1: Texture?
+    let lumaPair2: Texture?
+    let colourPair1: Texture?
+    let colourPair2: Texture?
+    let gain1: Texture?
+    let gain2: Texture?
+    let guide1: Texture?
+    let guide2: Texture?
+    let latticeEnergy: Texture?
 
     init(gpu: GPU, _ need: Need, reusing previous: RawTextures?) throws {
         let clipped = need.clipped
@@ -1229,9 +1372,28 @@ final class RawTextures: @unchecked Sendable {
             energy = try level(previous?.energy, .r32Float, "noise energy")
             // Also holds each block's change at a working scale.
             chromaLevel = try level(previous?.chromaLevel, RawWork.noiseStates, "noise colour level")
+            // Lattice 1 has at most n / 2 + 1 places along an axis of n blocks, lattice 2 at most
+            // that halved and one more.
+            let one = (need.noise.width / 2 + 1, need.noise.height / 2 + 1), two = (one.0 / 2 + 1, one.1 / 2 + 1)
+            func on(_ places: (Int, Int), _ old: Texture?, _ format: PixelFormat, _ label: String) throws -> Texture {
+                try make(old, format, label, places.0, places.1)
+            }
+            latticeMeans1 = try on(one, previous?.latticeMeans1, RawWork.noiseLevels, "noise levels on lattice 1")
+            latticeMeans2 = try on(two, previous?.latticeMeans2, RawWork.noiseLevels, "noise levels on lattice 2")
+            lumaPair1 = try on(one, previous?.lumaPair1, .rg32Float, "noise luminance on lattice 1")
+            lumaPair2 = try on(two, previous?.lumaPair2, .rg32Float, "noise luminance on lattice 2")
+            colourPair1 = try on(one, previous?.colourPair1, RawWork.noiseStates, "noise colour on lattice 1")
+            colourPair2 = try on(two, previous?.colourPair2, RawWork.noiseStates, "noise colour on lattice 2")
+            gain1 = try on(one, previous?.gain1, .r32Float, "noise gain on lattice 1")
+            gain2 = try on(two, previous?.gain2, .r32Float, "noise gain on lattice 2")
+            guide1 = try on(one, previous?.guide1, .r32Float, "noise colour guide on lattice 1")
+            guide2 = try on(two, previous?.guide2, .r32Float, "noise colour guide on lattice 2")
+            latticeEnergy = try on(one, previous?.latticeEnergy, .r32Float, "noise energy on a lattice")
         } else {
             (start, meansA, meansB, lumaA, lumaB, lumaLevel, chromaA, chromaB, chromaLevel) = (nil, nil, nil, nil, nil, nil, nil, nil, nil)
             (chromaSumsA, chromaSumsB, energy) = (nil, nil, nil)
+            (latticeMeans1, latticeMeans2, lumaPair1, lumaPair2, colourPair1, colourPair2) = (nil, nil, nil, nil, nil, nil)
+            (gain1, gain2, guide1, guide2, latticeEnergy) = (nil, nil, nil, nil, nil)
         }
     }
 }
