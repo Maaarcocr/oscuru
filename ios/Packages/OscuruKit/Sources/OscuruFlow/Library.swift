@@ -162,7 +162,9 @@ public final class Library {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let (originalFile, info, start, thumbnail) = try await Rendering.run(for: id) {
+                let writing = Date()
                 let originalFile = try fill(folder)
+                Library.note?("Library: wrote the original in \(Int(Date().timeIntervalSince(writing) * 1000)) ms")
                 return try engine.with(folder.appending(path: originalFile)) { session, opened in
                     var info = opened
                     if let framing { info.defaults.framing = framing }

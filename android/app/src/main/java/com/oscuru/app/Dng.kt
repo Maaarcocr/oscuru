@@ -12,9 +12,10 @@ object Dng {
     /**
      * `dng` with `ev` more BaselineExposure in its first IFD (the RAW image's, from DngCreator): that IFD
      * written again at the end with the tag added, and the header pointed at it. Everything else
-     * stays where it was, so every offset in the file still holds.
+     * stays where it was, so every offset in the file still holds. `length`: how much of `dng` is the
+     * file (a stream's buffer, read without copying it first).
      */
-    fun withBaselineExposure(dng: ByteArray, ev: Double): ByteArray {
+    fun withBaselineExposure(dng: ByteArray, ev: Double, length: Int = dng.size): ByteArray {
         val order = if (dng[0] == 'I'.code.toByte()) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN
         val file = ByteBuffer.wrap(dng).order(order)
         val ifd = file.getInt(4)
@@ -31,10 +32,10 @@ object Dng {
         val kept = entries.filter { tag(it) != BASELINE_EXPOSURE }
         val next = file.getInt(ifd + 2 + 12 * count)
         // The value (8 bytes, word-aligned), then the IFD.
-        val valueAt = (dng.size + 1) / 2 * 2
+        val valueAt = (length + 1) / 2 * 2
         val newIFD = valueAt + 8
         val out = ByteBuffer.allocate(newIFD + 2 + 12 * (kept.size + 1) + 4).order(order)
-        out.put(dng)
+        out.put(dng, 0, length)
         out.position(valueAt)
         out.putInt((total * 1_000_000).roundToInt()).putInt(1_000_000)
         val added = ByteBuffer.allocate(12).order(order)
@@ -44,5 +45,11 @@ object Dng {
         out.putInt(next)
         out.putInt(4, newIFD)
         return out.array()
+    }
+
+    /** A stream whose bytes can be read where they are. */
+    class Stream(size: Int) : java.io.ByteArrayOutputStream(size) {
+        val bytes: ByteArray get() = buf
+        val length: Int get() = count
     }
 }

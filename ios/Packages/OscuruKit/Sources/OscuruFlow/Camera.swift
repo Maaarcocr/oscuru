@@ -427,6 +427,7 @@ public final class Camera {
                     }
                     data = taken.data
                     viewfinder = taken.viewfinder
+                    Library.note?("Camera: the shot's \(data.count / 1_000_000) MB reached the camera's model")
                 }
                 let document: PhotoDocument
                 do {

@@ -35,7 +35,6 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executor
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -801,7 +800,7 @@ object RawCamera {
                 val characteristics = lens.characteristics.takeIf(::fits)
                     ?: throw IllegalStateException("${lens.label}× gave a ${shot.width}×${shot.height} RAW frame its ${lens.rawSize} sensor can't have")
                 val ready = System.nanoTime()
-                val out = ByteArrayOutputStream(shot.width * shot.height * 2 + 65536)
+                val out = Dng.Stream(shot.width * shot.height * 2 + 65536)
                 DngCreator(characteristics, metadata).use { creator ->
                     creator.setOrientation(orientation)
                     creator.writeImage(out, shot)
@@ -815,7 +814,7 @@ object RawCamera {
                 // samples are left as taken. (A shot at an exposure of its own, a bracket's, keeps its own.)
                 val rawLevel = rawLevel(shot, metadata, lens)
                 val baseline = if (exposure == null && rawLevel != null && rawLevel > 0 && seen > 0) baseline(rawLevel, seen) else 0.0
-                val dng = if (abs(baseline) > 0.05) Dng.withBaselineExposure(out.toByteArray(), baseline) else out.toByteArray()
+                val dng = if (abs(baseline) > 0.05) Dng.withBaselineExposure(out.bytes, baseline, out.length) else out.toByteArray()
                 Log.i("Oscuru", "Camera: shot ${shot.width}×${shot.height} on ${lens.id} at $time ns, ISO $iso, RAW level ${rawLevel?.let { "%.4f".format(java.util.Locale.ROOT, it) }}, viewfinder ${"%.4f".format(java.util.Locale.ROOT, seen)}, baseline ${"%.2f".format(java.util.Locale.ROOT, baseline)} EV, EXIF orientation $orientation, ${dng.size / 1_000_000} MB DNG in ${(System.nanoTime() - began) / 1_000_000} ms (frame and record after ${(ready - began) / 1_000_000} ms, DngCreator ${(written - ready) / 1_000_000} ms)")
                 Result.success(Shot(dng, time, iso, seenMedian))
             } catch (e: Throwable) {
