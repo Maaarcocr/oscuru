@@ -183,6 +183,10 @@ final class RawWork {
     /// What the noise reduction's coarse levels take away from the whole picture, at a quarter of
     /// its size (NoiseReduction.Correction); nil when there is no noise reduction.
     private var correction: Texture?
+    /// The noise reduction's first state for the whole picture at the working scale, when the
+    /// coarse levels were made from the cores' own development (`prepare`): each core starts from
+    /// it rather than demosaicing its work area again.
+    private var wholeStart: Texture?
 
     init(gpu: GPU, upload: RawUpload, developer: RawDeveloper, values: RawDeveloper.Values, plan: Plan, k: Int, small: RawDeveloper.Values? = nil) throws {
         self.gpu = gpu
@@ -350,7 +354,9 @@ final class RawWork {
         // the last step reads the blocks, and at scale 1 the reduction writes the pixels again.
         // On blocks larger than the development's own, the pixels keep their detail.
         let keepsDetail = workingScale > k
-        let started = try recordDevelop(work, t, start: reduces ? core.blocks : nil, keep: !reduces || keepsDetail, commands: &commands)
+        let started =
+            try (reduces && !keepsDetail && startFromWhole(core, t, commands: &commands))
+            || recordDevelop(work, t, start: reduces ? core.blocks : nil, keep: !reduces || keepsDetail, commands: &commands)
 
         // Noise reduction: the picture itself at scale 1; at a working scale each block's mean as
         // the reduction leaves it, which `finish` reads for each of the block's pixels (made here,
@@ -598,7 +604,10 @@ final class RawWork {
         var base = self.small == nil ? nil : upload.kept(madeKey)
         let smallKey = key(made, nil)
         let kept = base == nil ? upload.kept(smallKey) : nil
-        let parts = base == nil && kept == nil ? smallParts(mostPixels: mostPixels) : []
+        // Made from the cores' own development when they cover the whole picture and develop it
+        // with these values (each work area demosaiced once); else from parts of its own.
+        let fromCores = base == nil && kept == nil && self.small == nil ? trusted(cores) : nil
+        let parts = base == nil && kept == nil && fromCores == nil ? smallParts(mostPixels: mostPixels) : []
         try makeTextures(for: works + parts.map(\.work), covering: smallSize)
         guard let t = textures else { throw GPUError.invalid("a raw development recorded before its textures were made") }
         if base == nil {
@@ -610,7 +619,12 @@ final class RawWork {
                 small = kept
             } else {
                 small = try gpu.texture(width: smallSize.width, height: smallSize.height, format: RawWork.noiseStates, label: "raw noise small picture")
-                for part in parts { try maker.recordSmall(part, into: small, t, commands: &commands) }
+                if let fromCores {
+                    try recordWholeStart(cores, trusted: fromCores, t, commands: &commands)
+                    try recordSmallFromWhole(into: small, commands: &commands)
+                } else {
+                    for part in parts { try maker.recordSmall(part, into: small, t, commands: &commands) }
+                }
                 upload.keep(small, for: smallKey)
             }
             let c = try gpu.texture(width: smallSize.width, height: smallSize.height, format: RawWork.noiseStates, label: "raw noise correction")
@@ -796,12 +810,96 @@ final class RawWork {
     /// development that carries it makes its own).
     func recordReduction(_ core: Core, keeping whole: Texture, commands: inout Commands) throws {
         guard let t = textures else { throw GPUError.invalid("a raw development recorded before its textures were made") }
-        let started = try recordDevelop(core.work, t, start: core.blocks, keep: false, commands: &commands)
+        let started = try startFromWhole(core, t, commands: &commands) || recordDevelop(core.work, t, start: core.blocks, keep: false, commands: &commands)
         if let reduced = try recordNoise(core, t, started: started, commands: &commands) { try recordGather(core, reduced, t, into: whole, commands: &commands) }
     }
 
     /// Makes the textures cores need when their noise reduction is carried (none of its own).
     func prepareCarried(for cores: [Core]) throws { try makeTextures(for: cores.map(\.work)) }
+
+    /// Each core's blocks whose first state its own development makes exactly (its blocks less the
+    /// demosaic's reach, except at the picture's edges), when together they cover the whole
+    /// picture at the working scale; nil when they don't (a region of it, a crop).
+    private func trusted(_ cores: [Core]) -> [RawRect]? {
+        let inset = ((bayer ? Demosaic.reach : 0) + workingScale - 1) / workingScale
+        let rects = cores.map { core -> RawRect in
+            let b = core.blocks
+            let x0 = b.x == 0 ? 0 : b.x + inset, y0 = b.y == 0 ? 0 : b.y + inset
+            let x1 = b.maxX >= working.width ? working.width : b.maxX - inset, y1 = b.maxY >= working.height ? working.height : b.maxY - inset
+            return RawRect(x: x0, y: y0, width: max(0, x1 - x0), height: max(0, y1 - y0))
+        }
+        // Every cell between the rectangles' edges lies in one of them.
+        let xs = Set([0, working.width] + rects.flatMap { [$0.x, $0.maxX] }).filter { $0 <= working.width }.sorted()
+        let ys = Set([0, working.height] + rects.flatMap { [$0.y, $0.maxY] }).filter { $0 <= working.height }.sorted()
+        for (y0, y1) in zip(ys, ys.dropFirst()) where y1 > y0 {
+            for (x0, x1) in zip(xs, xs.dropFirst()) where x1 > x0 {
+                guard rects.contains(where: { $0.x <= x0 && x1 <= $0.maxX && $0.y <= y0 && y1 <= $0.maxY }) else { return nil }
+            }
+        }
+        return rects
+    }
+
+    /// Each core's development as far as the noise reduction's first state, its trusted blocks
+    /// copied into `wholeStart`.
+    private func recordWholeStart(_ cores: [Core], trusted: [RawRect], _ t: RawTextures, commands: inout Commands) throws {
+        let whole = try gpu.texture(width: working.width, height: working.height, format: RawWork.noiseStates, label: "raw noise whole start")
+        let states = RawWork.noiseStates
+        for (core, rect) in zip(cores, trusted) where rect.width > 0 && rect.height > 0 {
+            let started = try recordDevelop(core.work, t, start: core.blocks, keep: false, commands: &commands)
+            if !started {
+                let size = (core.blocks.width, core.blocks.height)
+                commands.dispatch(
+                    try RawKernels.kernel(gpu, "noise_start", format: states), width: size.0, height: size.1,
+                    [.params(noiseParams(size: size, origin: (core.blocks.x, core.blocks.y), NoiseStep(), work: core.work)), .texture(t.picture), .storage(t.start!)])
+            }
+            var p = Params()
+            p.ivec2(rect.width, rect.height)
+            p.ivec2(rect.x - core.blocks.x, rect.y - core.blocks.y)
+            p.ivec2(rect.x, rect.y)
+            commands.dispatch(try RawKernels.kernel(gpu, "noise_copy", format: states), width: rect.width, height: rect.height, [.params(p), .texture(t.start!), .storage(whole)])
+        }
+        wholeStart = whole
+        GPU.trace?("Raw: the coarse levels' picture from \(cores.count) work areas developed once")
+    }
+
+    /// The small picture's pyramid (NoiseReductionPicture.small) on the whole picture's first state.
+    private func recordSmallFromWhole(into small: Texture, commands: inout Commands) throws {
+        guard let whole = wholeStart else { return }
+        let states = RawWork.noiseStates
+        var source = whole, size = (working.width, working.height)
+        for _ in 1..<(NoiseReduction.fineLevels - NoiseReduction.firstLevel(workingScale)) {
+            let half = ((size.0 + 1) / 2, (size.1 + 1) / 2)
+            let output = try gpu.texture(width: half.0, height: half.1, format: states, label: "raw noise pyramid")
+            var p = Params()
+            p.ivec2(size.0, size.1)
+            p.ivec2(half.0, half.1)
+            commands.dispatch(try RawKernels.kernel(gpu, "noise_halve", format: states), width: half.0, height: half.1, [.params(p), .texture(source), .storage(output)])
+            source = output
+            size = half
+        }
+        var p = Params()
+        p.ivec2(0, 0)
+        p.ivec2(size.0, size.1)
+        p.ivec2(0, 0)
+        p.ivec2(smallSize.width, smallSize.height)
+        commands.dispatch(
+            try RawKernels.kernel(gpu, "noise_small"), width: smallSize.width, height: smallSize.height, [.params(p), .texture(source), .storage(small)])
+    }
+
+    /// The core's first state from `wholeStart` into `t.start`, when there is one and the core's
+    /// pixels are not read after the reduction (it writes them at scale 1, and at a working scale
+    /// the last step reads only the blocks). Returns whether it was.
+    private func startFromWhole(_ core: Core, _ t: RawTextures, commands: inout Commands) throws -> Bool {
+        guard let whole = wholeStart, let start = t.start else { return false }
+        var p = Params()
+        p.ivec2(core.blocks.width, core.blocks.height)
+        p.ivec2(core.blocks.x, core.blocks.y)
+        p.ivec2(0, 0)
+        commands.dispatch(
+            try RawKernels.kernel(gpu, "noise_copy", format: RawWork.noiseStates), width: core.blocks.width, height: core.blocks.height,
+            [.params(p), .texture(whole), .storage(start)])
+        return true
+    }
 
     /// A part of the small picture: the plain à trous after the fine levels of its work area's
     /// picture at the working scale, averaged over its blocks.
