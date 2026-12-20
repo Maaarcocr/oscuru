@@ -111,10 +111,16 @@ public final class RawDeveloper: Sendable {
         lens = layout.lens
         facts = layout.facts
         lensOpcodes = n.lensOpcodes
+        let started = DispatchTime.now().uptimeNanoseconds
         let stored = try file.stored(codecs: codecs)
         picture = Picture(file: file, codecs: codecs, stored: stored)
+        let decoded = DispatchTime.now().uptimeNanoseconds
         (clipLevels, noise, medianGreen) = RawDeveloper.survey(n, stored)
+        reading = (decode: (decoded - started) / 1_000_000, survey: (DispatchTime.now().uptimeNanoseconds - decoded) / 1_000_000)
     }
+
+    /// How long decoding the picture and surveying it took, in milliseconds (for traces).
+    package let reading: (decode: UInt64, survey: UInt64)
 
     /// Lets go of the stored picture, for when a graphics processor holds what it needs of it: the
     /// next use on the processor decodes it again.
