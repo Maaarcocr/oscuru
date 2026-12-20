@@ -69,7 +69,9 @@ public final class RawSource: SceneSource, @unchecked Sendable {
     func developer() throws -> RawDeveloper {
         try lock.withLock {
             if let decoded { return decoded }
+            let started = DispatchTime.now().uptimeNanoseconds
             let made = try RawDeveloper(file: file, layout: layout, codecs: codecs)
+            GPU.trace?("Raw: read the file's picture in \((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000) ms")
             decoded = made
             return made
         }
@@ -282,9 +284,11 @@ final class RawUpload: @unchecked Sendable {
         // unused) for three planes.
         let channels = n.planes == 1 ? 1 : 4
         let picture = try gpu.texture(width: w, height: h, format: n.planes == 1 ? .r16Float : .rgba16Float, label: "raw sensor")
+        let started = DispatchTime.now().uptimeNanoseconds
         let (bits, any) = try developer.halfSensor(channels: channels) { rows, halves in
             try gpu.write(UnsafeRawBufferPointer(halves), rowBytes: w * channels * 2, to: picture, region: PixelRect(x: 0, y: rows.lowerBound, width: w, height: rows.count))
         }
+        GPU.trace?("Raw: sensor linearized\(n.opcodes2.isEmpty ? "" : " with list 2") and uploaded in \((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000) ms")
         sensor = picture
         clipped = any ? ClippedRows(bits: bits, width: w, height: h, planes: n.planes) : nil
         let flags = try gpu.buffer(bytes: bits.count * 4, label: "raw clipped samples")

@@ -435,9 +435,31 @@ extension RawOpcode {
                 image[x, y, plane] = min(max(Float(sum * unit), stage == 1 ? 0 : -.infinity), top)
             }
         case .gainMap(let area, let map):
-            each(area) { x, y, sx, sy, plane in
-                let gain = map.gain(sx, sy, plane: plane, width: bounds.width, height: bounds.height)
-                image[x, y, plane] = min(image[x, y, plane] * gain, top)
+            // Every sample on its own, so rows run in parallel (a phone's lens shading maps cover
+            // the whole picture, four of them).
+            let rect = area.rect.intersection(RawRect(x: image.origin.x, y: image.origin.y, width: image.width, height: image.height))
+            guard !rect.isEmpty else { return }
+            let rowOffset = (rect.y - area.rect.y) % area.rowPitch
+            let firstRow = rect.y + (rowOffset == 0 ? 0 : area.rowPitch - rowOffset)
+            let columnOffset = (rect.x - area.rect.x) % area.columnPitch
+            let firstColumn = rect.x + (columnOffset == 0 ? 0 : area.columnPitch - columnOffset)
+            guard firstRow < rect.maxY else { return }
+            let rows = (rect.maxY - firstRow + area.rowPitch - 1) / area.rowPitch
+            let planes = area.plane..<min(area.plane + area.planes, image.planes)
+            let (width, imagePlanes, origin) = (image.width, image.planes, image.origin)
+            image.samples.withUnsafeMutableBufferPointer { samples in
+                let base = samples.baseAddress!
+                Demosaic.rows(rows) { row in
+                    let sy = firstRow + row * area.rowPitch
+                    for plane in planes {
+                        var sx = firstColumn
+                        while sx < rect.maxX {
+                            let i = ((sy - origin.y) * width + sx - origin.x) * imagePlanes + plane
+                            base[i] = min(base[i] * map.gain(sx, sy, plane: plane, width: bounds.width, height: bounds.height), top)
+                            sx += area.columnPitch
+                        }
+                    }
+                }
             }
         case .deltaPerRow(let area, let deltas):
             each(area) { x, y, _, sy, plane in
