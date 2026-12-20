@@ -448,6 +448,8 @@ object RawCamera {
 
     /** Lets go of the camera and its session. */
     private fun close() {
+        val started = System.nanoTime()
+        val had = device != null
         try {
             session?.stopRepeating()
         } catch (e: Exception) {
@@ -455,6 +457,7 @@ object RawCamera {
         session?.close()
         device?.close()
         forget()
+        if (had) Log.i("Oscuru", "Camera: closed in ${(System.nanoTime() - started) / 1_000_000} ms")
     }
 
     private fun forget() {
@@ -754,10 +757,17 @@ object RawCamera {
         var result: CaptureResult? = null
         var image: Image? = null
         var finished = false
+        // A test build's experiment (files/oscuru/camera-jump): the viewfinder's frames still in the
+        // camera's pipeline are dropped so that the shot doesn't wait behind them, and the viewfinder
+        // restarts once the shot is in.
+        val jump = BuildConfig.FIXTURES && java.io.File(context.filesDir, "oscuru/camera-jump").exists()
         fun finish(outcome: Result<Shot>) {
             finished = true
             reader.setOnImageAvailableListener(null, null)
-            main.post { done(outcome) }
+            main.post {
+                if (jump && this.session === session) repeat()
+                done(outcome)
+            }
         }
         fun write() {
             val shot = image ?: return
@@ -802,13 +812,19 @@ object RawCamera {
         }
         reader.setOnImageAvailableListener({
             val taken = try { it.acquireNextImage() } catch (e: IllegalStateException) { null } ?: return@setOnImageAvailableListener
+            Log.i("Oscuru", "Camera: the shot's frame arrived after ${(System.nanoTime() - began) / 1_000_000} ms")
             if (finished || image != null) return@setOnImageAvailableListener taken.close()
             image = taken
             write()
         }, rawHandler)
         try {
+            if (jump) {
+                Log.i("Oscuru", "Camera: dropping the viewfinder's frames in flight for the shot")
+                session.abortCaptures()
+            }
             session.capture(builder.build(), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+                    Log.i("Oscuru", "Camera: the shot's exposure started ${(System.nanoTime() - began) / 1_000_000} ms after the tap reached the camera")
                     main.post(started)
                 }
 

@@ -191,7 +191,11 @@ public final class AppModel {
             let url = library.originalURL(document)
             let engine = engine
             let started = Date()
-            var info = AppModel.recorded(try await Rendering.run(for: id) { try engine.open(id: id, url: url) }, of: document)
+            let (opening, ran) = try await Rendering.run(for: id) { () throws -> (PhotoInfo, (Date, Date)) in
+                let began = Date()
+                return (try engine.open(id: id, url: url), (began, Date()))
+            }
+            var info = AppModel.recorded(opening, of: document)
             info.fileName = document.name
             let opened = Date()
             let transcript = try await openTranscript(for: document, original: EditingState(defaults: info.defaults))
@@ -207,7 +211,7 @@ public final class AppModel {
             editors[document.id] = editor
             if resuming, !endedOnScreen { editor.resumeIfInterrupted() }
             Library.note?(
-                "Open: engine \(Self.ms(opened, started)) ms, conversation \(Self.ms(read, opened)) ms, editor \(Self.ms(Date(), read)) ms")
+                "Open: engine \(Self.ms(opened, started)) ms (began after \(Self.ms(ran.0, started)) ms, opened in \(Self.ms(ran.1, ran.0)) ms, back on the main thread after \(Self.ms(opened, ran.1)) ms), conversation \(Self.ms(read, opened)) ms, editor \(Self.ms(Date(), read)) ms")
             return editor
         } catch {
             viewers[document.id, default: 1] -= 1
