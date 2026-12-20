@@ -101,6 +101,8 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
 
     /// `keeping`: whether a RAW's developments are kept on disk (not the warm-up's made-up file).
     func open(id: String, url: URL, keeping: Bool) throws -> PhotoInfo {
+        let started = Date()
+        defer { GPU.trace?("Engine: opened \(url.lastPathComponent) in \(Int(Date().timeIntervalSince(started) * 1000)) ms") }
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         let photo: Photo
         if let source = try? RawSource(data: data) {
@@ -212,11 +214,14 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
 
     /// The photo with `state`, at most `maxEdge` on its long side, `region` of it or all of it.
     public func render(id: String, state: EditingState, defaults: PhotoDefaults, maxEdge: Double, region: ScriptRegion? = nil) throws -> Bitmap {
+        let started = Date()
         let photo = try photo(id)
         let plan = plan(photo, state, defaults)
+        let planned = Date()
         let shown = region.map { OscuruGPU.FrameRegion(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
         let picture = try drawing.withLock {
-            try renderer().picture(plan, source: photo.developments, maxEdge: maxEdge, region: shown, mattes: mattes(photo, state, defaults))
+            GPU.trace?("Engine: planned in \(Int(planned.timeIntervalSince(started) * 1000)) ms, drawing after \(Int(Date().timeIntervalSince(planned) * 1000)) ms more")
+            return try renderer().picture(plan, source: photo.developments, maxEdge: maxEdge, region: shown, mattes: mattes(photo, state, defaults))
         }
         return Bitmap(pixels: picture.pixels, width: picture.width, height: picture.height)
     }

@@ -39,9 +39,10 @@ public final class DevelopmentStore: @unchecked Sendable {
 
     /// The development `key` names, `width` × `height` RGBA half floats, when one is kept.
     func load(_ key: String, width: Int, height: Int) -> Data? {
+        let started = DispatchTime.now().uptimeNanoseconds
         let url = file(key)
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
-        let header = Self.header(key, width: width, height: height)
+        let header = header(key, width: width, height: height)
         let bytes = width * height * PixelFormat.rgba16Float.bytesPerPixel
         guard data.count == header.count + bytes, data.prefix(header.count) == header else {
             try? FileManager.default.removeItem(at: url)
@@ -49,7 +50,9 @@ public final class DevelopmentStore: @unchecked Sendable {
         }
         // Used now: the last to go.
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
-        return data.subdata(in: header.count..<data.count)
+        let pixels = data.subdata(in: header.count..<data.count)
+        GPU.trace?("Store: read a \(width) × \(height) development in \((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000) ms")
+        return pixels
     }
 
     /// Whether the development `key` names is kept.
@@ -59,9 +62,9 @@ public final class DevelopmentStore: @unchecked Sendable {
     /// past `room`.
     func save(_ key: String, width: Int, height: Int, pixels: Data) {
         guard pixels.count == width * height * PixelFormat.rgba16Float.bytesPerPixel, pixels.count <= mostBytes else { return }
-        let url = file(key), room = room, folder = folder
+        let url = file(key), room = room, folder = folder, header = header(key, width: width, height: height)
         writing.async {
-            var data = Self.header(key, width: width, height: height)
+            var data = header
             data.append(pixels)
             try? data.write(to: url, options: .atomic)
             let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
@@ -85,11 +88,12 @@ public final class DevelopmentStore: @unchecked Sendable {
         folder.appending(path: Self.prefix(version) + Self.hash(key) + ".dev")
     }
 
-    private static func prefix(_ version: String) -> String { hash(version).prefix(8) + "-" }
+    private static func prefix(_ version: String) -> String { hash(version) + "-" }
 
-    private static func header(_ key: String, width: Int, height: Int) -> Data {
-        var data = magic
-        data.append(Data("\(width) \(height) \(key)\n".utf8))
+    /// What a file starts with: its size and whole key, the build's included.
+    private func header(_ key: String, width: Int, height: Int) -> Data {
+        var data = Self.magic
+        data.append(Data("\(width) \(height) \(version)\n\(key)\n".utf8))
         return data
     }
 
@@ -102,6 +106,15 @@ public final class DevelopmentStore: @unchecked Sendable {
             b = (b ^ UInt64(byte)) &* 0x100_0000_01b3
             b = b &+ (b >> 29)
         }
-        return String(format: "%016llx%016llx", a, b)
+        // FNV's last bytes barely reach its high bits: mixed through (MurmurHash3's finish).
+        func mixed(_ x: UInt64) -> UInt64 {
+            var x = x
+            x ^= x >> 33
+            x &*= 0xff51_afd7_ed55_8ccd
+            x ^= x >> 33
+            x &*= 0xc4ce_b9fe_1a85_ec53
+            return x ^ (x >> 33)
+        }
+        return String(format: "%016llx%016llx", mixed(a), mixed(b))
     }
 }
