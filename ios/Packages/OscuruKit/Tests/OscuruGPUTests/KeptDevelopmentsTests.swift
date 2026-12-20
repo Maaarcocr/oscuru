@@ -85,6 +85,32 @@ import Testing
         #expect(kept.keptBytes == 0)
     }
 
+    @Test func aDevelopmentKeptOnDiskIsReadBackRatherThanDevelopedAgain() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "developments-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = DevelopmentStore(folder: folder, version: "build 1")
+        let asShot = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        let whole = PixelRect(x: 0, y: 0, width: 300, height: 200)
+        let first = Counting()
+        let developedFirst = try developed(KeptDevelopments(first, identity: "photo.dng", store: store), whole, k: 1, asShot)
+        #expect(first.asked.count == 1)
+        store.settle()
+
+        // Opened again: read from disk, exactly as developed.
+        let again = Counting()
+        #expect(try developed(KeptDevelopments(again, identity: "photo.dng", store: store), whole, k: 1, asShot) == developedFirst)
+        #expect(again.asked.isEmpty, "read back, not developed")
+
+        // Another file, other settings or another build: developed.
+        let other = Counting()
+        _ = try developed(KeptDevelopments(other, identity: "other.dng", store: store), whole, k: 1, asShot)
+        _ = try developed(KeptDevelopments(other, identity: "photo.dng", store: store), whole, k: 1, RenderPlan.RawDevelopment(whiteBalance: .temperature(kelvin: 6000, tint: 5)))
+        #expect(other.asked.count == 2)
+        let newBuild = Counting()
+        _ = try developed(KeptDevelopments(newBuild, identity: "photo.dng", store: DevelopmentStore(folder: folder, version: "build 2")), whole, k: 1, asShot)
+        #expect(newBuild.asked.count == 1)
+    }
+
     @Test func aDiscardedRecordingCannotSupplyAnotherRender() throws {
         let counting = Counting()
         let kept = KeptDevelopments(counting)

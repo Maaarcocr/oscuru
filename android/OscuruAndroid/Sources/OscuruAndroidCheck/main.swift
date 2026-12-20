@@ -21,6 +21,10 @@ if let resources = ProcessInfo.processInfo.environment["OSCURU_RESOURCES"] {
 }
 /// OSCURU_NOISE_DIRECT=1: the noise reduction's taps read straight from textures (RawSource.noiseTapsDirect).
 if ProcessInfo.processInfo.environment["OSCURU_NOISE_DIRECT"] != nil { RawSource.noiseTapsDirect = true }
+/// OSCURU_DEVELOPMENTS=<folder> keeps photos' developments there between runs (DevelopmentStore).
+if let folder = ProcessInfo.processInfo.environment["OSCURU_DEVELOPMENTS"] {
+    DevelopmentStore.shared = DevelopmentStore(folder: URL(fileURLWithPath: folder, isDirectory: true), version: "check")
+}
 /// OSCURU_GPU_PROFILE=1 times each render's steps one at a time (GPU.profile); =steps also prints each step.
 if let profile = ProcessInfo.processInfo.environment["OSCURU_GPU_PROFILE"] {
     GPU.profile = { print($0) }

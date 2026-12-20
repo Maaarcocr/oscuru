@@ -174,7 +174,10 @@ public final class PhotoSession {
     case .picture(let file):
       source = file.developer(orientation: orientation)
     }
-    let made = KeptDevelopments(source)
+    // A RAW file's own developments are kept on disk too, read back when it is opened again; not
+    // a shot's merged frames, which depend on more than the file.
+    let identity = frameSet == nil && ownRawDeveloper ? KeptDevelopments.identity(of: url) : nil
+    let made = KeptDevelopments(source, identity: identity)
     developerAtSize = made
     return made
   }

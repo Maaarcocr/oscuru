@@ -17,7 +17,9 @@ struct OscuruApp: App {
     /// Composition root: the only place that decides where things are kept and who answers.
     @MainActor
     private static func services() -> Services {
-        let engine = Engine(models: Bundle.main.url(forResource: "Models", withExtension: nil))
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let engine = Engine(
+            models: Bundle.main.url(forResource: "Models", withExtension: nil), developments: caches.appending(path: "Developments", directoryHint: .isDirectory))
         // Diagnostics watch the connection and log from launch, not from the first time they are looked at.
         Diagnostics.shared.drawing = engine
         // iOS does not let an app in the background use the graphics processor: work asked of the

@@ -125,7 +125,8 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
         info.focalLength = facts.capture.focalLength
         info.focalLength35mm = facts.capture.focalLength35mm
         info.dateTaken = facts.capture.dateTimeOriginal
-        return Photo(info: info, facts: facts, developments: KeptDevelopments(source))
+        // Its developments are kept on disk too (DevelopmentStore), read back when it is opened again.
+        return Photo(info: info, facts: facts, developments: KeptDevelopments(source, identity: KeptDevelopments.identity(of: url)))
     }
 
     /// A picture Android decodes: upright, in extended linear sRGB half floats, kept whole while open.

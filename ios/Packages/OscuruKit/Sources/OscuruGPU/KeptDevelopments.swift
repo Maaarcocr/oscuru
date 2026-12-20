@@ -11,7 +11,9 @@ import OscuruCore
 /// development at a coarser scale is averaged down from a finer one kept with the same settings
 /// (`k`'s blocks of it), rather than developed again.
 /// A development larger than `roomForOne` is developed region by region each time instead,
-/// as its source does it.
+/// as its source does it. With an `identity` (the file the source reads) and a store
+/// (`DevelopmentStore.shared`), developments small enough are also kept on disk and read back
+/// the next time the photo is opened, rather than developed again.
 public final class KeptDevelopments: SceneSource, @unchecked Sendable {
     public let source: SceneSource
     public var width: Int { source.width }
@@ -27,11 +29,26 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
     typealias Development = (k: Int, settings: RenderPlan.RawDevelopment, gpu: ObjectIdentifier, texture: Texture)
     private var kept: [Development] = []
     private var generation = 0
+    /// What the source reads, for its developments' keys in `store`; nil keeps none on disk.
+    public let identity: String?
+    let store: DevelopmentStore?
+    /// Developments being read back for the store, by texture.
+    private var storing: [ObjectIdentifier: (key: String, width: Int, height: Int, pixels: Readback, texture: Texture)] = [:]
 
-    public init(_ source: SceneSource, room: Int = 256_000_000, roomForOne: Int = 128_000_000) {
+    public init(_ source: SceneSource, room: Int = 256_000_000, roomForOne: Int = 128_000_000, identity: String? = nil, store: DevelopmentStore? = DevelopmentStore.shared) {
         self.source = source
         self.room = room
         self.roomForOne = roomForOne
+        self.identity = identity
+        self.store = identity == nil ? nil : store
+    }
+
+    /// A file's identity for `identity`: where it is, how big and when it was last written.
+    public static func identity(of url: URL) -> String? {
+        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]), let size = values.fileSize,
+            let date = values.contentModificationDate
+        else { return nil }
+        return "\(url.path)|\(size)|\(date.timeIntervalSince1970)"
     }
 
     public func prepare(gpu: GPU) throws {
@@ -65,6 +82,21 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
         guard size.width * size.height * PixelFormat.rgba16Float.bytesPerPixel <= roomForOne else { return nil }
         func develop(_ base: RenderPlan.RawDevelopment) throws -> Texture {
             let image = try gpu.texture(width: size.width, height: size.height, format: .rgba16Float, label: "kept development")
+            let bytes = size.width * size.height * PixelFormat.rgba16Float.bytesPerPixel
+            let key = store.flatMap { _ in identity.map { "\($0) k=\(k) \(base)" } }
+            let stored = key.flatMap { key in bytes <= store!.mostBytes ? key : nil }
+            if let stored, let pixels = store!.load(stored, width: size.width, height: size.height) {
+                // Developed before, the same way: read back from disk.
+                try pixels.withUnsafeBytes { try gpu.write($0, rowBytes: size.width * PixelFormat.rgba16Float.bytesPerPixel, to: image) }
+                commands.developments.append((self, generation, (k, base, device, image)))
+                return image
+            }
+            defer {
+                if let stored {
+                    let readback = commands.read(image)
+                    lock.withLock { storing[ObjectIdentifier(image)] = (stored, size.width, size.height, readback, image) }
+                }
+            }
             if let (fineK, fine) = finer(base) {
                 // Averaged down from a finer one already made: a photo developed for the screen
                 // gives its thumbnail and small pictures without developing again.
@@ -109,6 +141,7 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
         lock.withLock {
             generation &+= 1
             kept = []
+            storing = [:]
         }
     }
 
@@ -127,6 +160,9 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
     /// Publish only once the GPU has produced the pixels. A recording made
     /// before letGo() can finish, but should not fill the cache again.
     func keep(_ item: Development, generation: Int) {
+        if let saving = lock.withLock({ storing.removeValue(forKey: ObjectIdentifier(item.texture)) }) {
+            store?.save(saving.key, width: saving.width, height: saving.height, pixels: saving.pixels.data)
+        }
         lock.withLock {
             guard generation == self.generation else { return }
             kept.removeAll { $0.gpu != item.gpu || ($0.k == item.k && $0.settings == item.settings) }

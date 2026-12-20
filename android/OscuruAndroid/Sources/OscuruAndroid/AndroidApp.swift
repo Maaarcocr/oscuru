@@ -130,6 +130,8 @@ public final class AndroidApp {
             try? FileManager.default.removeItem(at: old)
         }
         GPU.pipelineCacheFile = cache
+        // Photos' developments, kept between openings for this build (DevelopmentStore).
+        DevelopmentStore.shared = DevelopmentStore(folder: root.appending(path: "developments", directoryHint: .isDirectory), version: config.build ?? "unknown", room: 1_000_000_000)
         // A test build with a file named gpu-probe beside the library finds which part of the
         // renderer's kernel the phone's driver refuses.
         if config.fixtures, FileManager.default.fileExists(atPath: root.appending(path: "gpu-probe").path) {

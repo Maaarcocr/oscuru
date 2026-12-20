@@ -1,0 +1,107 @@
+import Foundation
+
+/// Developments kept on disk between openings of a photo: developing is deterministic, so a photo
+/// opened again (another launch, after its photo was let go) reads the picture its RAW gave last
+/// time instead of developing it again. A development is found by everything it comes from: the
+/// file (`KeptDevelopments.identity`), the scale, the raw settings (white balance, noise reduction,
+/// colour, frames) and the engine's build (`version`), so a new build develops afresh. Only
+/// developments up to `mostBytes` are kept (a photo's screen-sized one, not a full-size export's),
+/// the ones used least lately let go past `room`.
+public final class DevelopmentStore: @unchecked Sendable {
+    /// The store developments are kept in, when the host keeps them (set once, at launch).
+    nonisolated(unsafe) public static var shared: DevelopmentStore?
+
+    public let folder: URL
+    public let version: String
+    public let room: Int
+    public let mostBytes: Int
+
+    private let lock = NSLock()
+    private let writing = DispatchQueue(label: "oscuru.development-store", qos: .utility)
+    private static let magic = Data("OSCURU-DEVELOPMENT-1\n".utf8)
+
+    /// Keeps developments in `folder` for the engine's build `version`; the folder's files from
+    /// other builds are let go.
+    public init(folder: URL, version: String, room: Int = 1_500_000_000, mostBytes: Int = 48_000_000) {
+        self.folder = folder
+        self.version = version
+        self.room = room
+        self.mostBytes = mostBytes
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let mine = Self.prefix(version)
+        writing.async {
+            for file in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            where !file.lastPathComponent.hasPrefix(mine) {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+    }
+
+    /// The development `key` names, `width` × `height` RGBA half floats, when one is kept.
+    func load(_ key: String, width: Int, height: Int) -> Data? {
+        let url = file(key)
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+        let header = Self.header(key, width: width, height: height)
+        let bytes = width * height * PixelFormat.rgba16Float.bytesPerPixel
+        guard data.count == header.count + bytes, data.prefix(header.count) == header else {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        // Used now: the last to go.
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        return data.subdata(in: header.count..<data.count)
+    }
+
+    /// Whether the development `key` names is kept.
+    func has(_ key: String) -> Bool { FileManager.default.fileExists(atPath: file(key).path) }
+
+    /// Keeps a development (written whole, away from the caller), then lets the least used go
+    /// past `room`.
+    func save(_ key: String, width: Int, height: Int, pixels: Data) {
+        guard pixels.count == width * height * PixelFormat.rgba16Float.bytesPerPixel, pixels.count <= mostBytes else { return }
+        let url = file(key), room = room, folder = folder
+        writing.async {
+            var data = Self.header(key, width: width, height: height)
+            data.append(pixels)
+            try? data.write(to: url, options: .atomic)
+            let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+            var files = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)) ?? []).compactMap { file -> (URL, Date, Int)? in
+                guard let values = try? file.resourceValues(forKeys: Set(keys)) else { return nil }
+                return (file, values.contentModificationDate ?? .distantPast, values.fileSize ?? 0)
+            }
+            files.sort { $0.1 < $1.1 }
+            var total = files.reduce(0) { $0 + $1.2 }
+            for (file, _, size) in files where total > room && file != url {
+                try? FileManager.default.removeItem(at: file)
+                total -= size
+            }
+        }
+    }
+
+    /// Waits for the developments being written (tests).
+    func settle() { writing.sync {} }
+
+    private func file(_ key: String) -> URL {
+        folder.appending(path: Self.prefix(version) + Self.hash(key) + ".dev")
+    }
+
+    private static func prefix(_ version: String) -> String { hash(version).prefix(8) + "-" }
+
+    private static func header(_ key: String, width: Int, height: Int) -> Data {
+        var data = magic
+        data.append(Data("\(width) \(height) \(key)\n".utf8))
+        return data
+    }
+
+    /// Two 64-bit FNV-1a hashes of the text (with different starts), as 32 hex digits: a name for
+    /// the file. The file's header holds the whole key, checked on reading.
+    private static func hash(_ text: String) -> String {
+        var a: UInt64 = 0xcbf2_9ce4_8422_2325, b: UInt64 = 0x8422_2325_cbf2_9ce4
+        for byte in text.utf8 {
+            a = (a ^ UInt64(byte)) &* 0x100_0000_01b3
+            b = (b ^ UInt64(byte)) &* 0x100_0000_01b3
+            b = b &+ (b >> 29)
+        }
+        return String(format: "%016llx%016llx", a, b)
+    }
+}
