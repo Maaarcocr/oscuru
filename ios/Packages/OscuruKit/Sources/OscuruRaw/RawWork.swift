@@ -271,8 +271,15 @@ final class RawWork {
 
     /// `region` (in the development at 1 / k) cut into cores whose work areas hold at most about
     /// `mostPixels` pixels each.
-    func cores(_ region: PixelRect, mostPixels: Int) -> [Core] {
+    /// `whole`: the region is the whole development. With the colour inside the demosaic its cores
+    /// then start from the whole picture's first state, made by work areas of their own
+    /// (`developAreas`), and hold only the luminance's reach (`coresFromWhole`): the colour's would
+    /// make them smaller and more.
+    func cores(_ region: PixelRect, mostPixels: Int, whole: Bool = false) -> [Core] {
         let facts = developer.facts
+        coresFromWhole = whole && colourInDemosaic
+        let blockMargin = coresFromWhole ? NoiseReduction.fineReach(workingScale) : self.blockMargin
+        let halo = lensReach + blockMargin * workingScale + workingScale - 1
         let side = max(Int(Double(mostPixels).squareRoot()) - 2 * halo, 256)
         let texels = max(1, side / k)
         let across = (region.width + texels - 1) / texels, down = (region.height + texels - 1) / texels
@@ -356,6 +363,9 @@ final class RawWork {
     }
 
     // MARK: Recording
+
+    /// Whether the last `cores` start from the whole picture's first state made apart.
+    private(set) var coresFromWhole = false
 
     /// The whole picture's noise reduction made by another development (`RawWork.keepReduction`)
     /// and the factors that carry it to this one's balance, per camera colour.
@@ -812,9 +822,14 @@ final class RawWork {
         // development's own) and kept for them; carried to this balance, kept for it too.
         let made = self.small ?? values
         let madeKey = key(made, made.reduction), ownKey = key(values, values.reduction, carried: self.small != nil)
+        // Cores holding only the luminance's reach start from the whole picture's first state,
+        // made apart whether or not the correction is kept.
+        let starts = coresFromWhole ? developAreas(mostPixels: mostPixels) : []
         if let found = upload.kept(ownKey) {
             correction = found
-            return try makeTextures(for: works)
+            try makeTextures(for: works + starts.map(\.work))
+            if !starts.isEmpty, let t = textures { try recordWholeStart(starts, t, commands: &commands) }
+            return
         }
         var base = self.small == nil ? nil : upload.kept(madeKey)
         let smallKey = key(made, nil)
@@ -823,10 +838,10 @@ final class RawWork {
         let kept = base == nil && !colourInDemosaic ? upload.kept(smallKey) : nil
         // Made from the cores' own development when they cover the whole picture and develop it
         // with these values (each work area demosaiced once); else from parts of its own.
-        let fromCores = base == nil && kept == nil && self.small == nil ? trusted(cores) : nil
+        let fromCores = base == nil && kept == nil && self.small == nil ? (coresFromWhole ? starts : trusted(cores)) : nil
         let parts = base == nil && kept == nil && fromCores == nil ? smallParts(mostPixels: mostPixels) : []
         let cellAreas = colourInDemosaic && base == nil && fromCores == nil ? cellAreas(mostPixels: mostPixels) : []
-        try makeTextures(for: works + parts.map(\.work) + cellAreas.map(\.work), covering: smallSize)
+        try makeTextures(for: works + parts.map(\.work) + cellAreas.map(\.work) + starts.map(\.work), covering: smallSize)
         texturesMade = DispatchTime.now().uptimeNanoseconds
         guard let t = textures else { throw GPUError.invalid("a raw development recorded before its textures were made") }
         if base == nil {
@@ -840,7 +855,7 @@ final class RawWork {
             } else {
                 small = try gpu.texture(width: smallSize.width, height: smallSize.height, format: RawWork.noiseStates, label: "raw noise small picture")
                 if let fromCores {
-                    try recordWholeStart(cores, trusted: fromCores, t, cells: cells, commands: &commands)
+                    try recordWholeStart(fromCores, t, cells: cells, commands: &commands)
                     try recordSmallFromWhole(into: small, commands: &commands)
                 } else {
                     for part in parts { try maker.recordSmall(part, into: small, t, commands: &commands) }
@@ -1071,10 +1086,40 @@ final class RawWork {
     /// Makes the textures cores need when their noise reduction is carried (none of its own).
     func prepareCarried(for cores: [Core]) throws { try makeTextures(for: cores.map(\.work)) }
 
+    /// A work area developed for the whole picture's first state (`recordWholeStart`): its pixels,
+    /// its working blocks, and those of them it makes exactly, which it copies.
+    struct StartArea {
+        var work: RawRect
+        var blocks: RawRect
+        var trusted: RawRect
+    }
+
+    /// Work areas of their own for the whole picture's first state, for cores that hold only the
+    /// luminance's reach (`coresFromWhole`): the active area cut into pieces of at most about
+    /// `mostPixels` with the demosaic's and the colour's reach, each piece's first photosite a
+    /// multiple of 4 (its cells' lattice; at working scale 1).
+    func developAreas(mostPixels: Int) -> [StartArea] {
+        let reach = (Demosaic.reach + RawWork.colourReach + 3) / 4 * 4
+        let side = max(Int(Double(mostPixels).squareRoot()) - 2 * reach, 256) / 4 * 4
+        func pieces(_ length: Int) -> [Range<Int>] {
+            let count = max(1, (length + side - 1) / side), each = ((length + count - 1) / count + 3) / 4 * 4
+            return stride(from: 0, to: length, by: each).map { $0..<min(length, $0 + each) }
+        }
+        var out: [StartArea] = []
+        for ys in pieces(area.height) {
+            for xs in pieces(area.width) {
+                let x0 = max(0, xs.lowerBound - reach), y0 = max(0, ys.lowerBound - reach)
+                let work = RawRect(x: x0, y: y0, width: min(area.width, xs.upperBound + reach) - x0, height: min(area.height, ys.upperBound + reach) - y0)
+                out.append(StartArea(work: work, blocks: work, trusted: RawRect(x: xs.lowerBound, y: ys.lowerBound, width: xs.count, height: ys.count)))
+            }
+        }
+        return out
+    }
+
     /// Each core's blocks whose first state its own development makes exactly (its blocks less the
     /// demosaic's reach, except at the picture's edges), when together they cover the whole
     /// picture at the working scale; nil when they don't (a region of it, a crop).
-    private func trusted(_ cores: [Core]) -> [RawRect]? {
+    private func trusted(_ cores: [Core]) -> [StartArea]? {
         let reach = ((bayer ? Demosaic.reach : 0) + (colourInDemosaic ? RawWork.colourReach : 0) + workingScale - 1) / workingScale
         // Even with the colour inside the demosaic, so that the cells the cores copy into the whole
         // cells picture tile it (`recordDevelop`).
@@ -1093,27 +1138,28 @@ final class RawWork {
                 guard rects.contains(where: { $0.x <= x0 && x1 <= $0.maxX && $0.y <= y0 && y1 <= $0.maxY }) else { return nil }
             }
         }
-        return rects
+        return zip(cores, rects).map { StartArea(work: $0.work, blocks: $0.blocks, trusted: $1) }
     }
 
     /// Each core's development as far as the noise reduction's first state, its trusted blocks
     /// copied into `wholeStart`.
-    private func recordWholeStart(_ cores: [Core], trusted: [RawRect], _ t: RawTextures, cells: Texture? = nil, commands: inout Commands) throws {
+    private func recordWholeStart(_ areas: [StartArea], _ t: RawTextures, cells: Texture? = nil, commands: inout Commands) throws {
         let whole = try RawTextures.scratch("noise whole start", gpu: gpu, width: working.width, height: working.height, format: RawWork.noiseStates)
         let wholeMade = DispatchTime.now().uptimeNanoseconds
         let states = RawWork.noiseStates
-        for (core, rect) in zip(cores, trusted) where rect.width > 0 && rect.height > 0 {
+        for area in areas where area.trusted.width > 0 && area.trusted.height > 0 {
+            let rect = area.trusted
             let started = try recordDevelop(
-                core.work, t, start: core.blocks, keep: false, cellsInto: cells.map { ($0, self.cells(of: pixels(of: rect))) }, commands: &commands)
+                area.work, t, start: area.blocks, keep: false, cellsInto: cells.map { ($0, self.cells(of: pixels(of: rect))) }, commands: &commands)
             if !started {
-                let size = (core.blocks.width, core.blocks.height)
+                let size = (area.blocks.width, area.blocks.height)
                 commands.dispatch(
                     try RawKernels.kernel(gpu, "noise_start", format: states), width: size.0, height: size.1,
-                    [.params(noiseParams(size: size, origin: (core.blocks.x, core.blocks.y), NoiseStep(), work: core.work)), .texture(t.picture), .storage(t.start!)])
+                    [.params(noiseParams(size: size, origin: (area.blocks.x, area.blocks.y), NoiseStep(), work: area.work)), .texture(t.picture), .storage(t.start!)])
             }
             var p = Params()
             p.ivec2(rect.width, rect.height)
-            p.ivec2(rect.x - core.blocks.x, rect.y - core.blocks.y)
+            p.ivec2(rect.x - area.blocks.x, rect.y - area.blocks.y)
             p.ivec2(rect.x, rect.y)
             commands.dispatch(try RawKernels.kernel(gpu, "noise_copy", format: states), width: rect.width, height: rect.height, [.params(p), .texture(t.start!), .storage(whole)])
         }
@@ -1122,7 +1168,7 @@ final class RawWork {
             let now = DispatchTime.now().uptimeNanoseconds
             func ms(_ a: UInt64, _ b: UInt64) -> UInt64 { b > a ? (b - a) / 1_000_000 : 0 }
             trace(
-                "Raw: the coarse levels' picture from \(cores.count) work areas developed once (textures \(ms(preparing, texturesMade)) ms, whole start texture \(ms(texturesMade, wholeMade)) ms, recorded in \(ms(wholeMade, now)) ms)")
+                "Raw: the coarse levels' picture from \(areas.count) work areas developed once (textures \(ms(preparing, texturesMade)) ms, whole start texture \(ms(texturesMade, wholeMade)) ms, recorded in \(ms(wholeMade, now)) ms)")
         }
     }
 

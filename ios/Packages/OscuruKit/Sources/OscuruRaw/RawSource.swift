@@ -147,12 +147,12 @@ public final class RawSource: SceneSource, @unchecked Sendable {
         let upload = try upload(for: gpu, developer: developer, values: values)
         let small = try developer.smallSettings(settings, k: k).map { try developer.values($0) }
         let work = try RawWork(gpu: gpu, upload: upload, developer: developer, values: values, plan: plan, k: k, small: small)
-        let cores = work.cores(region, mostPixels: mostWorkPixels)
+        let whole = try developedSize(at: scale).size
+        let cores = work.cores(region, mostPixels: mostWorkPixels, whole: region == whole)
         // A style's tile at another balance carries the as-shot development's whole noise
         // reduction (RawDeveloper.carriesReduction); the as-shot one keeps it when it makes it.
         let reduces = values.reduction.lumaAmount > 0 || values.reduction.chromaAmount > 0
         let carries = reduces && developer.carriesReduction(k) && !developer.isLowLight
-        let whole = try developedSize(at: scale).size
         do {
             if carries, let small {
                 let maker = try RawWork(gpu: gpu, upload: upload, developer: developer, values: small, plan: RawWork.Plan(developer: developer, values: small) ?? plan, k: k)
