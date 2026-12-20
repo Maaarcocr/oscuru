@@ -392,18 +392,21 @@ public final class RawDeveloper: Sendable {
     /// `sensor()` as half floats, `channels` a pixel (the ones past the planes zero), handed to
     /// `body` a strip of rows (about `stripSamples` samples) at a time; and which samples reached
     /// their clip level, a bit each in order, and whether any did. Only a strip is held at a time on
-    /// top of the stored picture, unless the file has an opcode list 2, which works on the whole
-    /// picture.
+    /// top of the stored picture, list 2 applied to each strip (a phone's lens shading maps change
+    /// each sample on its own), unless list 2 fixes bad pixels, which reads their neighbours: then
+    /// it works on the whole picture.
     package func halfSensor(
         channels: Int, stripSamples: Int = 1 << 22, _ body: (Range<Int>, UnsafeBufferPointer<UInt16>) throws -> Void
     ) throws -> (clipped: [UInt32], any: Bool) {
         let n = negative
         let w = n.activeArea.width, h = n.activeArea.height, planes = n.planes
         let rowsPerStrip = max(1, stripSamples / (w * planes))
-        let whole: (samples: RawImage, clipped: [Bool])? = n.opcodes2.isEmpty ? nil : try sensor()
+        let list = n.opcodes2
+        let whole: (samples: RawImage, clipped: [Bool])? = list.allSatisfy(\.isPointwise) ? nil : try sensor()
         let stored = try picture.stored()
         var bits = [UInt32](repeating: 0, count: (w * h * planes + 31) / 32)
-        var linear = [Float](repeating: 0, count: whole == nil ? rowsPerStrip * w * planes : 0)
+        // A strip of the linear picture, where it is in the active area.
+        var strip = RawImage(width: w, height: whole == nil ? rowsPerStrip : 0, planes: planes)
         var halves = [UInt16](repeating: 0, count: rowsPerStrip * w * channels)
         var any = false
         let levels = clipLevels, bayer = n.cfa != nil
@@ -421,7 +424,7 @@ public final class RawDeveloper: Sendable {
                             }
                         }
                     } else {
-                        linear.withUnsafeMutableBufferPointer { l in
+                        strip.samples.withUnsafeMutableBufferPointer { l in
                             let lp = l.baseAddress!
                             RawDeveloper.linearize(n, stored, rows: rows, into: lp)
                             let marked = RawDeveloper.mark(first: first, count: count, into: b.baseAddress!) { i in
@@ -432,7 +435,14 @@ public final class RawDeveloper: Sendable {
                                 return v >= levels[bayer ? (pixel / w & 1) * 2 + (pixel % w & 1) : i % planes]
                             }
                             if marked { any = true }
-                            RawDeveloper.halve(lp, rows: rows.count, width: w, planes: planes, channels: channels, into: out.baseAddress!)
+                        }
+                        if !list.isEmpty {
+                            strip.height = rows.count
+                            strip.origin = (0, top)
+                            apply(list, to: &strip, bounds: (w, h), stage: 2)
+                        }
+                        strip.samples.withUnsafeBufferPointer { l in
+                            RawDeveloper.halve(l.baseAddress!, rows: rows.count, width: w, planes: planes, channels: channels, into: out.baseAddress!)
                         }
                     }
                 }

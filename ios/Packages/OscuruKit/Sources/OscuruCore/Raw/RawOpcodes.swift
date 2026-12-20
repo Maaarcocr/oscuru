@@ -387,6 +387,15 @@ extension RawOpcode {
         }
     }
 
+    /// Whether the opcode changes each sample from that sample alone (and its place), so that it
+    /// can run on any part of the picture on its own; the bad-pixel fixes read their neighbours.
+    package var isPointwise: Bool {
+        switch operation {
+        case .fixBadPixelsConstant, .fixBadPixelsList: return false
+        default: return true
+        }
+    }
+
     /// Applies a pointwise or local opcode to `image`, part of a stage image `bounds` big. `cfa`
     /// is the mosaic's pattern from the stage image's origin (for the bad-pixel fixes); `stage` is
     /// 1 for the stored samples (logical range 0…65535) or 2 and 3 after linearization (0…1, but
