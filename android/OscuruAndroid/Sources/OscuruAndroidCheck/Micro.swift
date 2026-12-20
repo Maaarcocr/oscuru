@@ -91,6 +91,8 @@ enum Micro {
             time("copy to \(name)", copy(name), input: in32, output: format)
         }
         time("copy rgba16f to rgba16float", copy("rgba16float"), input: in16, output: .rgba16Float)
+        // 5. What a pass costs before its work, and what lowers it (MicroPasses.swift).
+        try runPasses(repeats: repeats)
     }
 
     static let header = """
