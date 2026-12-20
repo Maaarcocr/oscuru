@@ -57,6 +57,28 @@ if ProcessInfo.processInfo.environment["OSCURU_MICRO"] != nil {
     try Micro.run()
     exit(0)
 }
+if let compare = ProcessInfo.processInfo.environment["OSCURU_COMPARE"] {
+    // OSCURU_COMPARE=<a>:<b>: how two dumped pictures (OSCURU_BENCH_DUMP) differ, in 8-bit levels.
+    let files = compare.split(separator: ":").map { try! Data(contentsOf: URL(fileURLWithPath: String($0))) }
+    guard files.count == 2, files[0].count == files[1].count else {
+        print("compare: the pictures differ in size")
+        exit(1)
+    }
+    var most = 0, differing = 0, total = 0
+    files[0].withUnsafeBytes { a in
+        files[1].withUnsafeBytes { b in
+            for i in 0..<a.count where i % 4 != 3 {
+                let d = abs(Int(a[i]) - Int(b[i]))
+                if d > 0 { differing += 1 }
+                most = max(most, d)
+                total += d
+            }
+        }
+    }
+    let values = files[0].count / 4 * 3
+    print(String(format: "compare: %d of %d values differ (%.4f%%), at most by %d, mean %.6f levels", differing, values, Double(differing) * 100 / Double(values), most, Double(total) / Double(values)))
+    exit(0)
+}
 if let bench = ProcessInfo.processInfo.environment["OSCURU_BENCH"] {
     // OSCURU_BENCH=<dng>[:<repeats>]: the photo opened and drawn as a card (1400) and whole (as
     // Save draws it), each time from a fresh opening, with each run's time and a hash of its pixels
@@ -91,6 +113,10 @@ if let bench = ProcessInfo.processInfo.environment["OSCURU_BENCH"] {
             var hash: UInt64 = 0xcbf29ce484222325
             bitmap.pixels.withUnsafeBytes { for byte in $0 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 } }
             times.append(drawn)
+            if run == 0, let dump = ProcessInfo.processInfo.environment["OSCURU_BENCH_DUMP"] {
+                // OSCURU_BENCH_DUMP=<folder>: the first run's pixels, for OSCURU_COMPARE.
+                try bitmap.pixels.write(to: URL(fileURLWithPath: dump).appending(path: "edge-\(Int(edge)).rgba"))
+            }
             print(String(format: "bench: edge %.0f run %d: opened in %.0f ms, drawn %d×%d in %.0f ms, pixels %016llx", edge, run, opened * 1000, bitmap.width, bitmap.height, drawn * 1000, hash))
         }
         let sorted = times.dropFirst().sorted()
