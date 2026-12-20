@@ -773,11 +773,13 @@ object RawCamera {
                 }
                 val characteristics = lens.characteristics.takeIf(::fits)
                     ?: throw IllegalStateException("${lens.label}× gave a ${shot.width}×${shot.height} RAW frame its ${lens.rawSize} sensor can't have")
+                val ready = System.nanoTime()
                 val out = ByteArrayOutputStream(shot.width * shot.height * 2 + 65536)
                 DngCreator(characteristics, metadata).use { creator ->
                     creator.setOrientation(orientation)
                     creator.writeImage(out, shot)
                 }
+                val written = System.nanoTime()
                 val time = metadata.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
                 val iso = metadata.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
                 // A Pixel meters its RAW frames up to three stops darker than the picture it shows,
@@ -787,7 +789,7 @@ object RawCamera {
                 val rawLevel = rawLevel(shot, metadata, lens)
                 val baseline = if (exposure == null && rawLevel != null && rawLevel > 0 && seen > 0) baseline(rawLevel, seen) else 0.0
                 val dng = if (abs(baseline) > 0.05) Dng.withBaselineExposure(out.toByteArray(), baseline) else out.toByteArray()
-                Log.i("Oscuru", "Camera: shot ${shot.width}×${shot.height} on ${lens.id} at $time ns, ISO $iso, RAW level ${rawLevel?.let { "%.4f".format(java.util.Locale.ROOT, it) }}, viewfinder ${"%.4f".format(java.util.Locale.ROOT, seen)}, baseline ${"%.2f".format(java.util.Locale.ROOT, baseline)} EV, EXIF orientation $orientation, ${dng.size / 1_000_000} MB DNG in ${(System.nanoTime() - began) / 1_000_000} ms")
+                Log.i("Oscuru", "Camera: shot ${shot.width}×${shot.height} on ${lens.id} at $time ns, ISO $iso, RAW level ${rawLevel?.let { "%.4f".format(java.util.Locale.ROOT, it) }}, viewfinder ${"%.4f".format(java.util.Locale.ROOT, seen)}, baseline ${"%.2f".format(java.util.Locale.ROOT, baseline)} EV, EXIF orientation $orientation, ${dng.size / 1_000_000} MB DNG in ${(System.nanoTime() - began) / 1_000_000} ms (frame and record after ${(ready - began) / 1_000_000} ms, DngCreator ${(written - ready) / 1_000_000} ms)")
                 Result.success(Shot(dng, time, iso, seenMedian))
             } catch (e: Throwable) {
                 // DngCreator throws AssertionError, not only exceptions: never lose the app over a shot.
