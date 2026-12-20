@@ -68,6 +68,7 @@ public final class GPU: @unchecked Sendable {
 
     private let kernelLock = NSLock()
     private var kernels: [KernelKey: Kernel] = [:]
+    private var drawKernels: [String: DrawKernel] = [:]
     /// The buffers pictures are read back into, kept from run to run.
     let readables = ReadableBuffers()
 
@@ -376,6 +377,64 @@ public final class GPU: @unchecked Sendable {
         }
     }
 
+    /// A program to draw over whole pictures (`DrawKernel`) from WGSL source with `vertex` and
+    /// `fragment` entry points, writing to targets of `targets`' formats; compiled once and kept.
+    public func drawKernel(_ source: String, targets: [PixelFormat], label: String) throws -> DrawKernel {
+        let key = targets.map(\.wgsl).joined(separator: ",") + "\n" + source
+        if let cached = kernelLock.withLock({ drawKernels[key] }) { return cached }
+        let resolved = try KernelLibrary.resolveIncludes(source)
+        return try lock.withLock {
+            if let cached = kernelLock.withLock({ drawKernels[key] }) { return cached }
+            let kernel = try checked("compiling \(label)") {
+                let module: WGPUShaderModule? = withStringView(resolved) { code in
+                    var wgsl = WGPUShaderSourceWGSL()
+                    wgsl.chain.sType = WGPUSType_ShaderSourceWGSL
+                    wgsl.code = code
+                    return withUnsafeMutablePointer(to: &wgsl) { source in
+                        withStringView(label) { name in
+                            var descriptor = WGPUShaderModuleDescriptor()
+                            descriptor.nextInChain = UnsafeMutableRawPointer(source).assumingMemoryBound(to: WGPUChainedStruct.self)
+                            descriptor.label = name
+                            return wgpuDeviceCreateShaderModule(device, &descriptor)
+                        }
+                    }
+                }
+                guard let module else { throw GPUError.invalid("\(label) could not be compiled") }
+                defer { wgpuShaderModuleRelease(module) }
+                var colourTargets = targets.map { format -> WGPUColorTargetState in
+                    var target = CWebGPUColorTargetState()
+                    target.format = format.wgpu
+                    return target
+                }
+                let pipeline: WGPURenderPipeline? = withStringView("vertex") { vertex in
+                    withStringView("fragment") { fragmentEntry in
+                        withStringView(label) { name in
+                            colourTargets.withUnsafeMutableBufferPointer { list in
+                                var fragment = CWebGPUFragmentState()
+                                fragment.module = module
+                                fragment.entryPoint = fragmentEntry
+                                fragment.targetCount = list.count
+                                fragment.targets = UnsafePointer(list.baseAddress)
+                                return withUnsafePointer(to: &fragment) { fragmentState in
+                                    var descriptor = CWebGPURenderPipelineDescriptor()
+                                    descriptor.label = name
+                                    descriptor.vertex.module = module
+                                    descriptor.vertex.entryPoint = vertex
+                                    descriptor.fragment = fragmentState
+                                    return wgpuDeviceCreateRenderPipeline(device, &descriptor)
+                                }
+                            }
+                        }
+                    }
+                }
+                guard let pipeline else { throw GPUError.invalid("\(label) could not be made a pipeline") }
+                return DrawKernel(pipeline: DrawPipeline(pipeline), targets: targets, label: label)
+            }
+            kernelLock.withLock { drawKernels[key] = kernel }
+            return kernel
+        }
+    }
+
     /// Saves the pipelines a second after the last compile of a run, away from the work that
     /// compiled them (a photo's first development compiles several, and each save took 30 to 40 ms
     /// on the Pixel 10 Pro, in that development's way). Reading a pipeline cache needs no hold on
@@ -606,6 +665,7 @@ public final class GPU: @unchecked Sendable {
             let name: String, size: String
             switch operation {
             case .dispatch(let kernel, let groups, _): (name, size) = (kernel.label, "\(groups.0)×\(groups.1)×\(groups.2) groups")
+            case .draw(let kernel, let targets, _): (name, size) = (kernel.label, "drawn \(targets.first?.width ?? 0)×\(targets.first?.height ?? 0)")
             case .copy(let source, let region, _, _, _): (name, size) = ("copy", "\(region.width)×\(region.height) \(source.format)")
             case .read(let texture, let readback, _): (name, size) = ("read back", "\(readback.region.width)×\(readback.region.height) \(texture.format)")
             }
