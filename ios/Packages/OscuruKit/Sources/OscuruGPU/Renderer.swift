@@ -164,7 +164,7 @@ public final class FrameRender: @unchecked Sendable {
             let (pw, ph) = ReferenceRenderer.proxySize(width: width, height: height, edge: plan.proxyEdge)
             let first = try RenderPass(
                 renderer: renderer, plan: plan, source: source, width: 2 * pw, height: 2 * ph, mattes: mattes, output: .linear, transients: transients,
-                keepsFields: true)
+                keepsFields: true, developingAs: pass)
             var commands = Commands()
             let result = try first.execute(region: first.bounds, coarse: nil, commands: &commands)
             // Only its fields and masks are wanted, not its picture, nor what it worked out on the

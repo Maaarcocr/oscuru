@@ -12,11 +12,18 @@ import OscuruGPU
 /// OSCURU_WARM_UP=1 runs the launch's warm-up alone, naming each kernel it compiles.
 /// OSCURU_PROMPT asks for something else ("Darken the sky": a masked edit; the sky is the top
 /// third, standing in for SAM 3.1).
+/// OSCURU_RESOURCES=<folder> reads the package's files from <folder>/<module>/..., as the app
+/// unpacks them (android/build-swift.sh's assets/oscuru): where SwiftPM's bundles aren't beside the
+/// tool, as on a phone through adb.
+if let resources = ProcessInfo.processInfo.environment["OSCURU_RESOURCES"] {
+    Resources.loader = FolderResources(root: URL(fileURLWithPath: resources, isDirectory: true))
+}
 /// OSCURU_GPU_PROFILE=1 times each render's steps one at a time (GPU.profile); =steps also prints each step.
 if let profile = ProcessInfo.processInfo.environment["OSCURU_GPU_PROFILE"] {
     GPU.profile = { print($0) }
     GPU.profileSteps = profile == "steps"
 }
+/// OSCURU_BENCH=<dng>[:<repeats>] times the developer (see below).
 /// OSCURU_TRACE=1 prints each kernel compiled and each run (GPU.trace).
 if ProcessInfo.processInfo.environment["OSCURU_TRACE"] != nil { GPU.trace = { print($0) } }
 if ProcessInfo.processInfo.environment["OSCURU_WARM_UP"] != nil {
@@ -36,6 +43,47 @@ if let match = ProcessInfo.processInfo.environment["OSCURU_MATCH"] {
     let library = await Library(root: folder, engine: KeepingEngine(AndroidEngine()))
     let document = try! await library.add(from: URL(fileURLWithPath: String(parts[0])), viewfinder: Double(parts[1])!, opening: true)
     print("baseline exposure added: \(document.info.defaults.baselineExposure ?? 0)")
+    exit(0)
+}
+if let bench = ProcessInfo.processInfo.environment["OSCURU_BENCH"] {
+    // OSCURU_BENCH=<dng>[:<repeats>]: the photo opened and drawn as a card (1400) and whole (as
+    // Save draws it), each time from a fresh opening, with each run's time and a hash of its pixels
+    // (the same hash means the same picture). For timing a change to the developer on a phone.
+    let parts = bench.split(separator: ":")
+    let url = URL(fileURLWithPath: String(parts[0]))
+    let repeats = parts.count > 1 ? Int(parts[1]) ?? 4 : 4
+    let engine = AndroidEngine()
+    engine.warmUp()
+    if ProcessInfo.processInfo.environment["OSCURU_BENCH_SAVE"] != nil {
+        // As the app saves: the photo shown first, then drawn whole from the same opening.
+        let info = try engine.open(id: "shown", url: url)
+        let state = EditingState(defaults: info.defaults)
+        _ = try engine.render(id: "shown", state: state, defaults: info.defaults, maxEdge: 1400)
+        print("bench: shown")
+        let started = Date()
+        _ = try engine.render(id: "shown", state: state, defaults: info.defaults, maxEdge: 0)
+        print(String(format: "bench: saved in %.0f ms", Date().timeIntervalSince(started) * 1000))
+        exit(0)
+    }
+    for edge in [1400.0, 0] {
+        var times: [Double] = []
+        for run in 0..<repeats {
+            let id = "bench-\(run)-\(edge)"
+            let opening = Date()
+            let info = try engine.open(id: id, url: url)
+            let opened = Date().timeIntervalSince(opening)
+            let started = Date()
+            let bitmap = try engine.render(id: id, state: EditingState(defaults: info.defaults), defaults: info.defaults, maxEdge: edge)
+            let drawn = Date().timeIntervalSince(started)
+            engine.close(id: id)
+            var hash: UInt64 = 0xcbf29ce484222325
+            bitmap.pixels.withUnsafeBytes { for byte in $0 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 } }
+            times.append(drawn)
+            print(String(format: "bench: edge %.0f run %d: opened in %.0f ms, drawn %d×%d in %.0f ms, pixels %016llx", edge, run, opened * 1000, bitmap.width, bitmap.height, drawn * 1000, hash))
+        }
+        let sorted = times.dropFirst().sorted()
+        print(String(format: "bench: edge %.0f median %.0f ms (first run %.0f ms)", edge, (sorted.isEmpty ? times[0] : sorted[sorted.count / 2]) * 1000, times[0] * 1000))
+    }
     exit(0)
 }
 if ProcessInfo.processInfo.environment["OSCURU_GPU_PROBE"] != nil {
