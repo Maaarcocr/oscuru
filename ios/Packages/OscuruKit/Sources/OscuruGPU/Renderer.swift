@@ -109,8 +109,10 @@ public final class Renderer: @unchecked Sendable {
     /// Compiles the kernels every picture needs before the first one is asked for: the fused
     /// per-pixel kernel, for pictures read back (8-bit) and kept (32-bit float). A phone's driver can
     /// take seconds over each (3.5 s on the Pixel 10 Pro), which a first photo would otherwise wait for.
+    /// Also the short blur a dark photo's first picture needs (15 to 37 ms on the Pixel).
     public func warmUp() throws {
         for format in [PixelFormat.rgba32Float, .rgba8Unorm] { _ = try kernel("render", "run", format: format) }
+        for format in [PixelFormat.rg32Float, .r32Float] { _ = try kernel("blur", "blur_short", format: format) }
     }
 
     /// A kernel of OscuruGPU's library, compiled once.

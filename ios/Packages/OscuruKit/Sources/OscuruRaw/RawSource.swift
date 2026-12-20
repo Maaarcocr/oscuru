@@ -32,7 +32,8 @@ public final class RawSource: SceneSource, @unchecked Sendable {
     /// Makes the working textures every development of a Bayer file with noise reduction shares
     /// (RawTextures.shared), at the largest work area's size, so that the first development after
     /// launch doesn't wait for them (36 to 67 ms on the Pixel 10 Pro, and the noise reduction's
-    /// lattices). For a warm-up, when the photos to come are likely camera files.
+    /// lattices), nor for the kernels below. For a warm-up, when the photos to come are likely
+    /// camera files.
     public static func prepareWorkTextures(gpu: GPU) throws {
         // A work area is at most √mostWorkPixels on a side, and up to 3 more to start on a lattice.
         let side = Int(Double(defaultWorkPixels).squareRoot()) + 4
@@ -43,6 +44,15 @@ public final class RawSource: SceneSource, @unchecked Sendable {
         need.reduces = true
         need.noise = (side, side)
         _ = try RawTextures.shared(gpu: gpu, need)
+        // And the kernels of the noise reduction on every pixel (a dark photo's every picture, any
+        // photo's at its own size), which a warm-up's small photo drawn for the screen doesn't run.
+        let states = RawWork.noiseStates, levels = RawWork.noiseLevels
+        let kernels: [(String, PixelFormat?)] = [
+            ("noise_luma_guide", nil), ("noise_luma_finest", .rg32Float), ("noise_lattice_means", levels), ("noise_lattice_luma", .rg32Float),
+            ("noise_lattice_gain", nil), ("noise_luma_return", .rg32Float), ("noise_lattice_chroma", states), ("noise_chroma_return", .rg32Float),
+        ]
+        for (name, format) in kernels { _ = try RawKernels.kernel(gpu, name, format: format) }
+        _ = try RawKernels.kernel(gpu, "noise_end")
     }
 
     let file: RawFile
@@ -425,7 +435,8 @@ extension RawSource {
         var samples = [UInt16](repeating: 0, count: width * height)
         for y in 0..<height {
             for x in 0..<width {
-                samples[y * width + x] = UInt16(64 + (x * 900 / width + y * 50 / height) % 960)
+                // A corner clipped, as bright skies and lamps are, for the highlight field's kernels.
+                samples[y * width + x] = x < width / 8 && y < height / 8 ? 1023 : UInt16(64 + (x * 900 / width + y * 50 / height) % 960)
             }
         }
         return writer.data(samples: samples)
