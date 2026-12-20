@@ -144,6 +144,8 @@ public final class GPU: @unchecked Sendable {
     /// waited for on its own, and the time each kernel took in all is told here once the run is
     /// done. Slow; never on in use.
     nonisolated(unsafe) public static var profile: (@Sendable (String) -> Void)?
+    /// With `profile`, also each step's own time, in order (where a chain of steps slows down).
+    nonisolated(unsafe) public static var profileSteps = false
 
     /// Where to keep compiled pipelines between launches, so a kernel the driver compiled once (the
     /// renderer's takes seconds on a phone) opens at once next time; nil keeps none. Only where the
@@ -577,16 +579,17 @@ public final class GPU: @unchecked Sendable {
         for operation in commands.operations {
             var one = Commands()
             one.operations = [operation]
-            let name: String
+            let name: String, size: String
             switch operation {
-            case .dispatch(let kernel, _, _): name = kernel.label
-            case .copy: name = "copy"
-            case .read: name = "read back"
+            case .dispatch(let kernel, let groups, _): (name, size) = (kernel.label, "\(groups.0)×\(groups.1)×\(groups.2) groups")
+            case .copy(let source, let region, _, _, _): (name, size) = ("copy", "\(region.width)×\(region.height) \(source.format)")
+            case .read(let texture, let readback, _): (name, size) = ("read back", "\(readback.region.width)×\(readback.region.height) \(texture.format)")
             }
             let start = DispatchTime.now().uptimeNanoseconds
             let readbacks = try checked(label.isEmpty ? "running work" : label) { try encodeAndSubmit(one, label: label) }
             try finish(readbacks)
             let spent = DispatchTime.now().uptimeNanoseconds - start
+            if GPU.profileSteps { profile("GPU step: \(String(format: "%6.2f", Double(spent) / 1e6)) ms  \(name)  \(size)") }
             totals[name, default: (0, 0)].ns += spent
             totals[name, default: (0, 0)].count += 1
         }

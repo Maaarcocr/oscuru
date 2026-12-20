@@ -12,8 +12,11 @@ import OscuruGPU
 /// OSCURU_WARM_UP=1 runs the launch's warm-up alone, naming each kernel it compiles.
 /// OSCURU_PROMPT asks for something else ("Darken the sky": a masked edit; the sky is the top
 /// third, standing in for SAM 3.1).
-/// OSCURU_GPU_PROFILE=1 times each render's steps one at a time (GPU.profile).
-if ProcessInfo.processInfo.environment["OSCURU_GPU_PROFILE"] != nil { GPU.profile = { print($0) } }
+/// OSCURU_GPU_PROFILE=1 times each render's steps one at a time (GPU.profile); =steps also prints each step.
+if let profile = ProcessInfo.processInfo.environment["OSCURU_GPU_PROFILE"] {
+    GPU.profile = { print($0) }
+    GPU.profileSteps = profile == "steps"
+}
 /// OSCURU_TRACE=1 prints each kernel compiled and each run (GPU.trace).
 if ProcessInfo.processInfo.environment["OSCURU_TRACE"] != nil { GPU.trace = { print($0) } }
 if ProcessInfo.processInfo.environment["OSCURU_WARM_UP"] != nil {
