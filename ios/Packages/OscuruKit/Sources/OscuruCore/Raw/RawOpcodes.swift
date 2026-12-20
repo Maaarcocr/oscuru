@@ -266,6 +266,18 @@ public struct GainMap: Equatable, Sendable {
         let bottom = at(r1, c0) * (1 - fc) + at(r1, c1) * fc
         return Float(top * (1 - fr) + bottom * fr)
     }
+
+    /// Where pixel i of `count` along an axis falls among the map's points: the points before and
+    /// after it and how far between them (as `gain` finds them).
+    func place(_ i: Int, of count: Int, vertical: Bool) -> (low: Int, high: Int, fraction: Double) {
+        let (origin, spacing, points) = vertical ? (originV, spacingV, pointsV) : (originH, spacingH, pointsH)
+        let f = spacing > 0 ? ((Double(i) + 0.5) / Double(count) - origin) / spacing : 0
+        if f <= 0 || points == 1 { return (0, 0, 0) }
+        let last = Double(points - 1)
+        if f >= last { return (points - 1, points - 1, 0) }
+        let low = Int(f)
+        return (low, low + 1, f - Double(low))
+    }
 }
 
 /// A lens warp from a DNG opcode: for each plane, where a pixel of the corrected image comes from
@@ -456,16 +468,33 @@ extension RawOpcode {
             let rows = (rect.maxY - firstRow + area.rowPitch - 1) / area.rowPitch
             let planes = area.plane..<min(area.plane + area.planes, image.planes)
             let (width, imagePlanes, origin) = (image.width, image.planes, image.origin)
+            let ceiling = top
+            // Where each column falls among the map's points, worked out once rather than for
+            // every sample (the same sums as `GainMap.gain`, so the same gains).
+            let columns = (rect.maxX - firstColumn + area.columnPitch - 1) / area.columnPitch
+            let across = (0..<columns).map { map.place(firstColumn + $0 * area.columnPitch, of: bounds.width, vertical: false) }
             image.samples.withUnsafeMutableBufferPointer { samples in
                 let base = samples.baseAddress!
-                Demosaic.rows(rows) { row in
-                    let sy = firstRow + row * area.rowPitch
-                    for plane in planes {
-                        var sx = firstColumn
-                        while sx < rect.maxX {
-                            let i = ((sy - origin.y) * width + sx - origin.x) * imagePlanes + plane
-                            base[i] = min(base[i] * map.gain(sx, sy, plane: plane, width: bounds.width, height: bounds.height), top)
-                            sx += area.columnPitch
+                map.gains.withUnsafeBufferPointer { g in
+                    across.withUnsafeBufferPointer { a in
+                        Demosaic.rows(rows) { row in
+                            let sy = firstRow + row * area.rowPitch
+                            let down = map.place(sy, of: bounds.height, vertical: true)
+                            for plane in planes {
+                                let mapPlane = min(plane, map.planes - 1)
+                                let row0 = g.baseAddress! + down.low * map.pointsH * map.planes + mapPlane
+                                let row1 = g.baseAddress! + down.high * map.pointsH * map.planes + mapPlane
+                                var i = ((sy - origin.y) * width + firstColumn - origin.x) * imagePlanes + plane
+                                let step = area.columnPitch * imagePlanes
+                                for c in 0..<columns {
+                                    let place = a[c]
+                                    let c0 = place.low * map.planes, c1 = place.high * map.planes, fc = place.fraction
+                                    let top = Double(row0[c0]) * (1 - fc) + Double(row0[c1]) * fc
+                                    let bottom = Double(row1[c0]) * (1 - fc) + Double(row1[c1]) * fc
+                                    base[i] = min(base[i] * Float(top * (1 - down.fraction) + bottom * down.fraction), ceiling)
+                                    i += step
+                                }
+                            }
                         }
                     }
                 }
