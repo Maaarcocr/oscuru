@@ -135,6 +135,20 @@ object RawCamera {
     private var made: Pair<Lens, Surface>? = null
     private var raw: ImageReader? = null
     private var meter: ImageReader? = null
+    /**
+     * The viewfinder's own RAW frames, the newest last, and the camera's record of each by its
+     * timestamp: a shot is the frame the sensor had just taken when the shutter was tapped (zero
+     * shutter lag), rather than one asked for then, which waited for the frames already in the
+     * camera's pipeline (about a quarter of a second on the Pixel 10 Pro, more in the dark).
+     * Frames on the RAW thread, records on the main thread: both under `streamLock`.
+     */
+    private val streamLock = Any()
+    private val streamed = ArrayDeque<Image>()
+    private val records = LinkedHashMap<Long, CaptureResult>()
+    /** Whether the viewfinder's request takes RAW frames too (not when the camera refuses it). */
+    @Volatile private var streaming = false
+    /** A shot asked for on its own (an exposure of its own): the frame with its timestamp goes to it. */
+    private var awaiting: Pair<Long?, (Image) -> Unit>? = null
 
     // What the person set: nil is the camera's.
     private var time: Long? = null
@@ -415,7 +429,11 @@ object RawCamera {
         meter?.close()
         meter = null
         val rawSize = lens.rawSize
-        val raw = ImageReader.newInstance(rawSize.width, rawSize.height, ImageFormat.RAW_SENSOR, 3).also { this.raw = it }
+        dropStreamed()
+        // The two newest frames kept, one being written as a shot, one arriving.
+        val raw = ImageReader.newInstance(rawSize.width, rawSize.height, ImageFormat.RAW_SENSOR, STREAMED + 2).also { this.raw = it }
+        raw.setOnImageAvailableListener({ reader -> arrived(reader) }, rawHandler)
+        streaming = true
         val meter = if (withMeter) ImageReader.newInstance(lens.meterSize.width, lens.meterSize.height, ImageFormat.YUV_420_888, 3).apply {
             setOnImageAvailableListener({ reader ->
                 // A reader closed meanwhile (the lens changed): that frame is simply not measured.
@@ -468,6 +486,7 @@ object RawCamera {
         this.raw = null
         this.meter = null
         last = null
+        rawHandler.post { dropStreamed() }
         if (session == null && device == null && raw == null && meter == null) return
         control.post {
             val started = System.nanoTime()
@@ -484,6 +503,7 @@ object RawCamera {
     }
 
     private fun forget() {
+        rawHandler.post { dropStreamed() }
         made = null
         session = null
         device = null
@@ -497,6 +517,8 @@ object RawCamera {
     /** A request for the lens in use, with what the person set. */
     /** The longest frame the viewfinder shows: a longer time set is shown at this time with the ISO raised to match. */
     private const val LONGEST_VIEWFINDER_FRAME = 125_000_000L
+    /** How many of the viewfinder's newest RAW frames are kept for a shot. */
+    private const val STREAMED = 2
 
     private fun request(template: Int, exposure: Pair<Long, Int>? = null): CaptureRequest.Builder {
         val device = device!!
@@ -555,7 +577,14 @@ object RawCamera {
     private val watching = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
             val physical = lens?.physical
-            last = physical?.let { result.physicalCameraResults[it] } ?: result
+            val own = physical?.let { result.physicalCameraResults[it] } ?: result
+            last = own
+            if (streaming) own.get(CaptureResult.SENSOR_TIMESTAMP)?.let { stamp ->
+                synchronized(streamLock) {
+                    records[stamp] = own
+                    while (records.size > 8) records.remove(records.keys.first())
+                }
+            }
             read()
         }
     }
@@ -568,6 +597,20 @@ object RawCamera {
             val builder = request(CameraDevice.TEMPLATE_PREVIEW)
             builder.addTarget(surface)
             meter?.let { builder.addTarget(it.surface) }
+            val raw = raw
+            if (streaming && raw != null) {
+                builder.addTarget(raw.surface)
+                shading(builder)
+                try {
+                    session.setRepeatingRequest(builder.build(), watching, main)
+                    return
+                } catch (e: Exception) {
+                    // Shots are then asked for when tapped.
+                    Log.w("Oscuru", "Camera: the viewfinder can't take RAW frames too; shots wait for their own frame", e)
+                    streaming = false
+                    builder.removeTarget(raw.surface)
+                }
+            }
             session.setRepeatingRequest(builder.build(), watching, main)
         } catch (e: Exception) {
             Log.w("Oscuru", "Camera: the viewfinder stopped", e)
@@ -757,38 +800,64 @@ object RawCamera {
         else -> 1
     }
 
-    /** One RAW frame at `exposure` (or what is set), as a DNG; `started` once the shutter has closed. Answers on the main thread. */
-    private fun shoot(exposure: Pair<Long, Int>?, started: () -> Unit, done: (Result<Shot>) -> Unit) {
+    /** The lens's shading, written into the DNG for the engine to correct. */
+    private fun shading(builder: CaptureRequest.Builder) {
+        builder.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
+        lens?.physical?.let { builder.setPhysicalCameraKey(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON, it) }
+    }
+
+    /** A RAW frame arrived (RAW thread): a shot's own, or the viewfinder's, kept a moment for a shot. */
+    private fun arrived(reader: ImageReader) {
+        val image = try { reader.acquireNextImage() } catch (e: IllegalStateException) { null } ?: return
+        val waiting = awaiting
+        if (waiting != null && waiting.first == image.timestamp) {
+            awaiting = null
+            return waiting.second(image)
+        }
+        synchronized(streamLock) {
+            streamed.addLast(image)
+            while (streamed.size > STREAMED) streamed.removeFirst().close()
+        }
+    }
+
+    /** RAW thread. */
+    private fun dropStreamed() {
+        synchronized(streamLock) {
+            while (streamed.isNotEmpty()) streamed.removeFirst().close()
+            records.clear()
+        }
+        awaiting = null
+    }
+
+    /** The newest viewfinder frame whose record has come, taken out of the kept ones (RAW thread). */
+    private fun newestStreamed(): Pair<Image, CaptureResult>? = synchronized(streamLock) {
+        val image = streamed.lastOrNull { records.containsKey(it.timestamp) } ?: return@synchronized null
+        streamed.remove(image)
+        image to records[image.timestamp]!!
+    }
+
+    /**
+     * One RAW frame at `exposure` (or what is set), as a DNG; `started` once the shutter has
+     * closed. With what is set, and the viewfinder showing it as set (not a longer time than a
+     * live view takes), the frame is the viewfinder's newest; else one taken now. Answers on the
+     * main thread.
+     */
+    private fun shoot(exposure: Pair<Long, Int>?, fromViewfinder: Boolean, started: () -> Unit, done: (Result<Shot>) -> Unit) {
         val session = session ?: return done(Result.failure(IllegalStateException("The camera isn't running")))
         val lens = lens!!
         val reader = raw ?: return done(Result.failure(IllegalStateException("The camera isn't running")))
         val began = System.nanoTime()
-        val builder = try {
-            request(CameraDevice.TEMPLATE_STILL_CAPTURE, exposure)
-        } catch (e: Exception) {
-            return done(Result.failure(e))
-        }
-        builder.addTarget(reader.surface)
-        surface?.let { builder.addTarget(it) }
-        // The lens's shading, written into the DNG for the engine to correct.
-        builder.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
-        lens.physical?.let { builder.setPhysicalCameraKey(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON, it) }
         val orientation = exifOrientation(lens)
         val seen = shown
         val seenMedian = shownMedian
-        // Both met on the RAW thread: the frame and the camera's record of it.
-        var result: CaptureResult? = null
-        var image: Image? = null
+        val asShown = fromViewfinder && exposure == null && streaming && (time ?: 0L) <= LONGEST_VIEWFINDER_FRAME
         var finished = false
         fun finish(outcome: Result<Shot>) {
             finished = true
-            reader.setOnImageAvailableListener(null, null)
             main.post { done(outcome) }
         }
-        fun write() {
-            val shot = image ?: return
-            val metadata = result ?: return
-            if (finished) return
+        fun write(shot: Image, metadata: CaptureResult) {
+            if (finished) return shot.close()
             val outcome = try {
                 // DngCreator needs the characteristics of the sensor that took the frame.
                 fun fits(c: CameraCharacteristics): Boolean {
@@ -815,7 +884,7 @@ object RawCamera {
                 val rawLevel = rawLevel(shot, metadata, lens)
                 val baseline = if (exposure == null && rawLevel != null && rawLevel > 0 && seen > 0) baseline(rawLevel, seen) else 0.0
                 val dng = if (abs(baseline) > 0.05) Dng.withBaselineExposure(out.bytes, baseline, out.length) else out.toByteArray()
-                Log.i("Oscuru", "Camera: shot ${shot.width}×${shot.height} on ${lens.id} at $time ns, ISO $iso, RAW level ${rawLevel?.let { "%.4f".format(java.util.Locale.ROOT, it) }}, viewfinder ${"%.4f".format(java.util.Locale.ROOT, seen)}, baseline ${"%.2f".format(java.util.Locale.ROOT, baseline)} EV, EXIF orientation $orientation, ${dng.size / 1_000_000} MB DNG in ${(System.nanoTime() - began) / 1_000_000} ms (frame and record after ${(ready - began) / 1_000_000} ms, DngCreator ${(written - ready) / 1_000_000} ms)")
+                Log.i("Oscuru", "Camera: shot ${shot.width}×${shot.height} on ${lens.id} at $time ns, ISO $iso, RAW level ${rawLevel?.let { "%.4f".format(java.util.Locale.ROOT, it) }}, viewfinder ${"%.4f".format(java.util.Locale.ROOT, seen)}, baseline ${"%.2f".format(java.util.Locale.ROOT, baseline)} EV, EXIF orientation $orientation, ${if (asShown) "the viewfinder's frame" else "its own frame"}, ${dng.size / 1_000_000} MB DNG in ${(System.nanoTime() - began) / 1_000_000} ms (frame and record after ${(ready - began) / 1_000_000} ms, DngCreator ${(written - ready) / 1_000_000} ms)")
                 Result.success(Shot(dng, time, iso, seenMedian))
             } catch (e: Throwable) {
                 // DngCreator throws AssertionError, not only exceptions: never lose the app over a shot.
@@ -826,41 +895,83 @@ object RawCamera {
             }
             finish(outcome)
         }
-        reader.setOnImageAvailableListener({
-            val taken = try { it.acquireNextImage() } catch (e: IllegalStateException) { null } ?: return@setOnImageAvailableListener
-            Log.i("Oscuru", "Camera: the shot's frame arrived after ${(System.nanoTime() - began) / 1_000_000} ms")
-            if (finished || image != null) return@setOnImageAvailableListener taken.close()
-            image = taken
-            write()
-        }, rawHandler)
+        if (asShown) {
+            rawHandler.post {
+                val frame = newestStreamed()
+                if (frame == null) {
+                    // No frame yet (the camera just started): one of its own.
+                    main.post { shootOwn(session, lens, reader, exposure, began, started, ::write, ::finish) }
+                    return@post
+                }
+                main.post(started)
+                write(frame.first, frame.second)
+            }
+            return
+        }
+        shootOwn(session, lens, reader, exposure, began, started, ::write, ::finish)
+    }
+
+    /** A frame asked for now (main thread): its image and its record met on the RAW thread. */
+    private fun shootOwn(
+        session: CameraCaptureSession, lens: Lens, reader: ImageReader, exposure: Pair<Long, Int>?, began: Long, started: () -> Unit,
+        write: (Image, CaptureResult) -> Unit, finish: (Result<Shot>) -> Unit,
+    ) {
+        val builder = try {
+            request(CameraDevice.TEMPLATE_STILL_CAPTURE, exposure)
+        } catch (e: Exception) {
+            return finish(Result.failure(e))
+        }
+        builder.addTarget(reader.surface)
+        surface?.let { builder.addTarget(it) }
+        shading(builder)
+        // Both met on the RAW thread: the frame and the camera's record of it.
+        var result: CaptureResult? = null
+        var image: Image? = null
+        var failed = false
+        fun meet() {
+            val shot = image ?: return
+            val metadata = result ?: return
+            write(shot, metadata)
+        }
         try {
             session.capture(builder.build(), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
                     Log.i("Oscuru", "Camera: the shot's exposure started ${(System.nanoTime() - began) / 1_000_000} ms after the tap reached the camera")
                     main.post(started)
+                    val take = { taken: Image ->
+                        Log.i("Oscuru", "Camera: the shot's frame arrived after ${(System.nanoTime() - began) / 1_000_000} ms")
+                        if (failed) taken.close() else {
+                            image = taken
+                            meet()
+                        }
+                    }
+                    // Its frame may have come first, among the viewfinder's.
+                    val early = synchronized(streamLock) { streamed.firstOrNull { it.timestamp == timestamp }?.also { streamed.remove(it) } }
+                    if (early != null) take(early) else awaiting = timestamp to take
                 }
 
                 override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, total: TotalCaptureResult) {
                     result = lens.physical?.let { total.physicalCameraResults[it] } ?: total
-                    write()
+                    meet()
                 }
 
                 override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
-                    if (finished) return
+                    if (failed) return
+                    failed = true
+                    awaiting = null
                     Log.w("Oscuru", "Camera: the camera dropped the shot (reason ${failure.reason})")
                     image?.close()
                     finish(Result.failure(IllegalStateException("The camera dropped the shot")))
                 }
             }, rawHandler)
         } catch (e: Exception) {
-            reader.setOnImageAvailableListener(null, null)
             Log.w("Oscuru", "Camera: the shot failed", e)
-            done(Result.failure(e))
+            finish(Result.failure(e))
         }
     }
 
     private fun capture(id: Int) {
-        shoot(null, { reply(id, JSONObject().put("shutter", true)) }) { result ->
+        shoot(null, fromViewfinder = true, { reply(id, JSONObject().put("shutter", true)) }) { result ->
             // The viewfinder's level goes with it: the engine sets the photo as bright (AndroidEngine.matchingBrightness).
             result.fold({ last(id, JSONObject().put("viewfinder", it.viewfinder), it.dng) }, { fail(id, it.message ?: "The shot failed") })
         }
@@ -889,7 +1000,8 @@ object RawCamera {
             if (index == count) return last(id)
             val at = (System.nanoTime() - started) / 1e9
             val frame = exposure(index)
-            shoot(frame, {}) { result ->
+            // A burst's frames are taken from the tap on, each its own.
+            shoot(frame, fromViewfinder = false, {}) { result ->
                 result.fold({ shot ->
                     reply(id, JSONObject().put("frame", index + 1).put("at", at)
                         .put("time", if (shot.time > 0) shot.time / 1e9 else (frame?.first ?: 0L) / 1e9)

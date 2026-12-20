@@ -303,12 +303,18 @@ final class RawUpload: @unchecked Sendable {
         // Half floats, as the reference keeps the sensor: one channel for a mosaic, four (the last
         // unused) for three planes.
         let channels = n.planes == 1 ? 1 : 4
-        let picture = try gpu.texture(width: w, height: h, format: n.planes == 1 ? .r16Float : .rgba16Float, label: "raw sensor")
         let started = DispatchTime.now().uptimeNanoseconds
+        let picture = try gpu.texture(width: w, height: h, format: n.planes == 1 ? .r16Float : .rgba16Float, label: "raw sensor")
+        let made = DispatchTime.now().uptimeNanoseconds
+        var uploading: UInt64 = 0
         let (bits, any) = try developer.halfSensor(channels: channels) { rows, halves in
+            let writing = DispatchTime.now().uptimeNanoseconds
             try gpu.write(UnsafeRawBufferPointer(halves), rowBytes: w * channels * 2, to: picture, region: PixelRect(x: 0, y: rows.lowerBound, width: w, height: rows.count))
+            uploading += DispatchTime.now().uptimeNanoseconds - writing
         }
-        GPU.trace?("Raw: sensor linearized\(n.opcodes2.isEmpty ? "" : " with list 2") and uploaded in \((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000) ms")
+        let now = DispatchTime.now().uptimeNanoseconds
+        GPU.trace?(
+            "Raw: sensor linearized\(n.opcodes2.isEmpty ? "" : " with list 2") and uploaded in \((now - started) / 1_000_000) ms (texture made in \((made - started) / 1_000_000) ms, uploading \(uploading / 1_000_000) ms)")
         sensor = picture
         clipped = any ? ClippedRows(bits: bits, width: w, height: h, planes: n.planes) : nil
         let flags = try gpu.buffer(bytes: bits.count * 4, label: "raw clipped samples")
