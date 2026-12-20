@@ -17,7 +17,9 @@ struct PipelineCacheTests {
             let gpu = try GPU.open()
             let started = DispatchTime.now().uptimeNanoseconds
             _ = try gpu.kernel(file: "render", entry: "run", constants: ["FORMAT": PixelFormat.rgba32Float.wgsl])
-            return Double(DispatchTime.now().uptimeNanoseconds - started) / 1e9
+            let spent = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e9
+            gpu.savePipelineCacheNow()
+            return spent
         }
         let cold = try compile()
         let kept = try Data(contentsOf: GPU.pipelineCacheFile!)

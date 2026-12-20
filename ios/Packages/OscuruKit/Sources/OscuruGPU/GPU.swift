@@ -75,6 +75,8 @@ public final class GPU: @unchecked Sendable {
     private var pipelineCache: CWebGPUPipelineCache?
     /// The size of the data last written, so a compile that added nothing writes nothing.
     private var pipelineCacheSaved = 0
+    /// Compiles since the start, so that a save waits for a quiet moment after the last of a run.
+    private var compiles = 0
 
     private init(instance: WGPUInstance, adapter: WGPUAdapter, device: WGPUDevice, state: DeviceState, hasF16: Bool) {
         self.instance = instance
@@ -369,10 +371,29 @@ public final class GPU: @unchecked Sendable {
                 return Kernel(pipeline: Pipeline(pipeline), workgroupSize: size, label: name)
             }
             kernelLock.withLock { kernels[key] = kernel }
-            savePipelineCache()
+            schedulePipelineCacheSave()
             return kernel
         }
     }
+
+    /// Saves the pipelines a second after the last compile of a run, away from the work that
+    /// compiled them (a photo's first development compiles several, and each save took 30 to 40 ms
+    /// on the Pixel 10 Pro, in that development's way). Reading a pipeline cache needs no hold on
+    /// the device (Vulkan and Metal synchronize their caches themselves), so runs go on meanwhile.
+    private func schedulePipelineCacheSave() {
+        guard pipelineCache != nil, GPU.pipelineCacheFile != nil else { return }
+        let run = kernelLock.withLock { compiles += 1; return compiles }
+        GPU.cacheSaves.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, self.kernelLock.withLock({ self.compiles == run }) else { return }
+            self.savePipelineCache()
+        }
+    }
+
+    /// Saves the pipelines now, for tests.
+    func savePipelineCacheNow() { GPU.cacheSaves.sync { savePipelineCache() } }
+
+    /// Where pipeline caches are saved, one at a time.
+    private static let cacheSaves = DispatchQueue(label: "oscuru.gpu.pipeline-cache", qos: .utility)
 
     /// Writes the compiled pipelines to `GPU.pipelineCacheFile` (whole, so a reader never sees half).
     private func savePipelineCache() {

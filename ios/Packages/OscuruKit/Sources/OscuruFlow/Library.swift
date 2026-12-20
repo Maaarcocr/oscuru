@@ -105,11 +105,31 @@ public final class Library {
         from source: URL, name: String? = nil, framing: Crop? = nil, viewfinder: Double? = nil, shot: (set: FrameSet, frames: [Data])? = nil,
         opening: Bool = false
     ) async throws -> PhotoDocument {
-        let originalFile = "original.\(source.pathExtension.isEmpty ? "img" : source.pathExtension.lowercased())"
+        try await add(fileExtension: source.pathExtension, name: name, framing: framing, viewfinder: viewfinder, shot: shot, opening: opening) {
+            try FileManager.default.copyItem(at: source, to: $0)
+        }
+    }
+
+    /// `add(from:)` for a file in memory (a shot): written once, straight into the photo's folder,
+    /// off the main thread.
+    public func add(
+        _ contents: Data, fileExtension: String, framing: Crop? = nil, viewfinder: Double? = nil, shot: (set: FrameSet, frames: [Data])? = nil,
+        opening: Bool = false
+    ) async throws -> PhotoDocument {
+        try await add(fileExtension: fileExtension, framing: framing, viewfinder: viewfinder, shot: shot, opening: opening) {
+            try contents.write(to: $0)
+        }
+    }
+
+    private func add(
+        fileExtension: String, name: String? = nil, framing: Crop?, viewfinder: Double?, shot: (set: FrameSet, frames: [Data])?, opening: Bool,
+        put: @escaping @Sendable (URL) throws -> Void
+    ) async throws -> PhotoDocument {
+        let originalFile = "original.\(fileExtension.isEmpty ? "img" : fileExtension.lowercased())"
         let set = shot?.set
         let frames = shot?.frames ?? []
         return try await create(name: name, framing: framing, viewfinder: viewfinder, frames: set?.frames.count, opening: opening) { folder in
-            try FileManager.default.copyItem(at: source, to: folder.appending(path: originalFile))
+            try put(folder.appending(path: originalFile))
             if let set {
                 let kept = folder.appending(path: FrameSet.folder, directoryHint: .isDirectory)
                 try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: true)

@@ -215,7 +215,7 @@ public final class AppModel {
         }
     }
 
-    private static func ms(_ end: Date, _ start: Date) -> Int { Int(end.timeIntervalSince(start) * 1000) }
+    nonisolated private static func ms(_ end: Date, _ start: Date) -> Int { Int(end.timeIntervalSince(start) * 1000) }
 
     private func makeEditor(document: PhotoDocument, renderer: PhotoRenderer, transcript: Transcript) async -> PhotoEditor {
         let account = account
@@ -260,8 +260,15 @@ public final class AppModel {
         if let opening = transcripts[document.id] { return try await opening.value }
         let folder = library.conversationFolder(document.id)
         // Off the main thread: reading and writing the file waits on storage, and the main thread may be busy (a camera closing).
+        let asked = Date()
         let opening = Task.detached { () throws -> Transcript in
+            let started = Date()
             let transcript = try Transcript(folder: folder)
+            let read = Date()
+            defer {
+                Library.note?(
+                    "Conversation: started after \(AppModel.ms(started, asked)) ms, read in \(AppModel.ms(read, started)) ms, ready after \(AppModel.ms(Date(), read)) ms more")
+            }
             guard await transcript.isEmpty else { return transcript }
             try await transcript.append(.edit(.init(kind: .original, state: original)))
             return transcript
