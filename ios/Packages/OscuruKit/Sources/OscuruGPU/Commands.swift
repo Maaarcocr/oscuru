@@ -128,7 +128,6 @@ public final class Readback: @unchecked Sendable {
 public struct Commands: Sendable {
     enum Operation: @unchecked Sendable {
         case dispatch(Kernel, groups: (Int, Int, Int), bindings: [Binding])
-        case draw(DrawKernel, targets: [Texture], bindings: [Binding])
         case copy(Texture, PixelRect, to: Texture, at: (x: Int, y: Int), layer: Int)
         case read(Texture, Readback, layer: Int)
     }
@@ -153,11 +152,6 @@ public struct Commands: Sendable {
     /// Runs `kernel` once per pixel of `rect` (the kernel finds its rectangle in its params).
     public mutating func dispatch(_ kernel: Kernel, over rect: PixelRect, _ bindings: [Binding]) {
         dispatch(kernel, width: rect.width, height: rect.height, bindings)
-    }
-
-    /// Draws `kernel` over the whole of `targets` (all the same size), each pixel once.
-    public mutating func draw(_ kernel: DrawKernel, into targets: [Texture], _ bindings: [Binding]) {
-        operations.append(.draw(kernel, targets: targets, bindings: bindings))
     }
 
     /// Copies a rectangle of one texture into another of the same format (into one of its layers
@@ -196,12 +190,7 @@ extension GPU {
         let alignment = max(256, limits.minUniformBufferOffsetAlignment)
         var arena = [UInt8]()
         var offsets: [Int] = []
-        for operation in commands.operations {
-            let bindings: [Binding]
-            switch operation {
-            case .dispatch(_, _, let list), .draw(_, _, let list): bindings = list
-            default: continue
-            }
+        for case .dispatch(_, _, let bindings) in commands.operations {
             for case .params(let params) in bindings {
                 while arena.count % alignment != 0 { arena.append(0) }
                 offsets.append(arena.count)
@@ -234,7 +223,9 @@ extension GPU {
             }
         }
         var nextOffset = 0
-        func entries(_ bindings: [Binding]) -> [WGPUBindGroupEntry] {
+        for operation in commands.operations {
+            switch operation {
+            case .dispatch(let kernel, let groups, let bindings):
                 var entries: [WGPUBindGroupEntry] = []
                 for (index, binding) in bindings.enumerated() {
                     var entry = CWebGPUBindGroupEntry()
@@ -256,62 +247,28 @@ extension GPU {
                     }
                     entries.append(entry)
                 }
-                return entries
-        }
-        func group(_ entries: [WGPUBindGroupEntry], layout: WGPUBindGroupLayout?, label: String) throws -> WGPUBindGroup? {
-            guard !entries.isEmpty else { return nil }
-            guard let layout else { throw GPUError.invalid("\(label) takes no bindings, but was given \(entries.count)") }
-            let group: WGPUBindGroup? = entries.withUnsafeBufferPointer { list in
-                var descriptor = WGPUBindGroupDescriptor()
-                descriptor.layout = layout
-                descriptor.entryCount = list.count
-                descriptor.entries = list.baseAddress
-                return wgpuDeviceCreateBindGroup(device, &descriptor)
-            }
-            guard let group else { throw GPUError.invalid("\(label): its bindings could not be made") }
-            bindGroups.append(group)
-            return group
-        }
-        for operation in commands.operations {
-            switch operation {
-            case .dispatch(let kernel, let groups, let bindings):
-                let entries = entries(bindings)
                 if pass == nil {
                     var descriptor = CWebGPUComputePassDescriptor()
                     pass = wgpuCommandEncoderBeginComputePass(encoder, &descriptor)
                 }
                 guard let pass else { throw GPUError.invalid("no compute pass") }
                 wgpuComputePassEncoderSetPipeline(pass, kernel.pipeline.pipeline)
-                if let group = try group(entries, layout: kernel.pipeline.layout, label: kernel.label) {
+                if !entries.isEmpty {
+                    guard let layout = kernel.pipeline.layout else {
+                        throw GPUError.invalid("\(kernel.label) takes no bindings, but was given \(entries.count)")
+                    }
+                    let group: WGPUBindGroup? = entries.withUnsafeBufferPointer { list in
+                        var descriptor = WGPUBindGroupDescriptor()
+                        descriptor.layout = layout
+                        descriptor.entryCount = list.count
+                        descriptor.entries = list.baseAddress
+                        return wgpuDeviceCreateBindGroup(device, &descriptor)
+                    }
+                    guard let group else { throw GPUError.invalid("\(kernel.label): its bindings could not be made") }
+                    bindGroups.append(group)
                     wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, nil)
                 }
                 wgpuComputePassEncoderDispatchWorkgroups(pass, UInt32(groups.0), UInt32(groups.1), UInt32(groups.2))
-            case .draw(let kernel, let targets, let bindings):
-                endPass()
-                let entries = entries(bindings)
-                var attachments = targets.map { target -> WGPURenderPassColorAttachment in
-                    var attachment = CWebGPURenderPassColorAttachment()
-                    attachment.view = target.view
-                    // Every pixel is written: nothing to load.
-                    attachment.loadOp = WGPULoadOp_Clear
-                    attachment.clearValue = WGPUColor(r: 0, g: 0, b: 0, a: 0)
-                    attachment.storeOp = WGPUStoreOp_Store
-                    return attachment
-                }
-                let render: WGPURenderPassEncoder? = attachments.withUnsafeMutableBufferPointer { list in
-                    var descriptor = CWebGPURenderPassDescriptor()
-                    descriptor.colorAttachmentCount = list.count
-                    descriptor.colorAttachments = UnsafePointer(list.baseAddress)
-                    return wgpuCommandEncoderBeginRenderPass(encoder, &descriptor)
-                }
-                guard let render else { throw GPUError.invalid("no render pass") }
-                defer { wgpuRenderPassEncoderRelease(render) }
-                wgpuRenderPassEncoderSetPipeline(render, kernel.pipeline.pipeline)
-                if let group = try group(entries, layout: kernel.pipeline.layout, label: kernel.label) {
-                    wgpuRenderPassEncoderSetBindGroup(render, 0, group, 0, nil)
-                }
-                wgpuRenderPassEncoderDraw(render, 3, 1, 0, 0)
-                wgpuRenderPassEncoderEnd(render)
             case .copy(let source, let region, let destination, let origin, let layer):
                 endPass()
                 var from = CWebGPUTexelCopyTextureInfo()

@@ -17,11 +17,6 @@ static inline WGPUTextureViewDescriptor CWebGPUTextureViewDescriptor(void) { ret
 static inline WGPUSamplerDescriptor CWebGPUSamplerDescriptor(void) { return WGPU_SAMPLER_DESCRIPTOR_INIT; }
 static inline WGPUBindGroupEntry CWebGPUBindGroupEntry(void) { return WGPU_BIND_GROUP_ENTRY_INIT; }
 static inline WGPUComputePassDescriptor CWebGPUComputePassDescriptor(void) { return WGPU_COMPUTE_PASS_DESCRIPTOR_INIT; }
-static inline WGPURenderPipelineDescriptor CWebGPURenderPipelineDescriptor(void) { return WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT; }
-static inline WGPUFragmentState CWebGPUFragmentState(void) { return WGPU_FRAGMENT_STATE_INIT; }
-static inline WGPUColorTargetState CWebGPUColorTargetState(void) { return WGPU_COLOR_TARGET_STATE_INIT; }
-static inline WGPURenderPassDescriptor CWebGPURenderPassDescriptor(void) { return WGPU_RENDER_PASS_DESCRIPTOR_INIT; }
-static inline WGPURenderPassColorAttachment CWebGPURenderPassColorAttachment(void) { return WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT; }
 static inline WGPUTexelCopyTextureInfo CWebGPUTexelCopyTextureInfo(void) { return WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; }
 static inline WGPUTexelCopyBufferInfo CWebGPUTexelCopyBufferInfo(void) { return WGPU_TEXEL_COPY_BUFFER_INFO_INIT; }
 static inline WGPUTexelCopyBufferLayout CWebGPUTexelCopyBufferLayout(void) { return WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT; }

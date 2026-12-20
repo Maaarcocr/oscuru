@@ -29,13 +29,12 @@ enum Micro {
         params.ivec2(width, height)
         params.float(-0.5)
 
-        func time(_ name: String, _ source: String, input: Texture, output format: PixelFormat, sampled: Bool = false, second: Bool = false) {
+        func time(_ name: String, _ source: String, input: Texture, output format: PixelFormat, sampled: Bool = false) {
             do {
                 let kernel = try gpu.kernel(source, label: name)
                 let output = try gpu.texture(width: width, height: height, format: format, label: "micro output")
                 var bindings: [Binding] = [.params(params), .texture(input), .storage(output)]
                 if sampled { bindings.append(.sampler(sampler)) }
-                if second { bindings.append(.storage(try gpu.texture(width: width, height: height, format: format, label: "micro second output"))) }
                 var warm = Commands()
                 warm.dispatch(kernel, width: width, height: height, bindings)
                 try gpu.run(warm)
@@ -92,103 +91,9 @@ enum Micro {
             time("copy to \(name)", copy(name), input: in32, output: format)
         }
         time("copy rgba16f to rgba16float", copy("rgba16float"), input: in16, output: .rgba16Float)
-
-        // 5. The same work drawn (a render pass: one triangle over the picture, the fragment
-        // shader writing each pixel to colour targets) against dispatched. On a tile-based
-        // graphics processor a fragment's writes may cost less than a compute store.
-        func timeDraw(_ name: String, _ source: String, input: Texture, targets: [PixelFormat]) {
-            do {
-                let kernel = try gpu.drawKernel(source, targets: targets, label: name)
-                let outputs = try targets.map { try gpu.texture(width: width, height: height, format: $0, label: "micro target") }
-                let bindings: [Binding] = [.params(params), .texture(input)]
-                var warm = Commands()
-                warm.draw(kernel, into: outputs, bindings)
-                try gpu.run(warm)
-                var commands = Commands()
-                for _ in 0..<repeats { commands.draw(kernel, into: outputs, bindings) }
-                var best = Double.infinity
-                for _ in 0..<3 {
-                    let started = Date()
-                    try gpu.run(commands)
-                    best = min(best, Date().timeIntervalSince(started) / Double(repeats))
-                }
-                print(String(format: "micro: %-34@ %6.2f ms  %5.2f ns/pixel", name as NSString, best * 1000, best * 1e9 / Double(width * height)))
-            } catch {
-                print("micro: \(name) failed: \(error)")
-            }
-        }
-        let in16r = try filled(.r16Float)
-        time("compute copy r16f to r32float", copy("r32float"), input: in16r, output: .r32Float)
-        timeDraw("draw copy r16f to r16float", drawCopy(1), input: in16r, targets: [.r16Float])
-        timeDraw("draw copy r16f to r32float", drawCopy(1), input: in16r, targets: [.r32Float])
-        let in16rg = try filled(.rg16Float)
-        time("compute copy rg16f to rg32float", copy("rg32float"), input: in16rg, output: .rg32Float)
-        timeDraw("draw copy rg16f to rg16float", drawCopy(1), input: in16rg, targets: [.rg16Float])
-        time("compute copy rgba16f to rgba16f", copy("rgba16float"), input: in16, output: .rgba16Float)
-        timeDraw("draw copy rgba16f to rgba16f", drawCopy(1), input: in16, targets: [.rgba16Float])
-        time("compute copy rgba16f to 2 rgba16f", copyTwice, input: in16, output: .rgba16Float, second: true)
-        timeDraw("draw copy rgba16f to 2 rgba16f", drawCopy(2), input: in16, targets: [.rgba16Float, .rgba16Float])
-        time("compute mean25 r16f to r32float", mean25(wg: 16, output: "r32float"), input: in16r, output: .r32Float)
-        timeDraw("draw mean25 r16f to r16float", drawMean25, input: in16r, targets: [.r16Float])
-        timeDraw("draw mean25 r16f to r32float", drawMean25, input: in16r, targets: [.r32Float])
-        time("compute mean25 rgba16f to rgba16f", mean25(wg: 16, output: "rgba16float"), input: in16, output: .rgba16Float)
-        timeDraw("draw mean25 rgba16f to rgba16f", drawMean25, input: in16, targets: [.rgba16Float])
-        // 6. What a pass costs before its work, and what lowers it (MicroPasses.swift).
+        // 5. What a pass costs before its work, and what lowers it (MicroPasses.swift).
         try runPasses(repeats: repeats)
     }
-
-    static let drawHeader = header + """
-        @vertex
-        fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-            let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
-            return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
-        }
-
-        """
-
-    static func drawCopy(_ targets: Int) -> String {
-        if targets == 1 {
-            return drawHeader + """
-                @fragment
-                fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f { return textureLoad(source, at(vec2i(position.xy), 0, 0), 0); }
-                """
-        }
-        return drawHeader + """
-            struct Out { @location(0) a: vec4f, @location(1) b: vec4f, }
-            @fragment
-            fn fragment(@builtin(position) position: vec4f) -> Out {
-                let v = textureLoad(source, at(vec2i(position.xy), 0, 0), 0);
-                return Out(v, v * 0.5);
-            }
-            """
-    }
-
-    static let drawMean25 = drawHeader + """
-        @fragment
-        fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
-            let p = vec2i(position.xy);
-            var sum = vec4f(0.0);
-            for (var ky = 0; ky < 5; ky++) {
-                var row = vec4f(0.0);
-                for (var kx = 0; kx < 5; kx++) { row += b3(kx) * textureLoad(source, at(p, kx - 2, ky - 2), 0); }
-                sum += b3(ky) * row;
-            }
-            return sum;
-        }
-        """
-
-    static let copyTwice = header + """
-        @group(0) @binding(2) var dest: texture_storage_2d<rgba16float, write>;
-        @group(0) @binding(3) var dest2: texture_storage_2d<rgba16float, write>;
-        @compute @workgroup_size(16, 16)
-        fn main(@builtin(global_invocation_id) id: vec3u) {
-            let p = vec2i(id.xy);
-            if (p.x >= params.size.x || p.y >= params.size.y) { return; }
-            let v = textureLoad(source, p, 0);
-            textureStore(dest, p, v);
-            textureStore(dest2, p, v * 0.5);
-        }
-        """
 
     static let header = """
         struct P { size: vec2i, k: f32, }

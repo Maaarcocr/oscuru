@@ -174,32 +174,6 @@ final class Pipeline: @unchecked Sendable {
     }
 }
 
-/// A compiled render pipeline (`DrawKernel`), released with its last kernel.
-final class DrawPipeline: @unchecked Sendable {
-    let pipeline: WGPURenderPipeline
-    let layout: WGPUBindGroupLayout?
-
-    init(_ pipeline: WGPURenderPipeline) {
-        self.pipeline = pipeline
-        layout = wgpuRenderPipelineGetBindGroupLayout(pipeline, 0)
-    }
-
-    deinit {
-        if let layout { wgpuBindGroupLayoutRelease(layout) }
-        wgpuRenderPipelineRelease(pipeline)
-    }
-}
-
-/// A WGSL program drawn over whole pictures rather than dispatched: its `vertex` entry point
-/// makes one triangle covering the targets (three vertices), its `fragment` entry point writes
-/// each pixel's values to the targets (`@location(i)`, in `targets`' formats). On tile-based
-/// graphics processors a pixel's results stay in the tile's memory until the tile is done.
-public struct DrawKernel: Sendable {
-    let pipeline: DrawPipeline
-    public let targets: [PixelFormat]
-    public let label: String
-}
-
 /// One entry point of a WGSL program, ready to dispatch.
 public struct Kernel: Sendable {
     let pipeline: Pipeline
