@@ -28,7 +28,7 @@ fn tap(i: i32, centre: vec3f, k: vec3f, spatial: f32) -> vec3f {
     return vec3f(w * c.yz, w);
 }
 
-@compute @workgroup_size({{TILE}}, {{TILE}})
+@compute @workgroup_size(16, 16)
 fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) index: u32) {
     let first = tile_first(group);
     for (var i = i32(index); i < tile_places; i += tile_pixels) {

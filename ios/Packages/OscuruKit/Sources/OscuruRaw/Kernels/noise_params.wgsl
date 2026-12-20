@@ -47,17 +47,17 @@ fn site(p: vec2i) -> i32 {
 
 fn variance(m: vec3f) -> vec3f { return noise_variance(m, params.scale.xyz, params.offset.xyz); }
 
-// Lattice tiles. The 5 × 5 steps run in workgroups of tile_side × tile_side pixels `spacing` apart (one phase of
+// Lattice tiles. The 5 × 5 steps run in workgroups of 16 × 16 pixels `spacing` apart (one phase of
 // the spacing's lattice: RawWork's `lattice` dispatch), so the taps of a workgroup's pixels are the
-// (tile_side + 4)² places around them on the same lattice, each loaded once into workgroup memory rather
+// 20 × 20 places around them on the same lattice, each loaded once into workgroup memory rather
 // than 25 times from the texture. Taps beyond the edge use its nearest pixel.
-const tile_side = {{TILE}};
-const tile_span = tile_side + 4;
-const tile_places = tile_span * tile_span;
-const tile_pixels = tile_side * tile_side;
+const tile_side = 16;
+const tile_span = 20;
+const tile_places = 400;
+const tile_pixels = 256;
 
 // The first pixel of a workgroup's tile: workgroups go (spacing) phases across and down within
-// each tile_side · spacing square.
+// each 16 · spacing square.
 fn tile_first(group: vec3u) -> vec2i {
     let g = vec2i(group.xy);
     // At level j the spacing is 2^j, so the low bits select the phase.

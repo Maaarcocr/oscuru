@@ -12,7 +12,7 @@
 // Each place's guide (x), the guide's variance (y), its own variance (z) and its luminance (w).
 var<workgroup> places: array<vec4f, tile_places>;
 
-@compute @workgroup_size({{TILE}}, {{TILE}})
+@compute @workgroup_size(16, 16)
 fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) index: u32) {
     let first = tile_first(group);
     for (var i = i32(index); i < tile_places; i += tile_pixels) {

@@ -6,7 +6,6 @@ import OscuruFixtures
 import OscuruFlow
 import OscuruGPU
 import OscuruONNX
-import OscuruRaw
 
 /// Oscuru's application, for an Android host: its screens (OscuruFlow), drawn by Kotlin from the
 /// tree the driver reports and sent their actions over the same JSON protocol the command line and
@@ -135,20 +134,6 @@ public final class AndroidApp {
         // renderer's kernel the phone's driver refuses.
         if config.fixtures, FileManager.default.fileExists(atPath: root.appending(path: "gpu-probe").path) {
             Thread.detachNewThread { Self.probeRenderer() }
-        }
-        // One named gpu-tile holding a number sets the noise reduction's tile side (finding the fastest).
-        if config.fixtures, let text = try? String(contentsOf: root.appending(path: "gpu-tile"), encoding: .utf8),
-            let side = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)), (4...32).contains(side)
-        {
-            RawSource.noiseTile = side
-            oscuru_host_log("GPU: noise tiles \(side) × \(side)")
-        }
-        // One named gpu-work holding a number sets the most pixels a development's work area takes, in millions.
-        if config.fixtures, let text = try? String(contentsOf: root.appending(path: "gpu-work"), encoding: .utf8),
-            let millions = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)), (1...20).contains(millions)
-        {
-            RawSource.workPixels = Int(millions * 1_000_000)
-            oscuru_host_log("GPU: work areas of at most \(RawSource.workPixels) pixels")
         }
         // And with one named gpu-profile, each render's steps are run one at a time and timed.
         if config.fixtures, FileManager.default.fileExists(atPath: root.appending(path: "gpu-profile").path) {

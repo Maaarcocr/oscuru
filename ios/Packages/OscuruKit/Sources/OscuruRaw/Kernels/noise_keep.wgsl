@@ -6,17 +6,16 @@ fn load_level(first: vec2i, l: vec2i, index: u32) -> vec4f {
     let centre = tile_tap(l, 2, 2);
     let here = textureLoad(level, tile_place(first, centre), 0);
     energies[centre] = here.y;
-    for (var i = i32(index); i < 4 * tile_span + 4 * tile_side; i += tile_pixels) {
-        if (i < 4 * tile_span) {
-            // Two whole rows above and two below.
-            let rim = select(i, i + tile_side * tile_span, i >= 2 * tile_span);
-            energies[rim] = textureLoad(level, tile_place(first, rim), 0).y;
-        } else {
-            // Two places at each end of every remaining row.
-            let q = i - 4 * tile_span;
-            let rim = (q / 4 + 2) * tile_span + q % 4 + select(0, tile_side, q % 4 >= 2);
-            energies[rim] = textureLoad(level, tile_place(first, rim), 0).y;
-        }
+    let i = i32(index);
+    if (i < 4 * tile_span) {
+        // Two whole rows above and two below.
+        let rim = select(i, i + tile_side * tile_span, i >= 2 * tile_span);
+        energies[rim] = textureLoad(level, tile_place(first, rim), 0).y;
+    } else if (i < 4 * tile_span + 4 * tile_side) {
+        // Two places at each end of every remaining row.
+        let q = i - 4 * tile_span;
+        let rim = (q / 4 + 2) * tile_span + q % 4 + select(0, tile_side, q % 4 >= 2);
+        energies[rim] = textureLoad(level, tile_place(first, rim), 0).y;
     }
     workgroupBarrier();
     return here;

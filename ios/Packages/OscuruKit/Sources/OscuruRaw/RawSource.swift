@@ -26,14 +26,7 @@ public final class RawSource: SceneSource, @unchecked Sendable {
 
     /// The most pixels a work area takes, and so the memory a development holds at once (about 100
     /// bytes a pixel of its work area).
-    public var mostWorkPixels = RawSource.workPixels
-    /// `mostWorkPixels` for sources made from now on.
-    nonisolated(unsafe) public static var workPixels = 3_000_000
-
-    /// The side of the noise reduction's lattice tiles, in pixels (its workgroups are that square):
-    /// what each graphics processor runs fastest; any size draws the same. Set before the first
-    /// development.
-    nonisolated(unsafe) public static var noiseTile = 16
+    public var mostWorkPixels = 3_000_000
 
     let file: RawFile
     let layout: RawDeveloper.Layout
