@@ -30,7 +30,10 @@ if let profile = ProcessInfo.processInfo.environment["OSCURU_GPU_PROFILE"] {
 }
 /// OSCURU_BENCH=<dng>[:<repeats>] times the developer (see below).
 /// OSCURU_TRACE=1 prints each kernel compiled and each run (GPU.trace).
-if ProcessInfo.processInfo.environment["OSCURU_TRACE"] != nil { GPU.trace = { print($0) } }
+let launched = DispatchTime.now().uptimeNanoseconds
+if ProcessInfo.processInfo.environment["OSCURU_TRACE"] != nil {
+    GPU.trace = { print("\(String(format: "%8.1f", Double(DispatchTime.now().uptimeNanoseconds - launched) / 1e6)) \($0)") }
+}
 if ProcessInfo.processInfo.environment["OSCURU_WARM_UP"] != nil {
     // What the app compiles at launch, each kernel by name.
     GPU.trace = { print($0) }

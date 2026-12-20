@@ -187,6 +187,8 @@ final class RawWork {
     /// coarse levels were made from the cores' own development (`prepare`): each core starts from
     /// it rather than demosaicing its work area again.
     private var wholeStart: Texture?
+    /// When `prepare` began and had its textures (for the trace).
+    private var preparing: UInt64 = 0, texturesMade: UInt64 = 0
 
     init(gpu: GPU, upload: RawUpload, developer: RawDeveloper, values: RawDeveloper.Values, plan: Plan, k: Int, small: RawDeveloper.Values? = nil) throws {
         self.gpu = gpu
@@ -586,6 +588,7 @@ final class RawWork {
     /// correction: the one the upload keeps for these settings, or one made now into `commands`
     /// (from the small picture kept for this demosaic, or one made now too).
     func prepare(for cores: [Core], mostPixels: Int, commands: inout Commands) throws {
+        preparing = DispatchTime.now().uptimeNanoseconds
         let works = cores.map(\.work)
         guard reducesLuma || reducesChroma else { return try makeTextures(for: works) }
         func key(_ v: RawDeveloper.Values, _ reduction: NoiseReduction.Parameters?, carried: Bool = false) -> RawUpload.NoiseKey {
@@ -609,6 +612,7 @@ final class RawWork {
         let fromCores = base == nil && kept == nil && self.small == nil ? trusted(cores) : nil
         let parts = base == nil && kept == nil && fromCores == nil ? smallParts(mostPixels: mostPixels) : []
         try makeTextures(for: works + parts.map(\.work), covering: smallSize)
+        texturesMade = DispatchTime.now().uptimeNanoseconds
         guard let t = textures else { throw GPUError.invalid("a raw development recorded before its textures were made") }
         if base == nil {
             // Made with the values they are made at: their balance, demosaic, highlight field and noise.
@@ -841,6 +845,7 @@ final class RawWork {
     /// copied into `wholeStart`.
     private func recordWholeStart(_ cores: [Core], trusted: [RawRect], _ t: RawTextures, commands: inout Commands) throws {
         let whole = try gpu.texture(width: working.width, height: working.height, format: RawWork.noiseStates, label: "raw noise whole start")
+        let wholeMade = DispatchTime.now().uptimeNanoseconds
         let states = RawWork.noiseStates
         for (core, rect) in zip(cores, trusted) where rect.width > 0 && rect.height > 0 {
             let started = try recordDevelop(core.work, t, start: core.blocks, keep: false, commands: &commands)
@@ -857,7 +862,12 @@ final class RawWork {
             commands.dispatch(try RawKernels.kernel(gpu, "noise_copy", format: states), width: rect.width, height: rect.height, [.params(p), .texture(t.start!), .storage(whole)])
         }
         wholeStart = whole
-        GPU.trace?("Raw: the coarse levels' picture from \(cores.count) work areas developed once")
+        if let trace = GPU.trace {
+            let now = DispatchTime.now().uptimeNanoseconds
+            func ms(_ a: UInt64, _ b: UInt64) -> UInt64 { b > a ? (b - a) / 1_000_000 : 0 }
+            trace(
+                "Raw: the coarse levels' picture from \(cores.count) work areas developed once (textures \(ms(preparing, texturesMade)) ms, whole start texture \(ms(texturesMade, wholeMade)) ms, recorded in \(ms(wholeMade, now)) ms)")
+        }
     }
 
     /// The small picture's pyramid (NoiseReductionPicture.small) on the whole picture's first state.
