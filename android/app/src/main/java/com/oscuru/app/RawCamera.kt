@@ -145,6 +145,8 @@ object RawCamera {
     private val streamLock = Any()
     private val streamed = ArrayDeque<Image>()
     private val records = LinkedHashMap<Long, CaptureResult>()
+    /** Whether DngCreator has been used once in this process. */
+    private var dngReady = false
     /** Whether the viewfinder's request takes RAW frames too (not when the camera refuses it). */
     @Volatile private var streaming = false
     /** A shot asked for on its own (an exposure of its own): the frame with its timestamp goes to it. */
@@ -579,6 +581,18 @@ object RawCamera {
             val physical = lens?.physical
             val own = physical?.let { result.physicalCameraResults[it] } ?: result
             last = own
+            if (!dngReady) {
+                // DngCreator's first use loads what it needs (about 130 ms on the Pixel 10 Pro, the
+                // first shot's): done with the viewfinder's first record, away from the main thread.
+                dngReady = true
+                val characteristics = lens?.characteristics
+                if (characteristics != null) rawHandler.post {
+                    try {
+                        DngCreator(characteristics, own).close()
+                    } catch (e: Throwable) {
+                    }
+                }
+            }
             if (streaming) own.get(CaptureResult.SENSOR_TIMESTAMP)?.let { stamp ->
                 synchronized(streamLock) {
                     records[stamp] = own
