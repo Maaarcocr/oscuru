@@ -153,6 +153,15 @@ final class RawWork {
     let bayer: Bool
     let reducesLuma: Bool
     let reducesChroma: Bool
+    /// Whether the colour's noise reduction is made inside the demosaic, on its cells picture at
+    /// half size (NoiseReduction.DemosaicColour): a Bayer picture reduced on its own pixels
+    /// (working scale 1). The levels after the demosaic are then the luminance's alone.
+    let colourInDemosaic: Bool
+    /// The colour's levels made on the picture's own pixels or blocks (not inside the demosaic).
+    var fineChroma: Bool { reducesChroma && !colourInDemosaic }
+    /// The demosaic's cells picture: one cell per 2 × 2 photosites of the active area, the last of
+    /// an odd size past its edge.
+    let colourCells: (width: Int, height: Int)
     /// The development's scale, 1 / k.
     let k: Int
     /// The scale the noise reduction works at (developer.noiseScale(k); 1 without one), where
@@ -187,6 +196,8 @@ final class RawWork {
     /// coarse levels were made from the cores' own development (`prepare`): each core starts from
     /// it rather than demosaicing its work area again.
     private var wholeStart: Texture?
+    /// The whole picture's reduced cells (C1′, C2′) when the colour is reduced inside the demosaic.
+    private var reducedCells: Texture?
     /// When `prepare` began and had its textures (for the trace).
     private var preparing: UInt64 = 0, texturesMade: UInt64 = 0
 
@@ -215,6 +226,8 @@ final class RawWork {
         let reduces = reducesLuma || reducesChroma
         let w = reduces ? developer.noiseScale(k, shownAtHalfSize: values.shownAtHalfSize) : 1
         workingScale = w
+        colourInDemosaic = bayer && reducesChroma && w == 1
+        colourCells = ((area.width + 1) / 2, (area.height + 1) / 2)
         blockOrigin = w > 1 ? developer.blockOrigin(k, scale: w) : (0, 0)
         working = ((area.width - blockOrigin.x + w - 1) / w, (area.height - blockOrigin.y + w - 1) / w)
         blockMargin = (reduces ? NoiseReduction.fineReach(w) : 0) + ((bayer ? Demosaic.reach : 0) + w - 1) / w
@@ -330,6 +343,7 @@ final class RawWork {
         need.bayer = bayer
         need.clipped = upload.clipped != nil
         need.reduces = reducesLuma || reducesChroma
+        need.reducedColours = colourInDemosaic
         if need.reduces {
             // Only the input needs every photosite. At most two blocks along each axis can be cut
             // short by the edges of the active area.
@@ -448,9 +462,66 @@ final class RawWork {
     /// With `start` (a Bayer picture whose noise reduction runs), the reduction's first step is made
     /// with the demosaic's last (noise_start.wgsl): the work area's blocks `blocks` (in working
     /// blocks) into `t.start`, the pixels stored only when `keep` (a later step reads them). Returns
-    /// whether it was.
+    /// whether it was. When the colour is reduced inside the demosaic (`colourInDemosaic`), its
+    /// red and blue come from the whole picture's reduced cells too (RawDeveloper.reduced).
     @discardableResult
     private func recordDevelop(_ work: RawRect, _ t: RawTextures, start blocks: RawRect? = nil, keep: Bool = true, commands: inout Commands) throws -> Bool {
+        guard let m = try recordGreen(work, t, commands: &commands) else { return false }
+        let w = work.width, h = work.height
+        let d = m.params, mw = m.width, mh = m.height
+        let mosaic = t.mosaic!, green = t.green!, sums = t.sums!, colours = t.colours!
+        if colourInDemosaic, let blocks, let start = t.start, let cells = reducedCells, let reduced = t.reducedColours {
+            // The colour reduced inside the demosaic: both sets of differences, then the pixels'
+            // luminance from the plain ones and their colour from the reduced (at scale 1).
+            var c = Params()
+            c.ivec2(area.width, area.height)
+            commands.dispatch(
+                try RawKernels.kernel(gpu, "demosaic_colour", entry: "reduced"), width: mw, height: mh,
+                [.params(d), .texture(mosaic), .texture(green), .storage(colours), .texture(cells), .storage(reduced), .params(c)])
+            commands.dispatch(
+                try RawKernels.kernel(gpu, "demosaic_rgb", entry: "reduced", format: RawWork.noiseStates), width: blocks.width, height: blocks.height,
+                [.params(d), .texture(mosaic), .texture(green), .texture(colours), .texture(sums), .storage(t.picture), .storage(start),
+                 .params(blockParams(blocks, work: work, keep: keep)), .texture(reduced)])
+            return true
+        }
+        commands.dispatch(try RawKernels.kernel(gpu, "demosaic_colour"), width: mw, height: mh, [.params(d), .texture(mosaic), .texture(green), .storage(colours)])
+        if let blocks, let start = t.start {
+            commands.dispatch(
+                try RawKernels.kernel(gpu, "demosaic_rgb", entry: "blocked", format: RawWork.noiseStates), width: blocks.width * workingScale,
+                height: blocks.height * workingScale,
+                [.params(d), .texture(mosaic), .texture(green), .texture(colours), .texture(sums), .storage(t.picture), .storage(start),
+                 .params(blockParams(blocks, work: work, keep: keep))])
+            return true
+        }
+        commands.dispatch(
+            try RawKernels.kernel(gpu, "demosaic_rgb", format: RawWork.noiseStates), width: w, height: h,
+            [.params(d), .texture(mosaic), .texture(green), .texture(colours), .texture(sums), .storage(t.picture)])
+        return false
+    }
+
+    /// demosaic_rgb.wgsl's `Blocks`: the work area's blocks `blocks` (in working blocks).
+    private func blockParams(_ blocks: RawRect, work: RawRect, keep: Bool) -> Params {
+        var b = Params()
+        b.ivec4(workingScale, blockOrigin.x + blocks.x * workingScale - work.x, blockOrigin.y + blocks.y * workingScale - work.y, keep ? 1 : 0)
+        b.ivec2(blocks.width, blocks.height)
+        b.ivec2(work.width, work.height)
+        b.float(values.reduction.blueDetailWeight)
+        return b
+    }
+
+    /// A Bayer work area's mosaic as the demosaic works on it: the demosaic's numbers
+    /// (demosaic_params.wgsl), and its size with the margins it has at the sensor's edges.
+    private struct Mosaic {
+        var params: Params
+        var width: Int
+        var height: Int
+    }
+
+    /// The work area white balanced and its clipped photosites reconstructed (a Bayer mosaic into
+    /// `t.mosaic`, three planes into `t.picture`), and a mosaic's demosaic as far as green at every
+    /// photosite (`t.green`, on the demosaic's curve). Returns the mosaic's numbers; nil for three
+    /// planes.
+    private func recordGreen(_ work: RawRect, _ t: RawTextures, commands: inout Commands) throws -> Mosaic? {
         let w = work.width, h = work.height
         let balance = values.balance
 
@@ -510,38 +581,22 @@ final class RawWork {
             try RawKernels.kernel(gpu, "highlights", entry: bayer ? "mosaic" : "pixels", format: bayer ? .r32Float : .rgba32Float), width: mw, height: mh,
             [.params(p), .texture(upload.sensor), .buffer(upload.clips), .texture(fine), .texture(coarse ?? t.dummy), .storage(highlighted)])
 
-        // Demosaic.
-        if bayer {
-            var d = Params()
-            d.ivec2(mw, mh)
-            d.ivec2(work.x - left, work.y - top)
-            d.ivec4(pattern[0], pattern[1], pattern[2], pattern[3])
-            d.vec2(values.knee, values.knee.squareRoot())
-            d.vec2(values.greenBlend.x, values.greenBlend.y)
-            d.vec4(values.noise.scale.x, values.noise.offset.x, values.noise.scale.z, values.noise.offset.z)
-            d.ivec4(left, top, w, h)
-            let mosaic = t.mosaic!, differences = t.differences!, sums = t.sums!, green = t.green!, colours = t.colours!
-            commands.dispatch(try RawKernels.kernel(gpu, "demosaic_differences"), width: mw, height: mh, [.params(d), .texture(mosaic), .storage(differences)])
-            commands.dispatch(try RawKernels.kernel(gpu, "demosaic_sums"), width: mw, height: mh, [.params(d), .texture(differences), .storage(sums)])
-            commands.dispatch(
-                try RawKernels.kernel(gpu, "demosaic_green"), width: mw, height: mh, [.params(d), .texture(mosaic), .texture(differences), .texture(sums), .storage(green)])
-            commands.dispatch(try RawKernels.kernel(gpu, "demosaic_colour"), width: mw, height: mh, [.params(d), .texture(mosaic), .texture(green), .storage(colours)])
-            if let blocks, let start = t.start {
-                var b = Params()
-                b.ivec4(workingScale, blockOrigin.x + blocks.x * workingScale - work.x, blockOrigin.y + blocks.y * workingScale - work.y, keep ? 1 : 0)
-                b.ivec2(blocks.width, blocks.height)
-                b.ivec2(w, h)
-                commands.dispatch(
-                    try RawKernels.kernel(gpu, "demosaic_rgb", entry: "blocked", format: RawWork.noiseStates), width: blocks.width * workingScale,
-                    height: blocks.height * workingScale,
-                    [.params(d), .texture(mosaic), .texture(green), .texture(colours), .texture(sums), .storage(t.picture), .storage(start), .params(b)])
-                return true
-            }
-            commands.dispatch(
-                try RawKernels.kernel(gpu, "demosaic_rgb", format: RawWork.noiseStates), width: w, height: h,
-                [.params(d), .texture(mosaic), .texture(green), .texture(colours), .texture(sums), .storage(t.picture)])
-        }
-        return false
+        // Demosaic, steps 1 to 3.
+        guard bayer else { return nil }
+        var d = Params()
+        d.ivec2(mw, mh)
+        d.ivec2(work.x - left, work.y - top)
+        d.ivec4(pattern[0], pattern[1], pattern[2], pattern[3])
+        d.vec2(values.knee, values.knee.squareRoot())
+        d.vec2(values.greenBlend.x, values.greenBlend.y)
+        d.vec4(values.noise.scale.x, values.noise.offset.x, values.noise.scale.z, values.noise.offset.z)
+        d.ivec4(left, top, w, h)
+        let mosaic = t.mosaic!, differences = t.differences!, sums = t.sums!, green = t.green!
+        commands.dispatch(try RawKernels.kernel(gpu, "demosaic_differences"), width: mw, height: mh, [.params(d), .texture(mosaic), .storage(differences)])
+        commands.dispatch(try RawKernels.kernel(gpu, "demosaic_sums"), width: mw, height: mh, [.params(d), .texture(differences), .storage(sums)])
+        commands.dispatch(
+            try RawKernels.kernel(gpu, "demosaic_green"), width: mw, height: mh, [.params(d), .texture(mosaic), .texture(differences), .texture(sums), .storage(green)])
+        return Mosaic(params: d, width: mw, height: mh)
     }
 
     // MARK: Noise reduction
@@ -589,18 +644,176 @@ final class RawWork {
         return out
     }
 
+    // MARK: The colour inside the demosaic
+
+    /// How the whole picture's reduced cells are made (`recordColourCells`): work areas whose green
+    /// makes the cells picture, each writing the cells `cells` (their photosites and the demosaic's
+    /// reach around them); then parts of the cells picture with the fine levels' reach, each
+    /// keeping the cells `kept`; and the largest picture the steps work on in between.
+    struct CellsPlan {
+        var areas: [(work: RawRect, cells: RawRect)]
+        var parts: [(part: RawRect, kept: RawRect)]
+        var covering: (width: Int, height: Int)
+    }
+
+    /// `length` cut into pieces of at most about `side`, each starting on a multiple of `step`.
+    private static func pieces(_ length: Int, side: Int, step: Int = 1) -> [Range<Int>] {
+        let count = max(1, (length + side - 1) / side)
+        let size = ((length + count - 1) / count + step - 1) / step * step
+        return stride(from: 0, to: length, by: size).map { $0..<min(length, $0 + size) }
+    }
+
+    func cellsPlan(mostPixels: Int) -> CellsPlan {
+        let size = colourCells, side = Int(Double(mostPixels).squareRoot())
+        // Green at a photosite is the same in any work area that holds the demosaic's reach around it.
+        let reach = Demosaic.reach
+        var areas: [(work: RawRect, cells: RawRect)] = []
+        let cellSide = max((side - 2 * reach) / 2, 128)
+        for ys in RawWork.pieces(size.height, side: cellSide) {
+            for xs in RawWork.pieces(size.width, side: cellSide) {
+                let x0 = max(0, 2 * xs.lowerBound - reach), y0 = max(0, 2 * ys.lowerBound - reach)
+                let x1 = min(area.width, 2 * xs.upperBound + reach), y1 = min(area.height, 2 * ys.upperBound + reach)
+                areas.append((RawRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0), RawRect(x: xs.lowerBound, y: ys.lowerBound, width: xs.count, height: ys.count)))
+            }
+        }
+        // The fine levels: a cell's result depends on the cells picture this far around it; parts
+        // start on their lattice (every second cell).
+        let margin = NoiseReduction.fineReach(2), step = 2
+        var parts: [(part: RawRect, kept: RawRect)] = []
+        let partSide = max(side - 2 * margin, 256)
+        for ys in RawWork.pieces(size.height, side: partSide, step: step) {
+            for xs in RawWork.pieces(size.width, side: partSide, step: step) {
+                let x0 = max(0, xs.lowerBound - margin) / step * step, y0 = max(0, ys.lowerBound - margin) / step * step
+                let x1 = min(size.width, xs.upperBound + margin), y1 = min(size.height, ys.upperBound + margin)
+                parts.append((RawRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0), RawRect(x: xs.lowerBound, y: ys.lowerBound, width: xs.count, height: ys.count)))
+            }
+        }
+        let small = cellsSmallSize
+        return CellsPlan(
+            areas: areas, parts: parts,
+            covering: (max(small.width, parts.map(\.part.width).max() ?? 1), max(small.height, parts.map(\.part.height).max() ?? 1)))
+    }
+
+    /// The cells picture's small picture (NoiseReductionPicture.small(scale: 2)): the cells in 2 × 2
+    /// blocks, a quarter of the active area per axis.
+    var cellsSmallSize: (width: Int, height: Int) { ((colourCells.width + 1) / 2, (colourCells.height + 1) / 2) }
+
+    /// The colour's levels on the cells picture (NoiseReduction.DemosaicColour): the fine levels of
+    /// taps 2 and 4 pixels apart, at taps 1 and 2 cells apart, the second on its lattice, with the
+    /// cells' own noise factors (Tables.sites).
+    private var cellsFineScale: NoiseScale {
+        let r = values.reduction, tables = NoiseReduction.Tables.sites, n = NoiseReduction.fineLevels
+        return NoiseScale(
+            levels: n - 1, detail: tables.detail, difference: tables.difference, lumaBars: Array(r.lumaBars[1..<n]), lumaRange: r.lumaRange,
+            lumaPower: r.lumaPower, chromaBars: Array(r.chromaBars[1..<n]), chromaRangeLuma: r.chromaRangeLuma, chromaRangeColour: r.chromaRangeColour,
+            chromaPower: r.chromaPower, finest: false, lattices: true)
+    }
+
+    /// Its coarse levels, on the cells' small picture.
+    private var cellsCoarseScale: NoiseScale {
+        let r = values.reduction, tables = NoiseReduction.Tables.sites, n = NoiseReduction.fineLevels
+        return NoiseScale(
+            levels: NoiseReduction.coarseLevels, detail: tables.coarseDetail, difference: tables.coarseDifference, lumaBars: Array(r.lumaBars[n...]),
+            lumaRange: r.lumaCoarseRange, lumaPower: r.lumaCoarsePower, chromaBars: Array(r.chromaBars[n...]), chromaRangeLuma: r.chromaCoarseRangeLuma,
+            chromaRangeColour: r.chromaCoarseRangeColour, chromaPower: r.chromaCoarsePower, finest: false, lattices: false)
+    }
+
+    /// The whole picture's reduced cells (NoiseReduction.DemosaicColour.reduced), C1′ and C2′: the
+    /// cells picture from each area's green (demosaic_cells.wgsl), its small picture and coarse
+    /// levels, then its fine levels part by part with the coarse correction added.
+    private func recordColourCells(_ plan: CellsPlan, _ t: RawTextures, commands: inout Commands) throws -> Texture {
+        let size = colourCells, states = RawWork.noiseStates
+        let whole = try RawTextures.scratch("noise cells", gpu: gpu, width: size.width, height: size.height, format: states)
+        let red = pattern.firstIndex(of: 0) ?? 0, blue = pattern.firstIndex(of: 2) ?? 3
+        for area in plan.areas {
+            guard let m = try recordGreen(area.work, t, commands: &commands) else { throw GPUError.invalid("a three-plane picture has no cells") }
+            var c = Params()
+            c.ivec2(area.cells.x, area.cells.y)
+            c.ivec2(area.cells.width, area.cells.height)
+            c.ivec2(red & 1, red >> 1)
+            c.ivec2(blue & 1, blue >> 1)
+            commands.dispatch(
+                try RawKernels.kernel(gpu, "demosaic_cells"), width: area.cells.width, height: area.cells.height,
+                [.params(m.params), .texture(t.mosaic!), .texture(t.green!), .storage(whole), .params(c)])
+        }
+        // The coarse levels, the colour's alone, on the cells' small picture.
+        let half = ((size.width + 1) / 2, (size.height + 1) / 2)
+        let halved = try RawTextures.scratch("noise cells pyramid", gpu: gpu, width: half.0, height: half.1, format: states)
+        var p = Params()
+        p.ivec2(size.width, size.height)
+        p.ivec2(half.0, half.1)
+        commands.dispatch(
+            try RawKernels.kernel(gpu, "noise_halve", format: states), width: (half.0 + 1) / 2, height: (half.1 + 1) / 2,
+            [.params(p), .texture(whole), .storage(halved)])
+        let smallSize = cellsSmallSize
+        let small = try RawTextures.scratch("noise cells small picture", gpu: gpu, width: smallSize.width, height: smallSize.height, format: states)
+        p = Params()
+        p.ivec2(0, 0)
+        p.ivec2(half.0, half.1)
+        p.ivec2(0, 0)
+        p.ivec2(smallSize.width, smallSize.height)
+        commands.dispatch(
+            try RawKernels.kernel(gpu, "noise_small"), width: smallSize.width, height: smallSize.height, [.params(p), .texture(halved), .storage(small)])
+        let correction = try RawTextures.scratch("noise cells correction", gpu: gpu, width: smallSize.width, height: smallSize.height, format: states)
+        try recordCoarse(small, into: correction, cellsCoarseScale, size: smallSize, luma: false, chroma: true, t, commands: &commands)
+        // The fine levels, part by part.
+        let reduced = try gpu.texture(width: size.width, height: size.height, format: .rg32Float, label: "raw noise reduced cells")
+        let start = t.start!
+        for (part, kept) in plan.parts {
+            p = Params()
+            p.ivec2(part.width, part.height)
+            p.ivec2(part.x, part.y)
+            p.ivec2(0, 0)
+            commands.dispatch(
+                try RawKernels.kernel(gpu, "noise_copy", format: states), width: part.width, height: part.height, [.params(p), .texture(whole), .storage(start)])
+            let (_, colours, sums) = try recordLevels(
+                cellsFineScale, start: start, t, size: (part.width, part.height), origin: (part.x, part.y), luma: false, chroma: true,
+                whole: (size.width, size.height), commands: &commands)
+            var end = NoiseStep(flags: 2)
+            end.lattice = SIMD4(Int32(kept.x - part.x), Int32(kept.y - part.y), 0, 0)
+            commands.dispatch(
+                try RawKernels.kernel(gpu, "noise_cells_end"), width: kept.width, height: kept.height,
+                [.params(noiseParams(size: (kept.width, kept.height), origin: (part.x, part.y), end)), .texture(colours), .texture(sums), .texture(correction),
+                 .storage(reduced)])
+        }
+        return reduced
+    }
+
     /// Makes the textures `cores` need and, when the noise reduction runs, finds its coarse levels'
     /// correction: the one the upload keeps for these settings, or one made now into `commands`
     /// (from the small picture kept for this demosaic, or one made now too).
     func prepare(for cores: [Core], mostPixels: Int, commands: inout Commands) throws {
         preparing = DispatchTime.now().uptimeNanoseconds
         let works = cores.map(\.work)
-        guard reducesLuma || reducesChroma else { return try makeTextures(for: works) }
+        guard reducesLuma || reducesChroma else { return try self.makeTextures(for: works) }
         func key(_ v: RawDeveloper.Values, _ reduction: NoiseReduction.Parameters?, carried: Bool = false) -> RawUpload.NoiseKey {
             RawUpload.NoiseKey(
                 balance: v.balance, knee: v.knee, greenBlend: v.greenBlend, reduction: reduction, scale: workingScale,
-                origin: [blockOrigin.x, blockOrigin.y], carried: carried)
+                origin: [blockOrigin.x, blockOrigin.y], carried: carried, colour: colourInDemosaic ? v.reduction : nil)
         }
+        // The colour reduced inside the demosaic: the whole picture's reduced cells, the ones kept
+        // for these settings or made before anything demosaics with them.
+        var cellsToMake: CellsPlan?
+        if colourInDemosaic {
+            if let kept = upload.keptCells(key(values, values.reduction)) {
+                reducedCells = kept
+            } else {
+                cellsToMake = cellsPlan(mostPixels: mostPixels)
+            }
+        }
+        func makeTextures(for works: [RawRect], covering: (width: Int, height: Int) = (1, 1)) throws {
+            guard let plan = cellsToMake else { return try self.makeTextures(for: works, covering: covering) }
+            try self.makeTextures(
+                for: works + plan.areas.map(\.work), covering: (max(covering.width, plan.covering.width), max(covering.height, plan.covering.height)))
+            guard let t = textures else { throw GPUError.invalid("a raw development recorded before its textures were made") }
+            let made = try recordColourCells(plan, t, commands: &commands)
+            upload.keepCells(made, for: key(values, values.reduction))
+            reducedCells = made
+            cellsToMake = nil
+        }
+        // Without the luminance's reduction nothing more is made for the whole picture: the
+        // colour's coarse levels are the cells'.
+        guard reducesLuma || fineChroma else { return try makeTextures(for: works) }
         // The coarse levels are made with the values they are made at (`small`, else the
         // development's own) and kept for them; carried to this balance, kept for it too.
         let made = self.small ?? values
@@ -746,13 +959,13 @@ final class RawWork {
     }
 
     /// The fine levels' lattices (NoiseReductionPicture.Lattice) on a work area of `size` blocks
-    /// from `origin`, in places along each axis: every second block of the area and every fourth
+    /// from `origin` of a picture of `whole` blocks, in places along each axis: every second block of the area and every fourth
     /// (its first is on both: `cores` starts areas on multiples of 4), and the whole picture's
     /// last, which a lattice has a place for past the last of its step when the area reaches the
     /// picture's edge.
-    private func latticePlaces(size: (Int, Int), origin: (Int, Int)) -> (one: (Int, Int), two: (Int, Int)) {
+    private func latticePlaces(size: (Int, Int), origin: (Int, Int), whole: (width: Int, height: Int)) -> (one: (Int, Int), two: (Int, Int)) {
         func next(_ n: Int, edge: Bool) -> Int { edge ? n / 2 + 1 : (n - 1) / 2 + 1 }
-        let ex = origin.0 + size.0 >= working.width, ey = origin.1 + size.1 >= working.height
+        let ex = origin.0 + size.0 >= whole.width, ey = origin.1 + size.1 >= whole.height
         let one = (next(size.0, edge: ex), next(size.1, edge: ey))
         return (one, (next(one.0, edge: ex), next(one.1, edge: ey)))
     }
@@ -783,16 +996,18 @@ final class RawWork {
                 try RawKernels.kernel(gpu, "noise_start", format: RawWork.noiseStates), width: size.0, height: size.1,
                 [.params(noiseParams(size: size, origin: origin, NoiseStep(), work: work)), .texture(t.picture), .storage(start)])
         }
-        let (luma, colours, sums) = try recordLevels(fineScale, start: start, t, size: size, origin: origin, commands: &commands)
-        let flags = (reducesLuma ? 1 : 0) | (correction != nil ? 2 : 0) | (reducesChroma ? 4 : 0)
+        let (luma, colours, sums) = try recordLevels(
+            fineScale, start: start, t, size: size, origin: origin, luma: reducesLuma, chroma: fineChroma, commands: &commands)
+        let flags = (reducesLuma ? 1 : 0) | (correction != nil ? 2 : 0) | (fineChroma ? 4 : 0)
         var finish = NoiseStep(flags: flags, amount: values.reduction.jointAmount)
-        if bayer && workingScale == 1 {
-            finish.a.x = values.noise.excessBlueNoise
-            finish.b.x = values.reduction.chromaAmount
-        }
+        // A Bayer picture's own pixels (NoiseReduction.demosaiced): the luminance's detail couples
+        // with the blue's excess noise, and what the blue's reduction takes from the luminance went
+        // inside the demosaic.
+        let demosaiced = bayer && workingScale == 1
+        if demosaiced { finish.a.x = values.noise.excessBlueNoise }
         finish.a.y = values.reduction.shadowWeights.x
         finish.a.z = values.reduction.shadowWeights.y
-        finish.a.w = values.reduction.blueDetailWeight
+        finish.a.w = demosaiced ? 0 : values.reduction.blueDetailWeight
         let end = noiseParams(size: size, origin: origin, finish, work: work)
         if workingScale == 1 {
             commands.dispatch(
@@ -971,12 +1186,21 @@ final class RawWork {
     /// The coarse levels on the whole small picture, and what they take away from it into
     /// `correction`.
     private func recordCoarse(_ small: Texture, into correction: Texture, _ t: RawTextures, commands: inout Commands) throws {
-        let size = smallSize, origin = (0, 0)
-        let (luma, colours, sums) = try recordLevels(coarseScale, start: small, t, size: size, origin: origin, commands: &commands)
+        try recordCoarse(small, into: correction, coarseScale, size: smallSize, luma: reducesLuma, chroma: fineChroma, t, commands: &commands)
+    }
+
+    /// The coarse levels of `scale` on a small picture of `size`, the luminance's or the colour's or
+    /// both.
+    private func recordCoarse(
+        _ small: Texture, into correction: Texture, _ scale: NoiseScale, size: (width: Int, height: Int), luma: Bool, chroma: Bool, _ t: RawTextures,
+        commands: inout Commands
+    ) throws {
+        let size = (size.width, size.height), origin = (0, 0)
+        let (levels, colours, sums) = try recordLevels(scale, start: small, t, size: size, origin: origin, luma: luma, chroma: chroma, commands: &commands)
         commands.dispatch(
             try RawKernels.kernel(gpu, "noise_correction"), width: size.0, height: size.1,
-            [.params(noiseParams(size: size, origin: origin, NoiseStep(flags: (reducesLuma ? 1 : 0) | (reducesChroma ? 4 : 0)))), .texture(small), .texture(luma), .texture(colours),
-             .storage(correction), .texture(sums)])
+            [.params(noiseParams(size: size, origin: origin, NoiseStep(flags: (luma ? 1 : 0) | (chroma ? 4 : 0)))), .texture(small), .texture(levels),
+             .texture(colours), .storage(correction), .texture(sums)])
     }
 
     /// One scale's levels on a picture as luminance and colour differences (`start`), `size` pixels
@@ -984,7 +1208,8 @@ final class RawWork {
     /// luminance state (its level and the details kept; `start` when the luminance is not reduced)
     /// and the last colour state (the differences' level and the details kept, or `start`).
     private func recordLevels(
-        _ scale: NoiseScale, start: Texture, _ t: RawTextures, size: (Int, Int), origin: (Int, Int), commands: inout Commands
+        _ scale: NoiseScale, start: Texture, _ t: RawTextures, size: (Int, Int), origin: (Int, Int), luma reducesLuma: Bool, chroma reducesChroma: Bool,
+        whole: (Int, Int)? = nil, commands: inout Commands
     ) throws -> (luma: Texture, colours: Texture, colourSums: Texture) {
         let r = values.reduction
         let tables = NoiseReduction.Tables.for(bayer: bayer)
@@ -1003,7 +1228,7 @@ final class RawWork {
         // made there, then brought to every pixel by one step for both.
         let lattice = scale.lattices && scale.levels > 1
         let full = lattice ? 1 : scale.levels
-        let places = latticePlaces(size: size, origin: origin)
+        let places = latticePlaces(size: size, origin: origin, whole: whole ?? working)
         let latticeLevels = scale.levels - 1
         func step(_ places: (Int, Int)) -> SIMD4<Int32> { SIMD4(Int32(places.0), Int32(places.1), 0, 0) }
         let (one, two) = places
@@ -1215,10 +1440,12 @@ final class RawTextures: @unchecked Sendable {
         var reduces = false
         /// Whether the highlight field's textures are needed (something clipped).
         var clipped = false
+        /// Whether the demosaic makes reduced differences too (RawWork.colourInDemosaic).
+        var reducedColours = false
 
         static func == (a: Need, b: Need) -> Bool {
             a.width == b.width && a.height == b.height && a.cells == b.cells && a.votes == b.votes && a.noise == b.noise
-                && a.bayer == b.bayer && a.reduces == b.reduces && a.clipped == b.clipped
+                && a.bayer == b.bayer && a.reduces == b.reduces && a.clipped == b.clipped && a.reducedColours == b.reducedColours
         }
 
         /// Whether textures made for `self` serve `other`.
@@ -1226,7 +1453,7 @@ final class RawTextures: @unchecked Sendable {
             width >= other.width && height >= other.height && cells.width >= other.cells.width && cells.height >= other.cells.height
                 && votes.width >= other.votes.width && votes.height >= other.votes.height
                 && noise.width >= other.noise.width && noise.height >= other.noise.height && bayer == other.bayer && (reduces || !other.reduces)
-                && (clipped || !other.clipped)
+                && (clipped || !other.clipped) && (reducedColours || !other.reducedColours)
         }
 
         /// The larger of both.
@@ -1235,7 +1462,7 @@ final class RawTextures: @unchecked Sendable {
                 width: max(width, other.width), height: max(height, other.height), cells: (max(cells.width, other.cells.width), max(cells.height, other.cells.height)),
                 votes: (max(votes.width, other.votes.width), max(votes.height, other.votes.height)),
                 noise: (max(noise.width, other.noise.width), max(noise.height, other.noise.height)), bayer: bayer, reduces: reduces || other.reduces,
-                clipped: clipped || other.clipped)
+                clipped: clipped || other.clipped, reducedColours: reducedColours || other.reducedColours)
         }
     }
 
@@ -1292,6 +1519,8 @@ final class RawTextures: @unchecked Sendable {
     let sums: Texture?
     let green: Texture?
     let colours: Texture?
+    /// The reduced differences beside `colours`, when the colour is reduced inside the demosaic.
+    let reducedColours: Texture?
     let votes: Texture?
     let rows: Texture?
     let fine: Texture?
@@ -1343,8 +1572,9 @@ final class RawTextures: @unchecked Sendable {
             sums = try make(previous?.sums, .rg32Float, "demosaic sums", w, h)
             green = try make(previous?.green, .r32Float, "demosaic green", w, h)
             colours = try make(previous?.colours, .rg32Float, "demosaic colours", w, h)
+            reducedColours = need.reducedColours ? try make(previous?.reducedColours, .rg32Float, "demosaic reduced colours", w, h) : nil
         } else {
-            (mosaic, differences, sums, green, colours) = (nil, nil, nil, nil, nil)
+            (mosaic, differences, sums, green, colours, reducedColours) = (nil, nil, nil, nil, nil, nil)
         }
         if clipped {
             votes = try make(previous?.votes, .rgba32Float, "field votes", need.votes.width, need.votes.height)

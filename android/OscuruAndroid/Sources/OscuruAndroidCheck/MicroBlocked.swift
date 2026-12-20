@@ -84,6 +84,7 @@ enum MicroBlocked {
                     b.ivec4(w, offset, offset, keep)
                     b.ivec2(blocks.0, blocks.1)
                     b.ivec2(width, height)
+                    b.float(Float(0))
                     for (name, kernel) in [("", blocked), (" fixed", fixed), (" rows", rows), (" one", one)] {
                         time("w \(w) origin \(offset) keep \(keep)\(name)") { c in
                             c.dispatch(

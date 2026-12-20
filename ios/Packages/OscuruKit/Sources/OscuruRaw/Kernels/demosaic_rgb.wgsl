@@ -69,6 +69,8 @@ struct Blocks {
     // The blocks, and the work area's size in pixels.
     size: vec2i,
     pixels: vec2i,
+    // With the colour's reduction inside the demosaic (`reduced`): Parameters.blueDetailWeight.
+    blue_detail: f32,
 }
 
 @group(0) @binding(6) var start: texture_storage_2d<{{FORMAT}}, write>;
@@ -118,4 +120,74 @@ fn blocked(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) li
     }
     let rgb = sum / f32((high.x - low.x) * (high.y - low.y));
     textureStore(start, p, vec4f((rgb.r + 2.0 * rgb.g + rgb.b) / 4.0, rgb.r - rgb.g, rgb.b - rgb.g, 0.0));
+}
+
+// With the colour's reduction inside the demosaic (Demosaic.Colour, at working scale 1 only): red
+// and blue from both sets of differences, the plain ones (`colours`) for the pixel's luminance and
+// the reduced ones (`reduced_colours`, at a red or blue photosite its own too) for its colour, with
+// green's weights at green photosites. In linear light, G the green made, R0 and B0 the plain
+// demosaic's red and blue, R1 and B1 the reduced: c1 = R1 − G, c2 = B1 − G, the luminance
+// L = (R0 + 2G + B0) / 4 less blueDetailWeight of what the reduction took from B − G, and the
+// pixel (G′ + c1, G′, G′ + c2) with G′ = L − (c1 + c2) / 4.
+@group(0) @binding(8) var reduced_colours: texture_2d<f32>;
+
+fn developed_reduced(local: vec2i) -> vec3f {
+    let p = params.crop.xy + local;
+    let g = textureLoad(green, p, 0).r;
+    var r0: f32;
+    var b0: f32;
+    var d: vec2f;
+    switch colour(p) {
+        case 0: {
+            r0 = forward(textureLoad(mosaic, p, 0).r, params.curve);
+            b0 = g - textureLoad(colours, p, 0).y;
+            d = textureLoad(reduced_colours, p, 0).xy;
+        }
+        case 2: {
+            r0 = g - textureLoad(colours, p, 0).x;
+            b0 = forward(textureLoad(mosaic, p, 0).r, params.curve);
+            d = textureLoad(reduced_colours, p, 0).xy;
+        }
+        default: {
+            let epsilon = 1e-10;
+            let n = textureLoad(sums, vec2i(p.x, my(p.y - 2)), 0).y + epsilon;
+            let s = textureLoad(sums, vec2i(p.x, my(p.y + 2)), 0).y + epsilon;
+            let w = textureLoad(sums, vec2i(mx(p.x - 2), p.y), 0).x + epsilon;
+            let e = textureLoad(sums, vec2i(mx(p.x + 2), p.y), 0).x + epsilon;
+            let wn = 1.0 / (n * n);
+            let ws = 1.0 / (s * s);
+            let ww = 1.0 / (w * w);
+            let we = 1.0 / (e * e);
+            let total = wn + ws + ww + we;
+            let north = vec2i(p.x, my(p.y - 1));
+            let south = vec2i(p.x, my(p.y + 1));
+            let west = vec2i(mx(p.x - 1), p.y);
+            let east = vec2i(mx(p.x + 1), p.y);
+            let plain = (wn * textureLoad(colours, north, 0).xy + ws * textureLoad(colours, south, 0).xy + ww * textureLoad(colours, west, 0).xy
+                + we * textureLoad(colours, east, 0).xy) / total;
+            d = (wn * textureLoad(reduced_colours, north, 0).xy + ws * textureLoad(reduced_colours, south, 0).xy
+                + ww * textureLoad(reduced_colours, west, 0).xy + we * textureLoad(reduced_colours, east, 0).xy) / total;
+            r0 = g - plain.x;
+            b0 = g - plain.y;
+        }
+    }
+    let green_linear = inverse(g, params.curve);
+    let red = inverse(r0, params.curve);
+    let blue = inverse(b0, params.curve);
+    let c1 = inverse(g - d.x, params.curve) - green_linear;
+    let c2 = inverse(g - d.y, params.curve) - green_linear;
+    let luminance = (red + 2.0 * green_linear + blue) / 4.0 - blocks.blue_detail * (blue - green_linear - c2);
+    let kept = luminance - (c1 + c2) / 4.0;
+    return vec3f(kept + c1, kept, kept + c2);
+}
+
+// The pixels and the noise reduction's first state at working scale 1, as `blocked` makes them
+// there.
+@compute @workgroup_size(16, 16)
+fn reduced(@builtin(global_invocation_id) id: vec3u) {
+    let q = vec2i(id.xy) + blocks.blocks.yz;
+    if (any(q >= blocks.pixels) || any(vec2i(id.xy) >= blocks.size)) { return; }
+    let rgb = developed_reduced(q);
+    if (blocks.blocks.w != 0) { textureStore(output, q, vec4f(rgb, 0.0)); }
+    textureStore(start, vec2i(id.xy), vec4f((rgb.r + 2.0 * rgb.g + rgb.b) / 4.0, rgb.r - rgb.g, rgb.b - rgb.g, 0.0));
 }

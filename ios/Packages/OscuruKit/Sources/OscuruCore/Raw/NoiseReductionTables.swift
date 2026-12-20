@@ -160,7 +160,7 @@ extension NoiseReduction.Tables {
             [SIMD3(3.2447e-06, 1.4284e-05, 3.7101e-06), SIMD3(5.1916e-05, 5.7136e-05, 0), SIMD3(0, 5.7136e-05, 5.9362e-05)],
         ])
 
-    static let sites = Tables(
+    package static let sites: NoiseReduction.Tables = Tables(
         detail: [
             [SIMD3(0.13813, 0.014993, 0.13867), SIMD3(0.12953, 0.097906, 0), SIMD3(0, 0.098393, 0.1301)],
             [SIMD3(0.0037242, 0.0030463, 0.0037529), SIMD3(0.02555, 0.014001, 0), SIMD3(0, 0.013974, 0.025777)],
