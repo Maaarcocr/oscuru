@@ -10,7 +10,7 @@
 
 //! raw "noise_keep"
 
-@compute @workgroup_size(16, 16)
+@compute @workgroup_size({{TILE}}, {{TILE}})
 fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) index: u32) {
     let first = tile_first(group);
     let l = vec2i(lid.xy);

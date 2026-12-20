@@ -27,7 +27,7 @@ fn own_variance(q: vec2i) -> f32 {
 
 fn weight3(k: i32) -> f32 { return select(0.25, 0.5, k == 1); }
 
-@compute @workgroup_size(16, 16)
+@compute @workgroup_size({{TILE}}, {{TILE}})
 fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) index: u32) {
     let first = tile_first(group);
     for (var i = i32(index); i < tile_places; i += tile_pixels) {

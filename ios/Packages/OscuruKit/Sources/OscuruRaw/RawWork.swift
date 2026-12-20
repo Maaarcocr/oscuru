@@ -722,10 +722,11 @@ final class RawWork {
         "noise_smooth", "noise_luma_guide", "noise_luma_finest", "noise_luma_edge", "noise_luma_keep", "noise_chroma_edge", "noise_chroma_keep",
     ]
 
-    /// The invocations a tiled step runs over a picture of `size` at `spacing` with: one 16 × 16
-    /// workgroup for each phase of the spacing's lattice in each square of 16 · spacing pixels.
+    /// The invocations a tiled step runs over a picture of `size` at `spacing` with: one tile
+    /// (`RawSource.noiseTile` square) workgroup for each phase of the spacing's lattice in each
+    /// square of tile · spacing pixels.
     static func lattice(_ size: (Int, Int), spacing: Int) -> (Int, Int) {
-        let square = 16 * spacing
+        let square = RawSource.noiseTile * spacing
         return ((size.0 + square - 1) / square * square, (size.1 + square - 1) / square * square)
     }
 

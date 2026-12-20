@@ -23,7 +23,7 @@ enum RawKernels {
     /// what it compiled).
     static func kernel(_ gpu: GPU, _ name: String, entry: String = "main", format: PixelFormat? = nil, second: PixelFormat? = nil) throws -> Kernel {
         try gpu.rawKernel(name, entry: entry, format: format, second: second) {
-            var source = try resolved(name)
+            var source = try resolved(name).replacingOccurrences(of: "{{TILE}}", with: "\(RawSource.noiseTile)")
             var label = "raw.\(name).\(entry)"
             if let format {
                 source = source.replacingOccurrences(of: "{{FORMAT}}", with: format.wgsl)
