@@ -553,7 +553,9 @@ final class RawWork {
     /// The small picture cut into parts whose work areas hold at most about `mostPixels` pixels each.
     func smallParts(mostPixels: Int) -> [SmallPart] {
         let f = smallFactor, w = workingScale
-        let margin = NoiseReduction.smallReach(w) + ((bayer ? Demosaic.reach : 0) + w - 1) / w
+        // A whole number of blocks, so that each part's pyramid halves on the whole picture's blocks.
+        let reach = NoiseReduction.smallReach(w) + ((bayer ? Demosaic.reach : 0) + w - 1) / w
+        let margin = (reach + f - 1) / f * f
         let side = max(Int(Double(mostPixels).squareRoot()) - 2 * margin * w, 256)
         let small = smallSize
         let blocks = max(1, side / NoiseReduction.coarseFactor)
@@ -814,21 +816,24 @@ final class RawWork {
                 try RawKernels.kernel(gpu, "noise_start", format: states), width: size.0, height: size.1,
                 [.params(noiseParams(size: size, origin: origin, NoiseStep(), work: work)), .texture(t.picture), .storage(start)])
         }
-        var source = start
-        for j in 0..<(NoiseReduction.fineLevels - NoiseReduction.firstLevel(workingScale)) {
-            let output = j % 2 == 0 ? a : b
-            let tiles = RawWork.lattice(size, spacing: 1 << j)
-            commands.dispatch(
-                try RawKernels.kernel(gpu, "noise_smooth", format: states), width: tiles.0, height: tiles.1,
-                [.params(noiseParams(size: size, origin: origin, NoiseStep(spacing: 1 << j))), .texture(source), .storage(output)])
+        // The pyramid (NoiseReductionPicture.small): halved n − 1 times, alternately into a and b,
+        // then the last smoothing into the part's blocks.
+        var source = start, sourceSize = size
+        for j in 1..<(NoiseReduction.fineLevels - NoiseReduction.firstLevel(workingScale)) {
+            let output = j % 2 == 1 ? a : b
+            let half = ((sourceSize.0 + 1) / 2, (sourceSize.1 + 1) / 2)
+            var p = Params()
+            p.ivec2(sourceSize.0, sourceSize.1)
+            p.ivec2(half.0, half.1)
+            commands.dispatch(try RawKernels.kernel(gpu, "noise_halve", format: states), width: half.0, height: half.1, [.params(p), .texture(source), .storage(output)])
             source = output
+            sourceSize = half
         }
         var p = Params()
-        p.ivec2(origin.0, origin.1)
-        p.ivec2(working.width, working.height)
+        p.ivec2(origin.0 / smallFactor, origin.1 / smallFactor)
+        p.ivec2(sourceSize.0, sourceSize.1)
         p.ivec2(part.blocks.x, part.blocks.y)
         p.ivec2(part.blocks.width, part.blocks.height)
-        p.int(smallFactor)
         commands.dispatch(
             try RawKernels.kernel(gpu, "noise_small"), width: part.blocks.width, height: part.blocks.height, [.params(p), .texture(source), .storage(small)])
     }

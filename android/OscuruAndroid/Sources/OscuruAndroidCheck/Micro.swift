@@ -14,13 +14,13 @@ enum Micro {
             let texture = try gpu.texture(width: width, height: height, format: format, label: "micro input")
             var values = [Float](repeating: 0, count: width * height * 4)
             for i in 0..<values.count { values[i] = Float((i * 7919) % 1000) / 1000 }
-            switch format {
-            case .rgba32Float:
-                try values.withUnsafeBytes { try gpu.write($0, rowBytes: width * 16, to: texture) }
-            case .rgba16Float:
-                let halves = values.map { Float16($0).bitPattern }
-                try halves.withUnsafeBytes { try gpu.write($0, rowBytes: width * 8, to: texture) }
-            default: break
+            let channels = format.bytesPerPixel / (format == .rgba32Float || format == .r32Float || format == .rg32Float ? 4 : 2)
+            let kept = (0..<(width * height * channels)).map { values[$0] }
+            if format == .rgba32Float || format == .r32Float || format == .rg32Float {
+                try kept.withUnsafeBytes { try gpu.write($0, rowBytes: width * format.bytesPerPixel, to: texture) }
+            } else {
+                let halves = kept.map { Float16($0).bitPattern }
+                try halves.withUnsafeBytes { try gpu.write($0, rowBytes: width * format.bytesPerPixel, to: texture) }
             }
             return texture
         }
@@ -57,6 +57,21 @@ enum Micro {
             time("mean25 load rgba32f wg\(wg)", mean25(wg: wg, output: "rgba32float"), input: in32, output: .rgba32Float)
             time("mean25 load rgba16f wg\(wg)", mean25(wg: wg, output: "rgba16float"), input: in16, output: .rgba16Float)
         }
+        // 1b. The same 25 loads from narrow textures (one or two channels), and at taps 2 and 4 apart.
+        for (format, name) in [(PixelFormat.r32Float, "r32float"), (.rg32Float, "rg32float"), (.r16Float, "r16float"), (.rg16Float, "rg16float")] {
+            let input = try filled(format)
+            time("mean25 load \(name) wg16", mean25(wg: 16, output: "rgba32float"), input: input, output: .rgba32Float)
+            if format == .r32Float {
+                for spacing in [2, 4] {
+                    time("mean25 load r32float spacing \(spacing)", mean25(wg: 16, output: "rgba32float", spacing: spacing), input: input, output: .rgba32Float)
+                }
+            }
+        }
+        for spacing in [2, 4] {
+            time("mean25 load rgba16f spacing \(spacing)", mean25(wg: 16, output: "rgba16float", spacing: spacing), input: in16, output: .rgba16Float)
+        }
+        // 1c. textureGather: four texels' red per tap, 9 gathers covering a 6 × 6 square.
+        time("gather 9 rgba16f wg16", gather, input: in16, output: .r32Float, sampled: true)
         // The same mean from a 20 × 20 workgroup tile (as the noise reduction reads now).
         time("mean25 tile rgba32f wg16", meanTile, input: in32, output: .rgba32Float)
         time("mean25 tile rgba16f wg16", meanTile.replacingOccurrences(of: "rgba32float", with: "rgba16float"), input: in16, output: .rgba16Float)
@@ -93,7 +108,7 @@ enum Micro {
 
         """
 
-    static func mean25(wg: Int, output: String) -> String {
+    static func mean25(wg: Int, output: String, spacing: Int = 1) -> String {
         header + """
             @group(0) @binding(2) var dest: texture_storage_2d<\(output), write>;
             @compute @workgroup_size(\(wg), \(wg))
@@ -103,7 +118,7 @@ enum Micro {
                 var sum = vec4f(0.0);
                 for (var ky = 0; ky < 5; ky++) {
                     var row = vec4f(0.0);
-                    for (var kx = 0; kx < 5; kx++) { row += b3(kx) * textureLoad(source, at(p, kx - 2, ky - 2), 0); }
+                    for (var kx = 0; kx < 5; kx++) { row += b3(kx) * textureLoad(source, at(p, (kx - 2) * \(spacing), (ky - 2) * \(spacing)), 0); }
                     sum += b3(ky) * row;
                 }
                 textureStore(dest, p, sum);
@@ -150,6 +165,25 @@ enum Micro {
                 }
             }
             textureStore(dest, p, sum);
+        }
+        """
+
+    static let gather = header + """
+        @group(0) @binding(2) var dest: texture_storage_2d<r32float, write>;
+        @group(0) @binding(3) var bilinear_sampler: sampler;
+        @compute @workgroup_size(16, 16)
+        fn main(@builtin(global_invocation_id) id: vec3u) {
+            let p = vec2i(id.xy);
+            if (p.x >= params.size.x || p.y >= params.size.y) { return; }
+            let size = vec2f(params.size);
+            var sum = vec4f(0.0);
+            for (var y = 0; y < 3; y++) {
+                for (var x = 0; x < 3; x++) {
+                    let uv = (vec2f(p) + vec2f(f32(2 * x - 2), f32(2 * y - 2)) + 1.0) / size;
+                    sum += b3(x) * b3(y) * textureGather(0, source, bilinear_sampler, uv);
+                }
+            }
+            textureStore(dest, p, vec4f(sum.x + sum.y + sum.z + sum.w, 0.0, 0.0, 0.0));
         }
         """
 

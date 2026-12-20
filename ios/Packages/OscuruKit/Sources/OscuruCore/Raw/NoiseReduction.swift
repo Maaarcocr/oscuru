@@ -642,38 +642,74 @@ extension NoiseReductionPicture {
     // MARK: Two scales
 
     /// The coarse levels' picture, from this picture at working scale w (`NoiseReduction.apply`;
-    /// 1, the picture's own pixels): the plain à trous approximation after its fine levels, averaged
-    /// over blocks of 4 / w (the last row and column of blocks over the pixels there are), so a
-    /// quarter of the whole picture's size either way.
+    /// 1, the picture's own pixels): the plain à trous approximation after its n fine levels
+    /// averaged over blocks of 4 / w = 2ⁿ⁻¹, made as a pyramid: n − 1 times a B3 smoothing then
+    /// 2 × 2 means (`halved`), then one B3 smoothing of the result. Away from the picture's edges
+    /// that is the same sum as the à trous levels at full size followed by the blocks' means (a
+    /// smoothing at spacing 2s followed by keeping every second pixel is the smoothing at spacing s
+    /// of the kept pixels, and the block mean factors into 2 × 2 means), on 1 + ¼ + 1⁄16 of the
+    /// pixels rather than 3; at the edges each size extends its own nearest pixel.
     func small(scale w: Int = 1) -> NoiseReductionPicture {
-        var planes = [y, c1, c2]
-        for j in 0..<(NoiseReduction.fineLevels - NoiseReduction.firstLevel(w)) {
-            planes = Self.smooth(planes, width: width, height: height, spacing: 1 << j)
+        var planes = [y, c1, c2], width = width, height = height
+        for _ in 1..<(NoiseReduction.fineLevels - NoiseReduction.firstLevel(w)) {
+            (planes, width, height) = Self.halved(planes, width: width, height: height)
         }
-        let f = NoiseReduction.coarseFactor / w
-        let sw = (width + f - 1) / f, sh = (height + f - 1) / f
+        planes = Self.smooth(planes, width: width, height: height, spacing: 1)
+        return NoiseReductionPicture(width: width, height: height, y: planes[0], c1: planes[1], c2: planes[2])
+    }
+
+    /// The B3 smoothing (each pixel's nearest extending the edges), then the means of 2 × 2 blocks
+    /// (the last row and column of blocks over the pixels there are): half the size. Along each
+    /// axis a whole block's mean of two smoothed pixels is one sum of six taps, (1 5 10 10 5 1) / 32
+    /// from 2 before the block's first pixel; a block of one pixel is that pixel's smoothing.
+    static func halved(_ planes: [[Float]], width: Int, height: Int) -> ([[Float]], Int, Int) {
+        let hw = (width + 1) / 2, hh = (height + 1) / 2
+        let (xs, xw) = halvingTaps(width), (ys, yw) = halvingTaps(height)
         let out = planes.map { plane -> [Float] in
-            var o = [Float](repeating: 0, count: sw * sh)
-            plane.withUnsafeBufferPointer { p in
+            var rows = [Float](repeating: 0, count: hw * height), o = [Float](repeating: 0, count: hw * hh)
+            plane.withUnsafeBufferPointer { s in
+                rows.withUnsafeMutableBufferPointer { rp in
+                    let rb = rp.baseAddress!
+                    Demosaic.rows(height) { y in
+                        let row = y * width
+                        for x in 0..<hw {
+                            var a: Float = 0
+                            for k in 0..<6 { a += xw[x * 6 + k] * s[row + Int(xs[x * 6 + k])] }
+                            rb[y * hw + x] = a
+                        }
+                    }
+                }
+            }
+            rows.withUnsafeBufferPointer { r in
                 o.withUnsafeMutableBufferPointer { op in
                     let ob = op.baseAddress!
-                    Demosaic.rows(sh) { by in
-                        for bx in 0..<sw {
-                            var s: Float = 0, n: Float = 0
-                            for y in (by * f)..<min((by + 1) * f, height) {
-                                for x in (bx * f)..<min((bx + 1) * f, width) {
-                                    s += p[y * width + x]
-                                    n += 1
-                                }
-                            }
-                            ob[by * sw + bx] = s / n
+                    Demosaic.rows(hh) { y in
+                        for x in 0..<hw {
+                            var a: Float = 0
+                            for k in 0..<6 { a += yw[y * 6 + k] * r[Int(ys[y * 6 + k]) * hw + x] }
+                            ob[y * hw + x] = a
                         }
                     }
                 }
             }
             return o
         }
-        return NoiseReductionPicture(width: sw, height: sh, y: out[0], c1: out[1], c2: out[2])
+        return (out, hw, hh)
+    }
+
+    /// Each half-size place's six taps along an axis of `count` pixels, and their weights.
+    static func halvingTaps(_ count: Int) -> ([Int32], [Float]) {
+        let half = (count + 1) / 2
+        var indices = [Int32](repeating: 0, count: half * 6), weights = [Float](repeating: 0, count: half * 6)
+        let pair: [Float] = [1 / 32, 5 / 32, 10 / 32, 10 / 32, 5 / 32, 1 / 32]
+        for i in 0..<half {
+            let whole = 2 * i + 1 < count
+            for k in 0..<6 {
+                indices[i * 6 + k] = Int32(min(max(2 * i + k - 2, 0), count - 1))
+                weights[i * 6 + k] = whole ? pair[k] : (k < 5 ? NoiseReduction.taps[k] : 0)
+            }
+        }
+        return (indices, weights)
     }
 
     /// The coarse levels on the small picture: what they take away from it.

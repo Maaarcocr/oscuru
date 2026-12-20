@@ -4,6 +4,37 @@ import XCTest
 @testable import OscuruCore
 
 final class NoiseReductionTests: XCTestCase {
+    /// The small picture's pyramid is the à trous levels at full size followed by the blocks'
+    /// means, away from the edges (where each size extends its own nearest pixel).
+    func testTheSmallPicturesPyramidIsTheLevelsAveragedOverBlocks() {
+        var random = SystemRandomNumberGenerator()
+        for (w, width, height) in [(1, 75, 62), (2, 41, 38), (4, 23, 19)] {
+            func plane() -> [Float] { (0..<(width * height)).map { _ in Float.random(in: 0...1, using: &random) } }
+            let picture = NoiseReductionPicture(width: width, height: height, y: plane(), c1: plane(), c2: plane())
+            let small = picture.small(scale: w)
+            var planes = [picture.y, picture.c1, picture.c2]
+            for j in 0..<(NoiseReduction.fineLevels - NoiseReduction.firstLevel(w)) {
+                planes = NoiseReductionPicture.smooth(planes, width: width, height: height, spacing: 1 << j)
+            }
+            let f = NoiseReduction.coarseFactor / w, reach = NoiseReduction.smallReach(w)
+            XCTAssertEqual(small.width, (width + f - 1) / f)
+            XCTAssertEqual(small.height, (height + f - 1) / f)
+            var compared = 0
+            for by in 0..<small.height {
+                for bx in 0..<small.width where bx * f >= reach && by * f >= reach && (bx + 1) * f + reach <= width && (by + 1) * f + reach <= height {
+                    for (k, plane) in planes.enumerated() {
+                        var sum: Float = 0
+                        for y in (by * f)..<((by + 1) * f) { for x in (bx * f)..<((bx + 1) * f) { sum += plane[y * width + x] } }
+                        let got = [small.y, small.c1, small.c2][k][by * small.width + bx]
+                        XCTAssertEqual(got, sum / Float(f * f), accuracy: 1e-5)
+                    }
+                    compared += 1
+                }
+            }
+            XCTAssertGreaterThan(compared, 4)
+        }
+    }
+
     func testBorderColourUsesOnlyRealNeighboursAndRespectsNoise() {
         let w = 9, h = 7
         let n = w * h
