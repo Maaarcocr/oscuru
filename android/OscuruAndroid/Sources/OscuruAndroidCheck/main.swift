@@ -52,6 +52,11 @@ if let match = ProcessInfo.processInfo.environment["OSCURU_MATCH"] {
     print("baseline exposure added: \(document.info.defaults.baselineExposure ?? 0)")
     exit(0)
 }
+if ProcessInfo.processInfo.environment["OSCURU_MICRO"] != nil {
+    // OSCURU_MICRO=1: small kernels timed on a work area's size (Micro.swift).
+    try Micro.run()
+    exit(0)
+}
 if let bench = ProcessInfo.processInfo.environment["OSCURU_BENCH"] {
     // OSCURU_BENCH=<dng>[:<repeats>]: the photo opened and drawn as a card (1400) and whole (as
     // Save draws it), each time from a fresh opening, with each run's time and a hash of its pixels

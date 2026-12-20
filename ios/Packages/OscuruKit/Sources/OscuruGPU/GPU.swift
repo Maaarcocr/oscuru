@@ -314,6 +314,9 @@ public final class GPU: @unchecked Sendable {
 
     /// A compute kernel from WGSL source, compiled once and kept. `//! include "name"` lines
     /// bring in OscuruGPU's shared WGSL (`Kernels/name.wgsl`).
+    /// A bilinear sampler (`Sampler`).
+    public func linearSampler() throws -> Sampler { try Sampler(device: device) }
+
     public func kernel(_ source: String, entry: String = "main", label: String? = nil) throws -> Kernel {
         try kernel(.source(source, entry), entry: entry) { (source, label ?? entry) }
     }

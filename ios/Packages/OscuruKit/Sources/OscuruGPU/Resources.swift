@@ -177,3 +177,21 @@ public struct Kernel: Sendable {
     public let workgroupSize: (x: Int, y: Int, z: Int)
     public let label: String
 }
+
+/// Bilinear sampling with the edge pixels extended, for `textureSampleLevel` (a filterable
+/// texture: not 32-bit floats).
+public final class Sampler: @unchecked Sendable {
+    let sampler: WGPUSampler
+
+    init(device: WGPUDevice) throws {
+        var descriptor = CWebGPUSamplerDescriptor()
+        descriptor.magFilter = WGPUFilterMode_Linear
+        descriptor.minFilter = WGPUFilterMode_Linear
+        descriptor.addressModeU = WGPUAddressMode_ClampToEdge
+        descriptor.addressModeV = WGPUAddressMode_ClampToEdge
+        guard let made = wgpuDeviceCreateSampler(device, &descriptor) else { throw GPUError.invalid("no sampler") }
+        sampler = made
+    }
+
+    deinit { wgpuSamplerRelease(sampler) }
+}

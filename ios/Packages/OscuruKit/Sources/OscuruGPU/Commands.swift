@@ -15,6 +15,8 @@ public enum Binding: Sendable {
     case storage(Texture)
     /// Data it reads or writes (`var<storage>`).
     case buffer(Buffer)
+    /// How it samples textures between their pixels (`sampler`).
+    case sampler(Sampler)
 }
 
 /// A kernel's parameters, laid out as WGSL lays out a `var<uniform>` struct. Keep such structs to
@@ -240,6 +242,8 @@ extension GPU {
                         entry.buffer = buffer.buffer
                         entry.offset = 0
                         entry.size = UInt64(buffer.size)
+                    case .sampler(let sampler):
+                        entry.sampler = sampler.sampler
                     }
                     entries.append(entry)
                 }
