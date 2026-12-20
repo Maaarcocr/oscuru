@@ -434,11 +434,11 @@ public final class Camera {
                 defer { try? FileManager.default.removeItem(at: file) }
                 let document: PhotoDocument
                 do {
-                    document = try await library.add(from: file, framing: framing, viewfinder: viewfinder, shot: shot)
+                    document = try await library.add(from: file, framing: framing, viewfinder: viewfinder, shot: shot, opening: true)
                 } catch {
                     guard let spare else { throw error }
                     try spare.write(to: file)
-                    document = try await library.add(from: file, framing: framing)
+                    document = try await library.add(from: file, framing: framing, opening: true)
                     problem = .framesFailed
                 }
                 lastPhotoID = document.id

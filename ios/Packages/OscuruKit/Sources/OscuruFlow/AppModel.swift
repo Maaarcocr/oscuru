@@ -302,7 +302,7 @@ public final class AppModel {
         for file in files {
             defer { try? FileManager.default.removeItem(at: file.url) }
             do {
-                added.append(try await library.add(from: file.url, name: file.name))
+                added.append(try await library.add(from: file.url, name: file.name, opening: files.count == 1))
             } catch {
                 failures.append(String(describing: error))
             }

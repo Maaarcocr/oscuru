@@ -7,7 +7,9 @@ import OscuruCore
 /// anything but the raw development (white balance, noise reduction, calibration, frames) never
 /// develops the photo again. Nor does a change that only takes the camera's colours to ProPhoto
 /// differently. Black and white and calibration use the same colour development as their
-/// starting point, regardless of which edit was drawn first (`SceneSource.recolouring`).
+/// starting point, regardless of which edit was drawn first (`SceneSource.recolouring`). A
+/// development at a coarser scale is averaged down from a finer one kept with the same settings
+/// (`k`'s blocks of it), rather than developed again.
 /// A development larger than `roomForOne` is developed region by region each time instead,
 /// as its source does it.
 public final class KeptDevelopments: SceneSource, @unchecked Sendable {
@@ -63,9 +65,32 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
         guard size.width * size.height * PixelFormat.rgba16Float.bytesPerPixel <= roomForOne else { return nil }
         func develop(_ base: RenderPlan.RawDevelopment) throws -> Texture {
             let image = try gpu.texture(width: size.width, height: size.height, format: .rgba16Float, label: "kept development")
-            try source.develop(size, scale: scale, settings: base, gpu: gpu, into: image, at: (0, 0), commands: &commands)
+            if let (fineK, fine) = finer(base) {
+                // Averaged down from a finer one already made: a photo developed for the screen
+                // gives its thumbnail and small pictures without developing again.
+                let fineSize = try developedSize(at: 1 / Double(fineK)).size
+                var params = Params()
+                params.rect(size)
+                params.ivec2(0, 0)
+                params.ivec2(0, 0)
+                params.ivec2(fineSize.width, fineSize.height)
+                params.int(k / fineK)
+                commands.dispatch(
+                    try gpu.kernel(file: "block", entry: "block_average", constants: ["FORMAT": image.format.wgsl]), over: size,
+                    [.params(params), .texture(fine), .storage(image)])
+            } else {
+                try source.develop(size, scale: scale, settings: base, gpu: gpu, into: image, at: (0, 0), commands: &commands)
+            }
             commands.developments.append((self, generation, (k, base, device, image)))
             return image
+        }
+        /// The coarsest development of `settings` made at a finer scale that `k` is a whole multiple of.
+        func finer(_ settings: RenderPlan.RawDevelopment) -> (Int, Texture)? {
+            guard k > 1 else { return nil }
+            func fits(_ item: Development) -> Bool { item.k < k && k % item.k == 0 && item.gpu == device && item.settings == settings }
+            let pending = commands.developments.filter { $0.owner === self && $0.generation == generation && fits($0.item) }.map { ($0.item.k, $0.item.texture) }
+            let made = lock.withLock { kept.filter(fits).map { ($0.k, $0.texture) } }
+            return (pending + made).max { $0.0 < $1.0 }
         }
         guard let (base, m) = try source.recolouring(for: settings) else { return try develop(settings) }
         let input = try cached(base) ?? develop(base)

@@ -102,12 +102,13 @@ public final class Library {
     /// the camera merged into the file, when it took more than one: they are kept beside it
     /// (`FrameSet`), so that the assistant can merge them another way.
     public func add(
-        from source: URL, name: String? = nil, framing: Crop? = nil, viewfinder: Double? = nil, shot: (set: FrameSet, frames: [Data])? = nil
+        from source: URL, name: String? = nil, framing: Crop? = nil, viewfinder: Double? = nil, shot: (set: FrameSet, frames: [Data])? = nil,
+        opening: Bool = false
     ) async throws -> PhotoDocument {
         let originalFile = "original.\(source.pathExtension.isEmpty ? "img" : source.pathExtension.lowercased())"
         let set = shot?.set
         let frames = shot?.frames ?? []
-        return try await create(name: name, framing: framing, viewfinder: viewfinder, frames: set?.frames.count) { folder in
+        return try await create(name: name, framing: framing, viewfinder: viewfinder, frames: set?.frames.count, opening: opening) { folder in
             try FileManager.default.copyItem(at: source, to: folder.appending(path: originalFile))
             if let set {
                 let kept = folder.appending(path: FrameSet.folder, directoryHint: .isDirectory)
@@ -124,8 +125,12 @@ public final class Library {
     /// is and draw its thumbnail, untouched. A camera's `framing` is kept in its record and is where
     /// its settings start; its `frames` too. So is how much brighter than its file the camera's
     /// `viewfinder` showed a RAW shot (`ViewfinderMatch`), found on the photo as opened here.
+    /// A photo likely `opening` next (a shot, a single photo added) is developed first as its
+    /// conversation shows it, and the rest drawn from that: opened, it is drawn at once
+    /// (`KeepingEngine` keeps it open).
     private func create(
-        name: String?, framing: Crop? = nil, viewfinder: Double? = nil, frames: Int? = nil, fill: @escaping @Sendable (URL) throws -> String
+        name: String?, framing: Crop? = nil, viewfinder: Double? = nil, frames: Int? = nil, opening: Bool = false,
+        fill: @escaping @Sendable (URL) throws -> String
     ) async throws -> PhotoDocument {
         let id = UUID().uuidString
         let folder = folder(id)
@@ -138,6 +143,10 @@ public final class Library {
                     var info = opened
                     if let framing { info.defaults.framing = framing }
                     info.frames = frames
+                    if opening {
+                        let start = EditingState(defaults: info.defaults)
+                        _ = try? engine.picture(id: session, state: start, defaults: info.defaults, edge: PhotoRenderer.cardEdge)
+                    }
                     if let viewfinder, info.isRaw {
                         let started = Date()
                         if let (stops, renders) = ViewfinderMatch.stops(engine: engine, id: session, defaults: info.defaults, shown: viewfinder) {

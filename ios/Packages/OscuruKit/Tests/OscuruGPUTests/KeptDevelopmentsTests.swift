@@ -72,10 +72,15 @@ import Testing
         #expect(try developed(counting.inner, part, k: 1, asShot) == first)
         #expect(kept.keptBytes == 300 * 200 * 8)
 
-        // Another scale, or another raw development, is another development.
-        _ = try developed(kept, PixelRect(x: 0, y: 0, width: 150, height: 100), k: 2, asShot)
+        // A coarser scale is averaged down from it, as the source would develop it.
+        let half = PixelRect(x: 0, y: 0, width: 150, height: 100)
+        let averaged = try developed(kept, half, k: 2, asShot)
+        #expect(counting.asked.count == 1, "averaged down, not developed again")
+        let own = try developed(counting.inner, half, k: 2, asShot)
+        #expect(zip(averaged, own).allSatisfy { abs($0 - $1) <= 2e-3 * max(1, abs($1)) })
+        // Another raw development is another development.
         _ = try developed(kept, part, k: 1, RenderPlan.RawDevelopment(whiteBalance: .temperature(kelvin: 6000, tint: 5)))
-        #expect(counting.asked.count == 3)
+        #expect(counting.asked.count == 2)
         kept.letGo()
         #expect(kept.keptBytes == 0)
     }

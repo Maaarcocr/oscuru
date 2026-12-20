@@ -60,8 +60,9 @@ public struct PhotoDefaults: Codable, Equatable, Sendable {
     /// their merging starts. Nil for any other photo.
     public var frames: FrameMerge?
     /// How much brighter, in stops, the camera showed the shot than its file says: added to a RAW
-    /// file's own baseline exposure, so the photo opens as the viewfinder showed it (phones whose RAW
-    /// frames sit below what they show). Nil for any other photo.
+    /// file's own baseline exposure after its development (which stays the file's), so the photo
+    /// opens as the viewfinder showed it (phones whose RAW frames sit below what they show). Nil
+    /// for any other photo.
     public var baselineExposure: Double?
 
     public init(
