@@ -84,3 +84,14 @@ fn keep(sum: f32, centre: f32) -> f32 {
     let sp = select(pow(s, params.power), s, params.power == 1.0 || s == 0.0);
     return 1.0 - params.amount + params.amount * sp / (sp + params.bar);
 }
+
+// The same taps read straight from the textures (each kernel's `direct` entry): pixel p's tap
+// (kx, ky), the place tile_tap(l, kx, ky) stands for.
+fn direct_at(p: vec2i, kx: i32, ky: i32) -> vec2i {
+    return clamp(p + vec2i(kx - 2, ky - 2) * params.spacing, vec2i(0), params.size - 1);
+}
+
+// A direct entry's pixel (the one its tile entry gives the same invocation).
+fn direct_pixel(group: vec3u, lid: vec3u) -> vec2i {
+    return tile_first(group) + vec2i(lid.xy) * params.spacing;
+}

@@ -15,6 +15,12 @@ import OscuruGPU
 /// show it. A file whose opcode lists ask for what the kernels don't do is developed by the CPU
 /// reference instead, and uploaded.
 public final class RawSource: SceneSource, @unchecked Sendable {
+    /// Whether the noise reduction reads its taps straight from textures (RawKernels.direct).
+    public static var noiseTapsDirect: Bool {
+        get { RawKernels.direct }
+        set { RawKernels.direct = newValue }
+    }
+
     /// What stage 1 tells the stages after it about the file.
     public let facts: RawFacts
     public var width: Int { facts.width }

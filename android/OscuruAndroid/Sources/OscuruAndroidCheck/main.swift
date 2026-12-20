@@ -3,6 +3,7 @@ import OscuruAndroid
 import OscuruCore
 import OscuruFlow
 import OscuruGPU
+import OscuruRaw
 
 /// What the Android app does, headless on Linux (Mesa's software Vulkan): a RAW file added,
 /// opened, edited by the played-back assistant, and each version drawn by the real engine.
@@ -18,6 +19,8 @@ import OscuruGPU
 if let resources = ProcessInfo.processInfo.environment["OSCURU_RESOURCES"] {
     Resources.loader = FolderResources(root: URL(fileURLWithPath: resources, isDirectory: true))
 }
+/// OSCURU_NOISE_DIRECT=1: the noise reduction's taps read straight from textures (RawSource.noiseTapsDirect).
+if ProcessInfo.processInfo.environment["OSCURU_NOISE_DIRECT"] != nil { RawSource.noiseTapsDirect = true }
 /// OSCURU_GPU_PROFILE=1 times each render's steps one at a time (GPU.profile); =steps also prints each step.
 if let profile = ProcessInfo.processInfo.environment["OSCURU_GPU_PROFILE"] {
     GPU.profile = { print($0) }
