@@ -409,25 +409,41 @@ package enum NoiseReduction {
 
     /// A Bayer picture demosaiced with its noise reduced on its own pixels: `mosaic` (white
     /// balanced, one sample per photosite behind `cfa`) through `Demosaic.bayer` on the curve of
-    /// `knee`, the colour's reduction inside it (`DemosaicColour`), then the luminance's on the
-    /// picture it returns. `model` is the noise of the white-balanced samples. Returns red, green
-    /// and blue interleaved.
+    /// `knee`, the colour's fine levels inside it (`DemosaicColour`), then the luminance's
+    /// reduction and the colour's coarse levels on the picture it returns. `model` is the noise of
+    /// the white-balanced samples. Returns red, green and blue interleaved.
     static func demosaiced(
         _ mosaic: [Float], width: Int, height: Int, cfa: ColorFilterArray, knee: Float = Demosaic.knee, greenBlend: SIMD2<Float> = .zero, model: Model,
         parameters: Parameters
     ) -> [Float] {
-        let colour = parameters.reducesChroma ? DemosaicColour(model: model, parameters: parameters).step : nil
-        var rgb = Demosaic.bayer(mosaic, width: width, height: height, cfa: cfa, knee: knee, greenBlend: greenBlend, noise: model, colour: colour)
+        let colour = DemosaicColour(model: model, parameters: parameters)
+        // What the colour's coarse levels take away, made from the cells the demosaic hands out.
+        var coarse: Correction?
+        let step = Demosaic.Colour(blueDetailWeight: parameters.blueDetailWeight) { start in
+            coarse = colour.correction(start)
+            return colour.reduced(start)
+        }
+        var rgb = Demosaic.bayer(
+            mosaic, width: width, height: height, cfa: cfa, knee: knee, greenBlend: greenBlend, noise: model, colour: parameters.reducesChroma ? step : nil)
         guard parameters.reducesLuma || parameters.reducesChroma else { return rgb }
         // The luminance, on the picture the demosaic made: its coarse levels from that picture's
         // small picture, its fine levels with the Bayer sites' own noise, and the two steps that
-        // tie it to the colour (`coupleDetail` by both amounts, the shadow response). What the
-        // blue's reduction takes from the luminance went inside the demosaic.
+        // tie it to the colour (`coupleDetail` by both amounts, the shadow response). The colour's
+        // coarse correction is added with the luminance's, each pixel taking it at its own place,
+        // and what the blue's takes from the luminance with it (the fine levels' share went inside
+        // the demosaic).
         var picture = Picture(rgb, width: width, height: height)
         let tables = Tables.for(bayer: true)
-        let correction = picture.small().coarse(parameters.lumaOnly, model: model, tables: tables)
+        var correction = picture.small().coarse(parameters.lumaOnly, model: model, tables: tables)
+        if let coarse {
+            precondition(coarse.width == correction.width && coarse.height == correction.height)
+            correction.c1 = coarse.c1
+            correction.c2 = coarse.c2
+        }
+        let blue = picture.c2
         picture.reduceFine(parameters, model: model, tables: tables, sites: Picture.sites(cfa, width: width, height: height), colour: false)
-        picture.add(correction, origin: (0, 0))
+        picture.add(correction, origin: (0, 0), shifts: DemosaicColour.shifts(cfa))
+        picture.removeBlueDetail(from: blue, weight: parameters.blueDetailWeight)
         picture.applyShadowResponse(model, weights: parameters.shadowWeights)
         picture.write(&rgb)
         return rgb
@@ -439,17 +455,21 @@ package enum NoiseReduction {
         demosaiced(mosaic, width: width, height: height, cfa: cfa, knee: knee, model: model, parameters: Parameters(settings))
     }
 
-    /// The colour's reduction of a Bayer picture, made inside its demosaic (`Demosaic.bayer`) on
-    /// the picture of its colour differences: one pixel per 2 × 2 cell of the mosaic, R − G the
-    /// cell's red photosite less the green the demosaic made there, B − G the same at its blue
-    /// photosite, and for a guide the luminance those give with the mean of the two greens. Each
-    /// plane is one value per cell, so the picture's noise is that of a picture at working scale 2
-    /// with its own factors (`Tables.sites`).
+    /// The colour's reduction of a Bayer picture, made on the picture of its colour differences
+    /// that its demosaic hands out (`Demosaic.Colour`): one pixel per 2 × 2 cell of the mosaic,
+    /// R − G the cell's red photosite less the green the demosaic made there, B − G the same at
+    /// its blue photosite, and for a guide the luminance those give with the mean of the two
+    /// greens. Each plane is one value per cell, so the picture's noise is that of a picture at
+    /// working scale 2 with its own factors (`Tables.sites`).
     ///
     /// The fine levels are the colour's levels of taps 2 and 4 pixels apart (`chromaBars[1]` and
-    /// `[2]`), at taps 1 and 2 apart here, the second on its lattice; the coarse levels come from
-    /// this picture's own small picture (`small(scale: 2)`), the colour's alone. The luminance is
-    /// reduced after the demosaic, so the guide here is the luminance as the demosaic made it.
+    /// `[2]`), at taps 1 and 2 apart here, the second on its lattice: `reduced`, which the
+    /// demosaic takes back and spreads to every pixel. The coarse levels come from this picture's
+    /// own small picture (`small(scale: 2)`), the colour's alone: `correction`, which the
+    /// demosaiced picture takes at the end, as a picture reduced after its demosaic does. So only
+    /// the correction needs the whole picture, and a part of the sensor is demosaiced once. The
+    /// luminance is reduced after the demosaic, so the guide here is the luminance as the demosaic
+    /// made it.
     package struct DemosaicColour: Sendable {
         package var model: Model
         package var parameters: Parameters
@@ -459,24 +479,41 @@ package enum NoiseReduction {
             self.parameters = parameters
         }
 
-        /// The step as the demosaic takes it; it takes `Parameters.blueDetailWeight` of the blue
-        /// difference's removed detail from the luminance.
-        var step: Demosaic.Colour { Demosaic.Colour(blueDetailWeight: parameters.blueDetailWeight, reduce: reduced) }
+        /// What the colour's coarse levels take away from the cells' picture `start`, the whole
+        /// picture's: the size of the correction of the demosaiced picture, whose small picture
+        /// has the same blocks (four photosites a side).
+        func correction(_ start: Picture) -> Correction {
+            start.small(scale: 2).coarse(parameters.chromaOnly, model: model, tables: .sites)
+        }
 
-        /// `start` with its colour differences reduced.
+        /// Where a cell's R − G and B − G are sampled, from the cell's middle, in photosites: its
+        /// red and its blue photosite, half a photosite each way. The correction's blocks are
+        /// made of cells as if each sat at its middle, so a pixel reads each difference's
+        /// correction that far from its own place.
+        static func shifts(_ cfa: ColorFilterArray) -> (c1: SIMD2<Float>, c2: SIMD2<Float>) {
+            var out = (c1: SIMD2<Float>.zero, c2: SIMD2<Float>.zero)
+            for y in 0..<2 {
+                for x in 0..<2 {
+                    let at = SIMD2(Float(x) - 0.5, Float(y) - 0.5)
+                    if cfa.color(x, y) == 0 { out.c1 = at }
+                    if cfa.color(x, y) == 2 { out.c2 = at }
+                }
+            }
+            return out
+        }
+
+        /// `start` with its colour differences reduced by the fine levels.
         func reduced(_ start: Picture) -> Picture {
             let p = parameters.chromaOnly
             guard p.reducesChroma else { return start }
             let tables = Tables.sites
             let levels = NoiseReduction.fineLevels - 1
-            let correction = start.small(scale: 2).coarse(p, model: model, tables: tables)
             var picture = start
             (picture.c1, picture.c2) = Picture.reduceChroma(
                 start.c1, start.c2, guide: start.y, levels: levels, means: start.means(levels, lattices: true), detail: tables.detail,
                 difference: tables.difference, rangeLuma: p.chromaRangeLuma, rangeColour: p.chromaRangeColour,
                 bars: Array(p.chromaBars[1..<NoiseReduction.fineLevels]), amount: p.chromaAmount, power: p.chromaPower, model: model, width: start.width,
                 height: start.height)
-            picture.add(correction, origin: (0, 0), scale: 2)
             return picture
         }
     }
@@ -1126,13 +1163,17 @@ extension NoiseReductionPicture {
 
     /// Adds a correction made for the whole picture, brought up by Catmull–Rom, to this picture,
     /// whose pixel (0, 0) is the whole picture's `origin`; both at working scale `scale` (the
-    /// small picture's blocks are 4 / scale of this picture's pixels).
-    mutating func add(_ d: NoiseReduction.Correction, origin: (x: Int, y: Int), scale: Int = 1) {
+    /// small picture's blocks are 4 / scale of this picture's pixels). `shifts`: where the
+    /// correction's R − G and its B − G were sampled, from where a block's pixels are taken to be,
+    /// in this picture's pixels (`DemosaicColour.shifts`).
+    mutating func add(
+        _ d: NoiseReduction.Correction, origin: (x: Int, y: Int), scale: Int = 1, shifts: (c1: SIMD2<Float>, c2: SIMD2<Float>) = (.zero, .zero)
+    ) {
         if d.isNone { return }
         let w = width, h = height
-        let xs = (0..<w).map { Self.catmullRom(origin.x + $0, count: d.width, scale: scale) }
-        let ys = (0..<h).map { Self.catmullRom(origin.y + $0, count: d.height, scale: scale) }
-        func add(_ plane: inout [Float], _ src: [Float]) {
+        func add(_ plane: inout [Float], _ src: [Float], shift: SIMD2<Float> = .zero) {
+            let xs = (0..<w).map { Self.catmullRom(origin.x + $0, count: d.width, scale: scale, shift: shift.x) }
+            let ys = (0..<h).map { Self.catmullRom(origin.y + $0, count: d.height, scale: scale, shift: shift.y) }
             plane.withUnsafeMutableBufferPointer { pp in
                 let pb = pp.baseAddress!
                 src.withUnsafeBufferPointer { s in
@@ -1153,17 +1194,18 @@ extension NoiseReductionPicture {
             }
         }
         add(&y, d.y)
-        add(&c1, d.c1)
-        add(&c2, d.c2)
+        add(&c1, d.c1, shift: shifts.c1)
+        add(&c2, d.c2, shift: shifts.c2)
     }
 
     /// Where pixel `i` of the whole picture at working scale `scale` falls among the small picture's
     /// blocks: the four blocks Catmull–Rom reads (clamped to the picture) and their weights. In the
     /// picture's own pixels, pixel i's centre is scale · i + (scale − 1) / 2 and block k's is
-    /// 4k + 1.5, both from the first block's start.
-    static func catmullRom(_ i: Int, count: Int, scale: Int = 1) -> (SIMD4<Int32>, SIMD4<Float>) {
+    /// 4k + 1.5, both from the first block's start. `shift`: how far from there, in those pixels,
+    /// the blocks' values were sampled.
+    static func catmullRom(_ i: Int, count: Int, scale: Int = 1, shift: Float = 0) -> (SIMD4<Int32>, SIMD4<Float>) {
         let f = Float(NoiseReduction.coarseFactor)
-        let u = (Float(scale * i) + Float(scale - 1) / 2 - (f - 1) / 2) / f
+        let u = (Float(scale * i) + Float(scale - 1) / 2 - shift - (f - 1) / 2) / f
         let k = Int(u.rounded(.down))
         let t = u - Float(k)
         let t2 = t * t, t3 = t2 * t

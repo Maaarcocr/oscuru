@@ -507,6 +507,40 @@ final class NoiseReductionTests: XCTestCase {
         XCTAssertLessThan(edge(out), 0.25 * edge(rgb))
     }
 
+    /// The colour's coarse correction is made of cells, each taken at its middle, but a cell's
+    /// R − G is sampled at its red photosite and its B − G at its blue one: a pixel reads each
+    /// that far from its own place. Sensors of odd sizes and every layout have a correction of the
+    /// demosaiced picture's size.
+    func testTheColoursCoarseCorrectionIsReadWhereItsCellsWereSampled() {
+        typealias Colour = NoiseReduction.DemosaicColour
+        let rggb = Colour.shifts(ColorFilterArray(rows: 2, columns: 2, colors: [0, 1, 1, 2]))
+        XCTAssertEqual(rggb.c1, SIMD2(-0.5, -0.5))
+        XCTAssertEqual(rggb.c2, SIMD2(0.5, 0.5))
+        let grbg = Colour.shifts(ColorFilterArray(rows: 2, columns: 2, colors: [1, 0, 2, 1]))
+        XCTAssertEqual(grbg.c1, SIMD2(0.5, -0.5))
+        XCTAssertEqual(grbg.c2, SIMD2(-0.5, 0.5))
+        // A shift of a whole block reads as the pixel a block away does.
+        let moved = NoiseReductionPicture.catmullRom(9, count: 20, shift: -4), there = NoiseReductionPicture.catmullRom(13, count: 20)
+        XCTAssertEqual(moved.0, there.0)
+        XCTAssertEqual(moved.1, there.1)
+        for (width, height, colors) in [(64, 48, [0, 1, 1, 2]), (63, 47, [1, 0, 2, 1]), (62, 49, [2, 1, 1, 0]), (61, 50, [1, 2, 0, 1])] {
+            let cfa = ColorFilterArray(rows: 2, columns: 2, colors: colors)
+            var random = NoiseCalibration.Gaussian(seed: 17)
+            let model = NoiseReduction.Model(scale: .zero, offset: SIMD3(repeating: 1e-5))
+            let mosaic = (0..<(width * height)).map { _ in 0.05 + 0.003 * random.next() }
+            let plain = Demosaic.bayer(mosaic, width: width, height: height, cfa: cfa)
+            let out = NoiseReduction.demosaiced(
+                mosaic, width: width, height: height, cfa: cfa, model: model, settings: Self.settings(luminance: 0, color: 50))
+            var before: Float = 0, after: Float = 0
+            for i in 0..<(width * height) {
+                XCTAssertEqual(out[i * 3] + 2 * out[i * 3 + 1] + out[i * 3 + 2], plain[i * 3] + 2 * plain[i * 3 + 1] + plain[i * 3 + 2], accuracy: 4e-6)
+                before += abs(plain[i * 3] - plain[i * 3 + 1]) + abs(plain[i * 3 + 2] - plain[i * 3 + 1])
+                after += abs(out[i * 3] - out[i * 3 + 1]) + abs(out[i * 3 + 2] - out[i * 3 + 1])
+            }
+            XCTAssertLessThan(after, 0.3 * before)
+        }
+    }
+
     func testFineDetailKeepsSaturatedShadowsColouredWithoutTintingNeutralEdges() {
         let model = NoiseReduction.Model(scale: .zero, offset: SIMD3(repeating: 1e-7))
         let detail: [Float] = [0, -0.001, 0.001, 0.1, 0.0001]
