@@ -63,6 +63,8 @@ public final class Library {
     public private(set) var photos: [PhotoDocument] = []
     private let root: URL
     private let engine: any PhotoEngine
+    /// Photos just added whose development as they open is still being made (`create`).
+    private var developing: [String: Task<Void, Never>] = [:]
 
     public init(root: URL, engine: any PhotoEngine) {
         self.root = root
@@ -145,9 +147,11 @@ public final class Library {
     /// is and draw its thumbnail, untouched. A camera's `framing` is kept in its record and is where
     /// its settings start; its `frames` too. So is how much brighter than its file the camera's
     /// `viewfinder` showed a RAW shot (`ViewfinderMatch`), found on the photo as opened here.
-    /// A photo likely `opening` next (a shot, a single photo added) is developed first as its
-    /// conversation shows it, and the rest drawn from that: opened, it is drawn at once
-    /// (`KeepingEngine` keeps it open).
+    /// A photo likely `opening` next (a shot, a single photo added) is then developed as its
+    /// conversation shows it, after its thumbnail is drawn (a shot's thumbnail is what says it is
+    /// in, and a dark shot's development for the screen takes the Pixel 10 Pro most of a second);
+    /// opened, it is drawn at once (`KeepingEngine` keeps it open; an opening waits for it,
+    /// `developed`).
     private func create(
         name: String?, framing: Crop? = nil, viewfinder: Double? = nil, frames: Int? = nil, opening: Bool = false,
         fill: @escaping @Sendable (URL) throws -> String
@@ -163,10 +167,6 @@ public final class Library {
                     var info = opened
                     if let framing { info.defaults.framing = framing }
                     info.frames = frames
-                    if opening {
-                        let start = EditingState(defaults: info.defaults)
-                        _ = try? engine.picture(id: session, state: start, defaults: info.defaults, edge: PhotoRenderer.cardEdge)
-                    }
                     if let viewfinder, info.isRaw {
                         let started = Date()
                         if let (stops, renders) = ViewfinderMatch.stops(engine: engine, id: session, defaults: info.defaults, shown: viewfinder) {
@@ -190,11 +190,26 @@ public final class Library {
             }
             document.info.fileName = document.name
             write(document)
+            if opening {
+                let url = folder.appending(path: originalFile), defaults = info.defaults
+                developing[id] = Task {
+                    _ = try? await Rendering.run(for: id) {
+                        try engine.with(url) { session, _ in _ = try engine.picture(id: session, state: start, defaults: defaults, edge: PhotoRenderer.cardEdge) }
+                    }
+                    self.developing[id] = nil
+                }
+            }
             return document
         } catch {
             try? FileManager.default.removeItem(at: folder)
             throw error
         }
+    }
+
+    /// Waits for the development a photo just added is getting for its opening, if any: opened
+    /// meanwhile, the photo would be opened and developed a second time beside it.
+    public func developed(_ id: String) async {
+        await developing[id]?.value
     }
 
     /// Where the host keeps notes for the developer (Android: logcat); any thread.

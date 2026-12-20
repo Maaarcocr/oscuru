@@ -191,6 +191,7 @@ public final class AppModel {
             let url = library.originalURL(document)
             let engine = engine
             let started = Date()
+            await library.developed(document.id)
             let (opening, ran) = try await Rendering.run(for: id) { () throws -> (PhotoInfo, (Date, Date)) in
                 let began = Date()
                 return (try engine.open(id: id, url: url), (began, Date()))
