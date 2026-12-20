@@ -299,9 +299,6 @@ final class RawUpload: @unchecked Sendable {
     /// The whole picture's noise reduction (each block's change) for the last settings at each
     /// working scale, which tiles at other balances carry (RawDeveloper.carriesReduction).
     private var reduction: [Int: (key: NoiseKey, texture: Texture)] = [:]
-    /// The whole picture's reduced cells for the last settings that reduce the colour inside the
-    /// demosaic (RawWork.colourInDemosaic).
-    private var cells: (key: NoiseKey, texture: Texture)?
 
     init(gpu: GPU, developer: RawDeveloper, values: RawDeveloper.Values) throws {
         let n = developer.negative
@@ -349,7 +346,6 @@ final class RawUpload: @unchecked Sendable {
             small = [:]
             correction = [:]
             reduction = [:]
-            cells = nil
         }
     }
 
@@ -359,14 +355,6 @@ final class RawUpload: @unchecked Sendable {
 
     func keepReduction(_ texture: Texture, for key: NoiseKey) {
         lock.withLock { reduction[key.scale] = (key, texture) }
-    }
-
-    func keptCells(_ key: NoiseKey) -> Texture? {
-        lock.withLock { cells.flatMap { $0.key == key ? $0.texture : nil } }
-    }
-
-    func keepCells(_ texture: Texture, for key: NoiseKey) {
-        lock.withLock { cells = (key, texture) }
     }
 
 }

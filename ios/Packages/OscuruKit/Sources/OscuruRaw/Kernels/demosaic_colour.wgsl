@@ -39,11 +39,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 // difference of the photosite the picture is continued with there (Demosaic.site), not one from
 // the margin's own green.
 struct Cells {
-    // The active area's size.
+    // The active area's size, and the first of the work area's reduced cells (among the whole
+    // picture's cells).
     area: vec2i,
+    first: vec2i,
 }
 
-// The whole picture's reduced cells: C1′, C2′ (noise_cells_end.wgsl).
+// The work area's reduced cells: C1′, C2′ (noise_cells_end.wgsl).
 @group(0) @binding(4) var cells: texture_2d<f32>;
 @group(0) @binding(5) var reduced_output: texture_storage_2d<rg32float, write>;
 @group(0) @binding(6) var<uniform> sizes: Cells;
@@ -59,7 +61,7 @@ fn reduced_known(x: i32, y: i32, blue: bool) -> f32 {
     let a = params.origin + vec2i(x, y);
     let s = vec2i(continued(a.x, sizes.area.x), continued(a.y, sizes.area.y));
     let g = textureLoad(green, s - params.origin, 0).r;
-    let cell = textureLoad(cells, s >> vec2u(1u), 0);
+    let cell = textureLoad(cells, (s >> vec2u(1u)) - sizes.first, 0);
     return g - forward(inverse(g, params.curve) + select(cell.x, cell.y, blue), params.curve);
 }
 

@@ -14,6 +14,8 @@ struct Cells {
     // The first cell written (among the whole picture's cells) and how many across and down.
     first: vec2i,
     count: vec2i,
+    // The output's first cell (among the whole picture's cells).
+    at: vec2i,
     // Where the cell's red photosite and its blue one are in it.
     red: vec2i,
     blue: vec2i,
@@ -35,5 +37,5 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let g2 = inverse(textureLoad(green, b, 0).r, params.curve);
     let c1 = textureLoad(mosaic, r, 0).r - g1;
     let c2 = textureLoad(mosaic, b, 0).r - g2;
-    textureStore(output, cell, vec4f((g1 + g2) / 2.0 + (c1 + c2) / 4.0, c1, c2, 0.0));
+    textureStore(output, cell - cells.at, vec4f((g1 + g2) / 2.0 + (c1 + c2) / 4.0, c1, c2, 0.0));
 }

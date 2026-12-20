@@ -480,6 +480,20 @@ import Testing
         try compare(raw, settings: settings, mostWorkPixels: 1, tolerance: 4e-3, "in work areas")
     }
 
+    /// A part of a picture whose colour is reduced inside its demosaic, in small work areas, at an
+    /// odd size: the colour's coarse levels come from the whole cells picture made apart from the
+    /// work areas (RawWork.cellAreas), with and without the luminance's reduction.
+    @Test func aPartWithItsColourReducedInsideTheDemosaicDevelopsAsTheReferenceDoes() throws {
+        let raw = Self.bayer(width: 701, height: 503, noise: 0.04)
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        settings.luminanceSmoothing = 40
+        settings.colorNoiseReduction = 70
+        let region = PixelRect(x: 237, y: 181, width: 150, height: 120)
+        try compare(raw, region: region, settings: settings, mostWorkPixels: 1, tolerance: 4e-3, "a part, both")
+        settings.luminanceSmoothing = 0
+        try compare(raw, region: region, settings: settings, mostWorkPixels: 1, tolerance: 4e-3, "a part, colour alone")
+    }
+
     @Test func noiseReductionsWorkAreasReachFarEnough() throws {
         // The graphics processor's own development in small work areas against it in one, each
         // by a source of its own (so that the coarse levels' small picture is made in parts too).

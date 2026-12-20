@@ -20,7 +20,13 @@
 
 //! raw "noise_coarse"
 
-fn corrected(q: vec2i) -> vec3f { return coarse_at(correction, q, params.blocks.x); }
+// A Bayer picture whose colour was reduced inside its demosaic reads the correction's R − G and
+// B − G where its cells' red and blue photosites are from the cells' middles (b: their shifts).
+fn corrected(q: vec2i) -> vec3f {
+    let w = params.blocks.x;
+    if (all(params.b == vec4f(0.0))) { return coarse_at(correction, q, w); }
+    return vec3f(coarse_at(correction, q, w).x, coarse_shifted(correction, q, w, params.b.xy).y, coarse_shifted(correction, q, w, params.b.zw).z);
+}
 
 // The denoised luminance and colour differences of the work area's pixel (or block) p, the coarse
 // levels' correction added.
