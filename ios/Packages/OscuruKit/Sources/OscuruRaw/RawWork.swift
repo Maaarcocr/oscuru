@@ -845,7 +845,7 @@ final class RawWork {
     /// Each core's development as far as the noise reduction's first state, its trusted blocks
     /// copied into `wholeStart`.
     private func recordWholeStart(_ cores: [Core], trusted: [RawRect], _ t: RawTextures, commands: inout Commands) throws {
-        let whole = try RawTextures.whole(gpu: gpu, width: working.width, height: working.height)
+        let whole = try RawTextures.scratch("noise whole start", gpu: gpu, width: working.width, height: working.height, format: RawWork.noiseStates)
         let wholeMade = DispatchTime.now().uptimeNanoseconds
         let states = RawWork.noiseStates
         for (core, rect) in zip(cores, trusted) where rect.width > 0 && rect.height > 0 {
@@ -876,9 +876,9 @@ final class RawWork {
         guard let whole = wholeStart else { return }
         let states = RawWork.noiseStates
         var source = whole, size = (working.width, working.height)
-        for _ in 1..<(NoiseReduction.fineLevels - NoiseReduction.firstLevel(workingScale)) {
+        for level in 1..<(NoiseReduction.fineLevels - NoiseReduction.firstLevel(workingScale)) {
             let half = ((size.0 + 1) / 2, (size.1 + 1) / 2)
-            let output = try gpu.texture(width: half.0, height: half.1, format: states, label: "raw noise pyramid")
+            let output = try RawTextures.scratch("noise pyramid \(level)", gpu: gpu, width: half.0, height: half.1, format: states)
             var p = Params()
             p.ivec2(size.0, size.1)
             p.ivec2(half.0, half.1)
@@ -1126,15 +1126,19 @@ final class RawTextures: @unchecked Sendable {
         }
     }
 
-    /// The whole picture's first state (`RawWork.recordWholeStart`), shared the same way: scratch too.
-    nonisolated(unsafe) private static var keptWhole: (gpu: ObjectIdentifier, texture: Texture)?
+    /// Other scratch pictures shared the same way, by name: the whole picture's first state
+    /// (`RawWork.recordWholeStart`) and its pyramid's levels. Each is kept at the largest size asked
+    /// for (its steps are told the size they work on), so that a thumbnail's development between
+    /// two full ones doesn't make it again.
+    nonisolated(unsafe) private static var scratch: [String: (gpu: ObjectIdentifier, texture: Texture)] = [:]
 
-    static func whole(gpu: GPU, width: Int, height: Int) throws -> Texture {
+    static func scratch(_ name: String, gpu: GPU, width: Int, height: Int, format: PixelFormat) throws -> Texture {
         let id = ObjectIdentifier(gpu)
         return try lock.withLock {
-            if let keptWhole, keptWhole.gpu == id, keptWhole.texture.width == width, keptWhole.texture.height == height { return keptWhole.texture }
-            let made = try gpu.texture(width: width, height: height, format: RawWork.noiseStates, label: "raw noise whole start")
-            keptWhole = (id, made)
+            let old = scratch[name].flatMap { $0.gpu == id && $0.texture.format == format ? $0.texture : nil }
+            if let old, old.width >= width, old.height >= height { return old }
+            let made = try gpu.texture(width: max(width, old?.width ?? 0), height: max(height, old?.height ?? 0), format: format, label: "raw \(name)")
+            scratch[name] = (id, made)
             return made
         }
     }
@@ -1143,7 +1147,7 @@ final class RawTextures: @unchecked Sendable {
     static func letGo() {
         lock.withLock {
             kept = nil
-            keptWhole = nil
+            scratch = [:]
         }
     }
 
