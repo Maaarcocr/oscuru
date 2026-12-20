@@ -190,9 +190,12 @@ public final class AppModel {
             let id = "\(document.id)-\(UUID().uuidString.prefix(8))"
             let url = library.originalURL(document)
             let engine = engine
+            let started = Date()
             var info = AppModel.recorded(try await Rendering.run(for: id) { try engine.open(id: id, url: url) }, of: document)
             info.fileName = document.name
+            let opened = Date()
             let transcript = try await openTranscript(for: document, original: EditingState(defaults: info.defaults))
+            let read = Date()
             if let editor = editors[document.id] {
                 // Opened twice at once: the first one won.
                 Rendering.later(for: id) { engine.close(id: id) }
@@ -203,12 +206,16 @@ public final class AppModel {
             editor.onIdle = { [weak self] in self?.releaseIfUnused(document.id) }
             editors[document.id] = editor
             if resuming, !endedOnScreen { editor.resumeIfInterrupted() }
+            Library.note?(
+                "Open: engine \(Self.ms(opened, started)) ms, conversation \(Self.ms(read, opened)) ms, editor \(Self.ms(Date(), read)) ms")
             return editor
         } catch {
             viewers[document.id, default: 1] -= 1
             throw error
         }
     }
+
+    private static func ms(_ end: Date, _ start: Date) -> Int { Int(end.timeIntervalSince(start) * 1000) }
 
     private func makeEditor(document: PhotoDocument, renderer: PhotoRenderer, transcript: Transcript) async -> PhotoEditor {
         let account = account

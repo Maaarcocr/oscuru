@@ -9,6 +9,7 @@ import android.graphics.ImageDecoder
 import android.provider.MediaStore
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -69,6 +70,7 @@ object Oscuru {
     /** One request of the driver's protocol: `{"ls": {}}`, `{"do": {"action": ..., "arguments": ...}}`. */
     suspend fun send(request: JSONObject): JSONObject = suspendCancellableCoroutine { done ->
         val id = next++
+        if (BuildConfig.FIXTURES) Log.i("Oscuru", "Host: sent ${request.toString().take(60)}")
         answers[id] = { answer ->
             answer.optJSONObject("tree")?.let { tree = Screen(it) }
             done.resume(answer)
@@ -82,6 +84,7 @@ object Oscuru {
     /** The version a turn of the open photo's conversation made, `edge` pixels on its long side. */
     suspend fun picture(turn: String, edge: Double): Bitmap? = suspendCancellableCoroutine { done ->
         val id = next++
+        if (BuildConfig.FIXTURES) Log.i("Oscuru", "Host: asked for a ${edge.toInt()} picture")
         pictures[id] = { done.resume(it) }
         picture(id, turn, edge)
     }
@@ -90,6 +93,7 @@ object Oscuru {
 
     @JvmStatic fun answered(id: Int, json: ByteArray) {
         answers.remove(id)?.invoke(JSONObject(String(json)))
+        if (BuildConfig.FIXTURES) Log.i("Oscuru", "Host: read an answer of ${json.size} bytes")
     }
 
     /** Something on the screens changed: the tree is asked for again, at most one request at a time. */
@@ -131,6 +135,7 @@ object Oscuru {
             Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(ByteBuffer.wrap(it)) }
         }
         pictures.remove(id)?.invoke(bitmap)
+        if (BuildConfig.FIXTURES) Log.i("Oscuru", "Host: picture shown")
     }
 
     /** Android's own JPEG encoder, for the engine (thumbnails, what the assistant is shown). Any thread. */

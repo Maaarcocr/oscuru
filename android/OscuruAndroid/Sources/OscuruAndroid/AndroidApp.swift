@@ -198,6 +198,7 @@ public final class AndroidApp {
             _ = app.tree
         } onChange: {
             Task { @MainActor in
+                GPU.trace?("Driver: screens changed")
                 oscuru_host_changed()
                 self.watch()
             }
@@ -206,7 +207,11 @@ public final class AndroidApp {
 
     /// One request of the driver's protocol, answered.
     public func answer(_ line: String) async -> String {
-        await channel.answer(line)
+        guard let trace = GPU.trace else { return await channel.answer(line) }
+        let started = Date()
+        let answer = await channel.answer(line)
+        trace("Driver: answered \(line.prefix(60)) in \(Int(Date().timeIntervalSince(started) * 1000)) ms, \(answer.utf8.count) bytes")
+        return answer
     }
 
     /// The version a turn of the open photo's conversation made, for the screen.
@@ -214,7 +219,9 @@ public final class AndroidApp {
         guard let editor = app.path.last?.conversation?.editor,
             let state = editor.turns.first(where: { $0.id == turn })?.result
         else { return nil }
+        let started = Date()
         let picture = edge > PhotoRenderer.cardEdge ? await editor.picture(of: state, filling: true) : await editor.picture(of: state)
+        GPU.trace?("Picture: \(Int(edge)) for a turn in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
         return picture?.image as? AndroidEngine.Bitmap
     }
 }
