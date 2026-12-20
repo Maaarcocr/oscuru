@@ -19,21 +19,44 @@ fn weight(k: i32, whole: bool) -> f32 {
     return array(1.0, 4.0, 6.0, 4.0, 1.0, 0.0)[k] / 16.0;
 }
 
+// Each invocation makes 2 × 2 half-size places from the 8 × 8 pixels around them: 16 reads a place
+// rather than 36.
 @compute @workgroup_size(16, 16)
 fn main(@builtin(global_invocation_id) id: vec3u) {
-    let h = vec2i(id.xy);
+    let h = 2 * vec2i(id.xy);
     if (h.x >= params.half.x || h.y >= params.half.y) { return; }
-    let wholeX = 2 * h.x + 1 < params.size.x;
-    let wholeY = 2 * h.y + 1 < params.size.y;
-    var sum = vec3f(0.0);
-    for (var ky = 0; ky < 6; ky++) {
+    let whole = vec4<bool>(2 * h.x + 1 < params.size.x, 2 * h.x + 3 < params.size.x, 2 * h.y + 1 < params.size.y, 2 * h.y + 3 < params.size.y);
+    var rows0: array<vec3f, 8>;
+    var rows1: array<vec3f, 8>;
+    for (var ky = 0; ky < 8; ky++) {
         let y = clamp(2 * h.y + ky - 2, 0, params.size.y - 1);
-        var row = vec3f(0.0);
-        for (var kx = 0; kx < 6; kx++) {
-            let x = clamp(2 * h.x + kx - 2, 0, params.size.x - 1);
-            row += weight(kx, wholeX) * textureLoad(source, vec2i(x, y), 0).xyz;
+        var texels: array<vec3f, 8>;
+        for (var kx = 0; kx < 8; kx++) {
+            texels[kx] = textureLoad(source, vec2i(clamp(2 * h.x + kx - 2, 0, params.size.x - 1), y), 0).xyz;
         }
-        sum += weight(ky, wholeY) * row;
+        var a = vec3f(0.0);
+        var b = vec3f(0.0);
+        for (var k = 0; k < 6; k++) {
+            a += weight(k, whole.x) * texels[k];
+            b += weight(k, whole.y) * texels[k + 2];
+        }
+        rows0[ky] = a;
+        rows1[ky] = b;
     }
-    textureStore(output, h, vec4f(sum, 0.0));
+    var s00 = vec3f(0.0);
+    var s10 = vec3f(0.0);
+    var s01 = vec3f(0.0);
+    var s11 = vec3f(0.0);
+    for (var k = 0; k < 6; k++) {
+        s00 += weight(k, whole.z) * rows0[k];
+        s10 += weight(k, whole.z) * rows1[k];
+        s01 += weight(k, whole.w) * rows0[k + 2];
+        s11 += weight(k, whole.w) * rows1[k + 2];
+    }
+    textureStore(output, h, vec4f(s00, 0.0));
+    if (h.x + 1 < params.half.x) { textureStore(output, h + vec2i(1, 0), vec4f(s10, 0.0)); }
+    if (h.y + 1 < params.half.y) {
+        textureStore(output, h + vec2i(0, 1), vec4f(s01, 0.0));
+        if (h.x + 1 < params.half.x) { textureStore(output, h + vec2i(1, 1), vec4f(s11, 0.0)); }
+    }
 }

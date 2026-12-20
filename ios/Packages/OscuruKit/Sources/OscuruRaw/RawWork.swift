@@ -873,7 +873,7 @@ final class RawWork {
             var p = Params()
             p.ivec2(size.0, size.1)
             p.ivec2(half.0, half.1)
-            commands.dispatch(try RawKernels.kernel(gpu, "noise_halve", format: states), width: half.0, height: half.1, [.params(p), .texture(source), .storage(output)])
+            commands.dispatch(try RawKernels.kernel(gpu, "noise_halve", format: states), width: (half.0 + 1) / 2, height: (half.1 + 1) / 2, [.params(p), .texture(source), .storage(output)])
             source = output
             size = half
         }
@@ -923,7 +923,7 @@ final class RawWork {
             var p = Params()
             p.ivec2(sourceSize.0, sourceSize.1)
             p.ivec2(half.0, half.1)
-            commands.dispatch(try RawKernels.kernel(gpu, "noise_halve", format: states), width: half.0, height: half.1, [.params(p), .texture(source), .storage(output)])
+            commands.dispatch(try RawKernels.kernel(gpu, "noise_halve", format: states), width: (half.0 + 1) / 2, height: (half.1 + 1) / 2, [.params(p), .texture(source), .storage(output)])
             source = output
             sourceSize = half
         }
