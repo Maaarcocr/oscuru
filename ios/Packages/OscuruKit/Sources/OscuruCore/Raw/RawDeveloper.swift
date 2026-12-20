@@ -400,13 +400,13 @@ public final class RawDeveloper: Sendable {
     ) throws -> (clipped: [UInt32], any: Bool) {
         let n = negative
         let w = n.activeArea.width, h = n.activeArea.height, planes = n.planes
-        let rowsPerStrip = max(1, stripSamples / (w * planes))
+        // Whole pieces of `piece` rows, so that no two pieces' samples share a word of `bits`.
+        let piece = 32
+        let rowsPerStrip = max(piece, stripSamples / (w * planes) / piece * piece)
         let list = n.opcodes2
         let whole: (samples: RawImage, clipped: [Bool])? = list.allSatisfy(\.isPointwise) ? nil : try sensor()
         let stored = try picture.stored()
         var bits = [UInt32](repeating: 0, count: (w * h * planes + 31) / 32)
-        // A strip of the linear picture, where it is in the active area.
-        var strip = RawImage(width: w, height: whole == nil ? rowsPerStrip : 0, planes: planes)
         var halves = [UInt16](repeating: 0, count: rowsPerStrip * w * channels)
         var any = false
         let levels = clipLevels, bayer = n.cfa != nil
@@ -424,26 +424,42 @@ public final class RawDeveloper: Sendable {
                             }
                         }
                     } else {
-                        strip.samples.withUnsafeMutableBufferPointer { l in
-                            let lp = l.baseAddress!
-                            RawDeveloper.linearize(n, stored, rows: rows, into: lp)
-                            let marked = RawDeveloper.mark(first: first, count: count, into: b.baseAddress!) { i in
-                                // Where the sample is only matters for the few that reach the lowest level.
-                                let v = lp[i - first]
-                                guard v >= lowest else { return false }
-                                let pixel = i / planes
-                                return v >= levels[bayer ? (pixel / w & 1) * 2 + (pixel % w & 1) : i % planes]
+                        // Piece by piece, each linearized, marked, list 2 applied and halved while it
+                        // is in the processor's cache (one pass over memory rather than four).
+                        let pieces = (rows.count + piece - 1) / piece
+                        var found = [Bool](repeating: false, count: pieces)
+                        let (bp, op) = (b.baseAddress!, out.baseAddress!)
+                        found.withUnsafeMutableBufferPointer { f in
+                            let fp = f.baseAddress!
+                            Demosaic.each(pieces) { index in
+                                let from = rows.lowerBound + index * piece, to = min(from + piece, rows.upperBound)
+                                var part = RawImage(width: w, height: to - from, planes: planes, origin: (0, from))
+                                let first = from * w * planes
+                                var marked = false
+                                part.samples.withUnsafeMutableBufferPointer { l in
+                                    let lp = l.baseAddress!
+                                    RawDeveloper.linearize(n, stored, rows: from..<to, into: lp, alone: true)
+                                    for i in 0..<((to - from) * w * planes) {
+                                        // Where the sample is only matters for the few that reach the lowest level.
+                                        let v = lp[i]
+                                        guard v >= lowest else { continue }
+                                        let pixel = (first + i) / planes
+                                        if v >= levels[bayer ? (pixel / w & 1) * 2 + (pixel % w & 1) : i % planes] {
+                                            bp[(first + i) >> 5] |= 1 << UInt32((first + i) & 31)
+                                            marked = true
+                                        }
+                                    }
+                                }
+                                if !list.isEmpty { self.apply(list, to: &part, bounds: (w, h), stage: 2) }
+                                part.samples.withUnsafeBufferPointer { l in
+                                    RawDeveloper.halve(
+                                        l.baseAddress!, rows: to - from, width: w, planes: planes, channels: channels,
+                                        into: op + (from - rows.lowerBound) * w * channels, alone: true)
+                                }
+                                fp[index] = marked
                             }
-                            if marked { any = true }
                         }
-                        if !list.isEmpty {
-                            strip.height = rows.count
-                            strip.origin = (0, top)
-                            apply(list, to: &strip, bounds: (w, h), stage: 2)
-                        }
-                        strip.samples.withUnsafeBufferPointer { l in
-                            RawDeveloper.halve(l.baseAddress!, rows: rows.count, width: w, planes: planes, channels: channels, into: out.baseAddress!)
-                        }
+                        if found.contains(true) { any = true }
                     }
                 }
             }
@@ -477,8 +493,11 @@ public final class RawDeveloper: Sendable {
     }
 
     /// `rows` rows of `width` pixels of `planes` floats as half floats, `channels` a pixel.
-    private static func halve(_ source: UnsafePointer<Float>, rows: Int, width: Int, planes: Int, channels: Int, into out: UnsafeMutablePointer<UInt16>) {
-        Demosaic.rows(rows) { row in
+    /// `alone`: on this thread (a piece of work already run in parallel with others).
+    private static func halve(
+        _ source: UnsafePointer<Float>, rows: Int, width: Int, planes: Int, channels: Int, into out: UnsafeMutablePointer<UInt16>, alone: Bool = false
+    ) {
+        Demosaic.rows(rows, alone: alone) { row in
             for pixel in (row * width)..<((row + 1) * width) {
                 for c in 0..<channels { out[pixel * channels + c] = c < planes ? Float16(source[pixel * planes + c]).bitPattern : 0 }
             }
@@ -642,7 +661,8 @@ public final class RawDeveloper: Sendable {
         return image
     }
 
-    static func linearize(_ n: RawNegative, _ picture: StoredPicture, rows: Range<Int>, into op: UnsafeMutablePointer<Float>) {
+    /// `alone`: on this thread (a piece of work already run in parallel with others).
+    static func linearize(_ n: RawNegative, _ picture: StoredPicture, rows: Range<Int>, into op: UnsafeMutablePointer<Float>, alone: Bool = false) {
         let area = n.activeArea
         let planes = n.planes, width = area.width
         let table = picture.isFloat ? [] : n.linearizationTable.map(Float.init)
@@ -655,7 +675,7 @@ public final class RawDeveloper: Sendable {
         // Whole numbers with neither a table nor column deltas, as phones store them: a row at a
         // time with its blacks worked out once. Anything else sample by sample.
         let plain = !picture.isFloat && table.isEmpty && black.deltaH.isEmpty && picture.planes == planes
-        Demosaic.rows(rows.count) { row in
+        Demosaic.rows(rows.count, alone: alone) { row in
             let y = rows.lowerBound + row
             let out = op + row * width * planes
             let first = ((y + area.y) * picture.width + area.x) * planes

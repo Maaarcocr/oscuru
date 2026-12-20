@@ -210,9 +210,26 @@ public final class PhotoEditor {
         stylePictures.last { $0.state == version }?.image
     }
 
+    /// The picture of the photo as it is, started as the photo opens (`drawAhead`).
+    @ObservationIgnored private var ahead: (state: EditingState, picture: Task<Picture?, Never>)?
+
+    /// Starts drawing the photo as it is now for the thread, before the screen asks for it: the
+    /// screen asks once it is laid out (60 to 90 ms later on the Pixel 10 Pro), and a photo
+    /// opened for the first time is developed for it meanwhile.
+    public func drawAhead() {
+        guard ahead == nil, keptPicture(of: state) == nil else { return }
+        let version = state
+        ahead = (version, Task { await self.drawn(version, filling: false) })
+    }
+
     /// A version of the photo for the screen: sized for the thread, or `filling` the screen to zoom into.
     public func picture(of version: EditingState, filling: Bool = false) async -> Picture? {
         if !filling, let kept = keptPicture(of: version) { return kept }
+        if !filling, let ahead, ahead.state == version, let picture = await ahead.picture.value { return picture }
+        return await drawn(version, filling: filling)
+    }
+
+    private func drawn(_ version: EditingState, filling: Bool) async -> Picture? {
         let renderer = renderer
         let edge = filling ? PhotoRenderer.screenEdge : PhotoRenderer.cardEdge
         guard let image = await Rendering.value(for: renderer.id, { try renderer.picture(of: version, edge: edge) }) else { return nil }

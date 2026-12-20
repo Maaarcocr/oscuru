@@ -210,6 +210,7 @@ public final class AppModel {
             let editor = await makeEditor(document: library.document(document.id) ?? document, renderer: renderer, transcript: transcript)
             editor.onIdle = { [weak self] in self?.releaseIfUnused(document.id) }
             editors[document.id] = editor
+            editor.drawAhead()
             if resuming, !endedOnScreen { editor.resumeIfInterrupted() }
             Library.note?(
                 "Open: engine \(Self.ms(opened, started)) ms (began after \(Self.ms(ran.0, started)) ms, opened in \(Self.ms(ran.1, ran.0)) ms, back on the main thread after \(Self.ms(opened, ran.1)) ms), conversation \(Self.ms(read, opened)) ms, editor \(Self.ms(Date(), read)) ms")

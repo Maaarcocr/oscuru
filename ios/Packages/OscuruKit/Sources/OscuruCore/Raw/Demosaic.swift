@@ -346,7 +346,11 @@ package enum Demosaic {
 
     /// Runs `body` for every row, in parallel bands (of at least 8 rows, at most 64 of them). Each
     /// row's work must touch only its own outputs.
-    static func rows(_ height: Int, _ body: (Int) -> Void) {
+    static func rows(_ height: Int, alone: Bool = false, _ body: (Int) -> Void) {
+        if alone {
+            for y in 0..<height { body(y) }
+            return
+        }
         let bands = min(max(height / 8, 1), 64)
         each(bands) { band in
             for y in (band * height / bands)..<((band + 1) * height / bands) { body(y) }
