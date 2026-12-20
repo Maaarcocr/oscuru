@@ -144,6 +144,12 @@ public final class GPU: @unchecked Sendable {
     /// waited for on its own, and the time each kernel took in all is told here once the run is
     /// done. Slow; never on in use.
     nonisolated(unsafe) public static var profile: (@Sendable (String) -> Void)?
+    /// Whether kernels compile with WebGPU's runtime checks: every array and texture index clamped,
+    /// and a counter added to every loop. They stop the driver from unrolling loops and keeping
+    /// values in registers (a phone's GPU most of all), and guard only against reading past an
+    /// array, which Oscuru's own kernels, tested against the reference renderer, don't. Off;
+    /// on to look for such a read.
+    nonisolated(unsafe) public static var runtimeChecks = ProcessInfo.processInfo.environment["OSCURU_GPU_CHECKS"] != nil
 
     /// Where to keep compiled pipelines between launches, so a kernel the driver compiled once (the
     /// renderer's takes seconds on a phone) opens at once next time; nil keeps none. Only where the
@@ -345,7 +351,9 @@ public final class GPU: @unchecked Sendable {
                             var descriptor = WGPUShaderModuleDescriptor()
                             descriptor.nextInChain = UnsafeMutableRawPointer(source).assumingMemoryBound(to: WGPUChainedStruct.self)
                             descriptor.label = label
-                            return wgpuDeviceCreateShaderModule(device, &descriptor)
+                            return GPU.runtimeChecks
+                                ? wgpuDeviceCreateShaderModule(device, &descriptor)
+                                : wgpuDeviceCreateShaderModuleTrusted(device, &descriptor, WGPUShaderRuntimeChecks_None)
                         }
                     }
                 }
