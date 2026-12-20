@@ -79,7 +79,7 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
             try RawSource.madeUpFile().write(to: file)
             defer { try? FileManager.default.removeItem(at: file) }
             let id = "warm-up"
-            let info = try open(id: id, url: file)
+            let info = try open(id: id, url: file, keeping: false)
             defer { close(id: id) }
             // As phone photos open: with noise reduction, drawn small (Home) and large (the editor).
             var defaults = info.defaults
@@ -97,11 +97,14 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
         "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "srw", "3fr", "erf", "mos", "mrw", "x3f", "iiq", "gpr", "raw",
     ]
 
-    public func open(id: String, url: URL) throws -> PhotoInfo {
+    public func open(id: String, url: URL) throws -> PhotoInfo { try open(id: id, url: url, keeping: true) }
+
+    /// `keeping`: whether a RAW's developments are kept on disk (not the warm-up's made-up file).
+    func open(id: String, url: URL, keeping: Bool) throws -> PhotoInfo {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         let photo: Photo
         if let source = try? RawSource(data: data) {
-            photo = Self.raw(source, url: url)
+            photo = Self.raw(source, url: url, keeping: keeping)
         } else if !Self.rawExtensions.contains(url.pathExtension.lowercased()), let picture = try Self.picture(url) {
             photo = picture
         } else {
@@ -111,7 +114,7 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
         return photo.info
     }
 
-    private static func raw(_ source: RawSource, url: URL) -> Photo {
+    private static func raw(_ source: RawSource, url: URL, keeping: Bool) -> Photo {
         let facts = source.facts
         var info = PhotoInfo(
             fileName: url.lastPathComponent, typeIdentifier: "com.adobe.raw-image", isRaw: true, width: source.width, height: source.height,
@@ -126,7 +129,7 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
         info.focalLength35mm = facts.capture.focalLength35mm
         info.dateTaken = facts.capture.dateTimeOriginal
         // Its developments are kept on disk too (DevelopmentStore), read back when it is opened again.
-        return Photo(info: info, facts: facts, developments: KeptDevelopments(source, identity: KeptDevelopments.identity(of: url)))
+        return Photo(info: info, facts: facts, developments: KeptDevelopments(source, identity: keeping ? KeptDevelopments.identity(of: url) : nil))
     }
 
     /// A picture Android decodes: upright, in extended linear sRGB half floats, kept whole while open.

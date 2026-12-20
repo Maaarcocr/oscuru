@@ -51,9 +51,9 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
         return "\(url.path)|\(size)|\(date.timeIntervalSince1970)"
     }
 
-    public func prepare(gpu: GPU) throws {
-        try source.prepare(gpu: gpu)
-    }
+    /// The source is prepared only when something is developed from it: a photo whose
+    /// developments are all kept (here or on disk) never reads its file's picture.
+    public func prepare(gpu: GPU) throws {}
 
     public func develop(
         _ region: PixelRect, scale: Double, settings: RenderPlan.RawDevelopment, gpu: GPU, into texture: Texture, at origin: (x: Int, y: Int),
@@ -63,6 +63,7 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
         if let kept = try whole(scale: scale, settings: settings, gpu: gpu, commands: &commands) {
             commands.copy(kept, region, to: texture, at: origin)
         } else {
+            try source.prepare(gpu: gpu)
             try source.develop(region, scale: scale, settings: settings, gpu: gpu, into: texture, at: origin, commands: &commands)
         }
     }
@@ -79,24 +80,31 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
             return pending?.item.texture ?? development(k, settings, device)
         }
         if let found = cached(settings) { return found }
-        guard size.width * size.height * PixelFormat.rgba16Float.bytesPerPixel <= roomForOne else { return nil }
+        let bytes = size.width * size.height * PixelFormat.rgba16Float.bytesPerPixel
+        guard bytes <= roomForOne else { return nil }
+        /// Its name in the store, when it is kept there.
+        func stored(_ settings: RenderPlan.RawDevelopment) -> String? {
+            guard let store, let identity, bytes <= store.mostBytes else { return nil }
+            return "\(identity) k=\(k) \(settings)"
+        }
+        /// Developed before, the same way: read back from disk (the file's picture never read).
+        func fromDisk(_ settings: RenderPlan.RawDevelopment) throws -> Texture? {
+            guard let key = stored(settings), let pixels = store?.load(key, width: size.width, height: size.height) else { return nil }
+            let image = try gpu.texture(width: size.width, height: size.height, format: .rgba16Float, label: "kept development")
+            try pixels.withUnsafeBytes { try gpu.write($0, rowBytes: size.width * PixelFormat.rgba16Float.bytesPerPixel, to: image) }
+            commands.developments.append((self, generation, (k, settings, device, image)))
+            return image
+        }
+        /// Kept on disk once its run is done.
+        func toDisk(_ image: Texture, _ settings: RenderPlan.RawDevelopment) {
+            guard let key = stored(settings) else { return }
+            let readback = commands.read(image)
+            lock.withLock { storing[ObjectIdentifier(image)] = (key, size.width, size.height, readback, image) }
+        }
+        if let found = try fromDisk(settings) { return found }
         func develop(_ base: RenderPlan.RawDevelopment) throws -> Texture {
             let image = try gpu.texture(width: size.width, height: size.height, format: .rgba16Float, label: "kept development")
-            let bytes = size.width * size.height * PixelFormat.rgba16Float.bytesPerPixel
-            let key = store.flatMap { _ in identity.map { "\($0) k=\(k) \(base)" } }
-            let stored = key.flatMap { key in bytes <= store!.mostBytes ? key : nil }
-            if let stored, let pixels = store!.load(stored, width: size.width, height: size.height) {
-                // Developed before, the same way: read back from disk.
-                try pixels.withUnsafeBytes { try gpu.write($0, rowBytes: size.width * PixelFormat.rgba16Float.bytesPerPixel, to: image) }
-                commands.developments.append((self, generation, (k, base, device, image)))
-                return image
-            }
-            defer {
-                if let stored {
-                    let readback = commands.read(image)
-                    lock.withLock { storing[ObjectIdentifier(image)] = (stored, size.width, size.height, readback, image) }
-                }
-            }
+            defer { toDisk(image, base) }
             if let (fineK, fine) = finer(base) {
                 // Averaged down from a finer one already made: a photo developed for the screen
                 // gives its thumbnail and small pictures without developing again.
@@ -111,6 +119,7 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
                     try gpu.kernel(file: "block", entry: "block_average", constants: ["FORMAT": image.format.wgsl]), over: size,
                     [.params(params), .texture(fine), .storage(image)])
             } else {
+                try source.prepare(gpu: gpu)
                 try source.develop(size, scale: scale, settings: base, gpu: gpu, into: image, at: (0, 0), commands: &commands)
             }
             commands.developments.append((self, generation, (k, base, device, image)))
@@ -125,7 +134,7 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
             return (pending + made).max { $0.0 < $1.0 }
         }
         guard let (base, m) = try source.recolouring(for: settings) else { return try develop(settings) }
-        let input = try cached(base) ?? develop(base)
+        let input = try cached(base) ?? fromDisk(base) ?? develop(base)
         let made = try gpu.texture(width: size.width, height: size.height, format: .rgba16Float, label: "recoloured development")
         var params = Params()
         params.ivec2(size.width, size.height)
@@ -133,6 +142,7 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
         commands.dispatch(
             try gpu.kernel(file: "recolour", constants: ["FORMAT": made.format.wgsl]), over: size, [.params(params), .texture(input), .storage(made)])
         commands.developments.append((self, generation, (k, settings, device, made)))
+        toDisk(made, settings)
         return made
     }
 

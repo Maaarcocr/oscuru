@@ -78,8 +78,8 @@ public final class DevelopmentStore: @unchecked Sendable {
         }
     }
 
-    /// Waits for the developments being written (tests).
-    func settle() { writing.sync {} }
+    /// Waits for the developments being written (before a tool exits, tests).
+    public func settle() { writing.sync {} }
 
     private func file(_ key: String) -> URL {
         folder.appending(path: Self.prefix(version) + Self.hash(key) + ".dev")

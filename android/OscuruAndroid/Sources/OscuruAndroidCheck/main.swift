@@ -93,6 +93,7 @@ if let bench = ProcessInfo.processInfo.environment["OSCURU_BENCH"] {
         let sorted = times.dropFirst().sorted()
         print(String(format: "bench: edge %.0f median %.0f ms (first run %.0f ms)", edge, (sorted.isEmpty ? times[0] : sorted[sorted.count / 2]) * 1000, times[0] * 1000))
     }
+    DevelopmentStore.shared?.settle()
     exit(0)
 }
 if ProcessInfo.processInfo.environment["OSCURU_GPU_PROBE"] != nil {
