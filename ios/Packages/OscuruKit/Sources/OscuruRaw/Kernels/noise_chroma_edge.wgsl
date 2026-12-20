@@ -11,6 +11,8 @@
 @group(0) @binding(2) var guide: texture_2d<f32>;
 @group(0) @binding(3) var output: texture_storage_2d<{{FORMAT}}, write>;
 @group(0) @binding(4) var next_guide: texture_storage_2d<{{FORMAT2}}, write>;
+// The details' shared energy, for the gain step (noise_keep.wgsl): one narrow value to read 25 times.
+@group(0) @binding(5) var energy_out: texture_storage_2d<r32float, write>;
 
 //! raw "noise_means"
 
@@ -31,7 +33,10 @@ fn chroma_colour(q: vec2i) -> f32 {
     return select(c.y, c.z, (params.flags & 2) != 0);
 }
 
-fn mean_source(q: vec2i) -> vec3f { return chroma_place(q).xyz; }
+fn mean_source(q: vec2i) -> vec3f {
+    if ((params.flags & 2) != 0) { return chroma_place(q).xyz; }
+    return textureLoad(guide, q, 0).xyz;
+}
 
 // Weighted colour differences and weight. As in the luminance pass, each row's
 // five horizontal B3 coefficients are known at compile time.
@@ -72,5 +77,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let va = max(dot(params.d.xyz, s), 1e-20) * factor;
     let vb = max(dot(params.e.xyz, s), 1e-20) * factor;
     let z = (detail.x * detail.x / va + detail.y * detail.y / vb) / 2.0;
-    textureStore(output, p, vec4f(next.x, min(z, 60000.0), next.y, 0.0));
+    textureStore(output, p, vec4f(next, 0.0, 0.0));
+    textureStore(energy_out, p, vec4f(min(z, 60000.0), 0.0, 0.0, 0.0));
 }

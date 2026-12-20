@@ -7,6 +7,7 @@
 @group(0) @binding(1) var state: texture_2d<f32>;
 @group(0) @binding(2) var level: texture_2d<f32>;
 @group(0) @binding(3) var output: texture_storage_2d<{{FORMAT}}, write>;
+@group(0) @binding(4) var energies: texture_2d<f32>;
 
 //! raw "noise_keep"
 

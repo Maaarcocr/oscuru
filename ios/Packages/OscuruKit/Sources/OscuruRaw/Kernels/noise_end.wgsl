@@ -15,6 +15,8 @@
 @group(0) @binding(4) var output: texture_storage_2d<rgba32float, write>;
 // Original luminance and differences at this scale.
 @group(0) @binding(5) var start: texture_2d<f32>;
+// The colour differences' kept details, beside their last levels in `colours` (bit 2).
+@group(0) @binding(6) var colour_sums: texture_2d<f32>;
 
 // NoiseReductionPicture.catmullRom: where block i of the whole picture at working scale w (its
 // pixel i at w = 1) falls among the correction's blocks, in their units. In the active area's
@@ -57,9 +59,9 @@ fn edge_chroma(p: vec2i, y: f32, differences: vec2f, amount: f32) -> vec2f {
     var total = vec3f(0.0);
     for (var v = max(0, p.y - 2); v <= min(params.size.y - 1, p.y + 2); v++) {
         for (var u = max(0, p.x - 2); u <= min(params.size.x - 1, p.x + 2); u++) {
-            let t = textureLoad(colours, vec2i(u, v), 0);
+            let q = vec2i(u, v);
             let w = b3(u - p.x + 2) * b3(v - p.y + 2);
-            total += vec3f(t.xy + t.zw, 1.0) * w;
+            total += vec3f(textureLoad(colours, q, 0).xy + textureLoad(colour_sums, q, 0).xy, 1.0) * w;
         }
     }
     let delta = total.xy / total.z - differences;
@@ -76,7 +78,8 @@ fn reduced(p: vec2i) -> vec3f {
     var y = select(l.x, l.x + l.y, (params.flags & 1) != 0);
     // The colour differences' last levels and their kept details, or the start's differences.
     let c = textureLoad(colours, p, 0);
-    var differences = select(c.yz, c.xy + c.zw, (params.flags & 4) != 0);
+    var differences = c.yz;
+    if ((params.flags & 4) != 0) { differences = c.xy + textureLoad(colour_sums, p, 0).xy; }
     let rim = min(p, params.size - 1 - p);
     let edge = min(rim.x, rim.y);
     if (params.b.x > 0.0 && edge < 2) {

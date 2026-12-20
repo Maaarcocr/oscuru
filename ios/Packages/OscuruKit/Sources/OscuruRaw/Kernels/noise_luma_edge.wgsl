@@ -13,6 +13,8 @@
 @group(0) @binding(2) var means: texture_2d<f32>;
 @group(0) @binding(3) var output: texture_storage_2d<{{FORMAT}}, write>;
 @group(0) @binding(4) var next_means: texture_storage_2d<{{FORMAT2}}, write>;
+// The detail's energy, for the gain step (noise_keep.wgsl): one narrow value to read 25 times.
+@group(0) @binding(5) var energy_out: texture_storage_2d<r32float, write>;
 
 //! raw "noise_means"
 
@@ -51,4 +53,5 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let detail = c0 - next;
     let z = detail * detail / detail_variance;
     textureStore(output, p, vec4f(next, min(z, 60000.0), 0.0, 0.0));
+    textureStore(energy_out, p, vec4f(min(z, 60000.0), 0.0, 0.0, 0.0));
 }
