@@ -59,9 +59,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 // working scale's mean as luminance and colour differences into `start`, their pixels stored when a
 // later step reads them (store 1). One invocation per pixel, a workgroup 16 × 16 pixels, whole
 // blocks (w is 1, 2 or 4); each block summed by one invocation from workgroup memory, row by row
-// as before (the same sums). One invocation per block running through its pixels left the Pixel
-// 10 Pro's graphics processor mostly idle at w = 4 (a 480 thumbnail: 40-56 ms an area against
-// 6-13 at w = 1).
+// as before (the same sums). One invocation per block running through its pixels took the Pixel
+// 10 Pro about 26 ms a work area at w = 4 (a 480 thumbnail) against about 3 at w = 1; this way
+// about 7.
 struct Blocks {
     // The working scale w, and where the work area's first block starts in its pixels (1 − w … 0);
     // whether the pixels are stored.
@@ -86,6 +86,18 @@ fn blocked(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) li
     let local = vec2i(lid.xy);
     let q = corner + local;
     let block = first_block + local / w;
+    if (w == 1) {
+        // Each pixel its own block: no workgroup memory or barrier (they cost scale 1 about half
+        // again on the Pixel 10 Pro).
+        if (any(q >= blocks.pixels) || any(block >= blocks.size)) { return; }
+        let rgb = developed(q);
+        if (blocks.blocks.w != 0) { textureStore(output, q, vec4f(rgb, 0.0)); }
+        var sum = vec3f(0.0);
+        sum += rgb;
+        let mean = sum / f32(1);
+        textureStore(start, block, vec4f((mean.r + 2.0 * mean.g + mean.b) / 4.0, mean.r - mean.g, mean.b - mean.g, 0.0));
+        return;
+    }
     if (all(q >= vec2i(0)) && all(q < blocks.pixels) && all(block < blocks.size)) {
         let rgb = developed(q);
         if (blocks.blocks.w != 0) { textureStore(output, q, vec4f(rgb, 0.0)); }
