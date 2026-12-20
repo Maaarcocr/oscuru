@@ -55,9 +55,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     textureStore(output, local, vec4f(developed(local), 0.0));
 }
 
-// With the noise reduction's first step (noise_start.wgsl) made as the pixels are: one invocation
-// per block of the working scale, its pixels stored when a later step reads them (store 1), and
-// their mean as luminance and colour differences into `start`.
+// With the noise reduction's first step (noise_start.wgsl) made as the pixels are: the blocks of the
+// working scale's mean as luminance and colour differences into `start`, their pixels stored when a
+// later step reads them (store 1). One invocation per pixel, a workgroup 16 × 16 pixels, whole
+// blocks (w is 1, 2 or 4); each block summed by one invocation from workgroup memory, row by row
+// as before (the same sums). One invocation per block running through its pixels left the Pixel
+// 10 Pro's graphics processor mostly idle at w = 4 (a 480 thumbnail: 40-56 ms an area against
+// 6-13 at w = 1).
 struct Blocks {
     // The working scale w, and where the work area's first block starts in its pixels (1 − w … 0);
     // whether the pixels are stored.
@@ -70,19 +74,34 @@ struct Blocks {
 @group(0) @binding(6) var start: texture_storage_2d<{{FORMAT}}, write>;
 @group(0) @binding(7) var<uniform> blocks: Blocks;
 
+var<workgroup> developed_here: array<vec3f, 256>;
+
 @compute @workgroup_size(16, 16)
-fn blocked(@builtin(global_invocation_id) id: vec3u) {
-    let p = vec2i(id.xy);
-    if (p.x >= blocks.size.x || p.y >= blocks.size.y) { return; }
+fn blocked(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) index: u32) {
     let w = blocks.blocks.x;
+    // The workgroup's blocks (16 / w a side) and its first pixel.
+    let side = 16 / w;
+    let first_block = vec2i(group.xy) * side;
+    let corner = blocks.blocks.yz + first_block * w;
+    let local = vec2i(lid.xy);
+    let q = corner + local;
+    let block = first_block + local / w;
+    if (all(q >= vec2i(0)) && all(q < blocks.pixels) && all(block < blocks.size)) {
+        let rgb = developed(q);
+        if (blocks.blocks.w != 0) { textureStore(output, q, vec4f(rgb, 0.0)); }
+        developed_here[index] = rgb;
+    }
+    workgroupBarrier();
+    let i = i32(index);
+    if (i >= side * side) { return; }
+    let p = first_block + vec2i(i % side, i / side);
+    if (p.x >= blocks.size.x || p.y >= blocks.size.y) { return; }
     let low = max(blocks.blocks.yz + p * w, vec2i(0));
     let high = min(blocks.blocks.yz + (p + 1) * w, blocks.pixels);
     var sum = vec3f(0.0);
     for (var y = low.y; y < high.y; y++) {
         for (var x = low.x; x < high.x; x++) {
-            let rgb = developed(vec2i(x, y));
-            if (blocks.blocks.w != 0) { textureStore(output, vec2i(x, y), vec4f(rgb, 0.0)); }
-            sum += rgb;
+            sum += developed_here[(y - corner.y) * 16 + x - corner.x];
         }
     }
     let rgb = sum / f32((high.x - low.x) * (high.y - low.y));

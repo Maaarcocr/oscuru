@@ -532,7 +532,8 @@ final class RawWork {
                 b.ivec2(blocks.width, blocks.height)
                 b.ivec2(w, h)
                 commands.dispatch(
-                    try RawKernels.kernel(gpu, "demosaic_rgb", entry: "blocked", format: RawWork.noiseStates), width: blocks.width, height: blocks.height,
+                    try RawKernels.kernel(gpu, "demosaic_rgb", entry: "blocked", format: RawWork.noiseStates), width: blocks.width * workingScale,
+                    height: blocks.height * workingScale,
                     [.params(d), .texture(mosaic), .texture(green), .texture(colours), .texture(sums), .storage(t.picture), .storage(start), .params(b)])
                 return true
             }
