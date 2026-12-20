@@ -31,6 +31,16 @@ import Foundation
 ///   the two, the weights not made to sum to one: beside an edge or in texture, where few of them
 ///   are like it, the pixel keeps that share of its own value as detail of the level (`returned`).
 ///   Local levels and gains go linearly between those pixels (`Lattice`).
+/// - A Bayer picture's colour is reduced inside its demosaic, at half size (`DemosaicColour`). Once
+///   the demosaic has made green at every photosite, red less the green at each red photosite and
+///   blue less the green at each blue one are a picture of half the size with one pair of colour
+///   differences from each 2 × 2 cell, free of the luminance detail a cell's own colours carry
+///   between them. Its noise is reduced there: the levels of taps 2 and 4 pixels apart are its
+///   taps 1 and 2 apart, the coarse ones come from its own small picture, and the level of taps 1
+///   apart isn't made at all, since the demosaic spreads each cell's differences over its pixels.
+///   The reduced differences go back to the demosaic, which fills in every pixel from them. The
+///   picture's luminance stays the plain demosaic's, so the luminance's levels, made after the
+///   demosaic on every pixel, see what they would without the colour's reduction.
 /// - Each level's detail is kept by a local gain: its energy over the 5 × 5 neighbourhood at the
 ///   level's spacing, against the noise the level carries there, the centre counting half so that a
 ///   lone noisy pixel doesn't vouch for itself; s = energy − 1, kept as sᵖ / (sᵖ + bar²ᵖ) (p = 1 is
@@ -346,6 +356,19 @@ package enum NoiseReduction {
 
         var reducesLuma: Bool { lumaAmount > 0 }
         var reducesChroma: Bool { chromaAmount > 0 }
+
+        /// These settings with the colour's reduction off, and with the luminance's off.
+        var lumaOnly: Parameters {
+            var p = self
+            p.chromaAmount = 0
+            return p
+        }
+
+        var chromaOnly: Parameters {
+            var p = self
+            p.lumaAmount = 0
+            return p
+        }
     }
 
     /// The site of each place of the 2 × 2 pattern, (y % 2) · 2 + x % 2.
@@ -363,27 +386,99 @@ package enum NoiseReduction {
     // MARK: Reduction
 
     /// Reduces the noise of `rgb` (white balanced, red, green and blue interleaved) in place: the
-    /// whole picture. `cfa` is the mosaic the picture was demosaiced from, nil for pictures stored as
-    /// three planes; `model` is the noise of `rgb` itself (`Model.balanced`).
-    static func apply(_ rgb: inout [Float], width: Int, height: Int, cfa: ColorFilterArray?, model: Model, settings: RenderPlan.RawDevelopment) {
-        apply(&rgb, width: width, height: height, cfa: cfa, model: model, parameters: Parameters(settings))
+    /// whole of a picture stored as three planes. `model` is the noise of `rgb` itself
+    /// (`Model.balanced`). A Bayer picture's is reduced as it is demosaiced (`demosaiced`).
+    static func apply(_ rgb: inout [Float], width: Int, height: Int, model: Model, settings: RenderPlan.RawDevelopment) {
+        apply(&rgb, width: width, height: height, model: model, parameters: Parameters(settings))
     }
 
     /// `correction`: the coarse levels' when they are not made from this picture
     /// (RawDeveloper.smallSettings).
-    static func apply(
-        _ rgb: inout [Float], width: Int, height: Int, cfa: ColorFilterArray?, model: Model, parameters: Parameters, correction carried: Correction? = nil
-    ) {
+    static func apply(_ rgb: inout [Float], width: Int, height: Int, model: Model, parameters: Parameters, correction carried: Correction? = nil) {
         guard parameters.reducesLuma || parameters.reducesChroma else { return }
         var picture = Picture(rgb, width: width, height: height)
-        let tables = Tables.for(bayer: cfa != nil)
+        let tables = Tables.for(bayer: false)
         let correction = carried ?? picture.small().coarse(parameters, model: model, tables: tables)
         let blue = picture.c2
-        picture.reduceFine(parameters, model: model, tables: tables, sites: cfa.map { Picture.sites($0, width: width, height: height) })
+        picture.reduceFine(parameters, model: model, tables: tables, sites: nil)
         picture.add(correction, origin: (0, 0))
         picture.removeBlueDetail(from: blue, weight: parameters.blueDetailWeight)
         picture.applyShadowResponse(model, weights: parameters.shadowWeights)
         picture.write(&rgb)
+    }
+
+    /// A Bayer picture demosaiced with its noise reduced on its own pixels: `mosaic` (white
+    /// balanced, one sample per photosite behind `cfa`) through `Demosaic.bayer` on the curve of
+    /// `knee`, the colour's reduction inside it (`DemosaicColour`), then the luminance's on the
+    /// picture it returns. `model` is the noise of the white-balanced samples. Returns red, green
+    /// and blue interleaved.
+    static func demosaiced(
+        _ mosaic: [Float], width: Int, height: Int, cfa: ColorFilterArray, knee: Float = Demosaic.knee, greenBlend: SIMD2<Float> = .zero, model: Model,
+        parameters: Parameters
+    ) -> [Float] {
+        let colour = parameters.reducesChroma ? DemosaicColour(model: model, parameters: parameters).step : nil
+        var rgb = Demosaic.bayer(mosaic, width: width, height: height, cfa: cfa, knee: knee, greenBlend: greenBlend, noise: model, colour: colour)
+        guard parameters.reducesLuma || parameters.reducesChroma else { return rgb }
+        // The luminance, on the picture the demosaic made: its coarse levels from that picture's
+        // small picture, its fine levels with the Bayer sites' own noise, and the two steps that
+        // tie it to the colour (`coupleDetail` by both amounts, the shadow response). What the
+        // blue's reduction takes from the luminance went inside the demosaic.
+        var picture = Picture(rgb, width: width, height: height)
+        let tables = Tables.for(bayer: true)
+        let correction = picture.small().coarse(parameters.lumaOnly, model: model, tables: tables)
+        picture.reduceFine(parameters, model: model, tables: tables, sites: Picture.sites(cfa, width: width, height: height), colour: false)
+        picture.add(correction, origin: (0, 0))
+        picture.applyShadowResponse(model, weights: parameters.shadowWeights)
+        picture.write(&rgb)
+        return rgb
+    }
+
+    static func demosaiced(
+        _ mosaic: [Float], width: Int, height: Int, cfa: ColorFilterArray, knee: Float = Demosaic.knee, model: Model, settings: RenderPlan.RawDevelopment
+    ) -> [Float] {
+        demosaiced(mosaic, width: width, height: height, cfa: cfa, knee: knee, model: model, parameters: Parameters(settings))
+    }
+
+    /// The colour's reduction of a Bayer picture, made inside its demosaic (`Demosaic.bayer`) on
+    /// the picture of its colour differences: one pixel per 2 × 2 cell of the mosaic, R − G the
+    /// cell's red photosite less the green the demosaic made there, B − G the same at its blue
+    /// photosite, and for a guide the luminance those give with the mean of the two greens. Each
+    /// plane is one value per cell, so the picture's noise is that of a picture at working scale 2
+    /// with its own factors (`Tables.sites`).
+    ///
+    /// The fine levels are the colour's levels of taps 2 and 4 pixels apart (`chromaBars[1]` and
+    /// `[2]`), at taps 1 and 2 apart here, the second on its lattice; the coarse levels come from
+    /// this picture's own small picture (`small(scale: 2)`), the colour's alone. The luminance is
+    /// reduced after the demosaic, so the guide here is the luminance as the demosaic made it.
+    package struct DemosaicColour: Sendable {
+        package var model: Model
+        package var parameters: Parameters
+
+        package init(model: Model, parameters: Parameters) {
+            self.model = model
+            self.parameters = parameters
+        }
+
+        /// The step as the demosaic takes it; it takes `Parameters.blueDetailWeight` of the blue
+        /// difference's removed detail from the luminance.
+        var step: Demosaic.Colour { Demosaic.Colour(blueDetailWeight: parameters.blueDetailWeight, reduce: reduced) }
+
+        /// `start` with its colour differences reduced.
+        func reduced(_ start: Picture) -> Picture {
+            let p = parameters.chromaOnly
+            guard p.reducesChroma else { return start }
+            let tables = Tables.sites
+            let levels = NoiseReduction.fineLevels - 1
+            let correction = start.small(scale: 2).coarse(p, model: model, tables: tables)
+            var picture = start
+            (picture.c1, picture.c2) = Picture.reduceChroma(
+                start.c1, start.c2, guide: start.y, levels: levels, means: start.means(levels, lattices: true), detail: tables.detail,
+                difference: tables.difference, rangeLuma: p.chromaRangeLuma, rangeColour: p.chromaRangeColour,
+                bars: Array(p.chromaBars[1..<NoiseReduction.fineLevels]), amount: p.chromaAmount, power: p.chromaPower, model: model, width: start.width,
+                height: start.height)
+            picture.add(correction, origin: (0, 0), scale: 2)
+            return picture
+        }
     }
 
     /// The reduction made at working scale w (2 or 4) of `rgb` (white balanced, interleaved, the whole
@@ -946,8 +1041,9 @@ extension NoiseReductionPicture {
 
     /// The fine levels from `first` on (at spacings 1, 2… on this picture, each after the first on
     /// its lattice), luminance then colour. `sites`: a Bayer picture's own, for its finest step
-    /// (level 0 only).
-    mutating func reduceFine(_ p: Parameters, model: Model, tables: Tables, sites: [UInt8]?, first: Int = 0) {
+    /// (level 0 only). `colour` false: the colour was reduced already (inside a Bayer picture's
+    /// demosaic), and only follows the luminance's detail here (`coupleDetail`).
+    mutating func reduceFine(_ p: Parameters, model: Model, tables: Tables, sites: [UInt8]?, first: Int = 0, colour: Bool = true) {
         let levels = NoiseReduction.fineLevels - first
         let sites = first == 0 ? sites : nil
         var detail: [Float] = []
@@ -967,56 +1063,14 @@ extension NoiseReductionPicture {
                 bars: Array(p.lumaBars[first..<NoiseReduction.fineLevels]), amount: p.lumaAmount, power: p.lumaPower, model: model, width: width,
                 height: height, finest: finest.map { ($0, sites!, tables.finest) })
         }
-        if p.reducesChroma {
+        if p.reducesChroma, colour {
             // The colour's local levels and guide come from the denoised luminance.
             (c1, c2) = Self.reduceChroma(
                 c1, c2, guide: y, levels: levels, means: means(levels, lattices: true), detail: tables.detail, difference: tables.difference,
                 rangeLuma: p.chromaRangeLuma, rangeColour: p.chromaRangeColour, bars: Array(p.chromaBars[first..<NoiseReduction.fineLevels]),
                 amount: p.chromaAmount, power: p.chromaPower, model: model, width: width, height: height)
-            if sites != nil { smoothBayerEdges(amount: p.chromaAmount, model: model) }
         }
         if p.jointAmount > 0 { coupleDetail(detail, model: model, amount: p.jointAmount, excessBlue: sites == nil ? 0 : model.excessBlueNoise) }
-    }
-
-    /// A noisy Bayer site repeated beyond the frame can look like a patch of
-    /// colour. In the two rows or columns missing taps, estimate chroma from
-    /// the available samples. Keep changes larger than the sensor noise.
-    mutating func smoothBayerEdges(amount: Float, model: Model) {
-        let taps = NoiseReduction.taps
-        // Defer writes so every tap sees the same image, including at corners.
-        var updates: [(Int, SIMD2<Float>)] = []
-        func estimate(_ x: Int, _ row: Int, _ edge: Int) {
-            let i = row * width + x
-            var total = SIMD3<Float>.zero
-            for v in max(row - 2, 0)...min(row + 2, height - 1) {
-                for u in max(x - 2, 0)...min(x + 2, width - 1) {
-                    let j = v * width + u
-                    total += SIMD3(c1[j], c2[j], 1) * (taps[u - x + 2] * taps[v - row + 2])
-                }
-            }
-            let local = SIMD2(c1[i], c2[i])
-            let delta = SIMD2(total.x, total.y) / total.z - local
-            let s = Self.variance(model, y[i], local.x, local.y)
-            let variance = SIMD2(max(s.x + s.y, 1e-14), max(s.z + s.y, 1e-14))
-            let energy = (delta * delta / variance).sum() * 0.5
-            let weight: Float = edge == 0 ? amount : 0.5 * amount
-            updates.append((i, local + delta * (weight * (4 / (4 + energy)))))
-        }
-        for row in 0..<height {
-            let edge = min(row, height - 1 - row)
-            if edge < 2 || width <= 4 {
-                for x in 0..<width { estimate(x, row, min(edge, x, width - 1 - x)) }
-            } else {
-                estimate(0, row, 0)
-                estimate(1, row, 1)
-                estimate(width - 2, row, 1)
-                estimate(width - 1, row, 0)
-            }
-        }
-        for (i, value) in updates {
-            c1[i] = value.x
-            c2[i] = value.y
-        }
     }
 
     /// Holding R − G and B − G constant while Y varies makes saturated shadows flicker

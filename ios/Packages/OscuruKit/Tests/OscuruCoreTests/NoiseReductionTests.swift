@@ -35,33 +35,6 @@ final class NoiseReductionTests: XCTestCase {
         }
     }
 
-    func testBorderColourUsesOnlyRealNeighboursAndRespectsNoise() {
-        let w = 9, h = 7
-        let n = w * h
-        let model = NoiseReduction.Model(scale: .zero, offset: SIMD3(repeating: 0.0001))
-        func isolatedColour(_ value: Float, amount: Float) -> [Float] {
-            let luma = [Float](repeating: 0.25, count: n)
-            let zero = [Float](repeating: 0, count: n)
-            var picture = NoiseReductionPicture(width: w, height: h, y: luma, c1: zero, c2: zero)
-            picture.c2[0] = value
-            picture.c2[n - 1] = value
-            picture.c2[3 * w + 4] = value
-            picture.smoothBayerEdges(amount: amount, model: model)
-            XCTAssertEqual(picture.y, luma)
-            XCTAssertEqual(picture.c1, zero)
-            XCTAssertEqual(picture.c2[3 * w + 4], value)
-            XCTAssertEqual(picture.c2[0], picture.c2[n - 1], accuracy: 1e-7)
-            return picture.c2
-        }
-        let noisy = isolatedColour(0.001, amount: 1)
-        // The corner has (6 + 4 + 1)² available weight, 6² at its own site.
-        XCTAssertEqual(noisy[0], 0.001 * 36 / 121, accuracy: 1e-6)
-        let half = isolatedColour(0.001, amount: 0.5)
-        XCTAssertEqual(half[0], (0.001 + noisy[0]) * 0.5, accuracy: 1e-7)
-        XCTAssertEqual(isolatedColour(0.001, amount: 0)[0], 0.001)
-        XCTAssertGreaterThan(isolatedColour(0.5, amount: 1)[0], 0.49)
-    }
-
     func testDenoisingExtendsTheNearestSampleAtEveryScale() {
         typealias Plane = NoiseReductionPicture
         XCTAssertEqual(Plane.tapIndices(1, spacing: 8), [0, 0, 0, 0, 0])
@@ -215,6 +188,32 @@ final class NoiseReductionTests: XCTestCase {
                 .appendingPathComponent("Sources/OscuruCore/Raw/NoiseReductionTables.swift")
             try source.write(to: url, atomically: true, encoding: .utf8)
             return
+        }
+        // The picture of a Bayer mosaic's cells' colour differences, on smaller pictures.
+        let sites = NoiseCalibration.sites(side: 256, margin: 32, coarseSide: 1024, coarseMargin: 40), storedSites = NoiseReduction.Tables.sites
+        XCTAssertEqual(storedSites.detail.count, NoiseReduction.fineLevels - 1)
+        XCTAssertEqual(storedSites.coarseDetail.count, NoiseReduction.coarseLevels)
+        for j in 0..<storedSites.detail.count {
+            for k in 0..<3 {
+                for c in 0..<3 where storedSites.detail[j][k][c] > 0.01 {
+                    XCTAssertEqual(sites.detail[j][k][c], storedSites.detail[j][k][c], accuracy: 0.12 * storedSites.detail[j][k][c], "sites detail \(j) \(k) \(c)")
+                    XCTAssertEqual(
+                        sites.difference[j][k][c], storedSites.difference[j][k][c], accuracy: 0.12 * storedSites.difference[j][k][c],
+                        "sites difference \(j) \(k) \(c)")
+                }
+            }
+        }
+        for j in 0..<3 {
+            for k in 0..<3 {
+                for c in 0..<3 where storedSites.coarseDetail[j][k][c] > 1e-4 {
+                    XCTAssertEqual(
+                        sites.coarseDetail[j][k][c], storedSites.coarseDetail[j][k][c], accuracy: 0.2 * storedSites.coarseDetail[j][k][c],
+                        "sites coarse detail \(j) \(k) \(c)")
+                    XCTAssertEqual(
+                        sites.coarseDifference[j][k][c], storedSites.coarseDifference[j][k][c], accuracy: 0.2 * storedSites.coarseDifference[j][k][c],
+                        "sites coarse difference \(j) \(k) \(c)")
+                }
+            }
         }
         for w in [1, 2, 4] {
             for bayer in [true, false] {
@@ -441,10 +440,71 @@ final class NoiseReductionTests: XCTestCase {
 
     func testOffChangesNothing() {
         let side = 64
-        let (rgb, model) = Self.flat(level: 0.01, side: side)
-        var out = rgb
-        NoiseReduction.apply(&out, width: side, height: side, cfa: NoiseCalibration.rggb, model: model, settings: Self.settings(luminance: 0, color: 0))
-        XCTAssertEqual(out, rgb)
+        let (mosaic, rgb, model) = Self.flatMosaic(level: 0.01, side: side)
+        XCTAssertEqual(Self.reduced(mosaic, side: side, model: model, luminance: 0, color: 0), rgb)
+    }
+
+    /// A colour step that hands back what it was given leaves the demosaic's picture (but for the
+    /// colour of its two outermost pixels), on sensors of even and odd sizes and every layout; and the picture it is given is each cell's red less
+    /// the green made at its red photosite, and the same for blue.
+    func testAColourStepThatChangesNothingLeavesTheDemosaic() {
+        for (width, height, colors) in [(64, 48, [0, 1, 1, 2]), (63, 47, [1, 0, 2, 1]), (62, 49, [2, 1, 1, 0]), (61, 48, [1, 2, 0, 1])] {
+            let cfa = ColorFilterArray(rows: 2, columns: 2, colors: colors)
+            var random = NoiseCalibration.Gaussian(seed: 13)
+            let mosaic = (0..<(width * height)).map { i in 0.05 + 0.04 * Float(i % width) / Float(width) + 0.004 * random.next() }
+            let plain = Demosaic.bayer(mosaic, width: width, height: height, cfa: cfa)
+            var cells: NoiseReductionPicture?
+            let same = Demosaic.bayer(
+                mosaic, width: width, height: height, cfa: cfa,
+                colour: Demosaic.Colour { start in
+                    cells = start
+                    return start
+                })
+            for y in 0..<height {
+                for x in 0..<width {
+                    let i = (y * width + x) * 3
+                    XCTAssertEqual(same[i] + 2 * same[i + 1] + same[i + 2], plain[i] + 2 * plain[i + 1] + plain[i + 2], accuracy: 4e-6)
+                    // The two outermost pixels' colour comes in part from differences beyond the
+                    // picture: the plain demosaic makes those from the continued mosaic, the step's
+                    // are its own at the edge.
+                    guard x > 1, y > 1, x < width - 2, y < height - 2 else { continue }
+                    for c in 0..<3 { XCTAssertEqual(same[i + c], plain[i + c], accuracy: 2e-6) }
+                }
+            }
+            let start = cells!
+            XCTAssertEqual(start.width, (width + 1) / 2)
+            XCTAssertEqual(start.height, (height + 1) / 2)
+            for cy in 0..<(height / 2) {
+                for cx in 0..<(width / 2) {
+                    for dy in 0..<2 {
+                        for dx in 0..<2 where cfa.color(dx, dy) != 1 {
+                            let x = 2 * cx + dx, y = 2 * cy + dy, i = (y * width + x) * 3
+                            let difference = cfa.color(dx, dy) == 0 ? start.c1[cy * start.width + cx] : start.c2[cy * start.width + cx]
+                            XCTAssertEqual(difference, mosaic[y * width + x] - plain[i + 1], accuracy: 2e-6)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The colour's reduction inside the demosaic takes the colour noise and leaves every pixel's
+    /// luminance what the plain demosaic gives.
+    func testColourReducedInsideTheDemosaicKeepsTheLuminance() {
+        let side = 192
+        let (mosaic, rgb, model) = Self.flatMosaic(level: 0.02, side: side)
+        let out = Self.reduced(mosaic, side: side, model: model, luminance: 0, color: 50)
+        for i in 0..<(side * side) {
+            XCTAssertEqual(out[i * 3] + 2 * out[i * 3 + 1] + out[i * 3 + 2], rgb[i * 3] + 2 * rgb[i * 3 + 1] + rgb[i * 3 + 2], accuracy: 2e-6)
+        }
+        XCTAssertLessThan(Self.deviation(out, side: side).chroma, 0.1 * Self.deviation(rgb, side: side).chroma)
+        // The picture's edges are reduced like the rest: no noisy rows or columns left there.
+        func edge(_ a: [Float]) -> Float {
+            var sum: Float = 0
+            for x in 0..<side { for y in [0, 1, side - 2, side - 1] { sum += abs(a[(y * side + x) * 3 + 2] - a[(y * side + x) * 3 + 1]) + abs(a[(x * side + y) * 3 + 2] - a[(x * side + y) * 3 + 1]) } }
+            return sum
+        }
+        XCTAssertLessThan(edge(out), 0.25 * edge(rgb))
     }
 
     func testFineDetailKeepsSaturatedShadowsColouredWithoutTintingNeutralEdges() {
@@ -477,37 +537,37 @@ final class NoiseReductionTests: XCTestCase {
     /// be preserved as if they were detail in the bright field.
     func testColourNoiseInDeepShadows() {
         let side = 192
-        let (rgb, camera) = Self.flat(level: 0.003, side: side)
+        let (mosaic, _, camera) = Self.flatMosaic(level: 0.003, side: side)
         let model = NoiseReduction.Model(scale: .zero, offset: camera.variance(SIMD3(repeating: 0.003)))
-        func reduced(_ offset: Float) -> (y: Float, chroma: Float) {
-            var field = rgb.map { $0 + offset }
-            NoiseReduction.apply(
-                &field, width: side, height: side, cfa: NoiseCalibration.rggb, model: model,
-                settings: Self.settings(luminance: 0, color: 25))
-            return Self.deviation(field, side: side)
+        func reduced(_ offset: Float) -> (y: Float, chroma: Float, plain: Float) {
+            let field = mosaic.map { $0 + offset }
+            let plain = Demosaic.bayer(field, width: side, height: side, cfa: NoiseCalibration.rggb, knee: Demosaic.knee(for: Self.iso3200))
+            let out = Self.reduced(field, side: side, model: model, luminance: 0, color: 25)
+            let d = Self.deviation(out, side: side)
+            return (d.y, d.chroma, Self.deviation(plain, side: side).y)
         }
         let shadow = reduced(0), light = reduced(0.2)
         XCTAssertLessThan(shadow.chroma, light.chroma * 0.8)
-        XCTAssertEqual(shadow.y, light.y, accuracy: 1e-6, "colour reduction must not smooth luminance")
+        XCTAssertEqual(shadow.y, shadow.plain, accuracy: 1e-6, "colour reduction must not smooth luminance")
+        XCTAssertEqual(light.y, light.plain, accuracy: 1e-6, "colour reduction must not smooth luminance")
     }
 
     func testNoiseGoesDownWithStrength() {
         let side = 256
-        let (rgb, model) = Self.flat(level: 0.004, side: side)
+        let (mosaic, rgb, model) = Self.flatMosaic(level: 0.004, side: side)
         let before = Self.deviation(rgb, side: side)
         var previous = before
         for strength in [25.0, 50, 75, 100] {
-            var out = rgb
-            NoiseReduction.apply(&out, width: side, height: side, cfa: NoiseCalibration.rggb, model: model, settings: Self.settings(luminance: strength, color: strength))
+            let out = Self.reduced(mosaic, side: side, model: model, luminance: strength, color: strength)
             let after = Self.deviation(out, side: side)
             XCTAssertLessThan(after.y, previous.y, "luminance at \(strength)")
-            // Colour: as Lightroom (the fit), what is left past 50 stays about where 50 left it.
-            XCTAssertLessThan(after.chroma, strength <= 50 ? previous.chroma : 0.1 * before.chroma, "colour at \(strength)")
+            // Colour: a flat field's is gone from 25 on (a fortieth of its deviation stays, whatever
+            // the strength: what is larger than the coarsest level).
+            XCTAssertLessThan(after.chroma, 0.05 * before.chroma, "colour at \(strength)")
             if strength == 50 {
                 // At 50 most of it is gone: as Lightroom (the fit), a third of flat luminance noise's
-                // deviation stays, and hardly any colour noise.
+                // deviation stays.
                 XCTAssertLessThan(after.y, 0.4 * before.y)
-                XCTAssertLessThan(after.chroma, 0.1 * before.chroma)
             }
             previous = after
         }
@@ -517,9 +577,8 @@ final class NoiseReductionTests: XCTestCase {
     func testLevelAndColourKept() {
         let side = 192
         for level: Float in [0.003, 0.05] {
-            let (rgb, model) = Self.flat(level: level, side: side)
-            var out = rgb
-            NoiseReduction.apply(&out, width: side, height: side, cfa: NoiseCalibration.rggb, model: model, settings: Self.settings(luminance: 60, color: 50))
+            let (mosaic, rgb, model) = Self.flatMosaic(level: level, side: side)
+            let out = Self.reduced(mosaic, side: side, model: model, luminance: 60, color: 50)
             let before = Self.means(rgb, side: side), after = Self.means(out, side: side)
             for c in 0..<3 { XCTAssertEqual(after[c], before[c], accuracy: 0.02 * level, "channel \(c) at \(level)") }
             XCTAssertEqual(after[0], after[1], accuracy: 0.02 * level)
@@ -540,8 +599,7 @@ final class NoiseReductionTests: XCTestCase {
                 mosaic[y * side + x] = level + model.variance(SIMD3(repeating: level))[c].squareRoot() * random.next()
             }
         }
-        var rgb = Demosaic.bayer(mosaic, width: side, height: side, cfa: NoiseCalibration.rggb, knee: Demosaic.knee(for: model))
-        NoiseReduction.apply(&rgb, width: side, height: side, cfa: NoiseCalibration.rggb, model: model, settings: Self.settings(luminance: 70, color: 50))
+        let rgb = Self.reduced(mosaic, side: side, model: model, luminance: 70, color: 50)
         // Column means of luminance across the edge.
         var columns = [Float](repeating: 0, count: side)
         for x in 0..<side {
@@ -572,8 +630,7 @@ final class NoiseReductionTests: XCTestCase {
             }
         }
         let rgb = Demosaic.bayer(mosaic, width: side, height: side, cfa: NoiseCalibration.rggb, knee: Demosaic.knee(for: model))
-        var out = rgb
-        NoiseReduction.apply(&out, width: side, height: side, cfa: NoiseCalibration.rggb, model: model, settings: Self.settings(luminance: 0, color: 25))
+        let out = Self.reduced(mosaic, side: side, model: model, luminance: 0, color: 25, knee: Demosaic.knee(for: model))
         func redness(_ a: [Float]) -> Float {
             var sum: Float = 0
             for y in 16..<(side - 16) { for x in 63...64 { sum += a[(y * side + x) * 3] - a[(y * side + x) * 3 + 1] } }
@@ -591,7 +648,7 @@ final class NoiseReductionTests: XCTestCase {
         picture.write(&rgb)
         let before = Self.deviation(rgb, side: side)
         var out = rgb
-        NoiseReduction.apply(&out, width: side, height: side, cfa: nil, model: Self.iso3200, settings: Self.settings(luminance: 50, color: 50))
+        NoiseReduction.apply(&out, width: side, height: side, model: Self.iso3200, settings: Self.settings(luminance: 50, color: 50))
         let after = Self.deviation(out, side: side)
         XCTAssertLessThan(after.y, 0.3 * before.y)
         XCTAssertLessThan(after.chroma, 0.2 * before.chroma)
@@ -691,6 +748,22 @@ final class NoiseReductionTests: XCTestCase {
         var rgb = [Float](repeating: 0, count: side * side * 3)
         picture.write(&rgb)
         return (rgb, iso3200)
+    }
+
+    /// A flat noisy Bayer mosaic, and it demosaiced.
+    static func flatMosaic(level: Float, side: Int, seed: UInt64 = 7) -> (mosaic: [Float], rgb: [Float], model: NoiseReduction.Model) {
+        let variance = iso3200.variance(SIMD3(repeating: level))
+        let mosaic = NoiseCalibration.mosaic(side: side, mean: SIMD3(repeating: level), deviation: variance.squareRoot(), seed: seed)
+        return (mosaic, Demosaic.bayer(mosaic, width: side, height: side, cfa: NoiseCalibration.rggb, knee: Demosaic.knee(for: iso3200)), iso3200)
+    }
+
+    /// A square RGGB mosaic demosaiced with its noise reduced at these settings (by default on
+    /// the curve of the ISO 3200 model's knee, as `flatMosaic` demosaics).
+    static func reduced(
+        _ mosaic: [Float], side: Int, model: NoiseReduction.Model, luminance: Double, color: Double, knee: Float = Demosaic.knee(for: iso3200)
+    ) -> [Float] {
+        NoiseReduction.demosaiced(
+            mosaic, width: side, height: side, cfa: NoiseCalibration.rggb, knee: knee, model: model, settings: settings(luminance: luminance, color: color))
     }
 
     static func means(_ rgb: [Float], side: Int, margin: Int = 16) -> SIMD3<Float> {

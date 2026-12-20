@@ -252,9 +252,12 @@ public final class RawDeveloper: Sendable {
     /// as-shot balance and the measured response chosen for it, with the development's other
     /// settings) and carries their correction to its own balance colour by colour
     /// (`NoiseReduction.Correction.carried`), so that trying other balances or black and white
-    /// doesn't develop the whole picture twice (docs/pipeline.md, stage 1). nil: its own.
+    /// doesn't develop the whole picture twice (docs/pipeline.md, stage 1). nil: its own, as
+    /// always when the reduction is made on the picture's own pixels (working scale 1), where it
+    /// is part of the demosaic.
     package func smallSettings(_ settings: RenderPlan.RawDevelopment, k: Int) -> RenderPlan.RawDevelopment? {
         let response = facts.measuredCapture?.resolve(.asShot)
+        guard noiseScale(k, shownAtHalfSize: settings.shownAtHalfSize) > 1 else { return nil }
         guard k > 1 || settings.shownAtHalfSize, !isLowLight, settings.whiteBalance != .asShot || settings.response != response else { return nil }
         var asShot = settings
         asShot.whiteBalance = .asShot
@@ -520,9 +523,10 @@ public final class RawDeveloper: Sendable {
         let n = negative
         let area = n.activeArea
         let bounds = (width: area.width, height: area.height)
-        var rgb = try demosaiced(v)
-        // Noise reduction, on the white-balanced camera colours.
+        // Noise reduction, on the white-balanced camera colours. On the picture's own pixels
+        // (working scale 1) it is made as the picture is demosaiced (`reduced`).
         let w = noiseScale(k, shownAtHalfSize: v.shownAtHalfSize)
+        var rgb = w == 1 ? try reduced(v) : try demosaiced(v)
         let origin = w == 1 ? (x: 0, y: 0) : blockOrigin(k, scale: w)
         var correction: NoiseReduction.Correction?
         var carried = false
@@ -541,17 +545,13 @@ public final class RawDeveloper: Sendable {
                 carried = true
             } else {
                 // The as-shot development's coarse correction, carried to this balance.
-                let start = w == 1
-                    ? NoiseReductionPicture(picture.samples, width: picture.width, height: picture.height)
-                    : NoiseReductionPicture(blocksOf: picture.samples, width: picture.width, height: picture.height, scale: w, origin: origin)
-                let tables = w == 1 ? NoiseReduction.Tables.for(bayer: n.cfa != nil) : NoiseReduction.Tables.for(bayer: n.cfa != nil, scale: w)
+                let start = NoiseReductionPicture(blocksOf: picture.samples, width: picture.width, height: picture.height, scale: w, origin: origin)
+                let tables = NoiseReduction.Tables.for(bayer: n.cfa != nil, scale: w)
                 correction = start.small(scale: w).coarse(o.reduction, model: o.noise, tables: tables).carried(from: o.balance, to: v.balance)
             }
         }
-        if carried {
+        if carried || w == 1 {
             // Reduced already.
-        } else if w == 1 {
-            NoiseReduction.apply(&rgb.samples, width: rgb.width, height: rgb.height, cfa: n.cfa, model: v.noise, parameters: v.reduction, correction: correction)
         } else {
             NoiseReduction.apply(
                 &rgb.samples, width: rgb.width, height: rgb.height, bayer: n.cfa != nil, model: v.noise, parameters: v.reduction, scale: w,
@@ -630,7 +630,14 @@ public final class RawDeveloper: Sendable {
 
     /// The picture as it reaches the noise reduction: white balanced, its clipped photosites
     /// reconstructed, demosaiced. White-balanced camera colours, three planes over the active area.
-    package func demosaiced(_ v: Values) throws -> RawImage {
+    package func demosaiced(_ v: Values) throws -> RawImage { try demosaiced(v, reducing: false) }
+
+    /// The picture with its noise reduced on its own pixels (working scale 1): a Bayer picture's as
+    /// it is demosaiced, the colour's inside the demosaic and the luminance's after it
+    /// (`NoiseReduction.demosaiced`); a picture stored as three planes after it is balanced.
+    package func reduced(_ v: Values) throws -> RawImage { try demosaiced(v, reducing: true) }
+
+    private func demosaiced(_ v: Values, reducing: Bool) throws -> RawImage {
         let n = negative
         let (sensor, clipped) = try self.sensor()
         let balance = v.balance
@@ -638,6 +645,7 @@ public final class RawDeveloper: Sendable {
             var rgb = sensor
             for i in 0..<(rgb.width * rgb.height) { for c in 0..<3 { rgb.samples[i * 3 + c] *= balance[c] } }
             Highlights.reconstruct(&rgb, clipped: clipped, cfa: nil, balance: balance, levels: v.levels)
+            if reducing { NoiseReduction.apply(&rgb.samples, width: rgb.width, height: rgb.height, model: v.noise, parameters: v.reduction) }
             return rgb
         }
         var mosaic = sensor
@@ -649,8 +657,11 @@ public final class RawDeveloper: Sendable {
             }
         }
         Highlights.reconstruct(&mosaic, clipped: clipped, cfa: cfa, balance: balance, levels: v.levels)
-        let planes = Demosaic.bayer(
-            mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa, knee: v.knee, greenBlend: v.greenBlend, noise: v.noise)
+        let planes = reducing
+            ? NoiseReduction.demosaiced(
+                mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa, knee: v.knee, greenBlend: v.greenBlend, model: v.noise,
+                parameters: v.reduction)
+            : Demosaic.bayer(mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa, knee: v.knee, greenBlend: v.greenBlend, noise: v.noise)
         return RawImage(width: sensor.width, height: sensor.height, planes: 3, samples: planes)
     }
 
