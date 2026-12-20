@@ -14,6 +14,7 @@ extern void oscuru_swift_start(const char *root, const char *resources, const ch
 extern void oscuru_swift_reply(int32_t id, const uint8_t *json, size_t length, const uint8_t *body, size_t bodyLength);
 extern void oscuru_swift_request(int32_t id, const char *json);
 extern void oscuru_swift_picture(int32_t id, const char *turn, double edge);
+extern void oscuru_swift_let_go(void);
 
 // libdispatch's hooks for a run loop that is not its own (as Core Foundation's on Linux): the main
 // queue says it has work by its handle (an eventfd), and the host drains it on the main thread.
@@ -90,6 +91,10 @@ JNIEXPORT void JNICALL Java_com_oscuru_app_Oscuru_picture(JNIEnv *env, jclass cl
     const char *t = (*env)->GetStringUTFChars(env, turn, NULL);
     oscuru_swift_picture(id, t, edge);
     (*env)->ReleaseStringUTFChars(env, turn, t);
+}
+
+JNIEXPORT void JNICALL Java_com_oscuru_app_Oscuru_letGo(JNIEnv *env, jclass cls) {
+    oscuru_swift_let_go();
 }
 
 void oscuru_host_answer(int32_t id, const char *json, size_t length) {

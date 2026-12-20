@@ -116,6 +116,12 @@ class MainActivity : ComponentActivity() {
         if (Host.activity === this) Host.activity = null
     }
 
+    /** In the background, where Android ends the apps that keep most: keep only what is open. */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) Oscuru.letGo()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Host.activity = this

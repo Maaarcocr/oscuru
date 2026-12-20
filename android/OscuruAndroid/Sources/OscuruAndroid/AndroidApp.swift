@@ -250,6 +250,16 @@ public func oscuruRequest(_ id: Int32, _ json: UnsafePointer<CChar>) {
     }
 }
 
+/// Android is short of memory: photos kept only to open again faster are closed, and every
+/// photo lets go of what it keeps only to draw faster.
+@_cdecl("oscuru_swift_let_go")
+public func oscuruLetGo() {
+    Task { @MainActor in
+        guard let engine = AndroidApp.current?.app.engine else { return }
+        Thread.detachNewThread { engine.letGo() }
+    }
+}
+
 @_cdecl("oscuru_swift_picture")
 public func oscuruPicture(_ id: Int32, _ turn: UnsafePointer<CChar>, _ edge: Double) {
     let turn = String(cString: turn)

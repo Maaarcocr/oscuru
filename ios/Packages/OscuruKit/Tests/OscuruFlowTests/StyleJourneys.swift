@@ -28,7 +28,7 @@ final class StyleJourneys: Journey {
         XCTAssertEqual(focus.name, "home")
         XCTAssertEqual(state("home", "styles")?.arrayValue?.count, 1)
         // The working copy is let go once the style screen closes.
-        XCTAssertEqual(fixtures.engine.openIDs, [])
+        XCTAssertEqual(app.engine.inUse, 0)
     }
 
     func testAPresetOpenedWhileAStyleIsBeingMadeWaitsForIt() async throws {
@@ -122,7 +122,7 @@ final class StyleJourneys: Journey {
         XCTAssertNil(state("home", "selection"))
         let edited = app.library.photos.filter { $0.state != EditingState(defaults: $0.info.defaults) }.map(\.id)
         XCTAssertEqual(Set(edited), [ids[0], ids[2]])
-        XCTAssertEqual(fixtures.engine.openIDs, [])
+        XCTAssertEqual(app.engine.inUse, 0)
 
         await act("renameStyle", ["id": .string(style.id)])
         XCTAssertEqual(state("home", "styleName"), "Golden Hour")

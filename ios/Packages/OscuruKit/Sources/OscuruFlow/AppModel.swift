@@ -9,7 +9,7 @@ import OscuruCore
 @Observable
 public final class AppModel {
     @ObservationIgnored public let services: Services
-    public let engine: any PhotoEngine
+    public let engine: KeepingEngine
     public let library: Library
     public let account: Account
     public let styleStore: StyleStore
@@ -64,8 +64,11 @@ public final class AppModel {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         // The tables of creative profiles brought in with Lightroom presets.
         ProfileLibrary.shared.folder = root.appending(path: "profiles", directoryHint: .isDirectory)
-        engine = services.engine
-        library = Library(root: root.appending(path: "photos", directoryHint: .isDirectory), engine: services.engine)
+        // Photos closed last stay open in the engine a while, so going back and opening one again
+        // (or opening the shot just taken) doesn't read and develop it from scratch.
+        let engine = KeepingEngine(services.engine)
+        self.engine = engine
+        library = Library(root: root.appending(path: "photos", directoryHint: .isDirectory), engine: engine)
         account = Account(identity: services.identity, folder: root, server: services.server, defaults: services.store)
         styleStore = StyleStore(file: root.appending(path: "styles.json"))
         prompts = PromptStore(defaults: services.store, ideas: services.phrasebook.promptIdeas)
@@ -283,7 +286,12 @@ public final class AppModel {
             }
             viewers[id] = nil
             transcripts[id] = nil
+            let original = library.document(id).map { library.originalURL($0) }
             library.delete(id: id)
+            if let original {
+                let engine = engine
+                Rendering.later(for: id) { engine.forget(original) }
+            }
         }
     }
 

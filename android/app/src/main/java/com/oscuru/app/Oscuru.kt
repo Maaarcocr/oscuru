@@ -33,6 +33,8 @@ object Oscuru {
     @JvmStatic external fun reply(id: Int, json: ByteArray, body: ByteArray?)
     @JvmStatic private external fun request(id: Int, json: ByteArray)
     @JvmStatic private external fun picture(id: Int, turn: String, edge: Double)
+    /** Short of memory: photos kept only to open again faster are closed, and caches let go. */
+    @JvmStatic external fun letGo()
 
     /** The tree of screens, from the application to the one in focus. */
     var tree by mutableStateOf<Screen?>(null)

@@ -29,6 +29,28 @@ final class PhotoJourneys: Journey {
         await act("back")
         XCTAssertEqual(focus.name, "home")
         XCTAssertEqual(state("home", "photos")?[0]?["edited"], true)
+        XCTAssertEqual(app.engine.inUse, 0)
+    }
+
+    func testAPhotoIsReadOnce() async throws {
+        await begin()
+        let ids = await add(["Lake.dng"])
+        // Added (its thumbnail drawn) and opened: read once.
+        XCTAssertEqual(focus.name, "conversation")
+        XCTAssertEqual(fixtures.engine.opened, 1)
+        // Left and opened again, twice: still the photo as read the first time.
+        for _ in 0..<2 {
+            await act("back")
+            await settle()
+            await act("open", ["id": .string(ids[0])])
+            XCTAssertEqual(focus.name, "conversation")
+        }
+        XCTAssertEqual(fixtures.engine.opened, 1)
+        // Letting go (short of memory) closes it in the engine once nothing shows it.
+        await act("back")
+        await settle()
+        XCTAssertEqual(fixtures.engine.openIDs.count, 1)
+        app.engine.letGo()
         XCTAssertEqual(fixtures.engine.openIDs, [])
     }
 
@@ -193,7 +215,8 @@ final class PhotoJourneys: Journey {
         app.delete(ids)
         await settle()
         XCTAssertEqual(focus.name, "home")
-        XCTAssertEqual(fixtures.engine.openIDs, [])
+        XCTAssertEqual(app.engine.inUse, 0)
+        XCTAssertEqual(fixtures.engine.openIDs, [], "nothing kept of a deleted photo")
     }
 }
 
@@ -244,6 +267,7 @@ final class SettingsAndCameraJourneys: Journey {
         XCTAssertEqual(focus.name, "conversation", "the photo taken last opens")
         XCTAssertEqual(app.library.photos.first?.info.isRaw, true)
         XCTAssertEqual(fixtures.cameras.first?.running, false)
+        XCTAssertEqual(fixtures.engine.opened, 1, "the shot is read once: added and opened from what was read")
 
         // Closed without tapping the last shot, Home is back.
         await act("back")
