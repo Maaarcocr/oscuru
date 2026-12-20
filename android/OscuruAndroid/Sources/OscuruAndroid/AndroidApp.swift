@@ -135,6 +135,10 @@ public final class AndroidApp {
         if config.fixtures, FileManager.default.fileExists(atPath: root.appending(path: "gpu-probe").path) {
             Thread.detachNewThread { Self.probeRenderer() }
         }
+        // And with one named gpu-profile, each render's steps are run one at a time and timed.
+        if config.fixtures, FileManager.default.fileExists(atPath: root.appending(path: "gpu-profile").path) {
+            GPU.profile = { oscuru_host_log($0) }
+        }
         #endif
         fixtures = Fixtures(root: root, consented: config.fixtures)
         var services = fixtures.services(model: ScriptedModel(delay: modelDelay))

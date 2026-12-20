@@ -12,6 +12,8 @@ import OscuruGPU
 /// OSCURU_WARM_UP=1 runs the launch's warm-up alone, naming each kernel it compiles.
 /// OSCURU_PROMPT asks for something else ("Darken the sky": a masked edit; the sky is the top
 /// third, standing in for SAM 3.1).
+/// OSCURU_GPU_PROFILE=1 times each render's steps one at a time (GPU.profile).
+if ProcessInfo.processInfo.environment["OSCURU_GPU_PROFILE"] != nil { GPU.profile = { print($0) } }
 if ProcessInfo.processInfo.environment["OSCURU_WARM_UP"] != nil {
     // What the app compiles at launch, each kernel by name.
     GPU.trace = { print($0) }
@@ -27,7 +29,7 @@ if let match = ProcessInfo.processInfo.environment["OSCURU_MATCH"] {
     let folder = FileManager.default.temporaryDirectory.appending(path: "oscuru-match-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: folder) }
     let library = await Library(root: folder, engine: KeepingEngine(AndroidEngine()))
-    let document = try! await library.add(from: URL(fileURLWithPath: String(parts[0])), viewfinder: Double(parts[1])!)
+    let document = try! await library.add(from: URL(fileURLWithPath: String(parts[0])), viewfinder: Double(parts[1])!, opening: true)
     print("baseline exposure added: \(document.info.defaults.baselineExposure ?? 0)")
     exit(0)
 }

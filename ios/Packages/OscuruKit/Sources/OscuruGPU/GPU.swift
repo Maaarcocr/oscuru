@@ -140,6 +140,10 @@ public final class GPU: @unchecked Sendable {
     /// Where each kernel compiled and each submission run is told, with its time: for finding which
     /// step a phone's driver refuses. Nil (nothing told) unless a host asks.
     nonisolated(unsafe) public static var trace: (@Sendable (String) -> Void)?
+    /// For finding where a render's time goes: when set, every step of a run is submitted and
+    /// waited for on its own, and the time each kernel took in all is told here once the run is
+    /// done. Slow; never on in use.
+    nonisolated(unsafe) public static var profile: (@Sendable (String) -> Void)?
 
     /// Where to keep compiled pipelines between launches, so a kernel the driver compiled once (the
     /// renderer's takes seconds on a phone) opens at once next time; nil keeps none. Only where the
@@ -552,13 +556,44 @@ public final class GPU: @unchecked Sendable {
             let started = DispatchTime.now().uptimeNanoseconds
             GPU.trace?("GPU: running \(label.isEmpty ? "work" : label), \(commands.operations.count) steps")
             defer { GPU.trace?("GPU: ran \(label.isEmpty ? "work" : label) in \((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000) ms") }
-            let readbacks = try checked(label.isEmpty ? "running work" : label) {
-                try encodeAndSubmit(commands, label: label)
+            if let profile = GPU.profile {
+                try profiled(commands, label: label, profile)
+            } else {
+                let readbacks = try checked(label.isEmpty ? "running work" : label) {
+                    try encodeAndSubmit(commands, label: label)
+                }
+                try finish(readbacks)
             }
-            try finish(readbacks)
             for pending in commands.developments {
                 pending.owner.keep(pending.item, generation: pending.generation)
             }
+        }
+    }
+
+    /// `run`'s work a step at a time, timing each (`profile`). Called holding `lock`.
+    private func profiled(_ commands: Commands, label: String, _ profile: (String) -> Void) throws {
+        var totals: [String: (ns: UInt64, count: Int)] = [:]
+        let started = DispatchTime.now().uptimeNanoseconds
+        for operation in commands.operations {
+            var one = Commands()
+            one.operations = [operation]
+            let name: String
+            switch operation {
+            case .dispatch(let kernel, _, _): name = kernel.label
+            case .copy: name = "copy"
+            case .read: name = "read back"
+            }
+            let start = DispatchTime.now().uptimeNanoseconds
+            let readbacks = try checked(label.isEmpty ? "running work" : label) { try encodeAndSubmit(one, label: label) }
+            try finish(readbacks)
+            let spent = DispatchTime.now().uptimeNanoseconds - start
+            totals[name, default: (0, 0)].ns += spent
+            totals[name, default: (0, 0)].count += 1
+        }
+        let all = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+        profile("GPU profile: \(label.isEmpty ? "work" : label), \(commands.operations.count) steps one at a time in \(all) ms")
+        for (name, total) in totals.sorted(by: { $0.value.ns > $1.value.ns }) {
+            profile("GPU profile:   \(String(format: "%7.1f", Double(total.ns) / 1e6)) ms  \(total.count)×  \(name)")
         }
     }
 
