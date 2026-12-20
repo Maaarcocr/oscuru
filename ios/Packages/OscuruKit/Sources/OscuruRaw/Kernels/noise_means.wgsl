@@ -20,3 +20,14 @@ fn local_mean(index: u32) -> vec3f {
     return mean_of_five(mean_rows[i], mean_rows[i + tile_side], mean_rows[i + 2 * tile_side],
                         mean_rows[i + 3 * tile_side], mean_rows[i + 4 * tile_side]);
 }
+
+// local_mean read straight from the textures (`mean_source` is each kernel's place's xyz), in the
+// same order: each row's five taps, then the five rows.
+fn local_mean_direct(p: vec2i) -> vec3f {
+    var rows: array<vec3f, 5>;
+    for (var ky = 0; ky < 5; ky++) {
+        rows[ky] = mean_of_five(mean_source(direct_at(p, 0, ky)), mean_source(direct_at(p, 1, ky)), mean_source(direct_at(p, 2, ky)),
+                                mean_source(direct_at(p, 3, ky)), mean_source(direct_at(p, 4, ky)));
+    }
+    return mean_of_five(rows[0], rows[1], rows[2], rows[3], rows[4]);
+}

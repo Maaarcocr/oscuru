@@ -961,9 +961,9 @@ final class RawWork {
         let lumaA = t.lumaA!, lumaB = t.lumaB!, lumaLevel = t.lumaLevel!
         let chromaA = t.chromaA!, chromaB = t.chromaB!, chromaLevel = t.chromaLevel!
         func dispatch(_ name: String, format: PixelFormat? = nil, second: PixelFormat? = nil, _ step: NoiseStep, _ bindings: [Binding]) throws {
-            let grid = RawWork.tiled.contains(name) ? RawWork.lattice(size, spacing: step.spacing) : size
+            let grid = RawWork.tiled.contains(name) && !RawKernels.direct ? RawWork.lattice(size, spacing: step.spacing) : size
             commands.dispatch(
-                try RawKernels.kernel(gpu, name, format: format, second: second), width: grid.0, height: grid.1,
+                try RawKernels.kernel(gpu, name, entry: RawKernels.tiledEntry(name), format: format, second: second), width: grid.0, height: grid.1,
                 [.params(noiseParams(size: size, origin: origin, step))] + bindings)
         }
 

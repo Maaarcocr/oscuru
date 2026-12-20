@@ -60,3 +60,38 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: 
     let z = detail * detail / detail_variance;
     textureStore(output, p, vec4f(next, min(z, 60000.0), 0.0, 0.0));
 }
+
+fn mean_source(q: vec2i) -> vec3f { return textureLoad(means, q, 0).xyz; }
+
+fn tap_direct(q: vec2i, centre: f32, k: f32, spatial: f32) -> vec2f {
+    let c = textureLoad(state, q, 0).x;
+    let d = centre - c;
+    let w = spatial * exp(k * d * d);
+    return vec2f(w * c, w);
+}
+
+@compute @workgroup_size(16, 16)
+fn direct(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: vec3u) {
+    let p = direct_pixel(group, lid);
+    if (p.x >= params.size.x || p.y >= params.size.y) { return; }
+    let m = local_mean_direct(p);
+    if ((params.flags & 1) != 0) { textureStore(next_means, p, vec4f(m, 0.0)); }
+    let s = variance(m);
+    let range = max(dot(params.a.xyz, s), 1e-20);
+    let detail_variance = max(dot(params.b.xyz, s), 1e-20);
+    let k = params.range / range;
+    let c0 = textureLoad(state, p, 0).x;
+    var sum = vec2f(0.0);
+    for (var ky = 0; ky < 5; ky++) {
+        let row = b3(ky);
+        sum += tap_direct(direct_at(p, 0, ky), c0, k, row * b3(0));
+        sum += tap_direct(direct_at(p, 1, ky), c0, k, row * b3(1));
+        sum += tap_direct(direct_at(p, 2, ky), c0, k, row * b3(2));
+        sum += tap_direct(direct_at(p, 3, ky), c0, k, row * b3(3));
+        sum += tap_direct(direct_at(p, 4, ky), c0, k, row * b3(4));
+    }
+    let next = sum.x / sum.y;
+    let detail = c0 - next;
+    let z = detail * detail / detail_variance;
+    textureStore(output, p, vec4f(next, min(z, 60000.0), 0.0, 0.0));
+}

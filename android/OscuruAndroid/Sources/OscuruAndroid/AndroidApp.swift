@@ -138,6 +138,11 @@ public final class AndroidApp {
         if config.fixtures, FileManager.default.fileExists(atPath: root.appending(path: "gpu-probe").path) {
             Thread.detachNewThread { Self.probeRenderer() }
         }
+        // One named gpu-direct: the noise reduction reads its taps straight from textures.
+        if config.fixtures, FileManager.default.fileExists(atPath: root.appending(path: "gpu-direct").path) {
+            RawSource.noiseTapsDirect = true
+            oscuru_host_log("GPU: noise taps read directly")
+        }
         // And with one named gpu-profile, each render's steps are run one at a time and timed
         // (each step told on its own too when the file says "steps").
         if config.fixtures, let text = try? String(contentsOf: root.appending(path: "gpu-profile"), encoding: .utf8) {

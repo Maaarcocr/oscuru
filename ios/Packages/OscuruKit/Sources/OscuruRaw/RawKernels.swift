@@ -9,6 +9,12 @@ enum RawKernels {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var sources: [String: String] = [:]
 
+    /// Whether the noise reduction's 5 × 5 steps read their taps straight from the textures (each
+    /// kernel's `direct` entry) rather than from lattice tiles in workgroup memory: the same sums in
+    /// the same order. For measuring which a graphics processor runs faster.
+    nonisolated(unsafe) static var direct = false
+    static func tiledEntry(_ name: String) -> String { direct && RawWork.tiled.contains(name) ? "direct" : "main" }
+
     /// This module's own files, as SwiftPM packs them.
     static let bundle = Bundle.module
 
