@@ -28,18 +28,3 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: 
     }
     textureStore(output, p, vec4f(here.x, sum + (current.x - here.x) * k, 0.0, 0.0));
 }
-
-@compute @workgroup_size(16, 16)
-fn direct(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: vec3u) {
-    let p = direct_pixel(group, lid);
-    if (p.x >= params.size.x || p.y >= params.size.y) { return; }
-    let here = textureLoad(level, p, 0);
-    let e = energy_direct(p);
-    let current = textureLoad(state, p, 0);
-    let sum = select(current.y, 0.0, params.flags != 0);
-    var k = keep(e, here.y);
-    if (params.a.x > 0.0 || params.a.w > 0.0) {
-        k *= 1.0 - params.a[site(p)] * (64.0 / (64.0 + here.y));
-    }
-    textureStore(output, p, vec4f(here.x, sum + (current.x - here.x) * k, 0.0, 0.0));
-}

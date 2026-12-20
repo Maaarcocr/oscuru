@@ -23,12 +23,3 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: 
     if (p.x >= params.size.x || p.y >= params.size.y) { return; }
     textureStore(output, p, vec4f(m, 0.0));
 }
-
-fn mean_source(q: vec2i) -> vec3f { return textureLoad(source, q, 0).xyz; }
-
-@compute @workgroup_size(16, 16)
-fn direct(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: vec3u) {
-    let p = direct_pixel(group, lid);
-    if (p.x >= params.size.x || p.y >= params.size.y) { return; }
-    textureStore(output, p, vec4f(local_mean_direct(p), 0.0));
-}

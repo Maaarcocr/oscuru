@@ -54,24 +54,3 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: 
     // e.x: how much more variance the guide carries than independent pixels would give it.
     textureStore(output, p, vec4f(num / den, params.e.x * den2 / (den * den), places[tile_tap(l, 2, 2)].y, 0.0));
 }
-
-@compute @workgroup_size(16, 16)
-fn direct(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: vec3u) {
-    let p = direct_pixel(group, lid);
-    if (p.x >= params.size.x || p.y >= params.size.y) { return; }
-    var num = 0.0;
-    var den = 0.0;
-    var den2 = 0.0;
-    for (var ky = 0; ky < 3; ky++) {
-        for (var kx = 0; kx < 3; kx++) {
-            let q = direct_at(p, kx + 1, ky + 1);
-            let t = vec2f(textureLoad(state, q, 0).x, own_variance(q));
-            let b = weight3(ky) * weight3(kx);
-            let w = b / t.y;
-            num += w * t.x;
-            den += w;
-            den2 += b * w;
-        }
-    }
-    textureStore(output, p, vec4f(num / den, params.e.x * den2 / (den * den), own_variance(p), 0.0));
-}

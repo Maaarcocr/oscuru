@@ -819,7 +819,7 @@ final class RawWork {
             let output = j % 2 == 0 ? a : b
             let tiles = RawWork.lattice(size, spacing: 1 << j)
             commands.dispatch(
-                try RawKernels.kernel(gpu, "noise_smooth", entry: RawKernels.tiledEntry("noise_smooth"), format: states), width: tiles.0, height: tiles.1,
+                try RawKernels.kernel(gpu, "noise_smooth", format: states), width: tiles.0, height: tiles.1,
                 [.params(noiseParams(size: size, origin: origin, NoiseStep(spacing: 1 << j))), .texture(source), .storage(output)])
             source = output
         }
@@ -860,7 +860,7 @@ final class RawWork {
         func dispatch(_ name: String, format: PixelFormat? = nil, second: PixelFormat? = nil, _ step: NoiseStep, _ bindings: [Binding]) throws {
             let grid = RawWork.tiled.contains(name) ? RawWork.lattice(size, spacing: step.spacing) : size
             commands.dispatch(
-                try RawKernels.kernel(gpu, name, entry: RawKernels.tiledEntry(name), format: format, second: second), width: grid.0, height: grid.1,
+                try RawKernels.kernel(gpu, name, format: format, second: second), width: grid.0, height: grid.1,
                 [.params(noiseParams(size: size, origin: origin, step))] + bindings)
         }
 
