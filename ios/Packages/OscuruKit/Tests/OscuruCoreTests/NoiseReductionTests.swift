@@ -72,6 +72,139 @@ final class NoiseReductionTests: XCTestCase {
         XCTAssertEqual(Array(taps[10..<15]), [0, 0, 2, 4, 4])
     }
 
+    /// A lattice has every pixel a step apart from the picture's first, and its last.
+    func testALatticeHasEveryPixelAStepApartAndTheLast() {
+        let width = 10, height = 7
+        let plane = (0..<(width * height)).map { Float($0 % width) + 100 * Float($0 / width) }
+        let one = NoiseReductionPicture.Lattice(planes: [plane], width: width, height: height, step: 1)
+        let two = one.on(2), four = one.on(4)
+        XCTAssertEqual([two.width, two.height, two.step], [6, 4, 2])
+        XCTAssertEqual(Array(two.planes[0].prefix(6)), [0, 2, 4, 6, 8, 9])
+        XCTAssertEqual([four.width, four.height, four.step], [4, 3, 4])
+        XCTAssertEqual(Array(four.planes[0].suffix(4)), [600, 604, 608, 609])
+        // Between its places a lattice goes linearly; the place past the edge counts as a whole step away.
+        let back = four.everywhere(width: width, height: height)[0]
+        for y in 0...4 { for x in 0...8 { XCTAssertEqual(back[y * width + x], plane[y * width + x], accuracy: 1e-4) } }
+        XCTAssertEqual(back[9], 8.25, accuracy: 1e-5)
+        XCTAssertEqual(one.everywhere(width: width, height: height)[0], plane)
+    }
+
+    /// On its lattice a level is the level made at every pixel: away from the picture's edges the
+    /// pixels four apart come out as they do with every level made everywhere.
+    func testLevelsOnTheirLatticesAreTheLevelsMadeEverywhereThere() {
+        var random = SystemRandomNumberGenerator()
+        let width = 164, height = 150, margin = 64
+        func plane(_ level: Float) -> [Float] { (0..<(width * height)).map { _ in level + Float.random(in: -0.02...0.02, using: &random) } }
+        let picture = NoiseReductionPicture(width: width, height: height, y: plane(0.3), c1: plane(0), c2: plane(0))
+        let model = Self.iso3200, tables = NoiseReduction.Tables.for(bayer: false)
+        let p = NoiseReduction.Parameters(Self.settings(luminance: 60, color: 40))
+        let levels = NoiseReduction.fineLevels
+        func luma(lattices: Bool) -> [Float] {
+            NoiseReductionPicture.reduceLuma(
+                picture.y, levels: levels, means: picture.means(levels, lattices: lattices), detail: tables.detail, difference: tables.difference,
+                range: p.lumaRange, bars: Array(p.lumaBars.prefix(levels)), amount: p.lumaAmount, power: p.lumaPower, model: model, width: width,
+                height: height
+            ).reduced
+        }
+        func colour(lattices: Bool) -> ([Float], [Float]) {
+            NoiseReductionPicture.reduceChroma(
+                picture.c1, picture.c2, guide: picture.y, levels: levels, means: picture.means(levels, lattices: lattices), detail: tables.detail,
+                difference: tables.difference, rangeLuma: p.chromaRangeLuma, rangeColour: p.chromaRangeColour, bars: Array(p.chromaBars.prefix(levels)),
+                amount: p.chromaAmount, power: p.chromaPower, model: model, width: width, height: height)
+        }
+        let everywhere = [luma(lattices: false), colour(lattices: false).0, colour(lattices: false).1]
+        let onLattices = [luma(lattices: true), colour(lattices: true).0, colour(lattices: true).1]
+        for k in 0..<3 {
+            var between: Float = 0
+            for y in margin..<(height - margin) {
+                for x in margin..<(width - margin) {
+                    let i = y * width + x
+                    if x % 4 == 0, y % 4 == 0 {
+                        XCTAssertEqual(onLattices[k][i], everywhere[k][i], accuracy: 2e-6, "plane \(k), (\(x), \(y))")
+                    } else {
+                        between = Swift.max(between, Swift.abs(onLattices[k][i] - everywhere[k][i]))
+                    }
+                }
+            }
+            // Between them a pixel takes the levels from the lattice pixels around it.
+            XCTAssertGreaterThan(between, 1e-5, "plane \(k)")
+            XCTAssertLessThan(between, 0.02, "plane \(k)")
+        }
+    }
+
+    /// What a level made on a lattice takes from a pixel: on a lattice pixel the level's own
+    /// detail; where the lattice pixels around are like it, the pixel less the level between them;
+    /// and nothing where none is like it.
+    func testAPixelTakesALatticeLevelOnlyFromPixelsLikeIt() {
+        typealias Picture = NoiseReductionPicture
+        let width = 33, height = 29
+        var random = SystemRandomNumberGenerator()
+        let shown: [Float] = (0..<(width * height)).map { _ in Float.random(in: 0.2...0.4, using: &random) }
+        let from = Picture.Lattice(planes: [shown], width: width, height: height, step: 1).on(4)
+        // The level after: a ramp, which Catmull–Rom brings back as it is.
+        func ramp(_ x: Int, _ y: Int) -> Float { 0.1 + 0.003 * Float(x) + 0.002 * Float(y) }
+        let to: [Float] = (0..<(from.width * from.height)).map { ramp(4 * ($0 % from.width), 4 * ($0 / from.width)) }
+        func taken(_ shown: [Float], variance: Float) -> [Float] {
+            Picture.returned(
+                shown, from: from.planes[0], to: to, lattice: from, rangeVariance: [Float](repeating: variance, count: width * height), range: 3, width: width,
+                height: height)
+        }
+        let alike = taken(shown, variance: 1e6), noisy = taken(shown, variance: 1e-4)
+        for y in 4...24 {
+            for x in 4...28 {
+                let i = y * width + x
+                XCTAssertEqual(alike[i], shown[i] - ramp(x, y), accuracy: 1e-5)
+                if x % 4 == 0, y % 4 == 0 { XCTAssertEqual(noisy[i], shown[i] - ramp(x, y), accuracy: 1e-6) }
+            }
+        }
+        var apart = shown
+        let lone = 13 * width + 14
+        apart[lone] = 5
+        XCTAssertEqual(taken(apart, variance: 1e-4)[lone], 0, accuracy: 1e-12)
+    }
+
+    /// The fine levels reach no farther than `fineReach` says: a pixel changed moves the results
+    /// that far around it at most, wherever it lies among the lattices.
+    func testTheFineLevelsReachNoFartherThanTheirReach() {
+        XCTAssertEqual([1, 2, 4].map { NoiseReduction.fineReach($0) }, [58, 22, 8])
+        let p = NoiseReduction.Parameters(Self.settings(luminance: 60, color: 40))
+        for w in [1, 2, 4] {
+            let reach = NoiseReduction.fineReach(w), side = (2 * reach + 48) / 4 * 4
+            let (rgb, model) = Self.flat(level: 0.05, side: side, seed: 3)
+            let picture = NoiseReductionPicture(rgb, width: side, height: side)
+            let tables = NoiseReduction.Tables.for(bayer: true, scale: w)
+            let sites = w == 1 ? NoiseReductionPicture.sites(NoiseCalibration.rggb, width: side, height: side) : nil
+            func reduced(_ picture: NoiseReductionPicture) -> NoiseReductionPicture {
+                var out = picture
+                out.reduceFine(p, model: model, tables: tables, sites: sites, first: NoiseReduction.firstLevel(w))
+                return out
+            }
+            let before = reduced(picture)
+            var farthest = 0
+            for (dx, dy) in [(0, 0), (1, 2), (3, 1), (2, 3), (-1, -3)] {
+                let cx = side / 2 / 4 * 4 + dx, cy = side / 2 / 4 * 4 + dy
+                var changed = picture
+                changed.y[cy * side + cx] += 0.02
+                changed.c1[cy * side + cx] += 0.01
+                changed.c2[cy * side + cx] -= 0.01
+                let after = reduced(changed)
+                var beyond = 0
+                for y in 0..<side {
+                    for x in 0..<side {
+                        let i = y * side + x, distance = Swift.max(Swift.abs(x - cx), Swift.abs(y - cy))
+                        guard after.y[i] != before.y[i] || after.c1[i] != before.c1[i] || after.c2[i] != before.c2[i] else { continue }
+                        farthest = Swift.max(farthest, distance)
+                        if distance > reach { beyond += 1 }
+                    }
+                }
+                XCTAssertEqual(beyond, 0, "scale \(w), a change at (\(dx), \(dy)) from a lattice pixel")
+            }
+            // Most of the way the change does arrive (the last steps go through gains and weights
+            // it moves by less than a float holds).
+            XCTAssertGreaterThan(farthest, reach / 2, "scale \(w)")
+        }
+    }
+
     /// The tables are what the demosaic and the transforms do to noise: regenerated with
     /// UPDATE_NOISE_TABLES=1, otherwise measured again on smaller pictures (at every working scale)
     /// and must agree.
