@@ -349,7 +349,7 @@ public final class RawDeveloper: Sendable {
         } else {
             levels = clipLevels
         }
-        let exposure = pow(2, n.baselineExposure)
+        let exposure = pow(2, n.baselineExposure + (settings.baselineExposure ?? 0))
         var m = [Float](repeating: 0, count: 9)
         for r in 0..<3 { for c in 0..<3 { m[r * 3 + c] = Float(transform.cameraToProPhoto[r * 3 + c] * transform.cameraWhite[c] * exposure) } }
         let warpIndex = lens != nil && settings.lensProfileEnable ? lensOpcodes.firstIndex(where: { $0.warp != nil }) : nil

@@ -93,66 +93,6 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
         }
     }
 
-    /// `dng` (a shot) with its BaselineExposure set so the engine opens it as bright as the viewfinder
-    /// showed it: `shown`, the viewfinder's median luma (0 to 1, as encoded; a median, since a phone's
-    /// viewfinder draws a bright screen or sky in the frame its own way). Phones' RAW frames sit stops
-    /// below what they show, by a gap no curve of mean light predicts (the engine's tone depends on
-    /// the scene), so the engine's own small render is measured and the exposure found by secant steps.
-    public func matchingBrightness(of dng: Data, to shown: Double) -> Data {
-        guard shown > 0.02, shown < 0.98 else { return dng }
-        let started = Date()
-        let file = FileManager.default.temporaryDirectory.appending(path: "oscuru-match-\(UUID().uuidString).dng")
-        do {
-            try dng.write(to: file)
-            defer { try? FileManager.default.removeItem(at: file) }
-            let id = "match-\(UUID().uuidString)"
-            let info = try open(id: id, url: file)
-            defer { close(id: id) }
-            var renders = 0
-            func level(_ ev: Double) throws -> Double {
-                var state = EditingState(defaults: info.defaults)
-                try state.set(["Exposure2012": .number(ev)])
-                let bitmap = try render(id: id, state: state, defaults: info.defaults, maxEdge: 256)
-                renders += 1
-                // The median luma, as the viewfinder's is measured.
-                return bitmap.pixels.withUnsafeBytes { raw -> Double in
-                    let p = raw.bindMemory(to: UInt8.self)
-                    var histogram = [Int](repeating: 0, count: 256)
-                    var i = 0
-                    while i + 3 < p.count {
-                        let luma = 0.299 * Double(p[i]) + 0.587 * Double(p[i + 1]) + 0.114 * Double(p[i + 2])
-                        histogram[min(255, Int(luma.rounded()))] += 1
-                        i += 4
-                    }
-                    let count = p.count / 4
-                    var below = 0
-                    let median = (0..<256).first { below += histogram[$0]; return below * 2 >= count } ?? 0
-                    return Double(median) / 255
-                }
-            }
-            let target = log(shown)
-            var (e0, f0) = (0.0, log(max(try level(0), 1e-4)) - target)
-            var e1 = e0, f1 = f0
-            if abs(f0) > 0.03 {
-                // An encoded mean moves about 0.45 stops per stop of light in the mid-tones.
-                e1 = min(max(-f0 / log(2) / 0.45, -4), 4)
-                f1 = log(max(try level(e1), 1e-4)) - target
-                while abs(f1) > 0.03, renders < 6, f1 != f0 {
-                    let e2 = min(max(e1 - f1 * (e1 - e0) / (f1 - f0), -5), 5)
-                    (e0, f0) = (e1, f1)
-                    e1 = e2
-                    f1 = log(max(try level(e1), 1e-4)) - target
-                }
-            }
-            oscuru_host_log("Camera: matched the viewfinder's \(String(format: "%.3f", shown)) with \(String(format: "%+.2f", e1)) EV more (off by \(String(format: "%.3f", f1)) in log), \(renders) renders in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
-            guard abs(e1) > 0.02 else { return dng }
-            return DNGBaseline.adding(e1, to: dng) ?? dng
-        } catch {
-            oscuru_host_log("Camera: could not match the viewfinder: \(error)")
-            return dng
-        }
-    }
-
     private static let rawExtensions: Set<String> = [
         "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "srw", "3fr", "erf", "mos", "mrw", "x3f", "iiq", "gpr", "raw",
     ]

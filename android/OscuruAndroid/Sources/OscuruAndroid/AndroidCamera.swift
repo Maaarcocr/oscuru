@@ -12,8 +12,6 @@ public final class AndroidCamera: CaptureDevice {
 
     public init() {}
 
-    /// Sets a shot's DNG as bright as the viewfinder showed it (`AndroidEngine.matchingBrightness`); set by AndroidApp.
-    nonisolated(unsafe) public static var matchBrightness: (@Sendable (Data, Double) -> Data)?
 
     public var isSimulated: Bool { false }
     public var fileExtension: String { "dng" }
@@ -127,7 +125,7 @@ public final class AndroidCamera: CaptureDevice {
 
     public func followRotation() {}
 
-    public func capture(proRAW: Bool, didCapture: @escaping @Sendable () -> Void) async throws -> Data {
+    public func capture(proRAW: Bool, didCapture: @escaping @Sendable () -> Void) async throws -> TakenShot {
         var shutter = false
         for try await reply in HostCalls.shared.stream(["call": .string("camera"), "step": .string("capture")]) {
             if reply.json["shutter"] == .bool(true) {
@@ -135,10 +133,8 @@ public final class AndroidCamera: CaptureDevice {
                 didCapture()
             } else if let data = reply.body {
                 if !shutter { didCapture() }
-                if let shown = reply.json["viewfinder"]?.doubleValue, let match = Self.matchBrightness {
-                    return await Task.detached { match(data, shown) }.value
-                }
-                return data
+                // Pixel RAW frames sit stops below the viewfinder: the library opens the shot as bright.
+                return TakenShot(data: data, viewfinder: reply.json["viewfinder"]?.doubleValue)
             }
         }
         throw CameraError.noPhoto

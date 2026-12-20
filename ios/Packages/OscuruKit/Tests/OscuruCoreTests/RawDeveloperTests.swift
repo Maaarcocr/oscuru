@@ -114,6 +114,18 @@ final class RawDeveloperTests: XCTestCase {
         }
     }
 
+    /// What a camera showed beyond its file (a phone's viewfinder) develops as if the file said so.
+    func testTheCamerasBaselineExposureAddsToTheFiles() throws {
+        let width = 64, height = 48
+        let raw = TestRaw(width: width, height: height, samples: TestRaw.mosaic(width: width, height: height, black: 64) { _, _ in SIMD3(repeating: 0.2) }, black: 64)
+        var defaults = try RawDeveloper(data: raw.data()).facts.photoDefaults
+        defaults.baselineExposure = 1.5
+        let plan = RenderPlan(state: EditingState(defaults: defaults), defaults: defaults, aspect: 1, rawFacts: try RawDeveloper(data: raw.data()).facts)
+        XCTAssertEqual(plan.raw.baselineExposure, 1.5)
+        let image = try develop(raw, plan.raw)
+        for c in 0..<3 { XCTAssertEqual(pixel(image, 32, 24)[c], 0.2 * pow(2, 1.5), accuracy: 0.006) }
+    }
+
     /// Flat noisy near-black keeps its level and colour through the demosaic: an iPhone at ISO 3200
     /// under tungsten light, where the blue photosites carry the most noise after white balance.
     func testNoisyNearBlackKeepsItsLevelAndColour() {

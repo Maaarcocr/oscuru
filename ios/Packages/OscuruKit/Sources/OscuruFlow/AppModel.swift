@@ -190,11 +190,8 @@ public final class AppModel {
             let id = "\(document.id)-\(UUID().uuidString.prefix(8))"
             let url = library.originalURL(document)
             let engine = engine
-            var info = try await Rendering.run(for: id) { try engine.open(id: id, url: url) }
+            var info = AppModel.recorded(try await Rendering.run(for: id) { try engine.open(id: id, url: url) }, of: document)
             info.fileName = document.name
-            // How the camera framed it lives in the photo's record, not in the file.
-            info.defaults.framing = document.info.defaults.framing
-            info.frames = document.info.frames
             let transcript = try await openTranscript(for: document, original: EditingState(defaults: info.defaults))
             if let editor = editors[document.id] {
                 // Opened twice at once: the first one won.
@@ -325,18 +322,28 @@ public final class AppModel {
         }
     }
 
-    /// Runs `work` with a renderer for a photo: its editor's while it is open, otherwise (or for
-    /// work of its `own`) one opened for the occasion.
-    private func render<T: Sendable>(_ document: PhotoDocument, own: Bool = false, _ work: @escaping @Sendable (PhotoRenderer) throws -> T) async throws -> T {
-        let open = own ? nil : editors[document.id]?.renderer
+    /// Runs `work` with a renderer for a photo: its editor's while it is open, otherwise one opened
+    /// for the occasion (one kept from a recent opening when there is: `KeepingEngine`).
+    private func render<T: Sendable>(_ document: PhotoDocument, _ work: @escaping @Sendable (PhotoRenderer) throws -> T) async throws -> T {
+        let open = editors[document.id]?.renderer
         let engine = engine
         let styles = styleStore
         let url = library.originalURL(document)
         // In the photo's turn, so a photo closing meanwhile closes after this is done.
-        return try await Rendering.run(for: open?.id ?? (own ? "own \(document.id)" : document.id)) {
+        return try await Rendering.run(for: open?.id ?? document.id) {
             if let open { return try work(open) }
-            return try PhotoRenderer.with(url, engine: engine, styles: styles, work)
+            return try PhotoRenderer.with(url, engine: engine, styles: styles, info: { AppModel.recorded($0, of: document) }, work)
         }
+    }
+
+    /// What the engine found in a photo's file, with what the photo's record keeps beside it: how
+    /// the camera framed it and how bright it showed it, and its kept frames.
+    nonisolated static func recorded(_ opened: PhotoInfo, of document: PhotoDocument) -> PhotoInfo {
+        var info = opened
+        info.defaults.framing = document.info.defaults.framing
+        info.defaults.baselineExposure = document.info.defaults.baselineExposure
+        info.frames = document.info.frames
+        return info
     }
 
     /// Every photo's conversation with the assistant in one JSON file, for the share sheet: what
@@ -383,8 +390,8 @@ public final class AppModel {
                 try await Task.detached(priority: .userInitiated) { try FileManager.default.copyItem(at: source, to: url) }.value
             } else {
                 let state = document.state
-                // On a copy of its own, so the photo's pictures keep coming while it is developed at full size.
-                try await render(document, own: true) { try $0.export(state, to: url) }
+                // From the photo as already open and developed when it is, not read again.
+                try await render(document) { try $0.export(state, to: url) }
             }
             urls.append(url)
         }
@@ -485,10 +492,8 @@ public final class AppModel {
         let id = canvas.id
         let url = library.originalURL(source)
         let engine = engine
-        var info = try await Rendering.run(for: id) { try engine.open(id: id, url: url) }
+        var info = AppModel.recorded(try await Rendering.run(for: id) { try engine.open(id: id, url: url) }, of: source)
         info.fileName = source.name
-        info.defaults.framing = source.info.defaults.framing
-        info.frames = source.info.frames
         let original = EditingState(defaults: info.defaults)
         canvas.state = original
         let transcript = try Transcript(folder: folder)

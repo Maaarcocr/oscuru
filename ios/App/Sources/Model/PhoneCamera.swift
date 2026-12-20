@@ -62,8 +62,8 @@ final class PhoneCamera: CaptureDevice {
 
     private var angle: CGFloat { rotation?.videoRotationAngleForHorizonLevelCapture ?? 90 }
 
-    func capture(proRAW: Bool, didCapture: @escaping @Sendable () -> Void) async throws -> Data {
-        try await service.capture(rotationAngle: angle, proRAW: proRAW, didCapture: didCapture)
+    func capture(proRAW: Bool, didCapture: @escaping @Sendable () -> Void) async throws -> TakenShot {
+        TakenShot(data: try await service.capture(rotationAngle: angle, proRAW: proRAW, didCapture: didCapture))
     }
 
     func captureBurst(count: Int, bracket: Double, interval: Double, progress: @escaping @Sendable (Int) -> Void) async throws -> [TakenFrame] {
@@ -106,11 +106,11 @@ final class StandInCamera: CaptureDevice {
     func apply(_ exposure: ExposureSettings, holding: Bool) async -> ExposureSettings { exposure }
     func followRotation() {}
 
-    func capture(proRAW: Bool, didCapture: @escaping @Sendable () -> Void) async throws -> Data {
+    func capture(proRAW: Bool, didCapture: @escaping @Sendable () -> Void) async throws -> TakenShot {
         didCapture()
         guard let sample = UITesting.samplePhoto() else { throw CameraError.noRAW }
         defer { try? FileManager.default.removeItem(at: sample) }
-        return try Data(contentsOf: sample)
+        return TakenShot(data: try Data(contentsOf: sample))
     }
 
     func captureBurst(count: Int, bracket: Double, interval: Double, progress: @escaping @Sendable (Int) -> Void) async throws -> [TakenFrame] {

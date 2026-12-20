@@ -101,11 +101,13 @@ public final class Library {
     /// `framing` is the crop a camera zoomed between lenses framed it with; `shot`, the RAW frames
     /// the camera merged into the file, when it took more than one: they are kept beside it
     /// (`FrameSet`), so that the assistant can merge them another way.
-    public func add(from source: URL, name: String? = nil, framing: Crop? = nil, shot: (set: FrameSet, frames: [Data])? = nil) async throws -> PhotoDocument {
+    public func add(
+        from source: URL, name: String? = nil, framing: Crop? = nil, viewfinder: Double? = nil, shot: (set: FrameSet, frames: [Data])? = nil
+    ) async throws -> PhotoDocument {
         let originalFile = "original.\(source.pathExtension.isEmpty ? "img" : source.pathExtension.lowercased())"
         let set = shot?.set
         let frames = shot?.frames ?? []
-        return try await create(name: name, framing: framing, frames: set?.frames.count) { folder in
+        return try await create(name: name, framing: framing, viewfinder: viewfinder, frames: set?.frames.count) { folder in
             try FileManager.default.copyItem(at: source, to: folder.appending(path: originalFile))
             if let set {
                 let kept = folder.appending(path: FrameSet.folder, directoryHint: .isDirectory)
@@ -120,9 +122,10 @@ public final class Library {
     /// The one way a photo comes into the library: `fill` puts its original (and anything beside it)
     /// into a new folder and returns the original's name; the photo is opened once to learn what it
     /// is and draw its thumbnail, untouched. A camera's `framing` is kept in its record and is where
-    /// its settings start; its `frames` too.
+    /// its settings start; its `frames` too. So is how much brighter than its file the camera's
+    /// `viewfinder` showed a RAW shot (`ViewfinderMatch`), found on the photo as opened here.
     private func create(
-        name: String?, framing: Crop? = nil, frames: Int? = nil, fill: @escaping @Sendable (URL) throws -> String
+        name: String?, framing: Crop? = nil, viewfinder: Double? = nil, frames: Int? = nil, fill: @escaping @Sendable (URL) throws -> String
     ) async throws -> PhotoDocument {
         let id = UUID().uuidString
         let folder = folder(id)
@@ -135,6 +138,14 @@ public final class Library {
                     var info = opened
                     if let framing { info.defaults.framing = framing }
                     info.frames = frames
+                    if let viewfinder, info.isRaw {
+                        let started = Date()
+                        if let (stops, renders) = ViewfinderMatch.stops(engine: engine, id: session, defaults: info.defaults, shown: viewfinder) {
+                            if stops != 0 { info.defaults.baselineExposure = stops }
+                            Library.note?(
+                                "Camera: matched the viewfinder's \(String(format: "%.3f", viewfinder)) with \(String(format: "%+.2f", stops)) EV more, \(renders) renders in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+                        }
+                    }
                     let start = EditingState(defaults: info.defaults)
                     let jpeg = try engine.jpeg(id: session, state: start, defaults: info.defaults, maxEdge: PhotoRenderer.thumbnailEdge, region: nil, quality: 0.8)
                     return (originalFile, info, start, jpeg)
@@ -156,6 +167,9 @@ public final class Library {
             throw error
         }
     }
+
+    /// Where the host keeps notes for the developer (Android: logcat); any thread.
+    nonisolated(unsafe) public static var note: (@Sendable (String) -> Void)?
 
     /// Keeps the photo's settings after a change.
     public func save(id: String, state: EditingState) {

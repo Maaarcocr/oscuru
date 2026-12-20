@@ -395,6 +395,7 @@ public final class Camera {
                 var shot: (set: FrameSet, frames: [Data])?
                 var spare: Data?
                 let data: Data
+                var viewfinder: Double?
                 if count > 1, !device.isSimulated {
                     burst = (0, count)
                     let taken: [TakenFrame]
@@ -422,16 +423,18 @@ public final class Camera {
                         problem = .framesFailed
                     }
                 } else {
-                    data = try await device.capture(proRAW: proRAW) {
+                    let taken = try await device.capture(proRAW: proRAW) {
                         Task { @MainActor in self.shots += 1 }
                     }
+                    data = taken.data
+                    viewfinder = taken.viewfinder
                 }
                 file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).\(device.fileExtension)")
                 try data.write(to: file)
                 defer { try? FileManager.default.removeItem(at: file) }
                 let document: PhotoDocument
                 do {
-                    document = try await library.add(from: file, framing: framing, shot: shot)
+                    document = try await library.add(from: file, framing: framing, viewfinder: viewfinder, shot: shot)
                 } catch {
                     guard let spare else { throw error }
                     try spare.write(to: file)

@@ -1,6 +1,7 @@
 import Foundation
 import OscuruAndroid
 import OscuruCore
+import OscuruFlow
 import OscuruGPU
 
 /// What the Android app does, headless on Linux (Mesa's software Vulkan): a RAW file added,
@@ -18,13 +19,16 @@ if ProcessInfo.processInfo.environment["OSCURU_WARM_UP"] != nil {
     exit(0)
 }
 if let match = ProcessInfo.processInfo.environment["OSCURU_MATCH"] {
-    // OSCURU_MATCH=<dng>:<viewfinder level>: the shot matched to the viewfinder, as a capture is.
+    // OSCURU_MATCH=<dng>:<viewfinder level>: the shot added to a library as the camera adds it,
+    // matched to the viewfinder on the photo as opened there.
     let parts = match.split(separator: ":")
-    let dng = try! Data(contentsOf: URL(fileURLWithPath: String(parts[0])))
-    let engine = AndroidEngine()
-    let matched = engine.matchingBrightness(of: dng, to: Double(parts[1])!)
-    // Matched again, it needs nothing more.
-    _ = engine.matchingBrightness(of: matched, to: Double(parts[1])!)
+    AndroidEngine.fallbackEncoder = { $0.pixels }
+    Library.note = { print($0) }
+    let folder = FileManager.default.temporaryDirectory.appending(path: "oscuru-match-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let library = await Library(root: folder, engine: KeepingEngine(AndroidEngine()))
+    let document = try! await library.add(from: URL(fileURLWithPath: String(parts[0])), viewfinder: Double(parts[1])!)
+    print("baseline exposure added: \(document.info.defaults.baselineExposure ?? 0)")
     exit(0)
 }
 if ProcessInfo.processInfo.environment["OSCURU_GPU_PROBE"] != nil {

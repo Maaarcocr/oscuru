@@ -126,6 +126,9 @@ public struct RenderPlan: Codable, Equatable, Sendable {
         /// 2 × 2 blocks, each pixel keeping its own detail, and carries the as-shot coarse levels
         /// like a preview's (docs/pipeline.md, stage 1).
         public var shownAtHalfSize = false
+        /// Stops added to the file's own baseline exposure, as if the file said so: what the camera
+        /// showed beyond its file (`PhotoDefaults.baselineExposure`). Nil for none.
+        public var baselineExposure: Double?
         /// The least span (developed pixels per output pixel) for `shownAtHalfSize`.
         public static let halfSizeSpan = 1.75
 
@@ -905,6 +908,9 @@ extension RenderPlan {
         state: EditingState, defaults: PhotoDefaults, aspect: Double, camera: String? = nil, lens: WarpRectilinear? = nil,
         orientation: Int = 1, output: Output = Output(), rawFacts: RawFacts? = nil, focalLength35mm: Double? = nil
     ) {
+        var rawFacts = rawFacts
+        // What the camera showed beyond its file counts as the file's own.
+        if let shown = defaults.baselineExposure, shown.isFinite, shown != 0 { rawFacts?.baselineExposure += shown }
         let camera = rawFacts?.make ?? camera
         let orientation = rawFacts?.orientation ?? orientation
         let lens = rawFacts?.lens ?? lens
@@ -927,6 +933,7 @@ extension RenderPlan {
         let asShot = d["Temperature"] == base["Temperature"] && d["Tint"] == base["Tint"]
             && defaults.temperature <= DevelopSpecs.spec(named: "Temperature")!.max
         var raw = RawDevelopment(whiteBalance: asShot ? .asShot : .temperature(kelvin: d["Temperature"], tint: d["Tint"]))
+        if let shown = defaults.baselineExposure, shown.isFinite, shown != 0 { raw.baselineExposure = shown }
         // Preserve the independently fitted monochrome response. Files
         // with embedded colour data keep their own development path.
         let response = d.convertToGrayscale ? nil : rawFacts?.measuredCapture?.resolve(raw.whiteBalance)
