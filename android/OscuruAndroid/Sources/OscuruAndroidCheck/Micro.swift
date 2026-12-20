@@ -121,6 +121,9 @@ enum Micro {
         time("compute copy r16f to r32float", copy("r32float"), input: in16r, output: .r32Float)
         timeDraw("draw copy r16f to r16float", drawCopy(1), input: in16r, targets: [.r16Float])
         timeDraw("draw copy r16f to r32float", drawCopy(1), input: in16r, targets: [.r32Float])
+        let in16rg = try filled(.rg16Float)
+        time("compute copy rg16f to rg32float", copy("rg32float"), input: in16rg, output: .rg32Float)
+        timeDraw("draw copy rg16f to rg16float", drawCopy(1), input: in16rg, targets: [.rg16Float])
         time("compute copy rgba16f to rgba16f", copy("rgba16float"), input: in16, output: .rgba16Float)
         timeDraw("draw copy rgba16f to rgba16f", drawCopy(1), input: in16, targets: [.rgba16Float])
         time("compute copy rgba16f to 2 rgba16f", copyTwice, input: in16, output: .rgba16Float, second: true)
@@ -130,6 +133,8 @@ enum Micro {
         timeDraw("draw mean25 r16f to r32float", drawMean25, input: in16r, targets: [.r32Float])
         time("compute mean25 rgba16f to rgba16f", mean25(wg: 16, output: "rgba16float"), input: in16, output: .rgba16Float)
         timeDraw("draw mean25 rgba16f to rgba16f", drawMean25, input: in16, targets: [.rgba16Float])
+        // 6. What a pass costs before its work, and what lowers it (MicroPasses.swift).
+        try runPasses(repeats: repeats)
     }
 
     static let drawHeader = header + """
