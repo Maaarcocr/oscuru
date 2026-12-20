@@ -78,6 +78,7 @@ public final class RawSource: SceneSource, @unchecked Sendable {
             file.releaseCameraSites()
             uploads = [:]
         }
+        RawTextures.letGo()
     }
 
     public func prepare(gpu: GPU) throws {
@@ -259,7 +260,6 @@ final class RawUpload: @unchecked Sendable {
     /// nil when nothing clipped.
     private(set) var coarse: Texture?
     private let lock = NSLock()
-    private var kept: RawTextures?
     /// The small picture and the correction for the last settings at each working scale (previews
     /// at two scales and an export at the photo's own take turns), and the last correction carried
     /// to another balance at each, made into the commands of the development that first needed
@@ -321,14 +321,6 @@ final class RawUpload: @unchecked Sendable {
         lock.withLock { reduction[key.scale] = (key, texture) }
     }
 
-    /// Textures for a development that needs `need`: the ones kept, or larger ones made (and kept).
-    func textures(gpu: GPU, _ need: RawTextures.Need) throws -> RawTextures {
-        let previous = lock.withLock { kept }
-        if let previous, previous.need.covers(need) { return previous }
-        let made = try RawTextures(gpu: gpu, previous?.need.union(need) ?? need, clipped: clipped != nil, reusing: previous)
-        lock.withLock { kept = made }
-        return made
-    }
 }
 
 /// What the highlight field's kernels are told about a file.

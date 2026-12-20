@@ -325,6 +325,7 @@ final class RawWork {
             need.votes = (rects.map(\.votes.width).max() ?? 1, rects.map(\.votes.height).max() ?? 1)
         }
         need.bayer = bayer
+        need.clipped = upload.clipped != nil
         need.reduces = reducesLuma || reducesChroma
         if need.reduces {
             // Only the input needs every photosite. At most two blocks along each axis can be cut
@@ -332,7 +333,7 @@ final class RawWork {
             func blocks(_ length: Int) -> Int { (length + 2 * (workingScale - 1)) / workingScale }
             need.noise = (max(covering.width, blocks(need.width)), max(covering.height, blocks(need.height)))
         }
-        textures = try upload.textures(gpu: gpu, need)
+        textures = try RawTextures.shared(gpu: gpu, need)
     }
 
     // MARK: Recording
@@ -844,7 +845,7 @@ final class RawWork {
     /// Each core's development as far as the noise reduction's first state, its trusted blocks
     /// copied into `wholeStart`.
     private func recordWholeStart(_ cores: [Core], trusted: [RawRect], _ t: RawTextures, commands: inout Commands) throws {
-        let whole = try gpu.texture(width: working.width, height: working.height, format: RawWork.noiseStates, label: "raw noise whole start")
+        let whole = try RawTextures.whole(gpu: gpu, width: working.width, height: working.height)
         let wholeMade = DispatchTime.now().uptimeNanoseconds
         let states = RawWork.noiseStates
         for (core, rect) in zip(cores, trusted) where rect.width > 0 && rect.height > 0 {
@@ -1069,8 +1070,10 @@ final class RawWork {
     }
 }
 
-/// The textures a development's work areas take turns with, kept by the upload between
-/// developments and made again only when a development needs larger ones.
+/// The textures a development's work areas take turns with: scratch, written before they are read
+/// within each run, so every photo on a graphics processor shares one set (`shared`), made again
+/// only when a development needs larger ones. (Each photo had its own: a new shot's
+/// full-size set took the Pixel 10 Pro 120 ms to make, while the photos kept open held theirs.)
 final class RawTextures: @unchecked Sendable {
     struct Need: Equatable {
         var width = 1
@@ -1080,10 +1083,12 @@ final class RawTextures: @unchecked Sendable {
         var noise = (width: 1, height: 1)
         var bayer = true
         var reduces = false
+        /// Whether the highlight field's textures are needed (something clipped).
+        var clipped = false
 
         static func == (a: Need, b: Need) -> Bool {
             a.width == b.width && a.height == b.height && a.cells == b.cells && a.votes == b.votes && a.noise == b.noise
-                && a.bayer == b.bayer && a.reduces == b.reduces
+                && a.bayer == b.bayer && a.reduces == b.reduces && a.clipped == b.clipped
         }
 
         /// Whether textures made for `self` serve `other`.
@@ -1091,6 +1096,7 @@ final class RawTextures: @unchecked Sendable {
             width >= other.width && height >= other.height && cells.width >= other.cells.width && cells.height >= other.cells.height
                 && votes.width >= other.votes.width && votes.height >= other.votes.height
                 && noise.width >= other.noise.width && noise.height >= other.noise.height && bayer == other.bayer && (reduces || !other.reduces)
+                && (clipped || !other.clipped)
         }
 
         /// The larger of both.
@@ -1098,7 +1104,46 @@ final class RawTextures: @unchecked Sendable {
             Need(
                 width: max(width, other.width), height: max(height, other.height), cells: (max(cells.width, other.cells.width), max(cells.height, other.cells.height)),
                 votes: (max(votes.width, other.votes.width), max(votes.height, other.votes.height)),
-                noise: (max(noise.width, other.noise.width), max(noise.height, other.noise.height)), bayer: bayer, reduces: reduces || other.reduces)
+                noise: (max(noise.width, other.noise.width), max(noise.height, other.noise.height)), bayer: bayer, reduces: reduces || other.reduces,
+                clipped: clipped || other.clipped)
+        }
+    }
+
+    private static let lock = NSLock()
+    /// The set shared on the graphics processor that made it.
+    nonisolated(unsafe) private static var kept: (gpu: ObjectIdentifier, textures: RawTextures)?
+
+    /// Textures for a development that needs `need`: the shared ones, or larger ones made (and
+    /// shared from then on). A development already recorded keeps the set it was given.
+    static func shared(gpu: GPU, _ need: Need) throws -> RawTextures {
+        let id = ObjectIdentifier(gpu)
+        return try lock.withLock {
+            let previous = kept?.gpu == id && kept?.textures.need.bayer == need.bayer ? kept?.textures : nil
+            if let previous, previous.need.covers(need) { return previous }
+            let made = try RawTextures(gpu: gpu, previous?.need.union(need) ?? need, reusing: previous)
+            kept = (id, made)
+            return made
+        }
+    }
+
+    /// The whole picture's first state (`RawWork.recordWholeStart`), shared the same way: scratch too.
+    nonisolated(unsafe) private static var keptWhole: (gpu: ObjectIdentifier, texture: Texture)?
+
+    static func whole(gpu: GPU, width: Int, height: Int) throws -> Texture {
+        let id = ObjectIdentifier(gpu)
+        return try lock.withLock {
+            if let keptWhole, keptWhole.gpu == id, keptWhole.texture.width == width, keptWhole.texture.height == height { return keptWhole.texture }
+            let made = try gpu.texture(width: width, height: height, format: RawWork.noiseStates, label: "raw noise whole start")
+            keptWhole = (id, made)
+            return made
+        }
+    }
+
+    /// Lets go of the shared set, for when memory runs short.
+    static func letGo() {
+        lock.withLock {
+            kept = nil
+            keptWhole = nil
         }
     }
 
@@ -1130,7 +1175,8 @@ final class RawTextures: @unchecked Sendable {
     /// A level's detail energy (one value a place), which its gain step reads 25 times.
     let energy: Texture?
 
-    init(gpu: GPU, _ need: Need, clipped: Bool, reusing previous: RawTextures?) throws {
+    init(gpu: GPU, _ need: Need, reusing previous: RawTextures?) throws {
+        let clipped = need.clipped
         self.need = need
         let w = need.width, h = need.height
         // A later tile can need a wider highlight field even when all other textures fit.
