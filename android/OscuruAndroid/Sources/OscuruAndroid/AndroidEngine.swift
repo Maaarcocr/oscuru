@@ -105,7 +105,10 @@ public final class AndroidEngine: PhotoEngine, @unchecked Sendable {
     func open(id: String, url: URL, keeping: Bool) throws -> PhotoInfo {
         let started = Date()
         defer { GPU.trace?("Engine: opened \(url.lastPathComponent) in \(Int(Date().timeIntervalSince(started) * 1000)) ms") }
-        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        // Mapped: Foundation off Apple's systems reads the whole file for `.mappedIfSafe` (25 MB
+        // copied for a Pixel 10 Pro shot, and held while the photo is open). Originals are never
+        // written in place.
+        let data = try Data(contentsOf: url, options: .alwaysMapped)
         let photo: Photo
         if let source = try? RawSource(data: data) {
             photo = Self.raw(source, url: url, keeping: keeping)

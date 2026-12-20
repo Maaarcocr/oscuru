@@ -41,7 +41,9 @@ public final class DevelopmentStore: @unchecked Sendable {
     func load(_ key: String, width: Int, height: Int) -> Data? {
         let started = DispatchTime.now().uptimeNanoseconds
         let url = file(key)
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+        // Mapped (files are written whole, by rename): Foundation off Apple's systems reads the whole
+        // file for `.mappedIfSafe`, a copy before the pixels' own.
+        guard let data = try? Data(contentsOf: url, options: .alwaysMapped) else { return nil }
         let header = header(key, width: width, height: height)
         let bytes = width * height * PixelFormat.rgba16Float.bytesPerPixel
         guard data.count == header.count + bytes, data.prefix(header.count) == header else {

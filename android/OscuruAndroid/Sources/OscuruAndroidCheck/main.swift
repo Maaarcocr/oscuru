@@ -53,6 +53,21 @@ if let match = ProcessInfo.processInfo.environment["OSCURU_MATCH"] {
     print("baseline exposure added: \(document.info.defaults.baselineExposure ?? 0)")
     exit(0)
 }
+if let path = ProcessInfo.processInfo.environment["OSCURU_OPEN_TIMES"] {
+    // OSCURU_OPEN_TIMES=<dng>: how long reading a file's layout takes (RawSource(data:)), 10 times.
+    for (name, options) in [("read", Data.ReadingOptions.mappedIfSafe), ("mapped", .alwaysMapped)] {
+        let started = Date()
+        let data = try Data(contentsOf: URL(fileURLWithPath: path), options: options)
+        print(String(format: "open: %@ %d bytes in %.1f ms", name, data.count, Date().timeIntervalSince(started) * 1000))
+    }
+    let data = try Data(contentsOf: URL(fileURLWithPath: path), options: .alwaysMapped)
+    for run in 0..<10 {
+        let started = Date()
+        _ = try RawSource(data: data)
+        print(String(format: "open: run %d in %.1f ms", run, Date().timeIntervalSince(started) * 1000))
+    }
+    exit(0)
+}
 if ProcessInfo.processInfo.environment["OSCURU_MICRO_BLOCKED"] != nil {
     try MicroBlocked.run()
     exit(0)
