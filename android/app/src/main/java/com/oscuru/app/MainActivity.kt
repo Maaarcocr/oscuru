@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -182,7 +183,7 @@ private fun App(tree: Screen, root: File) {
     val photo = tree.find("photo")
     Box(Modifier.fillMaxSize()) {
         if (photo != null) {
-            PhotoScreen(tree, photo)
+            PhotoScreen(tree, photo, root)
         } else {
             HomeScreen(tree.find("home") ?: tree, root)
         }
@@ -295,9 +296,15 @@ private fun Thumbnail(file: File, photo: JSONObject, open: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PhotoScreen(tree: Screen, photo: Screen) {
+private fun PhotoScreen(tree: Screen, photo: Screen, root: File) {
     val scope = rememberCoroutineScope()
     val conversation = tree.find("conversation")
+    // The library's thumbnail of the photo as it is now, shown at once while its picture is drawn.
+    val id = photo.state.optString("id")
+    var thumbnail by remember(id) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(id) {
+        thumbnail = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(File(root, "library/photos/$id/thumb.jpg").path)?.asImageBitmap() }
+    }
     val snackbars = remember { SnackbarHostState() }
     val saved = photo.state.optInt("saved")
     var savedBefore by remember { mutableStateOf(saved) }
@@ -336,9 +343,12 @@ private fun PhotoScreen(tree: Screen, photo: Screen) {
         Box(Modifier.padding(padding).fillMaxSize()) {
             if (photo.state.optBoolean("busy") && conversation != null) LinearProgressIndicator(Modifier.fillMaxWidth())
             when {
-                conversation != null -> Thread(conversation)
+                conversation != null -> Thread(conversation, thumbnail)
                 !photo.state.isNull("problem") ->
                     Text(photo.state.optString("problem"), Modifier.align(Alignment.Center).padding(32.dp), textAlign = TextAlign.Center)
+                thumbnail != null -> Card(Modifier.padding(16.dp).fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                    Image(thumbnail!!, contentDescription = null, contentScale = ContentScale.FillWidth, modifier = Modifier.fillMaxWidth())
+                }
                 else -> CircularProgressIndicator(Modifier.align(Alignment.Center))
             }
         }
@@ -347,15 +357,17 @@ private fun PhotoScreen(tree: Screen, photo: Screen) {
 
 /** The conversation: the original, what was asked, what the assistant said, and each version it made. */
 @Composable
-private fun Thread(conversation: Screen) {
+private fun Thread(conversation: Screen, thumbnail: ImageBitmap?) {
     val turns = conversation.state.optJSONArray("turns").objects()
+    // The photo as it is now: the last version shown, which the library's thumbnail stands in for until drawn.
+    val current = turns.indexOfLast { (it.getString("kind") == "original" || it.optBoolean("edited")) && it.getString("status").let { s -> s != "working" && !s.startsWith("failed") } }
     val list = rememberLazyListState()
     val pictures = remember { mutableStateMapOf<String, ImageBitmap>() }
     LaunchedEffect(turns.size, conversation.state.optBoolean("working")) {
         if (turns.isNotEmpty()) list.animateScrollToItem(turns.size - 1)
     }
     LazyColumn(state = list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        items(turns, key = { it.getString("id") }) { turn ->
+        itemsIndexed(turns, key = { _, turn -> turn.getString("id") }) { index, turn ->
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val kind = turn.getString("kind")
                 if (kind == "instruction" || kind == "style") {
@@ -377,7 +389,7 @@ private fun Thread(conversation: Screen) {
                     status.startsWith("failed") -> Text(status, color = MaterialTheme.colorScheme.error)
                     // A turn that changed nothing has no version of its own to show.
                     kind != "original" && !turn.optBoolean("edited") -> {}
-                    else -> Version(turn, kind, pictures)
+                    else -> Version(turn, kind, pictures, if (index == current) thumbnail else null)
                 }
             }
         }
@@ -395,13 +407,13 @@ private fun Thread(conversation: Screen) {
 }
 
 @Composable
-private fun Version(turn: JSONObject, kind: String, pictures: MutableMap<String, ImageBitmap>) {
+private fun Version(turn: JSONObject, kind: String, pictures: MutableMap<String, ImageBitmap>, standIn: ImageBitmap?) {
     val id = turn.getString("id")
     LaunchedEffect(id) {
         if (pictures[id] == null) Oscuru.picture(id, 1400.0)?.let { pictures[id] = it.asImageBitmap() }
     }
     Card(shape = RoundedCornerShape(14.dp)) {
-        val image = pictures[id]
+        val image = pictures[id] ?: standIn
         if (image != null) {
             Image(image, contentDescription = null, contentScale = ContentScale.FillWidth, modifier = Modifier.fillMaxWidth())
         } else {
