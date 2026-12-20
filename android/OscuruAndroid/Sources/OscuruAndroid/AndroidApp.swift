@@ -228,7 +228,7 @@ public final class AndroidApp {
 
 extension AndroidApp.Config {
     public init(from decoder: Decoder) throws {
-        enum Keys: String, CodingKey { case fixtures, app, device, system, masks }
+        enum Keys: String, CodingKey { case fixtures, app, device, system, masks, build }
         let values = try decoder.container(keyedBy: Keys.self)
         self.init(fixtures: false)
         fixtures = try values.decodeIfPresent(Bool.self, forKey: .fixtures) ?? false
@@ -236,6 +236,7 @@ extension AndroidApp.Config {
         device = try values.decodeIfPresent(String.self, forKey: .device) ?? device
         system = try values.decodeIfPresent(String.self, forKey: .system) ?? system
         masks = try values.decodeIfPresent(String.self, forKey: .masks)
+        build = try values.decodeIfPresent(String.self, forKey: .build)
     }
 }
 
