@@ -6,6 +6,7 @@ import OscuruFixtures
 import OscuruFlow
 import OscuruGPU
 import OscuruONNX
+import OscuruRaw
 
 /// Oscuru's application, for an Android host: its screens (OscuruFlow), drawn by Kotlin from the
 /// tree the driver reports and sent their actions over the same JSON protocol the command line and
