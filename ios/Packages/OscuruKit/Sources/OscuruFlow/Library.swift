@@ -195,6 +195,10 @@ public final class Library {
             if opening {
                 let url = folder.appending(path: originalFile), defaults = info.defaults
                 developing[id] = Task {
+                    // The screen draws the new thumbnail first: begun at once, the development's
+                    // work on the graphics processor held the thumbnail back 60-100 ms on the Pixel
+                    // 10 Pro.
+                    try? await Task.sleep(for: Library.thumbnailFirst)
                     _ = try? await Rendering.run(for: id) {
                         try engine.with(url) { session, _ in _ = try engine.picture(id: session, state: start, defaults: defaults, edge: PhotoRenderer.cardEdge) }
                     }
@@ -213,6 +217,9 @@ public final class Library {
     public func developed(_ id: String) async {
         await developing[id]?.value
     }
+
+    /// How long a new photo's development for its opening waits for its thumbnail to be drawn.
+    nonisolated static let thumbnailFirst = Duration.milliseconds(120)
 
     /// Where the host keeps notes for the developer (Android: logcat); any thread.
     nonisolated(unsafe) public static var note: (@Sendable (String) -> Void)?

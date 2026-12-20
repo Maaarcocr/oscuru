@@ -380,7 +380,9 @@ private fun LastShot(state: JSONObject, root: File, open: () -> Unit) {
     val file = File(root, "library/photos/$id/thumb.jpg")
     var image by remember(id) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(id, state.optInt("saving")) {
+        val started = System.nanoTime()
         image = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(file.path)?.asImageBitmap() }
+        android.util.Log.i("Oscuru", "Camera: the last shot's thumbnail read in ${(System.nanoTime() - started) / 1_000_000} ms")
     }
     Box(Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).background(Color.DarkGray).clickable(onClick = open)) {
         image?.let { Image(it, contentDescription = "Last photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
