@@ -259,7 +259,8 @@ public final class AppModel {
     private func openTranscript(for document: PhotoDocument, original: EditingState) async throws -> Transcript {
         if let opening = transcripts[document.id] { return try await opening.value }
         let folder = library.conversationFolder(document.id)
-        let opening = Task { () throws -> Transcript in
+        // Off the main thread: reading and writing the file waits on storage, and the main thread may be busy (a camera closing).
+        let opening = Task.detached { () throws -> Transcript in
             let transcript = try Transcript(folder: folder)
             guard await transcript.isEmpty else { return transcript }
             try await transcript.append(.edit(.init(kind: .original, state: original)))
