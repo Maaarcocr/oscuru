@@ -89,7 +89,7 @@ public final class Library {
 
     private func write(_ document: PhotoDocument) {
         guard let data = try? JSONEncoder().encode(document) else { return }
-        try? data.write(to: folder(document.id).appending(path: "doc.json"), options: .atomic)
+        try? data.store(to: folder(document.id).appending(path: "doc.json"), atomically: true)
         if let index = photos.firstIndex(where: { $0.id == document.id }) {
             photos[index] = document
         } else {
@@ -119,7 +119,7 @@ public final class Library {
         opening: Bool = false
     ) async throws -> PhotoDocument {
         try await add(fileExtension: fileExtension, framing: framing, viewfinder: viewfinder, shot: shot, opening: opening) {
-            try contents.write(to: $0)
+            try contents.store(to: $0)
         }
     }
 
@@ -135,8 +135,8 @@ public final class Library {
             if let set {
                 let kept = folder.appending(path: FrameSet.folder, directoryHint: .isDirectory)
                 try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: true)
-                for (index, frame) in frames.enumerated() { try frame.write(to: kept.appending(path: FrameSet.fileName(of: index + 1))) }
-                try JSONEncoder().encode(set).write(to: kept.appending(path: FrameSet.manifest), options: .atomic)
+                for (index, frame) in frames.enumerated() { try frame.store(to: kept.appending(path: FrameSet.fileName(of: index + 1))) }
+                try JSONEncoder().encode(set).store(to: kept.appending(path: FrameSet.manifest), atomically: true)
             }
             return originalFile
         }
@@ -182,7 +182,7 @@ public final class Library {
                     return (originalFile, info, start, jpeg)
                 }
             }
-            try thumbnail.write(to: thumbnailURL(id), options: .atomic)
+            try thumbnail.store(to: thumbnailURL(id), atomically: true)
             var document = PhotoDocument(id: id, name: name ?? "", addedAt: Date(), originalFile: originalFile, info: info, state: start)
             if name == nil {
                 // Named for when it was taken, as "1 Dec at 12:33"; the extension keeps a time like
@@ -226,7 +226,7 @@ public final class Library {
 
     public func saveThumbnail(id: String, jpeg: Data) {
         guard var document = document(id) else { return }
-        try? jpeg.write(to: thumbnailURL(id), options: .atomic)
+        try? jpeg.store(to: thumbnailURL(id), atomically: true)
         document.thumbnailStamp += 1
         write(document)
     }
@@ -267,7 +267,7 @@ public final class Library {
                 let manifest = frame.deletingLastPathComponent().appending(path: FrameSet.manifest)
                 if let data = try? Data(contentsOf: manifest), var set = try? JSONDecoder().decode(FrameSet.self, from: data), set.kept {
                     set.kept = false
-                    try? JSONEncoder().encode(set).write(to: manifest, options: .atomic)
+                    try? JSONEncoder().encode(set).store(to: manifest, atomically: true)
                 }
                 try? FileManager.default.removeItem(at: frame)
             }

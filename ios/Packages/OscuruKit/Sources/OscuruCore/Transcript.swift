@@ -310,7 +310,7 @@ public actor Transcript {
     public func store(_ picture: LabeledImage) throws -> PictureRef {
         try FileManager.default.createDirectory(at: picturesFolder, withIntermediateDirectories: true)
         let name = "\(UUID().uuidString.lowercased()).jpg"
-        try picture.jpeg.write(to: picturesFolder.appending(path: name), options: .atomic)
+        try picture.jpeg.store(to: picturesFolder.appending(path: name), atomically: true)
         return PictureRef(label: picture.label, file: name, bytes: picture.jpeg.count)
     }
 

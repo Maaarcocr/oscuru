@@ -1,5 +1,6 @@
 import CWebGPU
 import Foundation
+import OscuruCore
 
 /// What went wrong on the graphics processor.
 public enum GPUError: Error, CustomStringConvertible, Sendable, Equatable {
@@ -405,7 +406,7 @@ public final class GPU: @unchecked Sendable {
         guard written == size else { return }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: file, options: .atomic)
+            try data.store(to: file, atomically: true)
             pipelineCacheSaved = size
             GPU.trace?("GPU: pipeline cache saved, \(size / 1024) KB")
         } catch {

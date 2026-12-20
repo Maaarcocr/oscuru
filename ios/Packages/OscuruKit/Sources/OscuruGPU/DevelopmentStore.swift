@@ -1,4 +1,5 @@
 import Foundation
+import OscuruCore
 
 /// Developments kept on disk between openings of a photo: developing is deterministic, so a photo
 /// opened again (another launch, after its photo was let go) reads the picture its RAW gave last
@@ -68,7 +69,7 @@ public final class DevelopmentStore: @unchecked Sendable {
         writing.async {
             var data = header
             data.append(pixels)
-            try? data.write(to: url, options: .atomic)
+            try? data.store(to: url, atomically: true)
             let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
             var files = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)) ?? []).compactMap { file -> (URL, Date, Int)? in
                 guard let values = try? file.resourceValues(forKeys: Set(keys)) else { return nil }
