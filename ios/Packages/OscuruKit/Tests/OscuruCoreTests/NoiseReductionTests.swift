@@ -508,8 +508,8 @@ final class NoiseReductionTests: XCTestCase {
     }
 
     /// The colour's coarse correction is made of cells, each taken at its middle, but a cell's
-    /// R − G is sampled at its red photosite and its B − G at its blue one: a pixel reads each
-    /// that far from its own place. Sensors of odd sizes and every layout have a correction of the
+    /// R − G is sampled at its red photosite and its B − G at its blue one: each is moved that far
+    /// before the picture takes it. Sensors of odd sizes and every layout have a correction of the
     /// demosaiced picture's size.
     func testTheColoursCoarseCorrectionIsReadWhereItsCellsWereSampled() {
         typealias Colour = NoiseReduction.DemosaicColour
@@ -519,10 +519,16 @@ final class NoiseReductionTests: XCTestCase {
         let grbg = Colour.shifts(ColorFilterArray(rows: 2, columns: 2, colors: [1, 0, 2, 1]))
         XCTAssertEqual(grbg.c1, SIMD2(0.5, -0.5))
         XCTAssertEqual(grbg.c2, SIMD2(-0.5, 0.5))
-        // A shift of a whole block reads as the pixel a block away does.
-        let moved = NoiseReductionPicture.catmullRom(9, count: 20, shift: -4), there = NoiseReductionPicture.catmullRom(13, count: 20)
-        XCTAssertEqual(moved.0, there.0)
-        XCTAssertEqual(moved.1, there.1)
+        // A plane that rises by one a block, moved by a block's worth of pixels: each block has
+        // the value of the one before; by half a pixel, an eighth less.
+        let ramp = (0..<(12 * 8)).map { Float($0 % 12) }
+        let correction = NoiseReduction.Correction(width: 12, height: 8, y: ramp, c1: ramp, c2: ramp)
+        let block = correction.moved((c1: SIMD2(4, 0), c2: SIMD2(0.5, 0.5)))
+        XCTAssertEqual(block.y, ramp)
+        for i in ramp.indices where i % 12 > 1 && i % 12 < 10 {
+            XCTAssertEqual(block.c1[i], ramp[i] - 1, accuracy: 1e-5)
+            XCTAssertEqual(block.c2[i], ramp[i] - 0.125, accuracy: 1e-5)
+        }
         for (width, height, colors) in [(64, 48, [0, 1, 1, 2]), (63, 47, [1, 0, 2, 1]), (62, 49, [2, 1, 1, 0]), (61, 50, [1, 2, 0, 1])] {
             let cfa = ColorFilterArray(rows: 2, columns: 2, colors: colors)
             var random = NoiseCalibration.Gaussian(seed: 17)

@@ -429,7 +429,7 @@ package enum NoiseReduction {
         // The luminance, on the picture the demosaic made: its coarse levels from that picture's
         // small picture, its fine levels with the Bayer sites' own noise, and the two steps that
         // tie it to the colour (`coupleDetail` by both amounts, the shadow response). The colour's
-        // coarse correction is added with the luminance's, each pixel taking it at its own place,
+        // coarse correction, moved to where its cells were sampled, is added with the luminance's,
         // and what the blue's takes from the luminance with it (the fine levels' share went inside
         // the demosaic).
         var picture = Picture(rgb, width: width, height: height)
@@ -437,12 +437,13 @@ package enum NoiseReduction {
         var correction = picture.small().coarse(parameters.lumaOnly, model: model, tables: tables)
         if let coarse {
             precondition(coarse.width == correction.width && coarse.height == correction.height)
-            correction.c1 = coarse.c1
-            correction.c2 = coarse.c2
+            let placed = coarse.moved(DemosaicColour.shifts(cfa))
+            correction.c1 = placed.c1
+            correction.c2 = placed.c2
         }
         let blue = picture.c2
         picture.reduceFine(parameters, model: model, tables: tables, sites: Picture.sites(cfa, width: width, height: height), colour: false)
-        picture.add(correction, origin: (0, 0), shifts: DemosaicColour.shifts(cfa))
+        picture.add(correction, origin: (0, 0))
         picture.removeBlueDetail(from: blue, weight: parameters.blueDetailWeight)
         picture.applyShadowResponse(model, weights: parameters.shadowWeights)
         picture.write(&rgb)
@@ -488,8 +489,8 @@ package enum NoiseReduction {
 
         /// Where a cell's R − G and B − G are sampled, from the cell's middle, in photosites: its
         /// red and its blue photosite, half a photosite each way. The correction's blocks are
-        /// made of cells as if each sat at its middle, so a pixel reads each difference's
-        /// correction that far from its own place.
+        /// made of cells as if each sat at its middle, so each difference's correction is moved
+        /// that far before the picture takes it (`Correction.moved`).
         static func shifts(_ cfa: ColorFilterArray) -> (c1: SIMD2<Float>, c2: SIMD2<Float>) {
             var out = (c1: SIMD2<Float>.zero, c2: SIMD2<Float>.zero)
             for y in 0..<2 {
@@ -605,6 +606,36 @@ package enum NoiseReduction {
                 out.c1[i] = red - green2
                 out.c2[i] = blue - green2
             }
+            return out
+        }
+
+        /// This correction with its R − G and its B − G as they are `shifts` away (in the pixels
+        /// of a picture at working scale 1, a quarter of a block each): each block takes the
+        /// plane's value that far back, by Catmull–Rom among the blocks, the edges' repeated. So a
+        /// picture reads all three planes at one place.
+        func moved(_ shifts: (c1: SIMD2<Float>, c2: SIMD2<Float>)) -> Correction {
+            func moved(_ plane: [Float], by shift: SIMD2<Float>) -> [Float] {
+                let f = Float(NoiseReduction.coarseFactor)
+                let xs = (0..<width).map { Picture.catmullRom(at: Float($0) - shift.x / f, count: width) }
+                let ys = (0..<height).map { Picture.catmullRom(at: Float($0) - shift.y / f, count: height) }
+                var out = plane
+                for y in 0..<height {
+                    let (rows, wy) = ys[y]
+                    for x in 0..<width {
+                        let (columns, wx) = xs[x]
+                        var sum: Float = 0
+                        for a in 0..<4 {
+                            let r = Int(rows[a]) * width
+                            sum += wy[a] * (wx[0] * plane[r + Int(columns[0])] + wx[1] * plane[r + Int(columns[1])] + wx[2] * plane[r + Int(columns[2])] + wx[3] * plane[r + Int(columns[3])])
+                        }
+                        out[y * width + x] = sum
+                    }
+                }
+                return out
+            }
+            var out = self
+            out.c1 = moved(c1, by: shifts.c1)
+            out.c2 = moved(c2, by: shifts.c2)
             return out
         }
 
@@ -1163,17 +1194,13 @@ extension NoiseReductionPicture {
 
     /// Adds a correction made for the whole picture, brought up by Catmull–Rom, to this picture,
     /// whose pixel (0, 0) is the whole picture's `origin`; both at working scale `scale` (the
-    /// small picture's blocks are 4 / scale of this picture's pixels). `shifts`: where the
-    /// correction's R − G and its B − G were sampled, from where a block's pixels are taken to be,
-    /// in this picture's pixels (`DemosaicColour.shifts`).
-    mutating func add(
-        _ d: NoiseReduction.Correction, origin: (x: Int, y: Int), scale: Int = 1, shifts: (c1: SIMD2<Float>, c2: SIMD2<Float>) = (.zero, .zero)
-    ) {
+    /// small picture's blocks are 4 / scale of this picture's pixels).
+    mutating func add(_ d: NoiseReduction.Correction, origin: (x: Int, y: Int), scale: Int = 1) {
         if d.isNone { return }
         let w = width, h = height
-        func add(_ plane: inout [Float], _ src: [Float], shift: SIMD2<Float> = .zero) {
-            let xs = (0..<w).map { Self.catmullRom(origin.x + $0, count: d.width, scale: scale, shift: shift.x) }
-            let ys = (0..<h).map { Self.catmullRom(origin.y + $0, count: d.height, scale: scale, shift: shift.y) }
+        let xs = (0..<w).map { Self.catmullRom(origin.x + $0, count: d.width, scale: scale) }
+        let ys = (0..<h).map { Self.catmullRom(origin.y + $0, count: d.height, scale: scale) }
+        func add(_ plane: inout [Float], _ src: [Float]) {
             plane.withUnsafeMutableBufferPointer { pp in
                 let pb = pp.baseAddress!
                 src.withUnsafeBufferPointer { s in
@@ -1194,18 +1221,21 @@ extension NoiseReductionPicture {
             }
         }
         add(&y, d.y)
-        add(&c1, d.c1, shift: shifts.c1)
-        add(&c2, d.c2, shift: shifts.c2)
+        add(&c1, d.c1)
+        add(&c2, d.c2)
     }
 
     /// Where pixel `i` of the whole picture at working scale `scale` falls among the small picture's
     /// blocks: the four blocks Catmull–Rom reads (clamped to the picture) and their weights. In the
     /// picture's own pixels, pixel i's centre is scale · i + (scale − 1) / 2 and block k's is
-    /// 4k + 1.5, both from the first block's start. `shift`: how far from there, in those pixels,
-    /// the blocks' values were sampled.
-    static func catmullRom(_ i: Int, count: Int, scale: Int = 1, shift: Float = 0) -> (SIMD4<Int32>, SIMD4<Float>) {
+    /// 4k + 1.5, both from the first block's start.
+    static func catmullRom(_ i: Int, count: Int, scale: Int = 1) -> (SIMD4<Int32>, SIMD4<Float>) {
         let f = Float(NoiseReduction.coarseFactor)
-        let u = (Float(scale * i) + Float(scale - 1) / 2 - shift - (f - 1) / 2) / f
+        return catmullRom(at: (Float(scale * i) + Float(scale - 1) / 2 - (f - 1) / 2) / f, count: count)
+    }
+
+    /// The four places Catmull–Rom reads around `u` among `count` (clamped to them), and their weights.
+    static func catmullRom(at u: Float, count: Int) -> (SIMD4<Int32>, SIMD4<Float>) {
         let k = Int(u.rounded(.down))
         let t = u - Float(k)
         let t2 = t * t, t3 = t2 * t
