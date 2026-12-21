@@ -22,7 +22,7 @@
 
 // At scale 1 (`main`) the correction's blocks a workgroup's pixels read, loaded once into
 // workgroup memory: 16 pixels span 4 of its blocks, and Catmull–Rom reads one more before and two
-// after, with the shifts below (an eighth of a block at most) one more at either end at most.
+// after.
 const correction_side = 8;
 var<workgroup> correction_tile: array<vec4f, 64>;
 
@@ -43,12 +43,8 @@ fn correction_from(u: vec2f, first: vec2i) -> vec3f {
     return sum;
 }
 
-// A Bayer picture whose colour was reduced inside its demosaic reads the correction's R − G and
-// B − G where its cells' red and blue photosites are from the cells' middles (b: their shifts).
 fn corrected(q: vec2i, first: vec2i) -> vec3f {
-    let u = vec2f(coarse_place(q.x, 1), coarse_place(q.y, 1));
-    if (all(params.b == vec4f(0.0))) { return correction_from(u, first); }
-    return vec3f(correction_from(u, first).x, correction_from(u - params.b.xy / 4.0, first).y, correction_from(u - params.b.zw / 4.0, first).z);
+    return correction_from(vec2f(coarse_place(q.x, 1), coarse_place(q.y, 1)), first);
 }
 
 // The denoised luminance and colour differences of the work area's pixel (or block) p, the coarse
@@ -100,10 +96,9 @@ fn reduced(p: vec2i, d: vec3f) -> vec3f {
 
 @compute @workgroup_size(16, 16)
 fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) index: u32) {
-    // The tile's first block: the one before the block the workgroup's first pixel reads first,
-    // its place moved back by the most a shift moves it (an eighth of a block).
+    // The tile's first block: the one before the block the workgroup's first pixel reads first.
     let corner = params.origin + vec2i(group.xy) * 16;
-    let first = vec2i(floor(vec2f(coarse_place(corner.x, 1), coarse_place(corner.y, 1)) - 0.125)) - 1;
+    let first = vec2i(floor(vec2f(coarse_place(corner.x, 1), coarse_place(corner.y, 1)))) - 1;
     let flags = params.flags;
     if ((flags & 2) != 0) {
         let size = vec2i(textureDimensions(correction));

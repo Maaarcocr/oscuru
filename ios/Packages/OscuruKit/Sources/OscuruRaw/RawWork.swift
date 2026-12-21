@@ -817,7 +817,7 @@ final class RawWork {
     }
 
     /// Where a cell's R − G and B − G were sampled from its middle, in photosites
-    /// (NoiseReduction.DemosaicColour.shifts): noise_end reads their coarse correction there.
+    /// (NoiseReduction.DemosaicColour.shifts): noise_join moves their coarse correction there.
     private var colourShifts: SIMD4<Float> {
         let red = pattern.firstIndex(of: 0) ?? 0, blue = pattern.firstIndex(of: 2) ?? 3
         func at(_ k: Int) -> SIMD2<Float> { SIMD2(Float(k & 1) - 0.5, Float(k >> 1) - 0.5) }
@@ -893,6 +893,8 @@ final class RawWork {
                 }
                 var p = Params()
                 p.ivec2(smallSize.width, smallSize.height)
+                let shifts = colourShifts
+                p.vec4(shifts.x, shifts.y, shifts.z, shifts.w)
                 commands.dispatch(
                     try RawKernels.kernel(gpu, "noise_join"), width: smallSize.width, height: smallSize.height, [.params(p), .texture(luma), .texture(colour), .storage(c)])
             } else {
@@ -1048,10 +1050,8 @@ final class RawWork {
         let flags = (reducesLuma ? 1 : 0) | (correction != nil ? 2 : 0) | (fineChroma ? 4 : 0)
         var finish = NoiseStep(flags: flags, amount: values.reduction.jointAmount)
         // A Bayer picture's own pixels (NoiseReduction.demosaiced): the luminance's detail couples
-        // with the blue's excess noise, and with the colour reduced inside the demosaic each pixel
-        // reads the colour's coarse correction where the cells' red and blue photosites are.
+        // with the blue's excess noise.
         if bayer && workingScale == 1 { finish.a.x = values.noise.excessBlueNoise }
-        if colourInDemosaic { finish.b = colourShifts }
         finish.a.y = values.reduction.shadowWeights.x
         finish.a.z = values.reduction.shadowWeights.y
         finish.a.w = values.reduction.blueDetailWeight
