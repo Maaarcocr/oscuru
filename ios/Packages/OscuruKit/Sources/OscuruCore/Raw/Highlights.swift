@@ -98,18 +98,38 @@ package enum Highlights {
         /// position's bins, one position after another, as `add(counts:)` takes them.
         static func count(_ samples: UnsafePointer<Float>, rows: Range<Int>, width: Int, planes: Int, bayer: Bool, into counts: UnsafeMutablePointer<Int>) {
             let bins = Self.bins, start = Self.start, binWidth = Self.binWidth
+            let across = width * planes
+            @inline(__always) func count(_ v: Float, _ i: Int, _ y: Int) {
+                guard v >= start || !v.isFinite else { return }
+                let position = bayer ? (y & 1) * 2 + (i / planes & 1) : i % planes
+                counts[position * bins + (v.isFinite ? min(Int((v - start) / binWidth), bins - 1) : bins - 1)] += 1
+            }
             for row in 0..<rows.count {
-                let line = samples + row * width * planes
+                let line = samples + row * across
                 let y = rows.lowerBound + row
-                for x in 0..<width {
-                    for p in 0..<planes {
-                        let v = line[x * planes + p]
-                        guard v >= start || !v.isFinite else { continue }
-                        let position = bayer ? (y & 1) * 2 + (x & 1) : p
-                        counts[position * bins + (v.isFinite ? min(Int((v - start) / binWidth), bins - 1) : bins - 1)] += 1
+                var i = 0
+                // Sixteen samples at a time while none of them counts (few of a picture's do).
+                while i + 16 <= across {
+                    if Self.reaches(start, line + i) {
+                        for j in i..<(i + 16) { count(line[j], j, y) }
                     }
+                    i += 16
+                }
+                while i < across {
+                    count(line[i], i, y)
+                    i += 1
                 }
             }
+        }
+
+        /// Whether any of the sixteen samples at `samples` may reach `level` (above zero): its
+        /// size is at least the level's, or it is not a number. Whole numbers' work, which a
+        /// processor does sixteen at a time: a float's size orders as its bits do.
+        @inline(__always) static func reaches(_ level: Float, _ samples: UnsafePointer<Float>) -> Bool {
+            let below = level.bitPattern &- 1
+            var any: UInt32 = 0
+            for j in 0..<16 { any |= below &- (samples[j].bitPattern & 0x7FFF_FFFF) }
+            return any >> 31 != 0
         }
 
         /// Adds counts made by `count`.

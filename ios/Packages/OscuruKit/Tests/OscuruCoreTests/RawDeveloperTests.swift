@@ -580,6 +580,41 @@ final class RawDeveloperTests: XCTestCase {
         }
     }
 
+    func testTheSurveysShortcutsCountAndChooseAsThePlainWays() {
+        var state: UInt64 = 11
+        func random() -> Double {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Double(state >> 11) / Double(1 << 53)
+        }
+        // A percentile found by selection is the sorted values' own, with ties and at any size.
+        for count in [1, 2, 3, 17, 300, 1001, 5000] {
+            for ties in [false, true] {
+                let values = (0..<count).map { _ in ties ? (random() * 12).rounded() : random() * random() }
+                for q in [0.0, 5, 30, 50, 99.9, 100] {
+                    XCTAssertEqual(NoiseReduction.percentile(of: values, q), NoiseReduction.percentile(values.sorted(), q), "\(count) values, \(q)")
+                }
+            }
+        }
+        // The clip histograms skip sixteen samples at a time when none counts: the same counts as
+        // sample by sample, with samples at the first bin's edge, below zero and not numbers.
+        let width = 53, height = 6
+        let odd: [Float] = [0.85, 0.8499999, -0.9, .infinity, -.infinity, .nan, 0.9999, 1.2, 7]
+        let samples = (0..<(width * height)).map { _ in random() < 0.03 ? odd[Int(random() * 9)] : Float(random() * 0.86) }
+        let bins = Highlights.ClipHistograms.bins
+        var counts = [Int](repeating: 0, count: 4 * bins), plain = counts
+        samples.withUnsafeBufferPointer { s in
+            counts.withUnsafeMutableBufferPointer { c in
+                Highlights.ClipHistograms.count(s.baseAddress!, rows: 3..<(3 + height), width: width, planes: 1, bayer: true, into: c.baseAddress!)
+            }
+        }
+        for (i, v) in samples.enumerated() where v >= Highlights.ClipHistograms.start || !v.isFinite {
+            let position = ((3 + i / width) & 1) * 2 + (i % width & 1)
+            plain[position * bins + (v.isFinite ? min(Int((v - Highlights.ClipHistograms.start) / Highlights.ClipHistograms.binWidth), bins - 1) : bins - 1)] += 1
+        }
+        XCTAssertEqual(counts, plain)
+        XCTAssertGreaterThan(counts.reduce(0, +), 10)
+    }
+
     /// A developer that let go of its picture (a graphics processor holds it) decodes it again for
     /// what needs it on the processor.
     func testADeveloperThatLetGoOfItsPictureDecodesItAgain() throws {

@@ -241,15 +241,22 @@ public final class RawDeveloper: Sendable {
                             guard keeps else { return }
                             let lowest = ladder[0], count = own.count * row
                             var place: [UInt8] = []
-                            for i in 0..<count {
-                                let v = first[i]
-                                guard v >= lowest else { continue }
-                                if place.isEmpty { place = [UInt8](repeating: 0, count: count) }
-                                // How many of the levels there can be it reaches.
-                                var k = v.isFinite ? min(Int((v - lowest) / Highlights.ClipHistograms.binWidth), ladder.count - 1) : ladder.count - 1
-                                while k + 1 < ladder.count, v >= ladder[k + 1] { k += 1 }
-                                while k > 0, v < ladder[k] { k -= 1 }
-                                place[i] = UInt8(k + 1)
+                            var start = 0
+                            while start < count {
+                                let end = min(start + 16, count)
+                                defer { start = end }
+                                // Past sixteen samples at once while none reaches the lowest level.
+                                if end - start == 16, !Highlights.ClipHistograms.reaches(lowest, first + start) { continue }
+                                for i in start..<end {
+                                    let v = first[i]
+                                    guard v >= lowest else { continue }
+                                    if place.isEmpty { place = [UInt8](repeating: 0, count: count) }
+                                    // How many of the levels there can be it reaches.
+                                    var k = v.isFinite ? min(Int((v - lowest) / Highlights.ClipHistograms.binWidth), ladder.count - 1) : ladder.count - 1
+                                    while k + 1 < ladder.count, v >= ladder[k + 1] { k += 1 }
+                                    while k > 0, v < ladder[k] { k -= 1 }
+                                    place[i] = UInt8(k + 1)
+                                }
                             }
                             pp[index] = place
                             if list.isEmpty {
@@ -630,6 +637,10 @@ public final class RawDeveloper: Sendable {
         _ source: UnsafePointer<Float>, rows: Int, width: Int, planes: Int, channels: Int, into out: UnsafeMutablePointer<UInt16>, alone: Bool = false
     ) {
         Demosaic.rows(rows, alone: alone) { row in
+            guard channels != planes else {
+                for i in (row * width * planes)..<((row + 1) * width * planes) { out[i] = Float16(source[i]).bitPattern }
+                return
+            }
             for pixel in (row * width)..<((row + 1) * width) {
                 for c in 0..<channels { out[pixel * channels + c] = c < planes ? Float16(source[pixel * planes + c]).bitPattern : 0 }
             }
@@ -840,7 +851,19 @@ public final class RawDeveloper: Sendable {
                         let source = stored.baseAddress! + first
                         // b: where column x's blacks start (its place in the pattern).
                         var b = 0
-                        for x in 0..<width {
+                        var x = 0
+                        // A mosaic whose pattern of blacks repeats within sixteen columns: sixteen at once.
+                        if planes == 1, 16 % pattern == 0 {
+                            withUnsafeTemporaryAllocation(of: Float.self, capacity: 16) { repeated in
+                                for j in 0..<16 { repeated[j] = blacks[j % pattern] }
+                                let s = scale[0]
+                                while x + 16 <= width {
+                                    for j in 0..<16 { out[x + j] = (Float(source[x + j]) - repeated[j]) * s }
+                                    x += 16
+                                }
+                            }
+                        }
+                        for x in x..<width {
                             for p in 0..<planes {
                                 let i = x * planes + p
                                 out[i] = (Float(source[i]) - blacks[b + p]) * scale[p]
