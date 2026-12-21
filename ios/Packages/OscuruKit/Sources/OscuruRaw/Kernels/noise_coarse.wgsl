@@ -23,12 +23,6 @@ fn coarse_at(correction: texture_2d<f32>, q: vec2i, w: i32) -> vec3f {
     return coarse_from(correction, vec2f(coarse_place(q.x, w), coarse_place(q.y, w)));
 }
 
-// The same with the correction's values sampled `shift` from where the blocks' pixels are taken to
-// be, in the picture's pixels (NoiseReduction.DemosaicColour.shifts).
-fn coarse_shifted(correction: texture_2d<f32>, q: vec2i, w: i32, shift: vec2f) -> vec3f {
-    return coarse_from(correction, vec2f(coarse_place(q.x, w), coarse_place(q.y, w)) - shift / 4.0);
-}
-
 // The correction at place u among its blocks.
 fn coarse_from(correction: texture_2d<f32>, u: vec2f) -> vec3f {
     let size = vec2i(textureDimensions(correction));

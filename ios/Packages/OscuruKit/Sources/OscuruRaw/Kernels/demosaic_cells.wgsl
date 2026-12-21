@@ -19,6 +19,10 @@ struct Cells {
     // Where the cell's red photosite and its blue one are in it.
     red: vec2i,
     blue: vec2i,
+    // `kept`: the cells written into the whole picture's cells picture too, from the first to the
+    // last (exclusive), among the whole picture's cells.
+    kept_first: vec2i,
+    kept_last: vec2i,
 }
 
 @group(0) @binding(1) var mosaic: texture_2d<f32>;
@@ -26,16 +30,34 @@ struct Cells {
 @group(0) @binding(3) var output: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(4) var<uniform> cells: Cells;
 
-@compute @workgroup_size(16, 16)
-fn main(@builtin(global_invocation_id) id: vec3u) {
-    let c = vec2i(id.xy);
-    if (any(c >= cells.count)) { return; }
-    let cell = cells.first + c;
+fn cell_at(cell: vec2i) -> vec4f {
     let r = 2 * cell + cells.red - params.origin;
     let b = 2 * cell + cells.blue - params.origin;
     let g1 = inverse(textureLoad(green, r, 0).r, params.curve);
     let g2 = inverse(textureLoad(green, b, 0).r, params.curve);
     let c1 = textureLoad(mosaic, r, 0).r - g1;
     let c2 = textureLoad(mosaic, b, 0).r - g2;
-    textureStore(output, cell - cells.at, vec4f((g1 + g2) / 2.0 + (c1 + c2) / 4.0, c1, c2, 0.0));
+    return vec4f((g1 + g2) / 2.0 + (c1 + c2) / 4.0, c1, c2, 0.0);
+}
+
+@compute @workgroup_size(16, 16)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    let c = vec2i(id.xy);
+    if (any(c >= cells.count)) { return; }
+    let cell = cells.first + c;
+    textureStore(output, cell - cells.at, cell_at(cell));
+}
+
+// The same, the cells the whole picture's cells picture takes from this work area written into it
+// too (RawWork.recordWholeStart), rather than copied there after.
+@group(0) @binding(5) var whole_cells: texture_storage_2d<rgba32float, write>;
+
+@compute @workgroup_size(16, 16)
+fn kept(@builtin(global_invocation_id) id: vec3u) {
+    let c = vec2i(id.xy);
+    if (any(c >= cells.count)) { return; }
+    let cell = cells.first + c;
+    let value = cell_at(cell);
+    textureStore(output, cell - cells.at, value);
+    if (all(cell >= cells.kept_first) && all(cell < cells.kept_last)) { textureStore(whole_cells, cell, value); }
 }

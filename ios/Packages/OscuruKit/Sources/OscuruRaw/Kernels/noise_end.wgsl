@@ -20,17 +20,9 @@
 
 //! raw "noise_coarse"
 
-// A Bayer picture whose colour was reduced inside its demosaic reads the correction's R − G and
-// B − G where its cells' red and blue photosites are from the cells' middles (b: their shifts).
-fn corrected(q: vec2i) -> vec3f {
-    let w = params.blocks.x;
-    if (all(params.b == vec4f(0.0))) { return coarse_at(correction, q, w); }
-    return vec3f(coarse_at(correction, q, w).x, coarse_shifted(correction, q, w, params.b.xy).y, coarse_shifted(correction, q, w, params.b.zw).z);
-}
-
 // The denoised luminance and colour differences of the work area's pixel (or block) p, the coarse
-// levels' correction added.
-fn reduced(p: vec2i) -> vec3f {
+// levels' correction added (`d`, when there is one).
+fn reduced(p: vec2i, d: vec3f) -> vec3f {
     let l = textureLoad(luma, p, 0);
     var y = select(l.x, l.x + l.y, (params.flags & 1) != 0);
     // The colour differences' last levels and their kept details, or the start's differences.
@@ -48,7 +40,6 @@ fn reduced(p: vec2i) -> vec3f {
         y -= d * min(0.25, params.amount) * signal * (v / (v + d * d));
     }
     if ((params.flags & 2) != 0) {
-        let d = corrected(params.origin + p);
         y += d.x;
         differences += d.yz;
     }
@@ -80,7 +71,9 @@ fn reduced(p: vec2i) -> vec3f {
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let p = vec2i(id.xy);
     if (p.x >= params.size.x || p.y >= params.size.y) { return; }
-    let r = reduced(p);
+    var d = vec3f(0.0);
+    if ((params.flags & 2) != 0) { d = coarse_at(correction, params.origin + p, 1); }
+    let r = reduced(p, d);
     let g = r.x - (r.y + r.z) / 4.0;
     textureStore(output, p, vec4f(r.y + g, g, r.z + g, 0.0));
 }
@@ -92,7 +85,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 fn spread(@builtin(global_invocation_id) id: vec3u) {
     let b = vec2i(id.xy);
     if (any(b >= params.size)) { return; }
-    let d = reduced(b);
+    var c = vec3f(0.0);
+    if ((params.flags & 2) != 0) { c = coarse_at(correction, params.origin + b, params.blocks.x); }
+    let d = reduced(b, c);
     let g = d.x - (d.y + d.z) / 4.0;
     textureStore(output, b, vec4f(d.y + g, g, d.z + g, 0.0));
 }
