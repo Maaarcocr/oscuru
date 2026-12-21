@@ -92,6 +92,15 @@ extension NoiseReduction {
         /// Adds every position's rows of blocks `blockRows`, from the sensor's rows `rows`, whose
         /// samples start at `samples`: rows that hold those blocks and their neighbours.
         mutating func add(_ blockRows: Range<Int>, samples: UnsafePointer<Float>, rows: Range<Int>) {
+            add(found(blockRows, samples: samples, rows: rows), blockRows: blockRows)
+        }
+
+        /// A block's bin (-1 when it's left out), mean and variance.
+        typealias Found = (bin: Int, mean: Double, variance: Double)
+
+        /// What `add` finds in the rows of blocks `blockRows`, by position, row and column, for
+        /// `add(_:blockRows:)`. `alone`: on this thread (work already run in parallel with others).
+        func found(_ blockRows: Range<Int>, samples: UnsafePointer<Float>, rows: Range<Int>, alone: Bool = false) -> [Found] {
             let block = Self.block, edges = Self.edges
             let shapes = positions.map { plane($0) }
             let across = shapes.map { $0.width / block }
@@ -99,13 +108,13 @@ extension NoiseReduction {
             // Each block's bin (-1 when it's left out), mean and variance, by position, row, column.
             let firsts = (0..<positions.count).map { i in across[..<i].reduce(0, +) * blockRows.count }
             let total = across.reduce(0, +) * blockRows.count
-            var found = [(bin: Int, mean: Double, variance: Double)](repeating: (-1, 0, 0), count: total)
+            var found = [Found](repeating: (-1, 0, 0), count: total)
             let width = width, planes = planes, bayer = cfa != nil, positions = positions
             // The difference filter's residual has 1.25 times the samples' own variance.
             let scale = Float(1 / 1.25.squareRoot())
             found.withUnsafeMutableBufferPointer { out in
                 let op = out.baseAddress!
-                Demosaic.each(jobs) { job in
+                func work(_ job: Int) {
                     let i = job / blockRows.count, by = blockRows.lowerBound + job % blockRows.count
                     let p = positions[i], shape = shapes[i]
                     guard by < shape.height / block else { return }
@@ -157,13 +166,30 @@ extension NoiseReduction {
                         op[index] = (min(Int(log(mean / 0.001) / log(800.0) * 21), 20), mean, variance)
                     }
                 }
+                if alone { for job in 0..<jobs { work(job) } } else { Demosaic.each(jobs, work) }
             }
+            return found
+        }
+
+        /// Adds what `found` found in the rows of blocks `blockRows`. Rows of blocks are added in
+        /// order, so each position's blocks come row by row whatever the rows were split into.
+        mutating func add(_ found: [Found], blockRows: Range<Int>) {
+            let across = positions.map { plane($0).width / Self.block }
+            let firsts = (0..<positions.count).map { i in across[..<i].reduce(0, +) * blockRows.count }
             for i in positions.indices {
                 let p = positions[i]
-                for j in firsts[i]..<(firsts[i] + across[i] * blockRows.count) where found[j].bin >= 0 {
-                    variances[p][found[j].bin].append(found[j].variance)
-                    means[p][found[j].bin] += found[j].mean
+                // The position's bins taken out while they grow, so that each append finds its bin alone.
+                var bins: [[Double]] = []
+                swap(&bins, &variances[p])
+                found.withUnsafeBufferPointer { found in
+                    means[p].withUnsafeMutableBufferPointer { means in
+                        for j in firsts[i]..<(firsts[i] + across[i] * blockRows.count) where found[j].bin >= 0 {
+                            bins[found[j].bin].append(found[j].variance)
+                            means[found[j].bin] += found[j].mean
+                        }
+                    }
                 }
+                swap(&bins, &variances[p])
             }
         }
 
@@ -188,10 +214,19 @@ extension NoiseReduction {
         var points: [[(level: Double, variance: Double)]] {
             let correction = 0.7260536  // the 5th percentile of χ²(63) / 63
             var points = [[(level: Double, variance: Double)]](repeating: [], count: 3)
+            // Every bin's percentile, the bins in parallel.
+            var fifths = [Double](repeating: 0, count: 4 * 21)
+            fifths.withUnsafeMutableBufferPointer { fifths in
+                let fp = fifths.baseAddress!
+                Demosaic.each(positions.count * 21) { job in
+                    let p = positions[job / 21], b = job % 21
+                    if variances[p][b].count >= 300 { fp[p * 21 + b] = percentile(of: variances[p][b], 5) }
+                }
+            }
             for p in positions {
                 let colour = cfa.map { $0.color(p & 1, p >> 1) } ?? p
                 for b in 0..<21 where variances[p][b].count >= 300 {
-                    let variance = percentile(variances[p][b].sorted(), 5)
+                    let variance = fifths[p * 21 + b]
                     // A few exactly constant patches can pin the lower tail to zero.
                     // That bin cannot measure the noise floor. Giving it inverse
                     // variance weight would silence the other levels as well.
@@ -209,6 +244,36 @@ extension NoiseReduction {
         let x = q / 100 * Double(sorted.count - 1)
         let i = min(Int(x), sorted.count - 2)
         return sorted[i] + (sorted[i + 1] - sorted[i]) * (x - Double(i))
+    }
+
+    /// The `q`th percentile of values in any order: `percentile` of them sorted, without sorting
+    /// them (the two neighbours it reads are found by selection).
+    static func percentile(of values: [Double], _ q: Double) -> Double {
+        guard values.count > 1 else { return values.first ?? 0 }
+        let x = q / 100 * Double(values.count - 1)
+        let i = min(Int(x), values.count - 2)
+        var a = values
+        return a.withUnsafeMutableBufferPointer { a in
+            // The value sorting would put at i goes there, none before it larger, none after it smaller.
+            var low = 0, high = a.count - 1
+            while low < high {
+                let pivot = a[low + (high - low) / 2]
+                var l = low, h = high
+                while l <= h {
+                    while a[l] < pivot { l += 1 }
+                    while a[h] > pivot { h -= 1 }
+                    if l <= h {
+                        a.swapAt(l, h)
+                        l += 1
+                        h -= 1
+                    }
+                }
+                if i <= h { high = h } else if i >= l { low = l } else { break }
+            }
+            var next = a[i + 1]
+            for j in (i + 2)..<max(a.count, i + 2) { next = min(next, a[j]) }
+            return a[i] + (next - a[i]) * (x - Double(i))
+        }
     }
 
     /// variance = scale · level + offset through the points, from below: least squares on relative

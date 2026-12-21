@@ -51,9 +51,14 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
 
     /// The files in `folder`, with ONNX Runtime loaded from `library` (ignored on iPhone, where it
     /// is linked in); each run on up to `threads` threads (0: ONNX Runtime's choice). Files
-    /// `accelerator` runs are run by it instead. Depth is `depth`'s.
-    public init(models folder: URL, library: String, threads: Int = 0, accelerator: SAM3Accelerator? = nil, depth: (any Finder)? = nil) throws {
-        try ONNXModel.load(library: library)
+    /// `accelerator` runs are run by it instead; without a `library`, it runs them all (Android:
+    /// LiteRT) and ONNX Runtime is never loaded. Depth is `depth`'s.
+    public init(models folder: URL, library: String?, threads: Int = 0, accelerator: SAM3Accelerator? = nil, depth: (any Finder)? = nil) throws {
+        if let library {
+            try ONNXModel.load(library: library)
+        } else if let unrun = File.allCases.first(where: { $0 != .prompts && accelerator?.runs($0) != true }) {
+            throw ONNXModel.Failure(description: "without ONNX Runtime, nothing runs \(unrun.rawValue)")
+        }
         self.folder = folder
         self.threads = threads
         self.accelerator = accelerator
@@ -188,7 +193,9 @@ public final class SAM3Finder: Finder, @unchecked Sendable {
 }
 
 /// What runs some of `SAM3Finder`'s models in place of ONNX Runtime: the same inputs in, by name,
-/// and the same outputs out as the ONNX file.
+/// and the same outputs out as the ONNX file. What it gives for the image model only ever comes
+/// back to it, as the detector's and the tracker's inputs, so it may keep the features itself and
+/// give stand-ins (LiteRT on Android keeps them where they were made).
 public protocol SAM3Accelerator: AnyObject, Sendable {
     /// Whether it runs `file`.
     func runs(_ file: SAM3Finder.File) -> Bool

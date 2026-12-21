@@ -26,7 +26,34 @@ public final class RawSource: SceneSource, @unchecked Sendable {
 
     /// The most pixels a work area takes, and so the memory a development holds at once (about 100
     /// bytes a pixel of its work area).
-    public var mostWorkPixels = 3_000_000
+    public static let defaultWorkPixels = 3_000_000
+    public var mostWorkPixels = RawSource.defaultWorkPixels
+
+    /// Makes the working textures every development of a Bayer file with noise reduction shares
+    /// (RawTextures.shared), at the largest work area's size, so that the first development after
+    /// launch doesn't wait for them (36 to 67 ms on the Pixel 10 Pro, and the noise reduction's
+    /// lattices), nor for the kernels below. For a warm-up, when the photos to come are likely
+    /// camera files.
+    public static func prepareWorkTextures(gpu: GPU) throws {
+        // A work area is at most √mostWorkPixels on a side, and up to 3 more to start on a lattice.
+        let side = Int(Double(defaultWorkPixels).squareRoot()) + 4
+        var need = RawTextures.Need()
+        need.width = side
+        need.height = side
+        need.bayer = true
+        need.reduces = true
+        need.noise = (side, side)
+        _ = try RawTextures.shared(gpu: gpu, need)
+        // And the kernels of the noise reduction on every pixel (a dark photo's every picture, any
+        // photo's at its own size), which a warm-up's small photo drawn for the screen doesn't run.
+        let states = RawWork.noiseStates, levels = RawWork.noiseLevels
+        let kernels: [(String, PixelFormat?)] = [
+            ("noise_luma_guide", nil), ("noise_luma_finest", .rg32Float), ("noise_lattice_means", levels), ("noise_lattice_luma", .rg32Float),
+            ("noise_lattice_gain", nil), ("noise_luma_return", .rg32Float), ("noise_lattice_chroma", states), ("noise_chroma_return", .rg32Float),
+        ]
+        for (name, format) in kernels { _ = try RawKernels.kernel(gpu, name, format: format) }
+        _ = try RawKernels.kernel(gpu, "noise_end")
+    }
 
     let file: RawFile
     let layout: RawDeveloper.Layout
@@ -62,7 +89,9 @@ public final class RawSource: SceneSource, @unchecked Sendable {
     func developer() throws -> RawDeveloper {
         try lock.withLock {
             if let decoded { return decoded }
-            let made = try RawDeveloper(file: file, layout: layout, codecs: codecs)
+            let started = DispatchTime.now().uptimeNanoseconds
+            let made = try RawDeveloper(file: file, layout: layout, codecs: codecs, keepingSensor: true)
+            GPU.trace?("Raw: read the file's picture in \((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000) ms (decoded in \(made.reading.decode) ms, surveyed in \(made.reading.survey) ms)")
             decoded = made
             return made
         }
@@ -76,6 +105,7 @@ public final class RawSource: SceneSource, @unchecked Sendable {
             file.releaseCameraSites()
             uploads = [:]
         }
+        RawTextures.letGo()
     }
 
     public func prepare(gpu: GPU) throws {
@@ -117,12 +147,12 @@ public final class RawSource: SceneSource, @unchecked Sendable {
         let upload = try upload(for: gpu, developer: developer, values: values)
         let small = try developer.smallSettings(settings, k: k).map { try developer.values($0) }
         let work = try RawWork(gpu: gpu, upload: upload, developer: developer, values: values, plan: plan, k: k, small: small)
-        let cores = work.cores(region, mostPixels: mostWorkPixels)
+        let whole = try developedSize(at: scale).size
+        let cores = work.cores(region, mostPixels: mostWorkPixels, whole: region == whole)
         // A style's tile at another balance carries the as-shot development's whole noise
         // reduction (RawDeveloper.carriesReduction); the as-shot one keeps it when it makes it.
         let reduces = values.reduction.lumaAmount > 0 || values.reduction.chromaAmount > 0
         let carries = reduces && developer.carriesReduction(k) && !developer.isLowLight
-        let whole = try developedSize(at: scale).size
         do {
             if carries, let small {
                 let maker = try RawWork(gpu: gpu, upload: upload, developer: developer, values: small, plan: RawWork.Plan(developer: developer, values: small) ?? plan, k: k)
@@ -244,6 +274,9 @@ final class RawUpload: @unchecked Sendable {
         var origin: [Int]
         /// A correction carried from another balance (RawDeveloper.smallSettings).
         var carried = false
+        /// The noise reduction whose colour was reduced inside the demosaic of the picture these
+        /// are made from (RawWork.colourInDemosaic), which changes that picture.
+        var colour: NoiseReduction.Parameters? = nil
 
         /// Where a correction is kept: the one made and the one carried from it each have their own.
         var slot: Int { scale * 2 + (carried ? 1 : 0) }
@@ -257,7 +290,6 @@ final class RawUpload: @unchecked Sendable {
     /// nil when nothing clipped.
     private(set) var coarse: Texture?
     private let lock = NSLock()
-    private var kept: RawTextures?
     /// The small picture and the correction for the last settings at each working scale (previews
     /// at two scales and an export at the photo's own take turns), and the last correction carried
     /// to another balance at each, made into the commands of the development that first needed
@@ -274,10 +306,18 @@ final class RawUpload: @unchecked Sendable {
         // Half floats, as the reference keeps the sensor: one channel for a mosaic, four (the last
         // unused) for three planes.
         let channels = n.planes == 1 ? 1 : 4
+        let started = DispatchTime.now().uptimeNanoseconds
         let picture = try gpu.texture(width: w, height: h, format: n.planes == 1 ? .r16Float : .rgba16Float, label: "raw sensor")
+        let made = DispatchTime.now().uptimeNanoseconds
+        var uploading: UInt64 = 0
         let (bits, any) = try developer.halfSensor(channels: channels) { rows, halves in
+            let writing = DispatchTime.now().uptimeNanoseconds
             try gpu.write(UnsafeRawBufferPointer(halves), rowBytes: w * channels * 2, to: picture, region: PixelRect(x: 0, y: rows.lowerBound, width: w, height: rows.count))
+            uploading += DispatchTime.now().uptimeNanoseconds - writing
         }
+        let now = DispatchTime.now().uptimeNanoseconds
+        GPU.trace?(
+            "Raw: sensor linearized\(n.opcodes2.isEmpty ? "" : " with list 2") and uploaded in \((now - started) / 1_000_000) ms (texture made in \((made - started) / 1_000_000) ms, uploading \(uploading / 1_000_000) ms)")
         sensor = picture
         clipped = any ? ClippedRows(bits: bits, width: w, height: h, planes: n.planes) : nil
         let flags = try gpu.buffer(bytes: bits.count * 4, label: "raw clipped samples")
@@ -317,14 +357,6 @@ final class RawUpload: @unchecked Sendable {
         lock.withLock { reduction[key.scale] = (key, texture) }
     }
 
-    /// Textures for a development that needs `need`: the ones kept, or larger ones made (and kept).
-    func textures(gpu: GPU, _ need: RawTextures.Need) throws -> RawTextures {
-        let previous = lock.withLock { kept }
-        if let previous, previous.need.covers(need) { return previous }
-        let made = try RawTextures(gpu: gpu, previous?.need.union(need) ?? need, clipped: clipped != nil, reusing: previous)
-        lock.withLock { kept = made }
-        return made
-    }
 }
 
 /// What the highlight field's kernels are told about a file.
@@ -396,5 +428,26 @@ struct RawField {
         }
         try gpu.run(commands, label: "raw field")
         return coarse
+    }
+}
+
+extension RawSource {
+    /// A small made-up camera file laid out as phones write theirs (a 16-bit mosaic of 10-bit
+    /// samples, a black level), for developing once at launch so the kernels a first photo needs are
+    /// compiled before one is opened.
+    public static func madeUpFile(width: Int = 1536, height: Int = 1152) -> Data {
+        var writer = DNGWriter(width: width, height: height)
+        writer.black = 64
+        writer.white = 1023
+        writer.make = "Oscuru"
+        writer.model = "Warm-up"
+        var samples = [UInt16](repeating: 0, count: width * height)
+        for y in 0..<height {
+            for x in 0..<width {
+                // A corner clipped, as bright skies and lamps are, for the highlight field's kernels.
+                samples[y * width + x] = x < width / 8 && y < height / 8 ? 1023 : UInt16(64 + (x * 900 / width + y * 50 / height) % 960)
+            }
+        }
+        return writer.data(samples: samples)
     }
 }

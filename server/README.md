@@ -110,6 +110,28 @@ Changing what a pack gives is a change to `PACKS` and to the pack's name in App 
 consumable named `com.rudilosso.oscuru.credits.<credits>`, a line in `PACKS`, and its ID in the app
 (`CreditPack.ids` in `ios/App/Sources/Model/Credits.swift`).
 
+## Android: Google accounts and Google Play
+
+The Android app has no Apple ID, and Google Play gives an app no stable ID for a person that survives a new phone, so
+on Android someone is their **Google account**: they tap Sign in with Google once (Credential Manager in the app),
+and the app sends the ID token Google signed to `POST /v1/google/session`. The Worker checks it (RS256 against
+Google's current certificates, issuer, audience `GOOGLE_CLIENT_ID`, times) and answers a session token of its own,
+`oscuru-session.<32 random bytes>`, which the app keeps and sends as its bearer token from then on; D1 keeps only its
+hash (`sessions`). The account is `google:<sub>`, Google's ID for the person, the same on every phone. A new Google
+account gets the same starting credit as a new Apple ID (`start-google:<sub>`, environment `Google`). Google accounts
+and Apple IDs are separate accounts with separate credits.
+
+Packs are the same product IDs, as one-time products in Play Console. The app starts each purchase naming the buyer
+as the SHA-256 of their account (Play's obfuscated account ID, so Play's records name no one), then sends the purchase
+token to `POST /v1/purchases`. The Worker asks the Play Developer API for that purchase (`purchases.productsv2`), and
+counts it if it is paid for, is one of the packs and names this account; it is kept as `play-<order ID>`, so it
+counts once. The app consumes it once the server has answered, and sends any it has not consumed again at launch.
+Play's license testers buy for free and get real credit (environment `Play test`), as TestFlight does. Every hour
+(the Worker's cron trigger) the Worker reads Play's voided purchases of the last two days, and a refund or chargeback
+takes its credit back.
+
+Until Google is set up, `/v1/google/session` and Play purchases answer 503 and the hourly check does nothing.
+
 ## What goes through
 
 `POST /v1/responses` takes OpenAI's Responses format and passes it on to Cloudflare's endpoint for it
@@ -155,12 +177,13 @@ shape: `{ "type": "error", "error": { "type", "message" } }`.
 
 ## Storage
 
-D1 database `oscuru`, two tables the Worker creates itself (`src/store.ts`), amounts in millionths of a dollar:
+D1 database `oscuru`, three tables the Worker creates itself (`src/store.ts`), amounts in millionths of a dollar:
 
-- `purchases`: Apple's transaction ID, the account, the pack, its credit, sandbox or production, when, and when it
+- `purchases`: Apple's transaction ID (or `play-<order ID>`), the account, the pack, its credit, sandbox or production, when, and when it
   was refunded. Credit Oscuru gives is a purchase of its own: the starting credit (`start-<account>`), and any
   given by hand (below).
 - `accounts`: the account and what it has spent.
+- `sessions`: Android's sign-ins: the hash of each session token and its Google account.
 
 A balance is what was bought or given, less refunds, less what was spent. What each account spent on which models,
 day by day, is in the gateway's analytics and User Insights (by `account`), so the server keeps no history of its
@@ -204,6 +227,20 @@ limit to watch is 100,000 requests a day (each step of the assistant is one).
 5. **App Store Connect**: the three consumables above, and under **App Information > App Store Server
    Notifications**, Version 2 for both Production and Sandbox: `https://api.oscuru.com/apple/notifications`.
 
+6. **Android** (Google sign-in and Play), once the app is in Play Console with package `com.rudilosso.oscuru`:
+   - In Google Cloud (one project for Oscuru), **Google Auth Platform**: the consent screen (External, app name,
+     support email, `oscuru.com` as the domain; only the basic `openid` and profile scopes, so no verification), then
+     two OAuth clients: **Android**, package `com.rudilosso.oscuru` with the SHA-1 of Play's app signing key (Play
+     Console, **Test and release > App integrity**), plus one for the upload or debug key to test sideloaded builds;
+     and **Web application**, whose client ID goes in `GOOGLE_CLIENT_ID` (`cloudflare.config.ts`) and in the app.
+   - In the same project, enable the **Google Play Android Developer API** and make a service account with a JSON
+     key. In Play Console, **Users and permissions**, invite its email with **View financial data, orders and
+     cancellation survey responses** and **Manage orders and subscriptions**. Put the key in the Worker:
+     `npx cf workers secrets update PLAY_SERVICE_ACCOUNT` (the whole JSON). It is not declared in the config, so a
+     deploy never waits for it.
+   - In Play Console, **Monetize with Play > Products > One-time products**: the three packs, with the App Store's
+     product IDs and prices. **License testing**: the Google accounts that may buy for free.
+
 `.github/workflows/server.yml` deploys on every change to `server/` on main once the repository has the secrets
 `CLOUDFLARE_API_TOKEN` (Workers Scripts: Edit, D1: Edit) and `CLOUDFLARE_ACCOUNT_ID`.
 
@@ -212,7 +249,7 @@ limit to watch is 100,000 requests a day (each step of the assistant is one).
 ```sh
 npm ci
 npm run check && npm test                       # types; reading the logged cost, the gateway's errors, purchases
-npx cf dev --mode test --port 8787              # trusts test/apple-test-ca, passes model requests on to port 8788
+npx cf dev --mode test --port 8787              # trusts test/apple-test-ca, passes model requests (and Google's) on to port 8788
 node test/e2e.mjs http://127.0.0.1:8787         # runs a fake Cloudflare API (the Responses endpoint and logs) on 8788 and walks everything above
 ```
 

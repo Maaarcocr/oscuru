@@ -137,6 +137,30 @@ extension Camera: Screen {
         var lastPhoto: String?
         var problem: String?
         var busy: Bool
+        /// What a host's camera screen draws besides: the lenses to choose from, each value's dial
+        /// (its stops, and whether this lens lets it be set), the compensation, the meter while
+        /// nothing is the camera's, the guides, a shot's frames as they are taken, and the live
+        /// frame's histogram and blown map (a byte a cell, row by row, in the sensor's way up:
+        /// `rotation` degrees clockwise turn it upright).
+        var lenses: [LensInfo]
+        var stops: [String: [Double]]
+        var settable: [String]
+        var bias: Double
+        var manual: Bool
+        var offset: Double
+        var guides: Bool
+        var burst: [Int]?
+        var histogram: [Float]?
+        var blown: Data?
+        var blownWidth: Int?
+        var blownHeight: Int?
+        var rotation: Double
+    }
+
+    public struct LensInfo: Encodable {
+        var id: String
+        var label: String
+        var zoom: Double
     }
 
     public var state: State {
@@ -144,7 +168,12 @@ extension Camera: Screen {
             status: String(describing: status), mode: mode.rawValue, lens: lens?.id, zoom: zoom,
             values: Dictionary(uniqueKeysWithValues: values.map { ($0.rawValue, shown($0)) }),
             set: values.filter(isSet).map(\.rawValue), frames: frames, shots: shots, saving: saving, lastPhoto: lastPhotoID,
-            problem: problem.map { String(describing: $0) }, busy: status == .starting || saving > 0 || burst != nil
+            problem: problem.map { String(describing: $0) }, busy: status == .starting || saving > 0 || burst != nil,
+            lenses: shootingLenses.map { LensInfo(id: $0.id, label: $0.label, zoom: $0.zoom) },
+            stops: Dictionary(uniqueKeysWithValues: values.map { ($0.rawValue, stops($0)) }), settable: values.filter(canSet).map(\.rawValue),
+            bias: Double(exposureBias), manual: isManual, offset: reading.offset, guides: showsGuides, burst: burst.map { [$0.taken, $0.of] },
+            histogram: statistics?.histogram, blown: statistics.map { Data($0.blown) }, blownWidth: statistics?.width,
+            blownHeight: statistics?.height, rotation: frameRotation
         )
     }
 
@@ -223,11 +252,14 @@ public final class RequestScreen: Screen {
         var kind: String
         var owner: String
         var files: [String]?
+        /// The files to share, where they are: what a host hands its share sheet.
+        var paths: [String]?
         var busy: Bool
     }
 
     public var state: State {
         var files: [String]?
+        var paths: [String]?
         let kind: String
         switch request.kind {
         case .photos: kind = "photos"
@@ -237,8 +269,9 @@ public final class RequestScreen: Screen {
         case .share(let urls):
             kind = "share"
             files = urls.map(\.lastPathComponent)
+            paths = urls.map(\.path)
         }
-        return State(kind: kind, owner: request.owner, files: files, busy: false)
+        return State(kind: kind, owner: request.owner, files: files, paths: paths, busy: false)
     }
 
     public var actions: [ActionInfo] {

@@ -1,10 +1,11 @@
 // What the server keeps, in D1: every purchase (so each counts once, and a refund can take it
-// back) and what each Apple ID has spent. A balance is what was bought, less refunds, less what was
+// back), what each account (an Apple ID, or a Google account on Android) has spent, and the sessions of
+// those signed in with Google. A balance is what was bought, less refunds, less what was
 // spent. Amounts are millionths of a US dollar.
 
 export interface Purchase {
   transactionId: string;
-  /** The buyer's Apple ID for this app: Apple's appTransactionId. */
+  /** The buyer: their Apple ID for this app (Apple's appTransactionId), or `google:<sub>` for a Google account (google.ts). */
   account: string;
   product: string;
   credit: number;
@@ -26,6 +27,8 @@ const SCHEMA = [
   )`,
   "CREATE INDEX IF NOT EXISTS purchases_by_account ON purchases (account)",
   "CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, spent INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)",
+  // Sessions of people signed in with Google (google.ts), by a hash of the token the app holds, never the token.
+  "CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, account TEXT NOT NULL, created_at INTEGER NOT NULL)",
 ];
 
 // The tables are made by the Worker itself, once per instance: nothing to set up by hand.
@@ -118,4 +121,30 @@ export async function setRefunded(db: D1Database, purchase: Purchase, refundedAt
 export async function setRefundedById(db: D1Database, transactionId: string, refundedAt: number | null): Promise<void> {
   await ready(db);
   await db.prepare("UPDATE purchases SET refunded_at = ?1 WHERE transaction_id = ?2").bind(refundedAt, transactionId).run();
+}
+
+const hex = (bytes: ArrayBuffer) => Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+const tokenHash = async (token: string) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+
+/** The prefix of every session token, so the server tells one from Apple's signed app transactions. */
+export const SESSION_PREFIX = "oscuru-session.";
+
+/**
+ * Starts a session for an account someone has just proven is theirs (signing in with Google), and returns
+ * its token: 32 random bytes, kept only as a hash. It lasts until the account's sessions are ended.
+ */
+export async function startSession(db: D1Database, account: string): Promise<string> {
+  await ready(db);
+  const random = crypto.getRandomValues(new Uint8Array(32));
+  const token = SESSION_PREFIX + btoa(String.fromCharCode(...random)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  await db.prepare("INSERT INTO sessions (token_hash, account, created_at) VALUES (?1, ?2, ?3)").bind(await tokenHash(token), account, Date.now()).run();
+  return token;
+}
+
+/** The account a session token is for, or null for one the server never gave or has ended. */
+export async function sessionAccount(db: D1Database, token: string): Promise<string | null> {
+  if (!token.startsWith(SESSION_PREFIX)) return null;
+  await ready(db);
+  const row = await db.prepare("SELECT account FROM sessions WHERE token_hash = ?1").bind(await tokenHash(token)).first<{ account: string }>();
+  return row?.account ?? null;
 }

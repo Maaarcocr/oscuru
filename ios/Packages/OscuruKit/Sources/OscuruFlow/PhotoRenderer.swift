@@ -27,8 +27,11 @@ public final class PhotoRenderer: ScriptHost, @unchecked Sendable {
     }
 
     /// Opens a file for as long as `work` runs: a renderer for a photo no editor has open.
-    public static func with<T>(_ url: URL, engine: any PhotoEngine, styles: StyleStore, _ work: (PhotoRenderer) throws -> T) throws -> T {
-        try engine.with(url) { id, info in try work(PhotoRenderer(engine: engine, id: id, info: info, styles: styles)) }
+    /// `info` adds what the photo's record keeps beside its file.
+    public static func with<T>(
+        _ url: URL, engine: any PhotoEngine, styles: StyleStore, info adding: (PhotoInfo) -> PhotoInfo = { $0 }, _ work: (PhotoRenderer) throws -> T
+    ) throws -> T {
+        try engine.with(url) { id, info in try work(PhotoRenderer(engine: engine, id: id, info: adding(info), styles: styles)) }
     }
 
     /// The photo as opened.

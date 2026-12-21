@@ -5,6 +5,8 @@
 #ifndef CWEBGPU_H
 #define CWEBGPU_H
 
+#include <dlfcn.h>
+#include <stdbool.h>
 #include "webgpu.h"
 #include "wgpu.h"
 
@@ -31,5 +33,39 @@ static inline WGPUExtent3D CWebGPUExtent3D(uint32_t width, uint32_t height, uint
 /// "Not given" for a string view's length: the string ends at its first zero.
 static inline size_t CWebGPUStrlen(void) { return WGPU_STRLEN; }
 static inline uint64_t CWebGPUWholeSize(void) { return WGPU_WHOLE_SIZE; }
+
+// Pipeline caches: compiled pipelines kept between launches. Only Oscuru's own wgpu-native build
+// for Android has them (scripts/wgpu-native/pipeline-cache.patch), so they're found while running,
+// and the official builds elsewhere link as before; without them each call does nothing.
+typedef void *CWebGPUPipelineCache;
+static inline void *CWebGPUSymbol(const char *name) {
+    void *found = dlsym(RTLD_DEFAULT, name);
+    if (found) return found;
+    void *library = dlopen("libwgpu_native.so", RTLD_NOW | RTLD_NOLOAD);
+    return library ? dlsym(library, name) : NULL;
+}
+static inline bool CWebGPUHasPipelineCaches(void) {
+    return CWebGPUSymbol("wgpuDeviceCreatePipelineCache") && CWebGPUSymbol("wgpuDeviceSetPipelineCache")
+        && CWebGPUSymbol("wgpuPipelineCacheGetData") && CWebGPUSymbol("wgpuPipelineCacheRelease");
+}
+/// A cache holding `data` (from CWebGPUPipelineCacheData on this adapter and driver; other data gives an
+/// empty cache), used by every pipeline the device makes from now on.
+static inline CWebGPUPipelineCache CWebGPUUsePipelineCache(WGPUDevice device, const void *data, size_t size) {
+    CWebGPUPipelineCache (*create)(WGPUDevice, const void *, size_t) = (CWebGPUPipelineCache (*)(WGPUDevice, const void *, size_t))CWebGPUSymbol("wgpuDeviceCreatePipelineCache");
+    void (*set)(WGPUDevice, CWebGPUPipelineCache) = (void (*)(WGPUDevice, CWebGPUPipelineCache))CWebGPUSymbol("wgpuDeviceSetPipelineCache");
+    if (!create || !set) return NULL;
+    CWebGPUPipelineCache cache = create(device, data, size);
+    if (cache) set(device, cache);
+    return cache;
+}
+/// The cache's data's size; copies it into `data` when `capacity` holds it.
+static inline size_t CWebGPUPipelineCacheData(CWebGPUPipelineCache cache, void *data, size_t capacity) {
+    size_t (*get)(CWebGPUPipelineCache, void *, size_t) = (size_t (*)(CWebGPUPipelineCache, void *, size_t))CWebGPUSymbol("wgpuPipelineCacheGetData");
+    return get && cache ? get(cache, data, capacity) : 0;
+}
+static inline void CWebGPUPipelineCacheRelease(CWebGPUPipelineCache cache) {
+    void (*release)(CWebGPUPipelineCache) = (void (*)(CWebGPUPipelineCache))CWebGPUSymbol("wgpuPipelineCacheRelease");
+    if (release && cache) release(cache);
+}
 
 #endif

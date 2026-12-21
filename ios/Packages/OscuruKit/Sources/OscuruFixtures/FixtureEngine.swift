@@ -23,11 +23,14 @@ public final class FixtureEngine: PhotoEngine, @unchecked Sendable {
     private let lock = NSLock()
     private var photos: [String: PhotoInfo] = [:]
     private var exported: [URL] = []
+    private var openCount = 0
 
     public init() {}
 
     /// The photos open now, by id.
     public var openIDs: Set<String> { lock.withLock { Set(photos.keys) } }
+    /// How many times a file has been opened.
+    public var opened: Int { lock.withLock { openCount } }
     /// Every file developed by `export`.
     public var exports: [URL] { lock.withLock { exported } }
 
@@ -50,7 +53,10 @@ public final class FixtureEngine: PhotoEngine, @unchecked Sendable {
 
     public func open(id: String, url: URL) throws -> PhotoInfo {
         let info = try Self.info(of: url)
-        lock.withLock { photos[id] = info }
+        lock.withLock {
+            photos[id] = info
+            openCount += 1
+        }
         return info
     }
 

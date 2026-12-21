@@ -272,7 +272,10 @@ public actor Transcript {
         return entries
     }
 
-    /// Writes a record and returns it once it is on disk.
+    /// Writes a record and returns it once the system has it: it outlives the app being closed or
+    /// stopped. It is not forced onto the storage (a sync waited up to 0.2 s on a phone just after
+    /// a photo was written); a line the system loses in a power cut is a last line cut short,
+    /// which reading drops.
     @discardableResult
     public func append(_ body: TranscriptEntry.Body) throws -> TranscriptEntry {
         let entry = TranscriptEntry(id: UUID().uuidString.lowercased(), date: now(), body: body)
@@ -285,7 +288,6 @@ public actor Transcript {
         defer { try? handle.close() }
         try handle.seekToEnd()
         try handle.write(contentsOf: line)
-        try handle.synchronize()
         entries.append(entry)
         for observer in observers.values { observer.yield(entry) }
         return entry
@@ -308,7 +310,7 @@ public actor Transcript {
     public func store(_ picture: LabeledImage) throws -> PictureRef {
         try FileManager.default.createDirectory(at: picturesFolder, withIntermediateDirectories: true)
         let name = "\(UUID().uuidString.lowercased()).jpg"
-        try picture.jpeg.write(to: picturesFolder.appending(path: name), options: .atomic)
+        try picture.jpeg.store(to: picturesFolder.appending(path: name), atomically: true)
         return PictureRef(label: picture.label, file: name, bytes: picture.jpeg.count)
     }
 

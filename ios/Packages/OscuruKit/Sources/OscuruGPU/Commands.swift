@@ -15,6 +15,8 @@ public enum Binding: Sendable {
     case storage(Texture)
     /// Data it reads or writes (`var<storage>`).
     case buffer(Buffer)
+    /// How it samples textures between their pixels (`sampler`).
+    case sampler(Sampler)
 }
 
 /// A kernel's parameters, laid out as WGSL lays out a `var<uniform>` struct. Keep such structs to
@@ -114,7 +116,7 @@ public final class Readback: @unchecked Sendable {
         switch format {
         case .rgba32Float, .r32Float, .rg32Float:
             return data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-        case .rgba16Float, .r16Float:
+        case .rgba16Float, .r16Float, .rg16Float:
             return data.withUnsafeBytes { raw in raw.bindMemory(to: UInt16.self).map(Half.float) }
         case .rgba8Unorm, .r8Unorm:
             return data.map { Float($0) / 255 }
@@ -240,6 +242,8 @@ extension GPU {
                         entry.buffer = buffer.buffer
                         entry.offset = 0
                         entry.size = UInt64(buffer.size)
+                    case .sampler(let sampler):
+                        entry.sampler = sampler.sampler
                     }
                     entries.append(entry)
                 }
@@ -342,18 +346,35 @@ extension GPU {
             let readback = collected.readback
             let row = readback.region.width * readback.format.bytesPerPixel
             var data = Data(count: row * readback.region.height)
+            let asked = DispatchTime.now().uptimeNanoseconds
+            var mappedAt = asked
             try mapped(collected.buffer) { pixels in
+                mappedAt = DispatchTime.now().uptimeNanoseconds
                 data.withUnsafeMutableBytes { out in
                     if collected.rowBytes == row {
                         out.baseAddress!.copyMemory(from: pixels, byteCount: row * readback.region.height)
                     } else {
+                        // One copy of the whole buffer first, then the rows out of that: the mapped
+                        // memory may be memory the processor doesn't cache (as on the Pixel 10 Pro,
+                        // where a 1400 card's rows copied one by one took 96–124 ms, about 48 MB/s,
+                        // and one long copy runs at about 255 MB/s).
+                        let all = UnsafeMutableRawPointer.allocate(byteCount: collected.rowBytes * readback.region.height, alignment: 64)
+                        defer { all.deallocate() }
+                        all.copyMemory(from: pixels, byteCount: collected.rowBytes * readback.region.height)
                         for y in 0..<readback.region.height {
-                            (out.baseAddress! + y * row).copyMemory(from: pixels + y * collected.rowBytes, byteCount: row)
+                            (out.baseAddress! + y * row).copyMemory(from: all + y * collected.rowBytes, byteCount: row)
                         }
                     }
                 }
             }
             readback.data = data
+            if let trace = GPU.trace {
+                // Where a read back's time goes: waiting for the buffer to map, and copying out of it
+                // (slow when the driver gives a readable buffer memory the processor doesn't cache).
+                let now = DispatchTime.now().uptimeNanoseconds
+                let times = String(format: "%.1f MB): mapped in %.1f ms, copied out in %.1f ms", Double(data.count) / 1e6, Double(mappedAt - asked) / 1e6, Double(now - mappedAt) / 1e6)
+                trace("GPU: read back \(readback.region.width)×\(readback.region.height) \(readback.format) (" + times)
+            }
             readables.give(collected.buffer)
         }
     }

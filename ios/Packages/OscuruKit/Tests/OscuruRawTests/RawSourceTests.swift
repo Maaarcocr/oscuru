@@ -187,11 +187,13 @@ import Testing
         settings.colorNoiseReduction = 25
         let preview = try source.developedSize(at: 0.25).size
         let before = try developOnGPU(source, preview, k: 4, settings)
-        let developer = try source.developer()
-        let upload = try source.upload(for: gpu, developer: developer, values: developer.values(settings))
-        let buffers = try upload.textures(gpu: gpu, RawTextures.Need(bayer: false))
-        #expect(buffers.need.cells.width < w && buffers.need.cells.height < h)
-        #expect(buffers.need.noise.width < w && buffers.need.noise.height < h)
+        // The textures are shared by every photo on the graphics processor (other suites' too), so
+        // their growth is checked on a set of this test's own.
+        var need = RawTextures.Need(width: w / 4, height: h / 4, bayer: false, reduces: true, clipped: true)
+        need.cells = (w / 8, h / 8)
+        need.votes = (w / 16, h / 16)
+        need.noise = (w / 8, h / 8)
+        let buffers = try RawTextures(gpu: gpu, need, reusing: nil)
         // At a working scale each block's change goes to the finish, not a picture of every pixel.
         #expect(buffers.chromaLevel?.width == buffers.need.noise.width)
         #expect(buffers.chromaA?.width == buffers.need.noise.width)
@@ -200,7 +202,7 @@ import Testing
         var wider = buffers.need
         wider.cells.width += 1
         wider.votes.width += 1
-        let grown = try upload.textures(gpu: gpu, wider)
+        let grown = try RawTextures(gpu: gpu, wider, reusing: buffers)
         #expect(grown.fine !== buffers.fine)
         #expect(grown.picture === buffers.picture)
         #expect(grown.chromaA === buffers.chromaA)
@@ -476,6 +478,20 @@ import Testing
         settings.luminanceSmoothing = 60
         settings.colorNoiseReduction = 60
         try compare(raw, settings: settings, mostWorkPixels: 1, tolerance: 4e-3, "in work areas")
+    }
+
+    /// A part of a picture whose colour is reduced inside its demosaic, in small work areas, at an
+    /// odd size: the colour's coarse levels come from the whole cells picture made apart from the
+    /// work areas (RawWork.cellAreas), with and without the luminance's reduction.
+    @Test func aPartWithItsColourReducedInsideTheDemosaicDevelopsAsTheReferenceDoes() throws {
+        let raw = Self.bayer(width: 701, height: 503, noise: 0.04)
+        var settings = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        settings.luminanceSmoothing = 40
+        settings.colorNoiseReduction = 70
+        let region = PixelRect(x: 237, y: 181, width: 150, height: 120)
+        try compare(raw, region: region, settings: settings, mostWorkPixels: 1, tolerance: 4e-3, "a part, both")
+        settings.luminanceSmoothing = 0
+        try compare(raw, region: region, settings: settings, mostWorkPixels: 1, tolerance: 4e-3, "a part, colour alone")
     }
 
     @Test func noiseReductionsWorkAreasReachFarEnough() throws {

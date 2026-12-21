@@ -8,6 +8,8 @@
 @group(0) @binding(1) var state: texture_2d<f32>;
 @group(0) @binding(2) var guide: texture_2d<f32>;
 @group(0) @binding(3) var output: texture_storage_2d<{{FORMAT}}, write>;
+// The detail's energy, for the gain step (noise_keep.wgsl).
+@group(0) @binding(4) var energy_out: texture_storage_2d<r32float, write>;
 
 // Each place's guide (x), the guide's variance (y), its own variance (z) and its luminance (w).
 var<workgroup> places: array<vec4f, tile_places>;
@@ -40,4 +42,5 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: 
     // a: the finest detail's variance against its pixel's own, per site.
     let z = detail * detail / (params.a[site(p)] * centre.z);
     textureStore(output, p, vec4f(next, min(z, 60000.0), 0.0, 0.0));
+    textureStore(energy_out, p, vec4f(min(z, 60000.0), 0.0, 0.0, 0.0));
 }

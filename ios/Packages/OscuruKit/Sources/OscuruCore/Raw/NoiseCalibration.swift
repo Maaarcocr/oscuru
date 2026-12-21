@@ -25,6 +25,10 @@ extension NoiseReduction {
         /// own pixels, or blocks of 2 × 2 or 4 × 4. At 2 and 4 the fine levels are those from
         /// `NoiseReduction.firstLevel(scale)` on, at spacings 1, 2… on the working picture, with no
         /// finest step (`site` and `finest` are empty).
+        ///
+        /// A Bayer picture at scale 1 has its colour reduced on the picture of its cells' colour
+        /// differences (`NoiseReduction.DemosaicColour`), whose tables are `sites`: fine levels at
+        /// spacings 1 and 2 there, and the coarse levels of its own small picture.
         package static func `for`(bayer: Bool, scale: Int = 1) -> NoiseReduction.Tables {
             switch scale {
             case 1: bayer ? .bayer : .planes
@@ -160,6 +164,74 @@ enum NoiseCalibration {
         return (0..<4).map { Float(sums[$0] / counts[$0]) }
     }
 
+    /// The tables of the picture a Bayer demosaic hands the colour's reduction (`Demosaic.Colour`):
+    /// its two fine levels and the coarse levels of its small picture, noise on one colour's samples
+    /// at a time. `side` and `margin` are that picture's, half the mosaic's; `coarseSide` is the
+    /// mosaic's and `coarseMargin` the small picture's.
+    static func sites(
+        side: Int = NoiseCalibration.side, margin: Int = NoiseCalibration.margin, coarseSide: Int = NoiseCalibration.coarseSide,
+        coarseMargin: Int = NoiseCalibration.coarseMargin
+    ) -> NoiseReduction.Tables {
+        let levels = NoiseReduction.fineLevels - 1, coarseLevels = NoiseReduction.coarseLevels
+        var detail = [[SIMD3<Float>]](repeating: [SIMD3<Float>](repeating: .zero, count: 3), count: levels), difference = detail
+        var coarseDetail = [[SIMD3<Float>]](repeating: [SIMD3<Float>](repeating: .zero, count: 3), count: coarseLevels), coarseDifference = coarseDetail
+        let mean: Float = 0.25, sigma: Float = 0.004
+        for colour in 0..<3 {
+            var deviation = SIMD3<Float>.zero
+            deviation[colour] = sigma
+            let picture = cells(side: side * 2, mean: SIMD3(repeating: mean), deviation: deviation, seed: UInt64(21 + colour))
+            var planes = [picture.y, picture.c1, picture.c2]
+            for j in 0..<levels {
+                let next = NoiseReductionPicture.smooth(planes, width: side, height: side, spacing: 1 << j)
+                for k in 0..<3 {
+                    difference[j][k][colour] = NoiseReductionPicture.differenceVariance(planes[k], width: side, height: side, spacing: 1 << j, margin: margin) / (sigma * sigma)
+                    let d = zip(planes[k], next[k]).map { $0 - $1 }
+                    detail[j][k][colour] = NoiseReductionPicture.meanSquare(d, width: side, height: side, margin: margin) / (sigma * sigma)
+                }
+                planes = next
+            }
+            let small = cells(side: coarseSide, mean: SIMD3(repeating: mean), deviation: deviation, seed: UInt64(27 + colour)).small(scale: 2)
+            planes = [small.y, small.c1, small.c2]
+            for j in 0..<coarseLevels {
+                let next = NoiseReductionPicture.smooth(planes, width: small.width, height: small.height, spacing: 1 << j)
+                for k in 0..<3 {
+                    coarseDifference[j][k][colour] =
+                        NoiseReductionPicture.differenceVariance(planes[k], width: small.width, height: small.height, spacing: 1 << j, margin: coarseMargin)
+                        / (sigma * sigma)
+                    let d = zip(planes[k], next[k]).map { $0 - $1 }
+                    coarseDetail[j][k][colour] = NoiseReductionPicture.meanSquare(d, width: small.width, height: small.height, margin: coarseMargin) / (sigma * sigma)
+                }
+                planes = next
+            }
+        }
+        return NoiseReduction.Tables(detail: detail, difference: difference, site: [], finest: [], coarseDetail: coarseDetail, coarseDifference: coarseDifference)
+    }
+
+    /// The picture of the cells' colour differences (`Demosaic.Colour`) of a flat RGGB mosaic of
+    /// `mean` with Gaussian noise of `deviation` per colour, `side` photosites a side.
+    static func cells(side: Int, mean: SIMD3<Float>, deviation: SIMD3<Float>, seed: UInt64) -> NoiseReductionPicture {
+        var picture: NoiseReductionPicture?
+        let step = Demosaic.Colour { start in
+            picture = start
+            return start
+        }
+        _ = Demosaic.bayer(mosaic(side: side, mean: mean, deviation: deviation, seed: seed), width: side, height: side, cfa: rggb, colour: step)
+        return picture!
+    }
+
+    /// A flat RGGB mosaic of `mean` with Gaussian noise of `deviation` per colour.
+    static func mosaic(side: Int, mean: SIMD3<Float>, deviation: SIMD3<Float>, seed: UInt64) -> [Float] {
+        var random = Gaussian(seed: seed)
+        var mosaic = [Float](repeating: 0, count: side * side)
+        for y in 0..<side {
+            for x in 0..<side {
+                let c = rggb.color(x, y)
+                mosaic[y * side + x] = mean[c] + deviation[c] * random.next()
+            }
+        }
+        return mosaic
+    }
+
     static let rggb = ColorFilterArray(rows: 2, columns: 2, colors: [0, 1, 1, 2])
 
     /// A flat picture of `mean` with Gaussian noise of `deviation` per colour: on the samples of an
@@ -168,19 +240,12 @@ enum NoiseCalibration {
     static func flat(
         bayer: Bool, side: Int, mean: SIMD3<Float>, deviation: SIMD3<Float>, seed: UInt64, knee: Float = Demosaic.knee, scale w: Int = 1
     ) -> NoiseReductionPicture {
-        var random = Gaussian(seed: seed)
         let n = side * side
         var rgb: [Float]
         if bayer {
-            var mosaic = [Float](repeating: 0, count: n)
-            for y in 0..<side {
-                for x in 0..<side {
-                    let c = rggb.color(x, y)
-                    mosaic[y * side + x] = mean[c] + deviation[c] * random.next()
-                }
-            }
-            rgb = Demosaic.bayer(mosaic, width: side, height: side, cfa: rggb, knee: knee)
+            rgb = Demosaic.bayer(mosaic(side: side, mean: mean, deviation: deviation, seed: seed), width: side, height: side, cfa: rggb, knee: knee)
         } else {
+            var random = Gaussian(seed: seed)
             rgb = [Float](repeating: 0, count: n * 3)
             for i in 0..<n { for c in 0..<3 { rgb[i * 3 + c] = mean[c] + deviation[c] * random.next() } }
         }
@@ -225,6 +290,7 @@ enum NoiseCalibration {
             out.append(("bayer" + suffix, tables(bayer: true, scale: w)))
             out.append(("planes" + suffix, tables(bayer: false, scale: w)))
         }
+        out.append(("sites", sites()))
         return out
     }
 

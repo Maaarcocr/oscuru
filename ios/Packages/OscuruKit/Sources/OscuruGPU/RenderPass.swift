@@ -119,7 +119,7 @@ final class RenderPass {
 
     init(
         renderer: Renderer, plan: RenderPlan, source: SceneSource, width: Int, height: Int, mattes given: MaskMattes, output: Renderer.Output,
-        transients: Transients, keepsFields: Bool = false
+        transients: Transients, keepsFields: Bool = false, developingAs framePass: RenderPass? = nil
     ) throws {
         self.renderer = renderer
         self.transients = transients
@@ -134,6 +134,9 @@ final class RenderPass {
         raw.shownAtHalfSize = k == 1
             && ReferenceRenderer.span(geometryStage, sourceWidth: source.width, sourceHeight: source.height, width: width, height: height)
                 >= RenderPlan.RawDevelopment.halfSizeSpan
+        // A first pass at the frame's own scale reads the frame's development, so the photo is
+        // developed once for both (a whole photo saved: not again with a half-size reduction).
+        if let framePass, framePass.k == k { raw = framePass.raw }
         self.raw = raw
         blocks = PixelRect(x: 0, y: 0, width: (source.width + k - 1) / k, height: (source.height + k - 1) / k)
         sampling = keepsFields ? nil : ReferenceRenderer.PreviewSampling(

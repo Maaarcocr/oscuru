@@ -36,6 +36,10 @@ struct Params {
     blocks: vec4i,
     // The work area's size in pixels.
     pixels: vec2i,
+    // The steps on a level's lattice (every 2^j-th pixel and the last: NoiseReductionPicture.Lattice):
+    // a lattice step's source, the picture or the lattice before, in places (xy); a step bringing
+    // levels back to every pixel, both lattices' places (xy, zw).
+    lattice: vec4i,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -47,10 +51,15 @@ fn site(p: vec2i) -> i32 {
 
 fn variance(m: vec3f) -> vec3f { return noise_variance(m, params.scale.xyz, params.offset.xyz); }
 
-// Lattice tiles. The 5 × 5 steps run in workgroups of 16 × 16 pixels `spacing` apart (one phase of
-// the spacing's lattice: RawWork's `lattice` dispatch), so the taps of a workgroup's pixels are the
-// 20 × 20 places around them on the same lattice, each loaded once into workgroup memory rather
-// than 25 times from the texture. Taps beyond the edge use its nearest pixel.
+// The 5 × 5 steps read their taps straight from the textures, in workgroups of 16 × 16
+// neighbouring pixels: at any spacing a workgroup's invocations read neighbouring texels for each
+// tap (on the Pixel 10 Pro this ran the edge steps up to 3.5 times faster than sharing the taps
+// through workgroup memory). Taps beyond the edge use its nearest pixel.
+//
+// Lattice tiles, for the finest luminance step only (its taps are four values wide): workgroups
+// of 16 × 16 pixels `spacing` apart (one phase of the spacing's lattice: RawWork's `lattice`
+// dispatch), whose taps are the 20 × 20 places around them on the same lattice, each loaded once
+// into workgroup memory.
 const tile_side = 16;
 const tile_span = 20;
 const tile_places = 400;
@@ -83,4 +92,13 @@ fn keep(sum: f32, centre: f32) -> f32 {
     let s = max(e - 1.0, 0.0);
     let sp = select(pow(s, params.power), s, params.power == 1.0 || s == 0.0);
     return 1.0 - params.amount + params.amount * sp / (sp + params.bar);
+}
+
+// Where place l of a lattice is on the picture or lattice before, of `count` places: every second
+// place from the first, and the last (NoiseReductionPicture.Lattice.everySecond).
+fn every_second(l: vec2i, count: vec2i) -> vec2i { return min(2 * l, count - 1); }
+
+// Pixel p's tap (kx, ky) at the spacing.
+fn direct_at(p: vec2i, kx: i32, ky: i32) -> vec2i {
+    return clamp(p + vec2i(kx - 2, ky - 2) * params.spacing, vec2i(0), params.size - 1);
 }

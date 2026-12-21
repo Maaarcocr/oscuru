@@ -71,48 +71,84 @@ package enum Highlights {
             counts = [Int](repeating: 0, count: positions * Self.bins)
         }
 
+        /// Every level `levels` can give, rising: one for each bin a pile's edge can be at, then
+        /// the level of a position without a pile. A sample's place among them says whether it
+        /// reaches a level before the level is known (`RawDeveloper.survey`).
+        static let possible: [Float] = (0..<bins).map { start + Float($0) * binWidth - 0.005 } + [0.998]
+
         /// Counts the sensor's rows `rows`, whose samples (`width` pixels of `planes`) start at
         /// `samples`.
         mutating func add(_ samples: UnsafePointer<Float>, rows: Range<Int>, width: Int, planes: Int, bayer: Bool) {
-            let size = counts.count, bins = Self.bins, start = Self.start, binWidth = Self.binWidth
+            let size = counts.count
             let pieces = min(max(rows.count / 16, 1), 64)
             var partial = [Int](repeating: 0, count: pieces * size)
             partial.withUnsafeMutableBufferPointer { out in
                 let op = out.baseAddress!
                 Demosaic.each(pieces) { piece in
-                    let counts = op + piece * size
-                    for row in (piece * rows.count / pieces)..<((piece + 1) * rows.count / pieces) {
-                        let line = samples + row * width * planes
-                        let y = rows.lowerBound + row
-                        for x in 0..<width {
-                            for p in 0..<planes {
-                                let v = line[x * planes + p]
-                                guard v >= start || !v.isFinite else { continue }
-                                let position = bayer ? (y & 1) * 2 + (x & 1) : p
-                                counts[position * bins + (v.isFinite ? min(Int((v - start) / binWidth), bins - 1) : bins - 1)] += 1
-                            }
-                        }
-                    }
+                    let part = (piece * rows.count / pieces)..<((piece + 1) * rows.count / pieces)
+                    Self.count(
+                        samples + part.lowerBound * width * planes, rows: (rows.lowerBound + part.lowerBound)..<(rows.lowerBound + part.upperBound),
+                        width: width, planes: planes, bayer: bayer, into: op + piece * size)
                 }
             }
-            for piece in 0..<pieces {
-                for i in 0..<size { counts[i] += partial[piece * size + i] }
+            for piece in 0..<pieces { partial.withUnsafeBufferPointer { add(counts: $0.baseAddress! + piece * size) } }
+        }
+
+        /// The counts of the sensor's rows `rows` (samples from `samples`) added to `counts`: each
+        /// position's bins, one position after another, as `add(counts:)` takes them.
+        static func count(_ samples: UnsafePointer<Float>, rows: Range<Int>, width: Int, planes: Int, bayer: Bool, into counts: UnsafeMutablePointer<Int>) {
+            let bins = Self.bins, start = Self.start, binWidth = Self.binWidth
+            let across = width * planes
+            @inline(__always) func count(_ v: Float, _ i: Int, _ y: Int) {
+                guard v >= start || !v.isFinite else { return }
+                let position = bayer ? (y & 1) * 2 + (i / planes & 1) : i % planes
+                counts[position * bins + (v.isFinite ? min(Int((v - start) / binWidth), bins - 1) : bins - 1)] += 1
             }
+            for row in 0..<rows.count {
+                let line = samples + row * across
+                let y = rows.lowerBound + row
+                var i = 0
+                // Sixteen samples at a time while none of them counts (few of a picture's do).
+                while i + 16 <= across {
+                    if Self.reaches(start, line + i) {
+                        for j in i..<(i + 16) { count(line[j], j, y) }
+                    }
+                    i += 16
+                }
+                while i < across {
+                    count(line[i], i, y)
+                    i += 1
+                }
+            }
+        }
+
+        /// Whether any of the sixteen samples at `samples` may reach `level` (above zero): its
+        /// size is at least the level's, or it is not a number. Whole numbers' work, which a
+        /// processor does sixteen at a time: a float's size orders as its bits do.
+        @inline(__always) static func reaches(_ level: Float, _ samples: UnsafePointer<Float>) -> Bool {
+            let below = level.bitPattern &- 1
+            var any: UInt32 = 0
+            for j in 0..<16 { any |= below &- (samples[j].bitPattern & 0x7FFF_FFFF) }
+            return any >> 31 != 0
+        }
+
+        /// Adds counts made by `count`.
+        mutating func add(counts more: UnsafePointer<Int>) {
+            for i in counts.indices { counts[i] += more[i] }
         }
 
         var levels: [Float] {
             let bins = Self.bins
             return (0..<positions).map { position in
                 let h = Array(counts[(position * bins)..<((position + 1) * bins)])
-                let fallback: Float = 0.998
                 let lower = h[0..<20].sorted()
                 let base = lower[10] + 1
                 let peakIndex = (bins - 20..<bins).max { h[$0] < h[$1] }!
                 let peak = h[peakIndex]
-                guard peak >= max(32, 5 * base) else { return fallback }
+                guard peak >= max(32, 5 * base) else { return Self.possible[bins] }
                 var edge = peakIndex
                 while edge > 0, Double(h[edge - 1]) >= 0.1 * Double(peak) { edge -= 1 }
-                return Self.start + Float(edge) * Self.binWidth - 0.005
+                return Self.possible[edge]
             }
         }
     }

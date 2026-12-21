@@ -266,6 +266,18 @@ public struct GainMap: Equatable, Sendable {
         let bottom = at(r1, c0) * (1 - fc) + at(r1, c1) * fc
         return Float(top * (1 - fr) + bottom * fr)
     }
+
+    /// Where pixel i of `count` along an axis falls among the map's points: the points before and
+    /// after it and how far between them (as `gain` finds them).
+    func place(_ i: Int, of count: Int, vertical: Bool) -> (low: Int, high: Int, fraction: Double) {
+        let (origin, spacing, points) = vertical ? (originV, spacingV, pointsV) : (originH, spacingH, pointsH)
+        let f = spacing > 0 ? ((Double(i) + 0.5) / Double(count) - origin) / spacing : 0
+        if f <= 0 || points == 1 { return (0, 0, 0) }
+        let last = Double(points - 1)
+        if f >= last { return (points - 1, points - 1, 0) }
+        let low = Int(f)
+        return (low, low + 1, f - Double(low))
+    }
 }
 
 /// A lens warp from a DNG opcode: for each plane, where a pixel of the corrected image comes from
@@ -387,6 +399,15 @@ extension RawOpcode {
         }
     }
 
+    /// Whether the opcode changes each sample from that sample alone (and its place), so that it
+    /// can run on any part of the picture on its own; the bad-pixel fixes read their neighbours.
+    package var isPointwise: Bool {
+        switch operation {
+        case .fixBadPixelsConstant, .fixBadPixelsList: return false
+        default: return true
+        }
+    }
+
     /// Applies a pointwise or local opcode to `image`, part of a stage image `bounds` big. `cfa`
     /// is the mosaic's pattern from the stage image's origin (for the bad-pixel fixes); `stage` is
     /// 1 for the stored samples (logical range 0…65535) or 2 and 3 after linearization (0…1, but
@@ -435,9 +456,48 @@ extension RawOpcode {
                 image[x, y, plane] = min(max(Float(sum * unit), stage == 1 ? 0 : -.infinity), top)
             }
         case .gainMap(let area, let map):
-            each(area) { x, y, sx, sy, plane in
-                let gain = map.gain(sx, sy, plane: plane, width: bounds.width, height: bounds.height)
-                image[x, y, plane] = min(image[x, y, plane] * gain, top)
+            // Every sample on its own, so rows run in parallel (a phone's lens shading maps cover
+            // the whole picture, four of them).
+            let rect = area.rect.intersection(RawRect(x: image.origin.x, y: image.origin.y, width: image.width, height: image.height))
+            guard !rect.isEmpty else { return }
+            let rowOffset = (rect.y - area.rect.y) % area.rowPitch
+            let firstRow = rect.y + (rowOffset == 0 ? 0 : area.rowPitch - rowOffset)
+            let columnOffset = (rect.x - area.rect.x) % area.columnPitch
+            let firstColumn = rect.x + (columnOffset == 0 ? 0 : area.columnPitch - columnOffset)
+            guard firstRow < rect.maxY else { return }
+            let rows = (rect.maxY - firstRow + area.rowPitch - 1) / area.rowPitch
+            let planes = area.plane..<min(area.plane + area.planes, image.planes)
+            let (width, imagePlanes, origin) = (image.width, image.planes, image.origin)
+            let ceiling = top
+            // Where each column falls among the map's points, worked out once rather than for
+            // every sample (the same sums as `GainMap.gain`, so the same gains).
+            let columns = (rect.maxX - firstColumn + area.columnPitch - 1) / area.columnPitch
+            let across = (0..<columns).map { map.place(firstColumn + $0 * area.columnPitch, of: bounds.width, vertical: false) }
+            image.samples.withUnsafeMutableBufferPointer { samples in
+                let base = samples.baseAddress!
+                map.gains.withUnsafeBufferPointer { g in
+                    across.withUnsafeBufferPointer { a in
+                        Demosaic.rows(rows) { row in
+                            let sy = firstRow + row * area.rowPitch
+                            let down = map.place(sy, of: bounds.height, vertical: true)
+                            for plane in planes {
+                                let mapPlane = min(plane, map.planes - 1)
+                                let row0 = g.baseAddress! + down.low * map.pointsH * map.planes + mapPlane
+                                let row1 = g.baseAddress! + down.high * map.pointsH * map.planes + mapPlane
+                                var i = ((sy - origin.y) * width + firstColumn - origin.x) * imagePlanes + plane
+                                let step = area.columnPitch * imagePlanes
+                                for c in 0..<columns {
+                                    let place = a[c]
+                                    let c0 = place.low * map.planes, c1 = place.high * map.planes, fc = place.fraction
+                                    let top = Double(row0[c0]) * (1 - fc) + Double(row0[c1]) * fc
+                                    let bottom = Double(row1[c0]) * (1 - fc) + Double(row1[c1]) * fc
+                                    base[i] = min(base[i] * Float(top * (1 - down.fraction) + bottom * down.fraction), ceiling)
+                                    i += step
+                                }
+                            }
+                        }
+                    }
+                }
             }
         case .deltaPerRow(let area, let deltas):
             each(area) { x, y, _, sy, plane in

@@ -114,6 +114,25 @@ final class RawDeveloperTests: XCTestCase {
         }
     }
 
+    /// What a camera showed beyond its file (a phone's viewfinder) brightens it after the
+    /// development, which stays the file's own, and counts as its baseline exposure.
+    func testTheCamerasBaselineExposureAddsToTheFiles() throws {
+        let width = 64, height = 48
+        let raw = TestRaw(width: width, height: height, samples: TestRaw.mosaic(width: width, height: height, black: 64) { _, _ in SIMD3(repeating: 0.2) }, black: 64)
+        let facts = try RawDeveloper(data: raw.data()).facts
+        let defaults = facts.photoDefaults
+        var shown = defaults
+        shown.baselineExposure = 1.5
+        func gain(_ plan: RenderPlan) -> Double {
+            for case .exposure(let step) in plan.stages { return step.gain }
+            return 1
+        }
+        let plain = RenderPlan(state: EditingState(defaults: defaults), defaults: defaults, aspect: 1, rawFacts: facts)
+        let brighter = RenderPlan(state: EditingState(defaults: shown), defaults: shown, aspect: 1, rawFacts: facts)
+        XCTAssertEqual(brighter.raw, plain.raw, "developed as the file says")
+        XCTAssertEqual(gain(brighter) / gain(plain), pow(2, 1.5), accuracy: 1e-9)
+    }
+
     /// Flat noisy near-black keeps its level and colour through the demosaic: an iPhone at ISO 3200
     /// under tungsten light, where the blue photosites carry the most noise after white balance.
     func testNoisyNearBlackKeepsItsLevelAndColour() {
@@ -494,9 +513,10 @@ final class RawDeveloperTests: XCTestCase {
         }
     }
 
-    /// Opening a file finds its clip levels and noise a band of rows at a time: the same as on the
-    /// whole linearized picture, whatever the bands.
-    func testTheSurveyOfTheSensorDoesNotDependOnItsBands() throws {
+    /// Opening a file finds its clip levels and noise a few rows at a time: the same as on the
+    /// whole linearized picture. The sensor that pass keeps for a graphics processor is the one
+    /// made afterwards.
+    func testTheSurveyOfTheSensorIsTheWholePicturesAndKeepsTheSameSensor() throws {
         // Noisy light at three levels down the picture, past the clip on the right.
         let width = 646, height = 615
         var state: UInt64 = 7
@@ -514,7 +534,10 @@ final class RawDeveloperTests: XCTestCase {
         }
         let mosaic = TestRaw(width: width, height: height, samples: TestRaw.mosaic(width: width, height: height, black: 64, light: light), black: 64)
         let planes = TestRaw(width: width, height: height, samples: TestRaw.planes(width: width, height: height, light: light), planes: 3, white: 65535)
-        for (name, raw) in [("mosaic", mosaic), ("three planes", planes)] {
+        // And a mosaic whose list 2 changes each sample by its place.
+        var shaded = mosaic
+        shaded.tags[TIFFTag.opcodeList2] = TestOpcodes.list([TestOpcodes.fixVignetteRadial([0.6, 0.2], centre: (0.4, 0.6))])
+        for (name, raw) in [("mosaic", mosaic), ("mosaic with a list 2", shaded), ("three planes", planes)] {
             let file = try RawFile(data: raw.data())
             let n = file.negative, stored = try file.stored()
             let whole = RawDeveloper.linearized(n, stored)
@@ -522,13 +545,74 @@ final class RawDeveloperTests: XCTestCase {
             let noise = NoiseReduction.estimate(whole, cfa: n.cfa, profile: n.noiseProfile)
             XCTAssertLessThan(levels.min()!, 0.998, "\(name): the pile at the green clip is found")
             XCTAssertEqual(Double(noise.scale.y), 2e-4, accuracy: 1e-4, "\(name): the noise is measured")
-            for bandSamples in [1, 30_000, 1 << 22] {
-                let survey = RawDeveloper.survey(n, stored, bandSamples: bandSamples)
-                XCTAssertEqual(survey.clipLevels, levels, "\(name), bands of \(bandSamples)")
-                XCTAssertEqual(survey.noise.scale, noise.scale, "\(name), bands of \(bandSamples)")
-                XCTAssertEqual(survey.noise.offset, noise.offset, "\(name), bands of \(bandSamples)")
+            let survey = RawDeveloper.survey(n, stored)
+            XCTAssertEqual(survey.clipLevels, levels, name)
+            XCTAssertEqual(survey.noise.scale, noise.scale, name)
+            XCTAssertEqual(survey.noise.offset, noise.offset, name)
+            XCTAssertNil(survey.sensor)
+            // The sensor the survey's pass keeps is the one made afterwards, and is handed out once.
+            let plain = try RawDeveloper(file: file), keeping = try RawDeveloper(file: file, layout: RawDeveloper.layout(n), keepingSensor: true)
+            XCTAssertEqual(keeping.clipLevels, plain.clipLevels, name)
+            XCTAssertEqual(keeping.noise.scale, plain.noise.scale, name)
+            XCTAssertEqual(keeping.noise.offset, plain.noise.offset, name)
+            let channels = n.planes == 1 ? 1 : 4
+            func sensor(_ developer: RawDeveloper, strip: Int) throws -> (halves: [UInt16], bits: [UInt32], any: Bool) {
+                var halves: [UInt16] = []
+                let marks = try developer.halfSensor(channels: channels, stripSamples: strip) { _, strip in halves.append(contentsOf: strip) }
+                return (halves, marks.clipped, marks.any)
+            }
+            let expected = try sensor(plain, strip: 1 << 22)
+            XCTAssertTrue(expected.any, name)
+            for strip in [30_000, 1 << 22] {
+                let made = try sensor(keeping, strip: strip)
+                XCTAssertEqual(made.halves, expected.halves, "\(name), strips of \(strip)")
+                XCTAssertEqual(made.bits, expected.bits, "\(name), strips of \(strip)")
+                XCTAssertEqual(made.any, expected.any, "\(name), strips of \(strip)")
+            }
+            // And the processor's own sensor, sample for sample.
+            let whole2 = try plain.sensor()
+            XCTAssertEqual(whole2.samples.samples.count * channels / n.planes, expected.halves.count, name)
+            for i in stride(from: 0, to: whole2.samples.samples.count, by: 7) {
+                let pixel = i / n.planes, plane = i % n.planes
+                XCTAssertEqual(expected.halves[pixel * channels + plane], Float16(whole2.samples.samples[i]).bitPattern, name)
+                XCTAssertEqual(expected.bits[i >> 5] >> UInt32(i & 31) & 1 == 1, whole2.clipped[i], name)
             }
         }
+    }
+
+    func testTheSurveysShortcutsCountAndChooseAsThePlainWays() {
+        var state: UInt64 = 11
+        func random() -> Double {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Double(state >> 11) / Double(1 << 53)
+        }
+        // A percentile found by selection is the sorted values' own, with ties and at any size.
+        for count in [1, 2, 3, 17, 300, 1001, 5000] {
+            for ties in [false, true] {
+                let values = (0..<count).map { _ in ties ? (random() * 12).rounded() : random() * random() }
+                for q in [0.0, 5, 30, 50, 99.9, 100] {
+                    XCTAssertEqual(NoiseReduction.percentile(of: values, q), NoiseReduction.percentile(values.sorted(), q), "\(count) values, \(q)")
+                }
+            }
+        }
+        // The clip histograms skip sixteen samples at a time when none counts: the same counts as
+        // sample by sample, with samples at the first bin's edge, below zero and not numbers.
+        let width = 53, height = 6
+        let odd: [Float] = [0.85, 0.8499999, -0.9, .infinity, -.infinity, .nan, 0.9999, 1.2, 7]
+        let samples = (0..<(width * height)).map { _ in random() < 0.03 ? odd[Int(random() * 9)] : Float(random() * 0.86) }
+        let bins = Highlights.ClipHistograms.bins
+        var counts = [Int](repeating: 0, count: 4 * bins), plain = counts
+        samples.withUnsafeBufferPointer { s in
+            counts.withUnsafeMutableBufferPointer { c in
+                Highlights.ClipHistograms.count(s.baseAddress!, rows: 3..<(3 + height), width: width, planes: 1, bayer: true, into: c.baseAddress!)
+            }
+        }
+        for (i, v) in samples.enumerated() where v >= Highlights.ClipHistograms.start || !v.isFinite {
+            let position = ((3 + i / width) & 1) * 2 + (i % width & 1)
+            plain[position * bins + (v.isFinite ? min(Int((v - Highlights.ClipHistograms.start) / Highlights.ClipHistograms.binWidth), bins - 1) : bins - 1)] += 1
+        }
+        XCTAssertEqual(counts, plain)
+        XCTAssertGreaterThan(counts.reduce(0, +), 10)
     }
 
     /// A developer that let go of its picture (a graphics processor holds it) decodes it again for

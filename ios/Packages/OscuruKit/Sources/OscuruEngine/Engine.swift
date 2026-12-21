@@ -71,8 +71,15 @@ public final class Engine: @unchecked Sendable {
 
   /// `models` is the app's Models folder (scripts/fetch-models.sh), for the finder
   /// (`Engine.finder(models:)`); `finder` is another to use instead.
-  public init(models: URL? = nil, finder: Finder? = nil) {
+  /// `developments`: where photos' developments are kept between openings (`DevelopmentStore`),
+  /// for this build of the app only; nil keeps none.
+  public init(models: URL? = nil, finder: Finder? = nil, developments: URL? = nil) {
     self.finder = finder ?? Self.finder(models: models)
+    if let developments {
+      let info = Bundle.main.infoDictionary ?? [:]
+      let build = "\(info["CFBundleShortVersionString"] as? String ?? "?") (\(info["CFBundleVersion"] as? String ?? "?"))"
+      DevelopmentStore.shared = DevelopmentStore(folder: developments, version: build, room: 1_000_000_000)
+    }
   }
 
   /// The app's finder: SAM 3.1 (`sam3(models:)`) for the subject, people, the sky and tapped

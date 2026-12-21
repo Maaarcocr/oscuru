@@ -72,21 +72,8 @@ public final class PhotoSession {
 
   /// What the renderer develops the photo from, at its present size, its developments kept.
   private var developerAtSize: KeptDevelopments?
-  /// What the models found in the photo ("subject", "people", "sky"), over the developed image,
-  /// searched for once each.
-  private var foundMattes: [String: Matte?] = [:]
-  /// The photo as the models see it: developed as opened, small, uncropped.
-  private var analysis: FinderPicture?
-  /// The photo as framed (`key`) for selecting objects in, kept for further selections in it.
-  private var selectionPicture: (key: String, picture: FinderPicture)?
-  /// Objects selected so far, by framing and points: their mattes over the frame.
-  private var selections: [String: Matte?] = [:]
-  /// How far each part of the photo is, estimated once, on the whole uncropped picture.
-  private var depthMap: DepthMap?
-  private var estimatedDepth = false
-  /// The depth estimate as a matte, made once: the same matte every render, so what the renderer
-  /// keeps of it framed (`FramedMattes`) is found again.
-  private var depthMatte: Matte?
+  /// What the models found in the photo, for its masks, and the pictures they looked at.
+  private let findings = PhotoFindings()
 
   private static let rawExtensions: Set<String> = [
     "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "srw", "3fr", "erf", "mos", "mrw", "x3f", "iiq", "gpr", "raw",
@@ -157,7 +144,7 @@ public final class PhotoSession {
     size = wanted
     info.width = source.width
     info.height = source.height
-    analysis = nil
+    findings.forgetAnalysis()
     developerAtSize = nil
   }
 
@@ -187,7 +174,10 @@ public final class PhotoSession {
     case .picture(let file):
       source = file.developer(orientation: orientation)
     }
-    let made = KeptDevelopments(source)
+    // A RAW file's own developments are kept on disk too, read back when it is opened again; not
+    // a shot's merged frames, which depend on more than the file.
+    let identity = frameSet == nil && ownRawDeveloper ? KeptDevelopments.identity(of: url) : nil
+    let made = KeptDevelopments(source, identity: identity)
     developerAtSize = made
     return made
   }
@@ -267,8 +257,7 @@ public final class PhotoSession {
     if case .raw(let file) = origin { file.letGo() }
     if case .picture(let file) = origin { file.letGo() }
     sources = []
-    analysis = nil
-    selectionPicture = nil
+    findings.forgetPictures()
     plans = []
   }
 
@@ -365,78 +354,27 @@ public final class PhotoSession {
   /// developed image, a tapped object over the frame `state` (as framed, `fullFrame` or not) shows,
   /// and the depth estimate. Each is looked for when a mask first needs it, then kept.
   func mattes(framing state: EditingState, defaults: PhotoDefaults, fullFrame: Bool, renderer: Renderer, finder: Finder) -> PhotoMattes {
-    PhotoMattes(
-      found: { [unowned self] kind in self.found(kind, renderer: renderer, finder: finder) },
-      object: { [unowned self] area in
-        self.selection(area, framing: state.crop, fullFrame: fullFrame, defaults: defaults, renderer: renderer, finder: finder)
-      },
-      depth: { [unowned self] in self.depthMatte(renderer: renderer, finder: finder) })
+    findings.mattes(
+      finder: finder, framing: "\(state.crop)|\(fullFrame)",
+      analysis: { [unowned self] in self.analysisPicture(renderer: renderer) },
+      framed: { [unowned self] in
+        // The photo as opened, small, framed as it is now.
+        var opened = EditingState(defaults: defaults)
+        opened.crop = state.crop
+        let plan = self.plan(opened, defaults: defaults, space: .sRGB, fullFrame: fullFrame)
+        return try? renderer.picture(plan, source: self.developer(), maxEdge: 1024)
+      })
   }
 
-  /// The subject, people or sky over the developed image; nil when there is none, or the model
+  /// How far each part of the photo is, over the whole picture as opened. Nil when the model
   /// cannot run.
-  func found(_ kind: String, renderer: Renderer, finder: Finder) -> Matte? {
-    if let known = foundMattes[kind] { return known }
-    // Looked for once there is a picture to look in: a picture that could not be drawn is looked
-    // in again next time, instead of the photo having no subject from then on.
-    guard ["subject", "people", "sky"].contains(kind), let picture = analysisPicture(renderer: renderer) else { return nil }
-    let found: ReferenceMatte?
-    switch kind {
-    case "subject": found = finder.subject(in: picture)
-    case "people": found = finder.people(in: picture)
-    default: found = finder.sky(in: picture)
-    }
-    let matte = found.map { Matte(width: $0.width, height: $0.height, values: $0.values) }
-    foundMattes[kind] = matte
-    return matte
-  }
-
-  /// The object at the area's points (without what is at its excluded points) in the photo framed
-  /// as `crop` says, as a matte over that frame. The picture is drawn once per framing; each
-  /// selection is kept. Nil when nothing is there or the model cannot run.
-  func selection(_ area: MaskArea, framing crop: Crop, fullFrame: Bool, defaults: PhotoDefaults, renderer: Renderer, finder: Finder) -> Matte? {
-    let framing = "\(crop)|\(fullFrame)"
-    let key = "\(framing)|\(area.points)|\(area.exclude)"
-    if let known = selections[key] { return known }
-    let picture: FinderPicture
-    if let saved = selectionPicture, saved.key == framing {
-      picture = saved.picture
-    } else {
-      // The photo as opened, small, framed as it is now.
-      var opened = EditingState(defaults: defaults)
-      opened.crop = crop
-      let plan = self.plan(opened, defaults: defaults, space: .sRGB, fullFrame: fullFrame)
-      guard let drawn = try? renderer.picture(plan, source: developer(), maxEdge: 1024) else { return nil }
-      picture = PhotoSession.finderPicture(drawn)
-      selectionPicture = (framing, picture)
-    }
-    let matte = finder.object(in: picture, points: area.points, exclude: area.exclude).map { Matte(width: $0.width, height: $0.height, values: $0.values) }
-    if selections.count > 32 { selections.removeAll() }
-    selections[key] = matte
-    return matte
-  }
-
-  /// How far each part of the photo is, over the whole picture as opened (before any crop, so a
-  /// crop does not change the scale). Nil when the model cannot run.
   func depth(renderer: Renderer, finder: Finder) -> DepthMap? {
-    if !estimatedDepth, let picture = analysisPicture(renderer: renderer) {
-      estimatedDepth = true
-      depthMap = finder.depth(in: picture)
-    }
-    return depthMap
-  }
-
-  /// The depth estimate as a matte, made once.
-  func depthMatte(renderer: Renderer, finder: Finder) -> Matte? {
-    if let depthMatte { return depthMatte }
-    depthMatte = depth(renderer: renderer, finder: finder).map { Matte(width: $0.width, height: $0.height, values: $0.values) }
-    return depthMatte
+    findings.depth(finder: finder) { [unowned self] in self.analysisPicture(renderer: renderer) }
   }
 
   /// The photo as the models see it: developed as opened, uncropped and unturned, at most 1024
   /// pixels on its long edge, in sRGB.
-  func analysisPicture(renderer: Renderer) -> FinderPicture? {
-    if let analysis { return analysis }
+  private func analysisPicture(renderer: Renderer) -> RenderedPicture? {
     var opened = EditingState(defaults: info.defaults)
     opened.crop = Crop()
     var plan = self.plan(opened, defaults: info.defaults, space: .sRGB)
@@ -444,21 +382,7 @@ public final class PhotoSession {
       if case .geometry = $0 { return true }
       return false
     }
-    analysis = (try? renderer.picture(plan, source: developer(), maxEdge: 1024)).map(PhotoSession.finderPicture)
-    return analysis
-  }
-
-  /// A rendered picture (RGBA, sRGB) as the models take it.
-  static func finderPicture(_ picture: RenderedPicture) -> FinderPicture {
-    var rgb = [UInt8](repeating: 0, count: picture.width * picture.height * 3)
-    picture.pixels.withUnsafeBytes { (rgba: UnsafeRawBufferPointer) in
-      for pixel in 0..<(picture.width * picture.height) {
-        rgb[pixel * 3] = rgba[pixel * 4]
-        rgb[pixel * 3 + 1] = rgba[pixel * 4 + 1]
-        rgb[pixel * 3 + 2] = rgba[pixel * 4 + 2]
-      }
-    }
-    return FinderPicture(width: picture.width, height: picture.height, rgb: rgb)
+    return try? renderer.picture(plan, source: developer(), maxEdge: 1024)
   }
 
   static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!

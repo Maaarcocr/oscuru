@@ -389,12 +389,12 @@ public final class Camera {
         Task {
             defer { saving -= 1 }
             do {
-                let file: URL
                 /// The frames the file was merged from, and one of them as taken, kept in case the
                 /// merged file cannot be opened.
                 var shot: (set: FrameSet, frames: [Data])?
                 var spare: Data?
                 let data: Data
+                var viewfinder: Double?
                 if count > 1, !device.isSimulated {
                     burst = (0, count)
                     let taken: [TakenFrame]
@@ -422,20 +422,19 @@ public final class Camera {
                         problem = .framesFailed
                     }
                 } else {
-                    data = try await device.capture(proRAW: proRAW) {
+                    let taken = try await device.capture(proRAW: proRAW) {
                         Task { @MainActor in self.shots += 1 }
                     }
+                    data = taken.data
+                    viewfinder = taken.viewfinder
+                    Library.note?("Camera: the shot's \(data.count / 1_000_000) MB reached the camera's model")
                 }
-                file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).\(device.fileExtension)")
-                try data.write(to: file)
-                defer { try? FileManager.default.removeItem(at: file) }
                 let document: PhotoDocument
                 do {
-                    document = try await library.add(from: file, framing: framing, shot: shot)
+                    document = try await library.add(data, fileExtension: device.fileExtension, framing: framing, viewfinder: viewfinder, shot: shot, opening: true)
                 } catch {
                     guard let spare else { throw error }
-                    try spare.write(to: file)
-                    document = try await library.add(from: file, framing: framing)
+                    document = try await library.add(spare, fileExtension: device.fileExtension, framing: framing, opening: true)
                     problem = .framesFailed
                 }
                 lastPhotoID = document.id

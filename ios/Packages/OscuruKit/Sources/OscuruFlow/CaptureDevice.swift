@@ -53,6 +53,21 @@ public struct LensState: Sendable {
 
 /// One RAW frame as the camera gave it: its DNG, the exposure it says it was taken at (0 where it
 /// does not say), and when, in seconds on the camera's clock.
+/// One shot as the camera took it.
+public struct TakenShot: Sendable {
+    /// The file's contents.
+    public var data: Data
+    /// How bright the viewfinder showed the scene as it was taken, its median luma (0 to 1, as
+    /// encoded), for a camera whose RAW files sit below what it shows: the photo opens as bright
+    /// (`ViewfinderMatch`). Nil where the file's own brightness is right.
+    public var viewfinder: Double?
+
+    public init(data: Data, viewfinder: Double? = nil) {
+        self.data = data
+        self.viewfinder = viewfinder
+    }
+}
+
 public struct TakenFrame: Sendable {
     public var data: Data
     public var time: Double
@@ -99,8 +114,8 @@ public protocol CaptureDevice: AnyObject {
     func apply(_ exposure: ExposureSettings, holding: Bool) async -> ExposureSettings
     /// The viewfinder follows the lens in use and which way up the phone is.
     func followRotation()
-    /// One shot, as a file's contents. `didCapture` once the shutter has closed.
-    func capture(proRAW: Bool, didCapture: @escaping @Sendable () -> Void) async throws -> Data
+    /// One shot. `didCapture` once the shutter has closed.
+    func capture(proRAW: Bool, didCapture: @escaping @Sendable () -> Void) async throws -> TakenShot
     /// A shot of several frames at one focus: `progress` with how many so far.
     func captureBurst(count: Int, bracket: Double, interval: Double, progress: @escaping @Sendable (Int) -> Void) async throws -> [TakenFrame]
 }

@@ -63,6 +63,8 @@ public final class Library {
     public private(set) var photos: [PhotoDocument] = []
     private let root: URL
     private let engine: any PhotoEngine
+    /// Photos just added whose development as they open is still being made (`create`).
+    private var developing: [String: Task<Void, Never>] = [:]
 
     public init(root: URL, engine: any PhotoEngine) {
         self.root = root
@@ -87,7 +89,7 @@ public final class Library {
 
     private func write(_ document: PhotoDocument) {
         guard let data = try? JSONEncoder().encode(document) else { return }
-        try? data.write(to: folder(document.id).appending(path: "doc.json"), options: .atomic)
+        try? data.store(to: folder(document.id).appending(path: "doc.json"), atomically: true)
         if let index = photos.firstIndex(where: { $0.id == document.id }) {
             photos[index] = document
         } else {
@@ -101,17 +103,40 @@ public final class Library {
     /// `framing` is the crop a camera zoomed between lenses framed it with; `shot`, the RAW frames
     /// the camera merged into the file, when it took more than one: they are kept beside it
     /// (`FrameSet`), so that the assistant can merge them another way.
-    public func add(from source: URL, name: String? = nil, framing: Crop? = nil, shot: (set: FrameSet, frames: [Data])? = nil) async throws -> PhotoDocument {
-        let originalFile = "original.\(source.pathExtension.isEmpty ? "img" : source.pathExtension.lowercased())"
+    public func add(
+        from source: URL, name: String? = nil, framing: Crop? = nil, viewfinder: Double? = nil, shot: (set: FrameSet, frames: [Data])? = nil,
+        opening: Bool = false
+    ) async throws -> PhotoDocument {
+        try await add(fileExtension: source.pathExtension, name: name, framing: framing, viewfinder: viewfinder, shot: shot, opening: opening) {
+            try FileManager.default.copyItem(at: source, to: $0)
+        }
+    }
+
+    /// `add(from:)` for a file in memory (a shot): written once, straight into the photo's folder,
+    /// off the main thread.
+    public func add(
+        _ contents: Data, fileExtension: String, framing: Crop? = nil, viewfinder: Double? = nil, shot: (set: FrameSet, frames: [Data])? = nil,
+        opening: Bool = false
+    ) async throws -> PhotoDocument {
+        try await add(fileExtension: fileExtension, framing: framing, viewfinder: viewfinder, shot: shot, opening: opening) {
+            try contents.store(to: $0)
+        }
+    }
+
+    private func add(
+        fileExtension: String, name: String? = nil, framing: Crop?, viewfinder: Double?, shot: (set: FrameSet, frames: [Data])?, opening: Bool,
+        put: @escaping @Sendable (URL) throws -> Void
+    ) async throws -> PhotoDocument {
+        let originalFile = "original.\(fileExtension.isEmpty ? "img" : fileExtension.lowercased())"
         let set = shot?.set
         let frames = shot?.frames ?? []
-        return try await create(name: name, framing: framing, frames: set?.frames.count) { folder in
-            try FileManager.default.copyItem(at: source, to: folder.appending(path: originalFile))
+        return try await create(name: name, framing: framing, viewfinder: viewfinder, frames: set?.frames.count, opening: opening) { folder in
+            try put(folder.appending(path: originalFile))
             if let set {
                 let kept = folder.appending(path: FrameSet.folder, directoryHint: .isDirectory)
                 try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: true)
-                for (index, frame) in frames.enumerated() { try frame.write(to: kept.appending(path: FrameSet.fileName(of: index + 1))) }
-                try JSONEncoder().encode(set).write(to: kept.appending(path: FrameSet.manifest), options: .atomic)
+                for (index, frame) in frames.enumerated() { try frame.store(to: kept.appending(path: FrameSet.fileName(of: index + 1))) }
+                try JSONEncoder().encode(set).store(to: kept.appending(path: FrameSet.manifest), atomically: true)
             }
             return originalFile
         }
@@ -120,9 +145,16 @@ public final class Library {
     /// The one way a photo comes into the library: `fill` puts its original (and anything beside it)
     /// into a new folder and returns the original's name; the photo is opened once to learn what it
     /// is and draw its thumbnail, untouched. A camera's `framing` is kept in its record and is where
-    /// its settings start; its `frames` too.
+    /// its settings start; its `frames` too. So is how much brighter than its file the camera's
+    /// `viewfinder` showed a RAW shot (`ViewfinderMatch`), found on the photo as opened here.
+    /// A photo likely `opening` next (a shot, a single photo added) is then developed as its
+    /// conversation shows it, after its thumbnail is drawn (a shot's thumbnail is what says it is
+    /// in, and a dark shot's development for the screen takes the Pixel 10 Pro most of a second);
+    /// opened, it is drawn at once (`KeepingEngine` keeps it open; an opening waits for it,
+    /// `developed`).
     private func create(
-        name: String?, framing: Crop? = nil, frames: Int? = nil, fill: @escaping @Sendable (URL) throws -> String
+        name: String?, framing: Crop? = nil, viewfinder: Double? = nil, frames: Int? = nil, opening: Bool = false,
+        fill: @escaping @Sendable (URL) throws -> String
     ) async throws -> PhotoDocument {
         let id = UUID().uuidString
         let folder = folder(id)
@@ -130,17 +162,27 @@ public final class Library {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let (originalFile, info, start, thumbnail) = try await Rendering.run(for: id) {
+                let writing = Date()
                 let originalFile = try fill(folder)
+                Library.note?("Library: wrote the original in \(Int(Date().timeIntervalSince(writing) * 1000)) ms")
                 return try engine.with(folder.appending(path: originalFile)) { session, opened in
                     var info = opened
                     if let framing { info.defaults.framing = framing }
                     info.frames = frames
+                    if let viewfinder, info.isRaw {
+                        let started = Date()
+                        if let (stops, renders) = ViewfinderMatch.stops(engine: engine, id: session, defaults: info.defaults, shown: viewfinder) {
+                            if stops != 0 { info.defaults.baselineExposure = stops }
+                            Library.note?(
+                                "Camera: matched the viewfinder's \(String(format: "%.3f", viewfinder)) with \(String(format: "%+.2f", stops)) EV more, \(renders) renders in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+                        }
+                    }
                     let start = EditingState(defaults: info.defaults)
                     let jpeg = try engine.jpeg(id: session, state: start, defaults: info.defaults, maxEdge: PhotoRenderer.thumbnailEdge, region: nil, quality: 0.8)
                     return (originalFile, info, start, jpeg)
                 }
             }
-            try thumbnail.write(to: thumbnailURL(id), options: .atomic)
+            try thumbnail.store(to: thumbnailURL(id), atomically: true)
             var document = PhotoDocument(id: id, name: name ?? "", addedAt: Date(), originalFile: originalFile, info: info, state: start)
             if name == nil {
                 // Named for when it was taken, as "1 Dec at 12:33"; the extension keeps a time like
@@ -150,12 +192,37 @@ public final class Library {
             }
             document.info.fileName = document.name
             write(document)
+            if opening {
+                let url = folder.appending(path: originalFile), defaults = info.defaults
+                developing[id] = Task {
+                    // The screen draws the new thumbnail first: begun at once, the development's
+                    // work on the graphics processor held the thumbnail back 60-100 ms on the Pixel
+                    // 10 Pro.
+                    try? await Task.sleep(for: Library.thumbnailFirst)
+                    _ = try? await Rendering.run(for: id) {
+                        try engine.with(url) { session, _ in _ = try engine.picture(id: session, state: start, defaults: defaults, edge: PhotoRenderer.cardEdge) }
+                    }
+                    self.developing[id] = nil
+                }
+            }
             return document
         } catch {
             try? FileManager.default.removeItem(at: folder)
             throw error
         }
     }
+
+    /// Waits for the development a photo just added is getting for its opening, if any: opened
+    /// meanwhile, the photo would be opened and developed a second time beside it.
+    public func developed(_ id: String) async {
+        await developing[id]?.value
+    }
+
+    /// How long a new photo's development for its opening waits for its thumbnail to be drawn.
+    nonisolated static let thumbnailFirst = Duration.milliseconds(120)
+
+    /// Where the host keeps notes for the developer (Android: logcat); any thread.
+    nonisolated(unsafe) public static var note: (@Sendable (String) -> Void)?
 
     /// Keeps the photo's settings after a change.
     public func save(id: String, state: EditingState) {
@@ -166,7 +233,7 @@ public final class Library {
 
     public func saveThumbnail(id: String, jpeg: Data) {
         guard var document = document(id) else { return }
-        try? jpeg.write(to: thumbnailURL(id), options: .atomic)
+        try? jpeg.store(to: thumbnailURL(id), atomically: true)
         document.thumbnailStamp += 1
         write(document)
     }
@@ -207,7 +274,7 @@ public final class Library {
                 let manifest = frame.deletingLastPathComponent().appending(path: FrameSet.manifest)
                 if let data = try? Data(contentsOf: manifest), var set = try? JSONDecoder().decode(FrameSet.self, from: data), set.kept {
                     set.kept = false
-                    try? JSONEncoder().encode(set).write(to: manifest, options: .atomic)
+                    try? JSONEncoder().encode(set).store(to: manifest, atomically: true)
                 }
                 try? FileManager.default.removeItem(at: frame)
             }

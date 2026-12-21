@@ -9,7 +9,7 @@ import OscuruCore
 @Observable
 public final class AppModel {
     @ObservationIgnored public let services: Services
-    public let engine: any PhotoEngine
+    public let engine: KeepingEngine
     public let library: Library
     public let account: Account
     public let styleStore: StyleStore
@@ -64,8 +64,11 @@ public final class AppModel {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         // The tables of creative profiles brought in with Lightroom presets.
         ProfileLibrary.shared.folder = root.appending(path: "profiles", directoryHint: .isDirectory)
-        engine = services.engine
-        library = Library(root: root.appending(path: "photos", directoryHint: .isDirectory), engine: services.engine)
+        // Photos closed last stay open in the engine a while, so going back and opening one again
+        // (or opening the shot just taken) doesn't read and develop it from scratch.
+        let engine = KeepingEngine(services.engine)
+        self.engine = engine
+        library = Library(root: root.appending(path: "photos", directoryHint: .isDirectory), engine: engine)
         account = Account(identity: services.identity, folder: root, server: services.server, defaults: services.store)
         styleStore = StyleStore(file: root.appending(path: "styles.json"))
         prompts = PromptStore(defaults: services.store, ideas: services.phrasebook.promptIdeas)
@@ -187,12 +190,17 @@ public final class AppModel {
             let id = "\(document.id)-\(UUID().uuidString.prefix(8))"
             let url = library.originalURL(document)
             let engine = engine
-            var info = try await Rendering.run(for: id) { try engine.open(id: id, url: url) }
+            let started = Date()
+            await library.developed(document.id)
+            let (opening, ran) = try await Rendering.run(for: id) { () throws -> (PhotoInfo, (Date, Date)) in
+                let began = Date()
+                return (try engine.open(id: id, url: url), (began, Date()))
+            }
+            var info = AppModel.recorded(opening, of: document)
             info.fileName = document.name
-            // How the camera framed it lives in the photo's record, not in the file.
-            info.defaults.framing = document.info.defaults.framing
-            info.frames = document.info.frames
+            let opened = Date()
             let transcript = try await openTranscript(for: document, original: EditingState(defaults: info.defaults))
+            let read = Date()
             if let editor = editors[document.id] {
                 // Opened twice at once: the first one won.
                 Rendering.later(for: id) { engine.close(id: id) }
@@ -202,13 +210,18 @@ public final class AppModel {
             let editor = await makeEditor(document: library.document(document.id) ?? document, renderer: renderer, transcript: transcript)
             editor.onIdle = { [weak self] in self?.releaseIfUnused(document.id) }
             editors[document.id] = editor
+            editor.drawAhead()
             if resuming, !endedOnScreen { editor.resumeIfInterrupted() }
+            Library.note?(
+                "Open: engine \(Self.ms(opened, started)) ms (began after \(Self.ms(ran.0, started)) ms, opened in \(Self.ms(ran.1, ran.0)) ms, back on the main thread after \(Self.ms(opened, ran.1)) ms), conversation \(Self.ms(read, opened)) ms, editor \(Self.ms(Date(), read)) ms")
             return editor
         } catch {
             viewers[document.id, default: 1] -= 1
             throw error
         }
     }
+
+    nonisolated private static func ms(_ end: Date, _ start: Date) -> Int { Int(end.timeIntervalSince(start) * 1000) }
 
     private func makeEditor(document: PhotoDocument, renderer: PhotoRenderer, transcript: Transcript) async -> PhotoEditor {
         let account = account
@@ -252,8 +265,16 @@ public final class AppModel {
     private func openTranscript(for document: PhotoDocument, original: EditingState) async throws -> Transcript {
         if let opening = transcripts[document.id] { return try await opening.value }
         let folder = library.conversationFolder(document.id)
-        let opening = Task { () throws -> Transcript in
+        // Off the main thread: reading and writing the file waits on storage, and the main thread may be busy (a camera closing).
+        let asked = Date()
+        let opening = Task.detached { () throws -> Transcript in
+            let started = Date()
             let transcript = try Transcript(folder: folder)
+            let read = Date()
+            defer {
+                Library.note?(
+                    "Conversation: started after \(AppModel.ms(started, asked)) ms, read in \(AppModel.ms(read, started)) ms, ready after \(AppModel.ms(Date(), read)) ms more")
+            }
             guard await transcript.isEmpty else { return transcript }
             try await transcript.append(.edit(.init(kind: .original, state: original)))
             return transcript
@@ -283,7 +304,12 @@ public final class AppModel {
             }
             viewers[id] = nil
             transcripts[id] = nil
+            let original = library.document(id).map { library.originalURL($0) }
             library.delete(id: id)
+            if let original {
+                let engine = engine
+                Rendering.later(for: id) { engine.forget(original) }
+            }
         }
     }
 
@@ -297,7 +323,7 @@ public final class AppModel {
         for file in files {
             defer { try? FileManager.default.removeItem(at: file.url) }
             do {
-                added.append(try await library.add(from: file.url, name: file.name))
+                added.append(try await library.add(from: file.url, name: file.name, opening: files.count == 1))
             } catch {
                 failures.append(String(describing: error))
             }
@@ -317,18 +343,28 @@ public final class AppModel {
         }
     }
 
-    /// Runs `work` with a renderer for a photo: its editor's while it is open, otherwise (or for
-    /// work of its `own`) one opened for the occasion.
-    private func render<T: Sendable>(_ document: PhotoDocument, own: Bool = false, _ work: @escaping @Sendable (PhotoRenderer) throws -> T) async throws -> T {
-        let open = own ? nil : editors[document.id]?.renderer
+    /// Runs `work` with a renderer for a photo: its editor's while it is open, otherwise one opened
+    /// for the occasion (one kept from a recent opening when there is: `KeepingEngine`).
+    private func render<T: Sendable>(_ document: PhotoDocument, _ work: @escaping @Sendable (PhotoRenderer) throws -> T) async throws -> T {
+        let open = editors[document.id]?.renderer
         let engine = engine
         let styles = styleStore
         let url = library.originalURL(document)
         // In the photo's turn, so a photo closing meanwhile closes after this is done.
-        return try await Rendering.run(for: open?.id ?? (own ? "own \(document.id)" : document.id)) {
+        return try await Rendering.run(for: open?.id ?? document.id) {
             if let open { return try work(open) }
-            return try PhotoRenderer.with(url, engine: engine, styles: styles, work)
+            return try PhotoRenderer.with(url, engine: engine, styles: styles, info: { AppModel.recorded($0, of: document) }, work)
         }
+    }
+
+    /// What the engine found in a photo's file, with what the photo's record keeps beside it: how
+    /// the camera framed it and how bright it showed it, and its kept frames.
+    nonisolated static func recorded(_ opened: PhotoInfo, of document: PhotoDocument) -> PhotoInfo {
+        var info = opened
+        info.defaults.framing = document.info.defaults.framing
+        info.defaults.baselineExposure = document.info.defaults.baselineExposure
+        info.frames = document.info.frames
+        return info
     }
 
     /// Every photo's conversation with the assistant in one JSON file, for the share sheet: what
@@ -375,8 +411,8 @@ public final class AppModel {
                 try await Task.detached(priority: .userInitiated) { try FileManager.default.copyItem(at: source, to: url) }.value
             } else {
                 let state = document.state
-                // On a copy of its own, so the photo's pictures keep coming while it is developed at full size.
-                try await render(document, own: true) { try $0.export(state, to: url) }
+                // From the photo as already open and developed when it is, not read again.
+                try await render(document) { try $0.export(state, to: url) }
             }
             urls.append(url)
         }
@@ -477,10 +513,8 @@ public final class AppModel {
         let id = canvas.id
         let url = library.originalURL(source)
         let engine = engine
-        var info = try await Rendering.run(for: id) { try engine.open(id: id, url: url) }
+        var info = AppModel.recorded(try await Rendering.run(for: id) { try engine.open(id: id, url: url) }, of: source)
         info.fileName = source.name
-        info.defaults.framing = source.info.defaults.framing
-        info.frames = source.info.frames
         let original = EditingState(defaults: info.defaults)
         canvas.state = original
         let transcript = try Transcript(folder: folder)

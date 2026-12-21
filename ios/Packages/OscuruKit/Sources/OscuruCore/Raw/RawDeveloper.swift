@@ -102,8 +102,10 @@ public final class RawDeveloper: Sendable {
         try self.init(file: file, layout: RawDeveloper.layout(file.negative), codecs: codecs)
     }
 
-    /// Decodes the file whose `layout` this is.
-    package init(file: RawFile, layout: Layout, codecs: RawCodecs = RawCodecs()) throws {
+    /// Decodes the file whose `layout` this is. `keepingSensor`: for a developer whose sensor a
+    /// graphics processor takes next (`halfSensor`), the survey's pass over the picture makes that
+    /// too and keeps it until it is taken, so the picture is read once.
+    package init(file: RawFile, layout: Layout, codecs: RawCodecs = RawCodecs(), keepingSensor: Bool = false) throws {
         let n = file.negative
         negative = n
         color = layout.color
@@ -111,14 +113,51 @@ public final class RawDeveloper: Sendable {
         lens = layout.lens
         facts = layout.facts
         lensOpcodes = n.lensOpcodes
+        let started = DispatchTime.now().uptimeNanoseconds
         let stored = try file.stored(codecs: codecs)
         picture = Picture(file: file, codecs: codecs, stored: stored)
-        (clipLevels, noise, medianGreen) = RawDeveloper.survey(n, stored)
+        let decoded = DispatchTime.now().uptimeNanoseconds
+        let survey = RawDeveloper.survey(n, stored, keepingSensor: keepingSensor)
+        (clipLevels, noise, medianGreen) = (survey.clipLevels, survey.noise, survey.medianGreen)
+        surveyed = Surveyed(survey.sensor)
+        reading = (decode: (decoded - started) / 1_000_000, survey: (DispatchTime.now().uptimeNanoseconds - decoded) / 1_000_000)
     }
+
+    /// How long decoding the picture and surveying it took, in milliseconds (for traces).
+    package let reading: (decode: UInt64, survey: UInt64)
 
     /// Lets go of the stored picture, for when a graphics processor holds what it needs of it: the
     /// next use on the processor decodes it again.
-    package func letGoOfPicture() { picture.letGo() }
+    package func letGoOfPicture() {
+        picture.letGo()
+        _ = surveyed.take()
+    }
+
+    /// The sensor as `halfSensor` hands it out, made by the survey's pass (`init`'s
+    /// `keepingSensor`): half floats a sample over the active area, and the samples that reached
+    /// their clip level, a bit each.
+    package struct HalfSensor: Sendable {
+        var halves: [UInt16]
+        var clipped: [UInt32]
+        var any: Bool
+    }
+
+    /// The survey's sensor, until it is taken.
+    private let surveyed: Surveyed
+
+    private final class Surveyed: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sensor: HalfSensor?
+
+        init(_ sensor: HalfSensor?) { self.sensor = sensor }
+
+        func take() -> HalfSensor? {
+            lock.withLock {
+                defer { sensor = nil }
+                return sensor
+            }
+        }
+    }
 
     /// A developer's stored picture: kept, or decoded again from the file.
     private final class Picture: @unchecked Sendable {
@@ -145,34 +184,121 @@ public final class RawDeveloper: Sendable {
         func letGo() { lock.withLock { kept = nil } }
     }
 
+    /// Rows of the sensor worked on together: whole 32-sample words of a bit a sample, whole rows
+    /// of the noise survey's blocks, and few enough to stay in a processor's cache through every
+    /// step on them.
+    static let piece = 32
+
     /// The sensor's clip levels (`Highlights.clipLevels`) and noise (`NoiseReduction.estimate`),
-    /// found in one pass over its linearized samples, a band of about `bandSamples` at a time.
-    static func survey(_ n: RawNegative, _ picture: StoredPicture, bandSamples: Int = 1 << 22)
-        -> (clipLevels: [Float], noise: NoiseReduction.Model, medianGreen: Float?)
+    /// found in one pass over its linearized samples, `piece` rows at a time, each piece
+    /// linearized once (with the rows above and below that its blocks' neighbours take) and read
+    /// by every step while it is in the processor's cache.
+    ///
+    /// `keepingSensor`: the same pass makes what `halfSensor` hands out, for a mosaic whose list 2
+    /// changes each sample on its own. A three-plane picture's halves are as large as its stored
+    /// picture (288 MB for a 48 MP one), so its sensor is made when it is asked for. Which samples
+    /// reached their clip level can't be said before the levels are known, so each sample that
+    /// reaches the lowest level there can be is kept as its place among the levels there can be
+    /// (`ClipHistograms.possible`), and marked once they are.
+    static func survey(_ n: RawNegative, _ picture: StoredPicture, keepingSensor: Bool = false)
+        -> (clipLevels: [Float], noise: NoiseReduction.Model, medianGreen: Float?, sensor: HalfSensor?)
     {
-        let w = n.activeArea.width, h = n.activeArea.height, planes = n.planes
-        var histograms = picture.isFloat ? nil : Highlights.ClipHistograms(positions: n.cfa != nil ? 4 : planes)
+        let w = n.activeArea.width, h = n.activeArea.height, planes = n.planes, bayer = n.cfa != nil
+        let row = w * planes, positions = bayer ? 4 : planes
+        var histograms = picture.isFloat ? nil : Highlights.ClipHistograms(positions: positions)
         var blocks = NoiseReduction.NoiseBlocks(width: w, height: h, planes: planes, cfa: n.cfa)
-        let step = blocks.rowsPerBlockRow, margin = blocks.margin, blockRows = blocks.blockRows
-        let perBand = max(1, bandSamples / (step * w * planes))
-        // A band's rows of blocks, the rows above and below their neighbours take, and the last
-        // band's rows past the last row of blocks.
-        var band = [Float](repeating: 0, count: ((perBand + 1) * step + 2 * margin) * w * planes)
-        var first = 0
-        band.withUnsafeMutableBufferPointer { b in
-            let bp = b.baseAddress!
-            repeat {
-                let last = min(first + perBand, blockRows)
-                let end = last == blockRows ? h : last * step
-                let rows = max(first * step - margin, 0)..<min(end + margin, h)
-                linearize(n, picture, rows: rows, into: bp)
-                histograms?.add(bp + (first * step - rows.lowerBound) * w * planes, rows: (first * step)..<end, width: w, planes: planes, bayer: n.cfa != nil)
-                if last > first { blocks.add(first..<last, samples: bp, rows: rows) }
-                first = last
-            } while first < blockRows
+        let step = blocks.rowsPerBlockRow, margin = blocks.margin, last = blocks.blockRows
+        let piece = RawDeveloper.piece, pieces = (h + piece - 1) / piece
+        let list = n.opcodes2
+        let keeps = keepingSensor && planes == 1 && list.allSatisfy(\.isPointwise)
+        // The levels there can be, rising (a floating point picture's samples never clip, but an
+        // infinite one counts as clipped).
+        let ladder: [Float] = picture.isFloat ? [.infinity] : Highlights.ClipHistograms.possible
+        let size = positions * Highlights.ClipHistograms.bins
+        var counts = [Int](repeating: 0, count: histograms == nil ? 0 : pieces * size)
+        var found = [[NoiseReduction.NoiseBlocks.Found]](repeating: [], count: pieces)
+        var places = [[UInt8]](repeating: [], count: pieces)
+        var halves = [UInt16](repeating: 0, count: keeps ? h * row : 0)
+        func blockRows(in index: Int) -> Range<Int> { min(index * piece / step, last)..<min((index + 1) * piece / step, last) }
+        let shape = blocks, counting = histograms != nil
+        counts.withUnsafeMutableBufferPointer { counts in
+            found.withUnsafeMutableBufferPointer { found in
+                places.withUnsafeMutableBufferPointer { places in
+                    halves.withUnsafeMutableBufferPointer { halves in
+                        let (cp, fp, pp, hp) = (counts.baseAddress, found.baseAddress!, places.baseAddress!, halves.baseAddress)
+                        Demosaic.each(pieces) { index in
+                            let own = (index * piece)..<min((index + 1) * piece, h)
+                            let rows = max(own.lowerBound - margin, 0)..<min(own.upperBound + margin, h)
+                            let linear = UnsafeMutablePointer<Float>.allocate(capacity: rows.count * row)
+                            defer { linear.deallocate() }
+                            linearize(n, picture, rows: rows, into: linear, alone: true)
+                            let first = linear + (own.lowerBound - rows.lowerBound) * row
+                            if counting {
+                                Highlights.ClipHistograms.count(first, rows: own, width: w, planes: planes, bayer: bayer, into: cp! + index * size)
+                            }
+                            let rowsOfBlocks = blockRows(in: index)
+                            if !rowsOfBlocks.isEmpty { fp[index] = shape.found(rowsOfBlocks, samples: linear, rows: rows, alone: true) }
+                            guard keeps else { return }
+                            let lowest = ladder[0], count = own.count * row
+                            var place: [UInt8] = []
+                            var start = 0
+                            while start < count {
+                                let end = min(start + 16, count)
+                                defer { start = end }
+                                // Past sixteen samples at once while none reaches the lowest level.
+                                if end - start == 16, !Highlights.ClipHistograms.reaches(lowest, first + start) { continue }
+                                for i in start..<end {
+                                    let v = first[i]
+                                    guard v >= lowest else { continue }
+                                    if place.isEmpty { place = [UInt8](repeating: 0, count: count) }
+                                    // How many of the levels there can be it reaches.
+                                    var k = v.isFinite ? min(Int((v - lowest) / Highlights.ClipHistograms.binWidth), ladder.count - 1) : ladder.count - 1
+                                    while k + 1 < ladder.count, v >= ladder[k + 1] { k += 1 }
+                                    while k > 0, v < ladder[k] { k -= 1 }
+                                    place[i] = UInt8(k + 1)
+                                }
+                            }
+                            pp[index] = place
+                            if list.isEmpty {
+                                halve(first, rows: own.count, width: w, planes: planes, channels: planes, into: hp! + own.lowerBound * row, alone: true)
+                            } else {
+                                var part = RawImage(
+                                    width: w, height: own.count, planes: planes, samples: Array(UnsafeBufferPointer(start: first, count: count)),
+                                    origin: (0, own.lowerBound))
+                                apply(list, to: &part, bounds: (w, h), stage: 2, negative: n)
+                                part.samples.withUnsafeBufferPointer { l in
+                                    halve(l.baseAddress!, rows: own.count, width: w, planes: planes, channels: planes, into: hp! + own.lowerBound * row, alone: true)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-        let levels = histograms?.levels ?? [Float](repeating: .infinity, count: n.cfa != nil ? 4 : planes)
-        return (levels, NoiseReduction.model(blocks.points, profile: n.noiseProfile), blocks.medianGreen)
+        for index in 0..<pieces {
+            if counting { counts.withUnsafeBufferPointer { histograms!.add(counts: $0.baseAddress! + index * size) } }
+            if !found[index].isEmpty { blocks.add(found[index], blockRows: blockRows(in: index)) }
+        }
+        let levels = histograms?.levels ?? [Float](repeating: .infinity, count: positions)
+        var sensor: HalfSensor?
+        if keeps {
+            // A sample reached its position's level when it reaches as many levels as that one is among them.
+            let needed = levels.map { level in UInt8(ladder.firstIndex(of: level)! + 1) }
+            var bits = [UInt32](repeating: 0, count: (h * row + 31) / 32)
+            var any = false
+            for index in 0..<pieces where !places[index].isEmpty {
+                let top = index * piece
+                for (i, place) in places[index].enumerated() where place > 0 {
+                    let y = top + i / row, x = i % row / planes
+                    guard place >= needed[bayer ? (y & 1) * 2 + (x & 1) : i % planes] else { continue }
+                    let sample = top * row + i
+                    bits[sample >> 5] |= 1 << UInt32(sample & 31)
+                    any = true
+                }
+            }
+            sensor = HalfSensor(halves: halves, clipped: bits, any: any)
+        }
+        return (levels, NoiseReduction.model(blocks.points, profile: n.noiseProfile), blocks.medianGreen, sensor)
     }
 
     /// A calibration or black and white can reuse the ordinary colour development
@@ -246,9 +372,12 @@ public final class RawDeveloper: Sendable {
     /// as-shot balance and the measured response chosen for it, with the development's other
     /// settings) and carries their correction to its own balance colour by colour
     /// (`NoiseReduction.Correction.carried`), so that trying other balances or black and white
-    /// doesn't develop the whole picture twice (docs/pipeline.md, stage 1). nil: its own.
+    /// doesn't develop the whole picture twice (docs/pipeline.md, stage 1). nil: its own, as
+    /// always when the reduction is made on the picture's own pixels (working scale 1), where it
+    /// is part of the demosaic.
     package func smallSettings(_ settings: RenderPlan.RawDevelopment, k: Int) -> RenderPlan.RawDevelopment? {
         let response = facts.measuredCapture?.resolve(.asShot)
+        guard noiseScale(k, shownAtHalfSize: settings.shownAtHalfSize) > 1 else { return nil }
         guard k > 1 || settings.shownAtHalfSize, !isLowLight, settings.whiteBalance != .asShot || settings.response != response else { return nil }
         var asShot = settings
         asShot.whiteBalance = .asShot
@@ -392,18 +521,31 @@ public final class RawDeveloper: Sendable {
     /// `sensor()` as half floats, `channels` a pixel (the ones past the planes zero), handed to
     /// `body` a strip of rows (about `stripSamples` samples) at a time; and which samples reached
     /// their clip level, a bit each in order, and whether any did. Only a strip is held at a time on
-    /// top of the stored picture, unless the file has an opcode list 2, which works on the whole
-    /// picture.
+    /// top of the stored picture, list 2 applied to each strip (a phone's lens shading maps change
+    /// each sample on its own), unless list 2 fixes bad pixels, which reads their neighbours: then
+    /// it works on the whole picture.
     package func halfSensor(
         channels: Int, stripSamples: Int = 1 << 22, _ body: (Range<Int>, UnsafeBufferPointer<UInt16>) throws -> Void
     ) throws -> (clipped: [UInt32], any: Bool) {
         let n = negative
         let w = n.activeArea.width, h = n.activeArea.height, planes = n.planes
-        let rowsPerStrip = max(1, stripSamples / (w * planes))
-        let whole: (samples: RawImage, clipped: [Bool])? = n.opcodes2.isEmpty ? nil : try sensor()
+        // Whole pieces of `piece` rows, so that no two pieces' samples share a word of `bits`.
+        let piece = RawDeveloper.piece
+        let rowsPerStrip = max(piece, stripSamples / (w * planes) / piece * piece)
+        let list = n.opcodes2
+        // The survey's pass made it already (a developer made `keepingSensor`, the first time).
+        if channels == planes, let made = surveyed.take() {
+            try made.halves.withUnsafeBufferPointer { halves in
+                for top in stride(from: 0, to: h, by: rowsPerStrip) {
+                    let rows = top..<min(top + rowsPerStrip, h)
+                    try body(rows, UnsafeBufferPointer(rebasing: halves[(top * w * planes)..<(rows.upperBound * w * planes)]))
+                }
+            }
+            return (made.clipped, made.any)
+        }
+        let whole: (samples: RawImage, clipped: [Bool])? = list.allSatisfy(\.isPointwise) ? nil : try sensor()
         let stored = try picture.stored()
         var bits = [UInt32](repeating: 0, count: (w * h * planes + 31) / 32)
-        var linear = [Float](repeating: 0, count: whole == nil ? rowsPerStrip * w * planes : 0)
         var halves = [UInt16](repeating: 0, count: rowsPerStrip * w * channels)
         var any = false
         let levels = clipLevels, bayer = n.cfa != nil
@@ -421,19 +563,42 @@ public final class RawDeveloper: Sendable {
                             }
                         }
                     } else {
-                        linear.withUnsafeMutableBufferPointer { l in
-                            let lp = l.baseAddress!
-                            RawDeveloper.linearize(n, stored, rows: rows, into: lp)
-                            let marked = RawDeveloper.mark(first: first, count: count, into: b.baseAddress!) { i in
-                                // Where the sample is only matters for the few that reach the lowest level.
-                                let v = lp[i - first]
-                                guard v >= lowest else { return false }
-                                let pixel = i / planes
-                                return v >= levels[bayer ? (pixel / w & 1) * 2 + (pixel % w & 1) : i % planes]
+                        // Piece by piece, each linearized, marked, list 2 applied and halved while it
+                        // is in the processor's cache (one pass over memory rather than four).
+                        let pieces = (rows.count + piece - 1) / piece
+                        var found = [Bool](repeating: false, count: pieces)
+                        let (bp, op) = (b.baseAddress!, out.baseAddress!)
+                        found.withUnsafeMutableBufferPointer { f in
+                            let fp = f.baseAddress!
+                            Demosaic.each(pieces) { index in
+                                let from = rows.lowerBound + index * piece, to = min(from + piece, rows.upperBound)
+                                var part = RawImage(width: w, height: to - from, planes: planes, origin: (0, from))
+                                let first = from * w * planes
+                                var marked = false
+                                part.samples.withUnsafeMutableBufferPointer { l in
+                                    let lp = l.baseAddress!
+                                    RawDeveloper.linearize(n, stored, rows: from..<to, into: lp, alone: true)
+                                    for i in 0..<((to - from) * w * planes) {
+                                        // Where the sample is only matters for the few that reach the lowest level.
+                                        let v = lp[i]
+                                        guard v >= lowest else { continue }
+                                        let pixel = (first + i) / planes
+                                        if v >= levels[bayer ? (pixel / w & 1) * 2 + (pixel % w & 1) : i % planes] {
+                                            bp[(first + i) >> 5] |= 1 << UInt32((first + i) & 31)
+                                            marked = true
+                                        }
+                                    }
+                                }
+                                if !list.isEmpty { RawDeveloper.apply(list, to: &part, bounds: (w, h), stage: 2, negative: n) }
+                                part.samples.withUnsafeBufferPointer { l in
+                                    RawDeveloper.halve(
+                                        l.baseAddress!, rows: to - from, width: w, planes: planes, channels: channels,
+                                        into: op + (from - rows.lowerBound) * w * channels, alone: true)
+                                }
+                                fp[index] = marked
                             }
-                            if marked { any = true }
-                            RawDeveloper.halve(lp, rows: rows.count, width: w, planes: planes, channels: channels, into: out.baseAddress!)
                         }
+                        if found.contains(true) { any = true }
                     }
                 }
             }
@@ -467,8 +632,15 @@ public final class RawDeveloper: Sendable {
     }
 
     /// `rows` rows of `width` pixels of `planes` floats as half floats, `channels` a pixel.
-    private static func halve(_ source: UnsafePointer<Float>, rows: Int, width: Int, planes: Int, channels: Int, into out: UnsafeMutablePointer<UInt16>) {
-        Demosaic.rows(rows) { row in
+    /// `alone`: on this thread (a piece of work already run in parallel with others).
+    private static func halve(
+        _ source: UnsafePointer<Float>, rows: Int, width: Int, planes: Int, channels: Int, into out: UnsafeMutablePointer<UInt16>, alone: Bool = false
+    ) {
+        Demosaic.rows(rows, alone: alone) { row in
+            guard channels != planes else {
+                for i in (row * width * planes)..<((row + 1) * width * planes) { out[i] = Float16(source[i]).bitPattern }
+                return
+            }
             for pixel in (row * width)..<((row + 1) * width) {
                 for c in 0..<channels { out[pixel * channels + c] = c < planes ? Float16(source[pixel * planes + c]).bitPattern : 0 }
             }
@@ -485,9 +657,10 @@ public final class RawDeveloper: Sendable {
         let n = negative
         let area = n.activeArea
         let bounds = (width: area.width, height: area.height)
-        var rgb = try demosaiced(v)
-        // Noise reduction, on the white-balanced camera colours.
+        // Noise reduction, on the white-balanced camera colours. On the picture's own pixels
+        // (working scale 1) it is made as the picture is demosaiced (`reduced`).
         let w = noiseScale(k, shownAtHalfSize: v.shownAtHalfSize)
+        var rgb = w == 1 ? try reduced(v) : try demosaiced(v)
         let origin = w == 1 ? (x: 0, y: 0) : blockOrigin(k, scale: w)
         var correction: NoiseReduction.Correction?
         var carried = false
@@ -506,17 +679,13 @@ public final class RawDeveloper: Sendable {
                 carried = true
             } else {
                 // The as-shot development's coarse correction, carried to this balance.
-                let start = w == 1
-                    ? NoiseReductionPicture(picture.samples, width: picture.width, height: picture.height)
-                    : NoiseReductionPicture(blocksOf: picture.samples, width: picture.width, height: picture.height, scale: w, origin: origin)
-                let tables = w == 1 ? NoiseReduction.Tables.for(bayer: n.cfa != nil) : NoiseReduction.Tables.for(bayer: n.cfa != nil, scale: w)
+                let start = NoiseReductionPicture(blocksOf: picture.samples, width: picture.width, height: picture.height, scale: w, origin: origin)
+                let tables = NoiseReduction.Tables.for(bayer: n.cfa != nil, scale: w)
                 correction = start.small(scale: w).coarse(o.reduction, model: o.noise, tables: tables).carried(from: o.balance, to: v.balance)
             }
         }
-        if carried {
+        if carried || w == 1 {
             // Reduced already.
-        } else if w == 1 {
-            NoiseReduction.apply(&rgb.samples, width: rgb.width, height: rgb.height, cfa: n.cfa, model: v.noise, parameters: v.reduction, correction: correction)
         } else {
             NoiseReduction.apply(
                 &rgb.samples, width: rgb.width, height: rgb.height, bayer: n.cfa != nil, model: v.noise, parameters: v.reduction, scale: w,
@@ -595,7 +764,14 @@ public final class RawDeveloper: Sendable {
 
     /// The picture as it reaches the noise reduction: white balanced, its clipped photosites
     /// reconstructed, demosaiced. White-balanced camera colours, three planes over the active area.
-    package func demosaiced(_ v: Values) throws -> RawImage {
+    package func demosaiced(_ v: Values) throws -> RawImage { try demosaiced(v, reducing: false) }
+
+    /// The picture with its noise reduced on its own pixels (working scale 1): a Bayer picture's as
+    /// it is demosaiced, the colour's inside the demosaic and the luminance's after it
+    /// (`NoiseReduction.demosaiced`); a picture stored as three planes after it is balanced.
+    package func reduced(_ v: Values) throws -> RawImage { try demosaiced(v, reducing: true) }
+
+    private func demosaiced(_ v: Values, reducing: Bool) throws -> RawImage {
         let n = negative
         let (sensor, clipped) = try self.sensor()
         let balance = v.balance
@@ -603,6 +779,7 @@ public final class RawDeveloper: Sendable {
             var rgb = sensor
             for i in 0..<(rgb.width * rgb.height) { for c in 0..<3 { rgb.samples[i * 3 + c] *= balance[c] } }
             Highlights.reconstruct(&rgb, clipped: clipped, cfa: nil, balance: balance, levels: v.levels)
+            if reducing { NoiseReduction.apply(&rgb.samples, width: rgb.width, height: rgb.height, model: v.noise, parameters: v.reduction) }
             return rgb
         }
         var mosaic = sensor
@@ -614,8 +791,11 @@ public final class RawDeveloper: Sendable {
             }
         }
         Highlights.reconstruct(&mosaic, clipped: clipped, cfa: cfa, balance: balance, levels: v.levels)
-        let planes = Demosaic.bayer(
-            mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa, knee: v.knee, greenBlend: v.greenBlend, noise: v.noise)
+        let planes = reducing
+            ? NoiseReduction.demosaiced(
+                mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa, knee: v.knee, greenBlend: v.greenBlend, model: v.noise,
+                parameters: v.reduction)
+            : Demosaic.bayer(mosaic.samples, width: sensor.width, height: sensor.height, cfa: cfa, knee: v.knee, greenBlend: v.greenBlend, noise: v.noise)
         return RawImage(width: sensor.width, height: sensor.height, planes: 3, samples: planes)
     }
 
@@ -632,7 +812,8 @@ public final class RawDeveloper: Sendable {
         return image
     }
 
-    static func linearize(_ n: RawNegative, _ picture: StoredPicture, rows: Range<Int>, into op: UnsafeMutablePointer<Float>) {
+    /// `alone`: on this thread (a piece of work already run in parallel with others).
+    static func linearize(_ n: RawNegative, _ picture: StoredPicture, rows: Range<Int>, into op: UnsafeMutablePointer<Float>, alone: Bool = false) {
         let area = n.activeArea
         let planes = n.planes, width = area.width
         let table = picture.isFloat ? [] : n.linearizationTable.map(Float.init)
@@ -645,7 +826,7 @@ public final class RawDeveloper: Sendable {
         // Whole numbers with neither a table nor column deltas, as phones store them: a row at a
         // time with its blacks worked out once. Anything else sample by sample.
         let plain = !picture.isFloat && table.isEmpty && black.deltaH.isEmpty && picture.planes == planes
-        Demosaic.rows(rows.count) { row in
+        Demosaic.rows(rows.count, alone: alone) { row in
             let y = rows.lowerBound + row
             let out = op + row * width * planes
             let first = ((y + area.y) * picture.width + area.x) * planes
@@ -670,7 +851,19 @@ public final class RawDeveloper: Sendable {
                         let source = stored.baseAddress! + first
                         // b: where column x's blacks start (its place in the pattern).
                         var b = 0
-                        for x in 0..<width {
+                        var x = 0
+                        // A mosaic whose pattern of blacks repeats within sixteen columns: sixteen at once.
+                        if planes == 1, 16 % pattern == 0 {
+                            withUnsafeTemporaryAllocation(of: Float.self, capacity: 16) { repeated in
+                                for j in 0..<16 { repeated[j] = blacks[j % pattern] }
+                                let s = scale[0]
+                                while x + 16 <= width {
+                                    for j in 0..<16 { out[x + j] = (Float(source[x + j]) - repeated[j]) * s }
+                                    x += 16
+                                }
+                            }
+                        }
+                        for x in x..<width {
                             for p in 0..<planes {
                                 let i = x * planes + p
                                 out[i] = (Float(source[i]) - blacks[b + p]) * scale[p]
@@ -718,6 +911,10 @@ public final class RawDeveloper: Sendable {
     /// The file's own shading applies independently of the lens profile switch.
     /// The lens corrections stage handles warps and trims.
     package func apply(_ list: [RawOpcode], to image: inout RawImage, bounds: (width: Int, height: Int), stage: Int) {
+        RawDeveloper.apply(list, to: &image, bounds: bounds, stage: stage, negative: negative)
+    }
+
+    static func apply(_ list: [RawOpcode], to image: inout RawImage, bounds: (width: Int, height: Int), stage: Int, negative: RawNegative) {
         for opcode in list {
             switch opcode.operation {
             case .warpRectilinear, .warpFisheye, .trimBounds:

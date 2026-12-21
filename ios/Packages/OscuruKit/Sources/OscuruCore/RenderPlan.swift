@@ -905,6 +905,11 @@ extension RenderPlan {
         state: EditingState, defaults: PhotoDefaults, aspect: Double, camera: String? = nil, lens: WarpRectilinear? = nil,
         orientation: Int = 1, output: Output = Output(), rawFacts: RawFacts? = nil, focalLength35mm: Double? = nil
     ) {
+        var rawFacts = rawFacts
+        // What the camera showed beyond its file counts as the file's own baseline exposure, applied
+        // after the development (`shown` in the exposure step) so the development stays the file's.
+        let shown = rawFacts != nil ? defaults.baselineExposure.flatMap { $0.isFinite ? $0 : nil } ?? 0 : 0
+        rawFacts?.baselineExposure += shown
         let camera = rawFacts?.make ?? camera
         let orientation = rawFacts?.orientation ?? orientation
         let lens = rawFacts?.lens ?? lens
@@ -983,8 +988,8 @@ extension RenderPlan {
         let offset = embedded?.offset ?? (response == nil ? camera.map { FittedModel.defaultExposure(make: $0) } ?? 0 : 0)
         let exposure = d["Exposure2012"] + offset
         let rendered = camera == nil ? RenderedExposure(d, ev: exposure) : nil
-        if exposure != 0 || rendered != nil || !localGains.isEmpty {
-            var step = Exposure(gain: rendered == nil ? pow(2, exposure) : 1, local: localGains)
+        if exposure + shown != 0 || rendered != nil || !localGains.isEmpty {
+            var step = Exposure(gain: rendered == nil ? pow(2, exposure + shown) : 1, local: localGains)
             step.rendered = rendered
             stages.append(.exposure(step))
         }

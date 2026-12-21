@@ -10,6 +10,7 @@
 @group(0) @binding(2) var luma: texture_2d<f32>;
 @group(0) @binding(3) var colours: texture_2d<f32>;
 @group(0) @binding(4) var output: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(5) var colour_sums: texture_2d<f32>;
 
 @compute @workgroup_size(16, 16)
 fn main(@builtin(global_invocation_id) id: vec3u) {
@@ -19,6 +20,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let l = textureLoad(luma, p, 0);
     let y = select(original.x, l.x + l.y, (params.flags & 1) != 0);
     let c = textureLoad(colours, p, 0);
-    let d = select(vec2f(0.0), c.xy + c.zw - original.yz, (params.flags & 4) != 0);
+    var d = vec2f(0.0);
+    if ((params.flags & 4) != 0) { d = c.xy + textureLoad(colour_sums, p, 0).xy - original.yz; }
     textureStore(output, p, vec4f(y - original.x, d, 0.0));
 }

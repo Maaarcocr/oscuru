@@ -17,6 +17,8 @@ public enum PixelFormat: Sendable, Equatable, CaseIterable {
     case rg32Float
     /// One half-float channel, read only: a raw file's mosaic (OscuruRaw).
     case r16Float
+    /// Two half-float channels, read only.
+    case rg16Float
 
     public var bytesPerPixel: Int {
         switch self {
@@ -27,11 +29,12 @@ public enum PixelFormat: Sendable, Equatable, CaseIterable {
         case .r32Float: 4
         case .rg32Float: 8
         case .r16Float: 2
+        case .rg16Float: 4
         }
     }
 
     /// Whether kernels can write it (`texture_storage_2d`). WebGPU's core formats only.
-    public var isWritable: Bool { self != .r8Unorm && self != .r16Float }
+    public var isWritable: Bool { self != .r8Unorm && self != .r16Float && self != .rg16Float }
 
     var wgpu: WGPUTextureFormat {
         switch self {
@@ -42,6 +45,7 @@ public enum PixelFormat: Sendable, Equatable, CaseIterable {
         case .r32Float: WGPUTextureFormat_R32Float
         case .rg32Float: WGPUTextureFormat_RG32Float
         case .r16Float: WGPUTextureFormat_R16Float
+        case .rg16Float: WGPUTextureFormat_RG16Float
         }
     }
 
@@ -176,4 +180,22 @@ public struct Kernel: Sendable {
     /// Its `@workgroup_size`.
     public let workgroupSize: (x: Int, y: Int, z: Int)
     public let label: String
+}
+
+/// Bilinear sampling with the edge pixels extended, for `textureSampleLevel` (a filterable
+/// texture: not 32-bit floats).
+public final class Sampler: @unchecked Sendable {
+    let sampler: WGPUSampler
+
+    init(device: WGPUDevice) throws {
+        var descriptor = CWebGPUSamplerDescriptor()
+        descriptor.magFilter = WGPUFilterMode_Linear
+        descriptor.minFilter = WGPUFilterMode_Linear
+        descriptor.addressModeU = WGPUAddressMode_ClampToEdge
+        descriptor.addressModeV = WGPUAddressMode_ClampToEdge
+        guard let made = wgpuDeviceCreateSampler(device, &descriptor) else { throw GPUError.invalid("no sampler") }
+        sampler = made
+    }
+
+    deinit { wgpuSamplerRelease(sampler) }
 }

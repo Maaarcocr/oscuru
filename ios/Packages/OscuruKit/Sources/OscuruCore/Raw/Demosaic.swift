@@ -67,12 +67,33 @@ package enum Demosaic {
         }
     }
 
+    /// A step on the picture's colour between the demosaic's green and its red and blue: the
+    /// colour's noise reduction (`NoiseReduction.DemosaicColour`).
+    ///
+    /// Once green is made at every photosite, each 2 × 2 cell of the mosaic has its red photosite's
+    /// red less the green made there and its blue photosite's blue less the green made there, in
+    /// linear light: a picture of half the size (cell (i, j) holds photosites 2i…2i + 1 and
+    /// 2j…2j + 1; a sensor of odd size has a last column or row of cells whose missing photosites
+    /// are the ones the demosaic continues the picture with). `reduce` is given that picture, R − G,
+    /// B − G and for luminance the mean of the two greens plus a quarter of both differences, and
+    /// returns it with the differences it wants; the demosaic then fills in red and blue at every
+    /// pixel from those rather than from the photosites' own. Where it reads a difference beyond
+    /// the picture, it reads the one of the photosite it continues the picture with there (`site`).
+    ///
+    /// The luminance (R + 2G + B) / 4 of every pixel stays what the demosaic gives without the step,
+    /// less `blueDetailWeight` of what the step took from the pixel's B − G: a pixel's green is its
+    /// luminance less a quarter of its two differences.
+    struct Colour {
+        var blueDetailWeight: Float = 0
+        var reduce: (NoiseReductionPicture) -> NoiseReductionPicture
+    }
+
     /// Demosaics `mosaic` (one sample per photosite, row after row) whose photosite (x, y) is behind
     /// `cfa.color(x, y)`: 0 red, 1 green, 2 blue, on the curve of `knee`. Returns red, green and blue
-    /// interleaved.
+    /// interleaved. `colour`: a step on the colour differences on the way (`Colour`).
     static func bayer(
         _ mosaic: [Float], width: Int, height: Int, cfa: ColorFilterArray, knee: Float = Demosaic.knee,
-        greenBlend: SIMD2<Float> = .zero, noise: NoiseReduction.Model? = nil
+        greenBlend: SIMD2<Float> = .zero, noise: NoiseReduction.Model? = nil, colour: Colour? = nil
     ) -> [Float] {
         precondition(cfa.isBayer && width >= 4 && height >= 4)
         let curve = Curve(knee: knee)
@@ -253,25 +274,83 @@ package enum Demosaic {
                 }
             }
         }
-        for (target, own) in [(0, 2), (2, 0)] {
-            // Fill the differences of colour `target` at the sites of colour `own`.
-            let source = target == 0 ? gr : gb
-            var filled = source
-            source.withUnsafeBufferPointer { s in
-                filled.withUnsafeMutableBufferPointer { out in
-                    let op = out.baseAddress!
-                    rows(h) { y in
-                        let ym = my(y - 1) * w, yp = my(y + 1) * w, y0 = y * w
-                        for x in 0..<w where color(x, y) == own {
-                            op[y0 + x] = 0.25 * (s[ym + mx(x - 1)] + s[ym + mx(x + 1)] + s[yp + mx(x - 1)] + s[yp + mx(x + 1)])
+        // The colour's step: the cells' differences in linear light out, and what comes back in.
+        var plainR: [Float] = [], plainB: [Float] = []
+        if let colour {
+            plainR = gr
+            plainB = gb
+            var red = 0, blue = 0
+            for k in 0..<4 {
+                if pattern[k] == 0 { red = k }
+                if pattern[k] == 2 { blue = k }
+            }
+            let cw = (width + 1) / 2, ch = (height + 1) / 2
+            var start = NoiseReductionPicture(
+                width: cw, height: ch, y: [Float](repeating: 0, count: cw * ch), c1: [Float](repeating: 0, count: cw * ch),
+                c2: [Float](repeating: 0, count: cw * ch))
+            var greens = [Float](repeating: 0, count: cw * ch * 2)
+            // The cells' red and blue photosites, in the scratch arrays.
+            @inline(__always) func places(_ cx: Int, _ cy: Int) -> (r: Int, b: Int) {
+                ((2 * cy + (red >> 1) + reach) * w + 2 * cx + (red & 1) + reach, (2 * cy + (blue >> 1) + reach) * w + 2 * cx + (blue & 1) + reach)
+            }
+            for cy in 0..<ch {
+                for cx in 0..<cw {
+                    let (r, b) = places(cx, cy)
+                    let i = cy * cw + cx
+                    let g1 = curve.inverse(green[r]), g2 = curve.inverse(green[b])
+                    let c1 = read(r % w, r / w) - g1, c2 = read(b % w, b / w) - g2
+                    start.c1[i] = c1
+                    start.c2[i] = c2
+                    start.y[i] = (g1 + g2) / 2 + (c1 + c2) / 4
+                    greens[i * 2] = g1
+                    greens[i * 2 + 1] = g2
+                }
+            }
+            let reduced = colour.reduce(start)
+            precondition(reduced.width == cw && reduced.height == ch)
+            for cy in 0..<ch {
+                for cx in 0..<cw {
+                    let (r, b) = places(cx, cy)
+                    let i = cy * cw + cx
+                    gr[r] = green[r] - curve.forward(greens[i * 2] + reduced.c1[i])
+                    gb[b] = green[b] - curve.forward(greens[i * 2 + 1] + reduced.c2[i])
+                }
+            }
+            // Beyond the picture: the differences of the photosites it is continued with.
+            for y in 0..<h {
+                for x in 0..<w where y < reach || y >= reach + height || x < reach || x >= reach + width {
+                    let s = (site(y - reach, count: height) + reach) * w + site(x - reach, count: width) + reach
+                    gr[y * w + x] = gr[s]
+                    gb[y * w + x] = gb[s]
+                }
+            }
+        }
+        // Each colour's differences at the other colour's sites, from the four diagonal neighbours.
+        func crossed(_ gr: inout [Float], _ gb: inout [Float]) {
+            for (target, own) in [(0, 2), (2, 0)] {
+                // Fill the differences of colour `target` at the sites of colour `own`.
+                let source = target == 0 ? gr : gb
+                var filled = source
+                source.withUnsafeBufferPointer { s in
+                    filled.withUnsafeMutableBufferPointer { out in
+                        let op = out.baseAddress!
+                        rows(h) { y in
+                            let ym = my(y - 1) * w, yp = my(y + 1) * w, y0 = y * w
+                            for x in 0..<w where color(x, y) == own {
+                                op[y0 + x] = 0.25 * (s[ym + mx(x - 1)] + s[ym + mx(x + 1)] + s[yp + mx(x - 1)] + s[yp + mx(x + 1)])
+                            }
                         }
                     }
                 }
+                if target == 0 { gr = filled } else { gb = filled }
             }
-            if target == 0 { gr = filled } else { gb = filled }
         }
-        // At green sites: the four neighbours, weighted as green was.
+        crossed(&gr, &gb)
+        if colour != nil { crossed(&plainR, &plainB) }
+        // At green sites: the four neighbours, weighted as green was. Red and blue of pixel i (on
+        // the curve) from the differences `gr` and `gb`, the photosite's own colour from `own`.
         var out = [Float](repeating: 0, count: width * height * 3)
+        let blueDetail = colour?.blueDetailWeight ?? 0
         f.withUnsafeBufferPointer { f in
             green.withUnsafeBufferPointer { g in
                 gr.withUnsafeBufferPointer { gr in
@@ -279,34 +358,52 @@ package enum Demosaic {
                         weights.withUnsafeBufferPointer { wt in
                             out.withUnsafeMutableBufferPointer { o in
                                 let op = o.baseAddress!
-                                rows(height) { row in
-                                    let y = row + reach
-                                    let y0 = y * w, ym = y0 - w, yp = y0 + w
-                                    for x in reach..<(reach + width) {
-                                        let i = y0 + x
-                                        let gv = g[i]
-                                        var r: Float, b: Float
-                                        switch color(x, y) {
-                                        case 0:
-                                            r = f[i]
-                                            b = gv - gb[i]
-                                        case 2:
-                                            r = gv - gr[i]
-                                            b = f[i]
-                                        default:
-                                            let wn = wt[i * 4], ws = wt[i * 4 + 1], ww = wt[i * 4 + 2], we = wt[i * 4 + 3]
-                                            let total = wn + ws + ww + we
-                                            let west = i - 1, east = i + 1, north = ym + x, south = yp + x
-                                            let dr = (wn * gr[north] + ws * gr[south] + ww * gr[west] + we * gr[east]) / total
-                                            let db = (wn * gb[north] + ws * gb[south] + ww * gb[west] + we * gb[east]) / total
-                                            r = gv - dr
-                                            b = gv - db
-                                        }
-                                        let j = (row * width + x - reach) * 3
-                                        op[j] = curve.inverse(r)
-                                        op[j + 1] = curve.inverse(gv)
-                                        op[j + 2] = curve.inverse(b)
+                                @inline(__always) func colours(
+                                    _ gr: UnsafeBufferPointer<Float>, _ gb: UnsafeBufferPointer<Float>, _ i: Int, _ x: Int, _ y: Int, own: Bool
+                                ) -> (r: Float, b: Float) {
+                                    let gv = g[i]
+                                    switch color(x, y) {
+                                    case 0: return (own ? f[i] : gv - gr[i], gv - gb[i])
+                                    case 2: return (gv - gr[i], own ? f[i] : gv - gb[i])
+                                    default:
+                                        let wn = wt[i * 4], ws = wt[i * 4 + 1], ww = wt[i * 4 + 2], we = wt[i * 4 + 3]
+                                        let total = wn + ws + ww + we
+                                        let west = i - 1, east = i + 1, north = i - w, south = i + w
+                                        let dr = (wn * gr[north] + ws * gr[south] + ww * gr[west] + we * gr[east]) / total
+                                        let db = (wn * gb[north] + ws * gb[south] + ww * gb[west] + we * gb[east]) / total
+                                        return (gv - dr, gv - db)
                                     }
+                                }
+                                func write(_ plainR: UnsafeBufferPointer<Float>?, _ plainB: UnsafeBufferPointer<Float>?) {
+                                    rows(height) { row in
+                                        let y = row + reach
+                                        for x in reach..<(reach + width) {
+                                            let i = y * w + x
+                                            let j = (row * width + x - reach) * 3
+                                            let green = curve.inverse(g[i])
+                                            guard let plainR, let plainB else {
+                                                let c = colours(gr, gb, i, x, y, own: true)
+                                                op[j] = curve.inverse(c.r)
+                                                op[j + 1] = green
+                                                op[j + 2] = curve.inverse(c.b)
+                                                continue
+                                            }
+                                            // The plain picture's luminance, the step's colour.
+                                            let p = colours(plainR, plainB, i, x, y, own: true), c = colours(gr, gb, i, x, y, own: false)
+                                            let red = curve.inverse(p.r), blue = curve.inverse(p.b)
+                                            let c1 = curve.inverse(c.r) - green, c2 = curve.inverse(c.b) - green
+                                            let luminance = (red + 2 * green + blue) / 4 - blueDetail * (blue - green - c2)
+                                            let kept = luminance - (c1 + c2) / 4
+                                            op[j] = kept + c1
+                                            op[j + 1] = kept
+                                            op[j + 2] = kept + c2
+                                        }
+                                    }
+                                }
+                                if colour != nil {
+                                    plainR.withUnsafeBufferPointer { pr in plainB.withUnsafeBufferPointer { pb in write(pr, pb) } }
+                                } else {
+                                    write(nil, nil)
                                 }
                             }
                         }
@@ -346,7 +443,11 @@ package enum Demosaic {
 
     /// Runs `body` for every row, in parallel bands (of at least 8 rows, at most 64 of them). Each
     /// row's work must touch only its own outputs.
-    static func rows(_ height: Int, _ body: (Int) -> Void) {
+    static func rows(_ height: Int, alone: Bool = false, _ body: (Int) -> Void) {
+        if alone {
+            for y in 0..<height { body(y) }
+            return
+        }
         let bands = min(max(height / 8, 1), 64)
         each(bands) { band in
             for y in (band * height / bands)..<((band + 1) * height / bands) { body(y) }

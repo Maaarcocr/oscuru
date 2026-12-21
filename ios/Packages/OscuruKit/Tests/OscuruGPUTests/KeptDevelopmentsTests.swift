@@ -72,12 +72,43 @@ import Testing
         #expect(try developed(counting.inner, part, k: 1, asShot) == first)
         #expect(kept.keptBytes == 300 * 200 * 8)
 
-        // Another scale, or another raw development, is another development.
-        _ = try developed(kept, PixelRect(x: 0, y: 0, width: 150, height: 100), k: 2, asShot)
+        // A coarser scale is averaged down from it, as the source would develop it.
+        let half = PixelRect(x: 0, y: 0, width: 150, height: 100)
+        let averaged = try developed(kept, half, k: 2, asShot)
+        #expect(counting.asked.count == 1, "averaged down, not developed again")
+        let own = try developed(counting.inner, half, k: 2, asShot)
+        #expect(zip(averaged, own).allSatisfy { abs($0 - $1) <= 2e-3 * max(1, abs($1)) })
+        // Another raw development is another development.
         _ = try developed(kept, part, k: 1, RenderPlan.RawDevelopment(whiteBalance: .temperature(kelvin: 6000, tint: 5)))
-        #expect(counting.asked.count == 3)
+        #expect(counting.asked.count == 2)
         kept.letGo()
         #expect(kept.keptBytes == 0)
+    }
+
+    @Test func aDevelopmentKeptOnDiskIsReadBackRatherThanDevelopedAgain() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "developments-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = DevelopmentStore(folder: folder, version: "build 1")
+        let asShot = RenderPlan.RawDevelopment(whiteBalance: .asShot)
+        let whole = PixelRect(x: 0, y: 0, width: 300, height: 200)
+        let first = Counting()
+        let developedFirst = try developed(KeptDevelopments(first, identity: "photo.dng", store: store), whole, k: 1, asShot)
+        #expect(first.asked.count == 1)
+        store.settle()
+
+        // Opened again: read from disk, exactly as developed.
+        let again = Counting()
+        #expect(try developed(KeptDevelopments(again, identity: "photo.dng", store: store), whole, k: 1, asShot) == developedFirst)
+        #expect(again.asked.isEmpty, "read back, not developed")
+
+        // Another file, other settings or another build: developed.
+        let other = Counting()
+        _ = try developed(KeptDevelopments(other, identity: "other.dng", store: store), whole, k: 1, asShot)
+        _ = try developed(KeptDevelopments(other, identity: "photo.dng", store: store), whole, k: 1, RenderPlan.RawDevelopment(whiteBalance: .temperature(kelvin: 6000, tint: 5)))
+        #expect(other.asked.count == 2)
+        let newBuild = Counting()
+        _ = try developed(KeptDevelopments(newBuild, identity: "photo.dng", store: DevelopmentStore(folder: folder, version: "build 2")), whole, k: 1, asShot)
+        #expect(newBuild.asked.count == 1)
     }
 
     @Test func aDiscardedRecordingCannotSupplyAnotherRender() throws {

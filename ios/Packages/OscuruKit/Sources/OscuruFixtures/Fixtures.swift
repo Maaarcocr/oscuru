@@ -296,10 +296,10 @@ public final class FixtureCamera: CaptureDevice {
     public func apply(_ exposure: ExposureSettings, holding: Bool) async -> ExposureSettings { exposure }
     public func followRotation() {}
 
-    public func capture(proRAW: Bool, didCapture: @escaping @Sendable () -> Void) async throws -> Data {
+    public func capture(proRAW: Bool, didCapture: @escaping @Sendable () -> Void) async throws -> TakenShot {
         captured += 1
         didCapture()
-        return Data("fixture \(proRAW ? "ProRAW" : "RAW") shot \(captured)".utf8)
+        return TakenShot(data: Data("fixture \(proRAW ? "ProRAW" : "RAW") shot \(captured)".utf8))
     }
 
     public func captureBurst(count: Int, bracket: Double, interval: Double, progress: @escaping @Sendable (Int) -> Void) async throws -> [TakenFrame] {

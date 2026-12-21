@@ -23,6 +23,24 @@ import Foundation
 ///   the picture. Colour noise reaches far (Lightroom's Smoothness takes away blotches tens of pixels
 ///   wide), and this way any part of the picture is developed with a margin of a few tens of pixels
 ///   and one small picture of the whole (`Correction`).
+/// - Fewer pixels for the wider fine levels. The picture's own levels after the first (taps 2 and
+///   4 apart) are worked out only on every 2nd and every 4th pixel, counted from the picture's
+///   first: taps 2^j apart from such a pixel land on such pixels, so there each level is what it
+///   would be worked out everywhere. Every other pixel takes each level from the sixteen such
+///   pixels around it (Catmull–Rom), each counted by the level's own edge-avoiding weight between
+///   the two, the weights not made to sum to one: beside an edge or in texture, where few of them
+///   are like it, the pixel keeps that share of its own value as detail of the level (`returned`).
+///   Local levels and gains go linearly between those pixels (`Lattice`).
+/// - A Bayer picture's colour is reduced inside its demosaic, at half size (`DemosaicColour`). Once
+///   the demosaic has made green at every photosite, red less the green at each red photosite and
+///   blue less the green at each blue one are a picture of half the size with one pair of colour
+///   differences from each 2 × 2 cell, free of the luminance detail a cell's own colours carry
+///   between them. Its noise is reduced there: the levels of taps 2 and 4 pixels apart are its
+///   taps 1 and 2 apart, the coarse ones come from its own small picture, and the level of taps 1
+///   apart isn't made at all, since the demosaic spreads each cell's differences over its pixels.
+///   The reduced differences go back to the demosaic, which fills in every pixel from them. The
+///   picture's luminance stays the plain demosaic's, so the luminance's levels, made after the
+///   demosaic on every pixel, see what they would without the colour's reduction.
 /// - Each level's detail is kept by a local gain: its energy over the 5 × 5 neighbourhood at the
 ///   level's spacing, against the noise the level carries there, the centre counting half so that a
 ///   lone noisy pixel doesn't vouch for itself; s = energy − 1, kept as sᵖ / (sᵖ + bar²ᵖ) (p = 1 is
@@ -45,12 +63,9 @@ package enum NoiseReduction {
     package static var levels: Int { fineLevels + coarseLevels }
     /// The coarse levels' picture is the fine levels' approximation averaged over blocks of this side.
     package static let coarseFactor = 4
-    /// How far the fine levels reach: a pixel's result depends on the picture this far around it and
-    /// no farther. The luminance's last level reaches 29 (a Bayer picture's finest level reads its
-    /// guide and its pixels' own noise 9 around, the levels after it add their taps, 4 and 8, and the
-    /// last one's gain its window, 8); the colour's guide and local levels are read from the denoised
-    /// luminance, and its levels add 2 + 4 + 8 and the last gain's window 8.
-    package static let fineReach = 29 + 2 + 4 + 8 + 8
+    /// How far the fine levels reach at the picture's own size: a pixel's result depends on the
+    /// picture this far around it and no farther (`fineReach(_:)` at 1).
+    package static var fineReach: Int { fineReach(1) }
     /// How far the coarse levels' picture reaches: the plain à trous after the fine levels.
     package static let smallReach = 2 * (1 + 2 + 4)
 
@@ -64,14 +79,46 @@ package enum NoiseReduction {
     /// blocks, and a Bayer picture's finest step goes with level 0.
     package static func firstLevel(_ w: Int) -> Int { w.trailingZeroBitCount }
 
-    /// How far the fine levels reach at working scale w, in its pixels: `fineReach` at w = 1. With n
-    /// levels and no finest step, the luminance's last level reaches 2(2ⁿ − 1) and its gain's window
-    /// 2ⁿ more; the colour's levels and last window add as much again.
+    /// How far the fine levels reach at working scale w, in its pixels: 58 at w = 1, 22 at 2 and 8
+    /// at 4. Level j (the first made there is 0) works on every 2^j-th pixel, its lattice.
+    /// - Local levels: the first reaches 2; on its lattice level j's reaches 2 · 2^j farther than
+    ///   the one before, and between lattice pixels 2^j − 1 more.
+    /// - Luminance: the first level reaches 2 (its taps), or 10 with a Bayer picture's finest step
+    ///   (its guide and its pixels' own noise, from the second local level); on its lattice level
+    ///   j reaches 2 · 2^j farther than the one before. A pixel takes it from lattice pixels up to
+    ///   2 · 2^j − 1 away, and its gain (a window of 2 · 2^j on the lattice) from ones up to
+    ///   2^j − 1 away.
+    /// - Colour: the same again from the denoised luminance, which is its guide (smoothed along,
+    ///   2 · 2^j farther a level) and its local levels' luminance.
     package static func fineReach(_ w: Int) -> Int {
-        guard w > 1 else { return fineReach }
         let n = fineLevels - firstLevel(w)
-        let level = 2 * ((1 << n) - 1) + (1 << n)
-        return 2 * level
+        func localLevels(from base: Int) -> (lattice: [Int], pixel: [Int]) {
+            var lattice = [base + 2]
+            for j in 1..<max(n, 2) { lattice.append(lattice[j - 1] + 2 * (1 << j)) }
+            return (lattice, lattice.indices.map { lattice[$0] + (1 << $0) - 1 })
+        }
+        var local = localLevels(from: 0)
+        var chain = w == 1 ? local.pixel[1] + 1 + 2 : 2
+        var shown = chain, reach = chain + 2
+        for j in 1..<n {
+            let m = 1 << j
+            chain = max(chain + 2 * m, local.lattice[j])
+            shown = max(shown, chain + 2 * m - 1, local.pixel[j])
+            reach = max(reach, shown, chain + 2 * m + m - 1)
+        }
+        local = localLevels(from: reach)
+        var guide = reach + 2
+        chain = reach + 2
+        shown = chain
+        reach = chain + 2
+        for j in 1..<n {
+            let m = 1 << j
+            chain = max(chain + 2 * m, guide + 2 * m, local.lattice[j])
+            shown = max(shown, chain + 2 * m - 1, guide + 2 * m - 1, local.pixel[j])
+            reach = max(reach, shown, chain + 2 * m + m - 1)
+            guide += 2 * m
+        }
+        return reach
     }
 
     /// How far the small picture made at working scale w reaches, in its pixels: the plain à trous
@@ -309,6 +356,19 @@ package enum NoiseReduction {
 
         var reducesLuma: Bool { lumaAmount > 0 }
         var reducesChroma: Bool { chromaAmount > 0 }
+
+        /// These settings with the colour's reduction off, and with the luminance's off.
+        var lumaOnly: Parameters {
+            var p = self
+            p.chromaAmount = 0
+            return p
+        }
+
+        var chromaOnly: Parameters {
+            var p = self
+            p.lumaAmount = 0
+            return p
+        }
     }
 
     /// The site of each place of the 2 × 2 pattern, (y % 2) · 2 + x % 2.
@@ -326,27 +386,137 @@ package enum NoiseReduction {
     // MARK: Reduction
 
     /// Reduces the noise of `rgb` (white balanced, red, green and blue interleaved) in place: the
-    /// whole picture. `cfa` is the mosaic the picture was demosaiced from, nil for pictures stored as
-    /// three planes; `model` is the noise of `rgb` itself (`Model.balanced`).
-    static func apply(_ rgb: inout [Float], width: Int, height: Int, cfa: ColorFilterArray?, model: Model, settings: RenderPlan.RawDevelopment) {
-        apply(&rgb, width: width, height: height, cfa: cfa, model: model, parameters: Parameters(settings))
+    /// whole of a picture stored as three planes. `model` is the noise of `rgb` itself
+    /// (`Model.balanced`). A Bayer picture's is reduced as it is demosaiced (`demosaiced`).
+    static func apply(_ rgb: inout [Float], width: Int, height: Int, model: Model, settings: RenderPlan.RawDevelopment) {
+        apply(&rgb, width: width, height: height, model: model, parameters: Parameters(settings))
     }
 
     /// `correction`: the coarse levels' when they are not made from this picture
     /// (RawDeveloper.smallSettings).
-    static func apply(
-        _ rgb: inout [Float], width: Int, height: Int, cfa: ColorFilterArray?, model: Model, parameters: Parameters, correction carried: Correction? = nil
-    ) {
+    static func apply(_ rgb: inout [Float], width: Int, height: Int, model: Model, parameters: Parameters, correction carried: Correction? = nil) {
         guard parameters.reducesLuma || parameters.reducesChroma else { return }
         var picture = Picture(rgb, width: width, height: height)
-        let tables = Tables.for(bayer: cfa != nil)
+        let tables = Tables.for(bayer: false)
         let correction = carried ?? picture.small().coarse(parameters, model: model, tables: tables)
         let blue = picture.c2
-        picture.reduceFine(parameters, model: model, tables: tables, sites: cfa.map { Picture.sites($0, width: width, height: height) })
+        picture.reduceFine(parameters, model: model, tables: tables, sites: nil)
         picture.add(correction, origin: (0, 0))
         picture.removeBlueDetail(from: blue, weight: parameters.blueDetailWeight)
         picture.applyShadowResponse(model, weights: parameters.shadowWeights)
         picture.write(&rgb)
+    }
+
+    /// A Bayer picture demosaiced with its noise reduced on its own pixels: `mosaic` (white
+    /// balanced, one sample per photosite behind `cfa`) through `Demosaic.bayer` on the curve of
+    /// `knee`, the colour's fine levels inside it (`DemosaicColour`), then the luminance's
+    /// reduction and the colour's coarse levels on the picture it returns. `model` is the noise of
+    /// the white-balanced samples. Returns red, green and blue interleaved.
+    static func demosaiced(
+        _ mosaic: [Float], width: Int, height: Int, cfa: ColorFilterArray, knee: Float = Demosaic.knee, greenBlend: SIMD2<Float> = .zero, model: Model,
+        parameters: Parameters
+    ) -> [Float] {
+        let colour = DemosaicColour(model: model, parameters: parameters)
+        // What the colour's coarse levels take away, made from the cells the demosaic hands out.
+        var coarse: Correction?
+        let step = Demosaic.Colour(blueDetailWeight: parameters.blueDetailWeight) { start in
+            coarse = colour.correction(start)
+            return colour.reduced(start)
+        }
+        var rgb = Demosaic.bayer(
+            mosaic, width: width, height: height, cfa: cfa, knee: knee, greenBlend: greenBlend, noise: model, colour: parameters.reducesChroma ? step : nil)
+        guard parameters.reducesLuma || parameters.reducesChroma else { return rgb }
+        // The luminance, on the picture the demosaic made: its coarse levels from that picture's
+        // small picture, its fine levels with the Bayer sites' own noise, and the two steps that
+        // tie it to the colour (`coupleDetail` by both amounts, the shadow response). The colour's
+        // coarse correction, moved to where its cells were sampled, is added with the luminance's,
+        // and what the blue's takes from the luminance with it (the fine levels' share went inside
+        // the demosaic).
+        var picture = Picture(rgb, width: width, height: height)
+        let tables = Tables.for(bayer: true)
+        var correction = picture.small().coarse(parameters.lumaOnly, model: model, tables: tables)
+        if let coarse {
+            precondition(coarse.width == correction.width && coarse.height == correction.height)
+            let placed = coarse.moved(DemosaicColour.shifts(cfa))
+            correction.c1 = placed.c1
+            correction.c2 = placed.c2
+        }
+        let blue = picture.c2
+        picture.reduceFine(parameters, model: model, tables: tables, sites: Picture.sites(cfa, width: width, height: height), colour: false)
+        picture.add(correction, origin: (0, 0))
+        picture.removeBlueDetail(from: blue, weight: parameters.blueDetailWeight)
+        picture.applyShadowResponse(model, weights: parameters.shadowWeights)
+        picture.write(&rgb)
+        return rgb
+    }
+
+    static func demosaiced(
+        _ mosaic: [Float], width: Int, height: Int, cfa: ColorFilterArray, knee: Float = Demosaic.knee, model: Model, settings: RenderPlan.RawDevelopment
+    ) -> [Float] {
+        demosaiced(mosaic, width: width, height: height, cfa: cfa, knee: knee, model: model, parameters: Parameters(settings))
+    }
+
+    /// The colour's reduction of a Bayer picture, made on the picture of its colour differences
+    /// that its demosaic hands out (`Demosaic.Colour`): one pixel per 2 × 2 cell of the mosaic,
+    /// R − G the cell's red photosite less the green the demosaic made there, B − G the same at
+    /// its blue photosite, and for a guide the luminance those give with the mean of the two
+    /// greens. Each plane is one value per cell, so the picture's noise is that of a picture at
+    /// working scale 2 with its own factors (`Tables.sites`).
+    ///
+    /// The fine levels are the colour's levels of taps 2 and 4 pixels apart (`chromaBars[1]` and
+    /// `[2]`), at taps 1 and 2 apart here, the second on its lattice: `reduced`, which the
+    /// demosaic takes back and spreads to every pixel. The coarse levels come from this picture's
+    /// own small picture (`small(scale: 2)`), the colour's alone: `correction`, which the
+    /// demosaiced picture takes at the end, as a picture reduced after its demosaic does. So only
+    /// the correction needs the whole picture, and a part of the sensor is demosaiced once. The
+    /// luminance is reduced after the demosaic, so the guide here is the luminance as the demosaic
+    /// made it.
+    package struct DemosaicColour: Sendable {
+        package var model: Model
+        package var parameters: Parameters
+
+        package init(model: Model, parameters: Parameters) {
+            self.model = model
+            self.parameters = parameters
+        }
+
+        /// What the colour's coarse levels take away from the cells' picture `start`, the whole
+        /// picture's: the size of the correction of the demosaiced picture, whose small picture
+        /// has the same blocks (four photosites a side).
+        func correction(_ start: Picture) -> Correction {
+            start.small(scale: 2).coarse(parameters.chromaOnly, model: model, tables: .sites)
+        }
+
+        /// Where a cell's R − G and B − G are sampled, from the cell's middle, in photosites: its
+        /// red and its blue photosite, half a photosite each way. The correction's blocks are
+        /// made of cells as if each sat at its middle, so each difference's correction is moved
+        /// that far before the picture takes it (`Correction.moved`).
+        static func shifts(_ cfa: ColorFilterArray) -> (c1: SIMD2<Float>, c2: SIMD2<Float>) {
+            var out = (c1: SIMD2<Float>.zero, c2: SIMD2<Float>.zero)
+            for y in 0..<2 {
+                for x in 0..<2 {
+                    let at = SIMD2(Float(x) - 0.5, Float(y) - 0.5)
+                    if cfa.color(x, y) == 0 { out.c1 = at }
+                    if cfa.color(x, y) == 2 { out.c2 = at }
+                }
+            }
+            return out
+        }
+
+        /// `start` with its colour differences reduced by the fine levels.
+        func reduced(_ start: Picture) -> Picture {
+            let p = parameters.chromaOnly
+            guard p.reducesChroma else { return start }
+            let tables = Tables.sites
+            let levels = NoiseReduction.fineLevels - 1
+            var picture = start
+            (picture.c1, picture.c2) = Picture.reduceChroma(
+                start.c1, start.c2, guide: start.y, levels: levels, means: start.means(levels, lattices: true), detail: tables.detail,
+                difference: tables.difference, rangeLuma: p.chromaRangeLuma, rangeColour: p.chromaRangeColour,
+                bars: Array(p.chromaBars[1..<NoiseReduction.fineLevels]), amount: p.chromaAmount, power: p.chromaPower, model: model, width: start.width,
+                height: start.height)
+            return picture
+        }
     }
 
     /// The reduction made at working scale w (2 or 4) of `rgb` (white balanced, interleaved, the whole
@@ -436,6 +606,36 @@ package enum NoiseReduction {
                 out.c1[i] = red - green2
                 out.c2[i] = blue - green2
             }
+            return out
+        }
+
+        /// This correction with its R − G and its B − G as they are `shifts` away (in the pixels
+        /// of a picture at working scale 1, a quarter of a block each): each block takes the
+        /// plane's value that far back, by Catmull–Rom among the blocks, the edges' repeated. So a
+        /// picture reads all three planes at one place.
+        func moved(_ shifts: (c1: SIMD2<Float>, c2: SIMD2<Float>)) -> Correction {
+            func moved(_ plane: [Float], by shift: SIMD2<Float>) -> [Float] {
+                let f = Float(NoiseReduction.coarseFactor)
+                let xs = (0..<width).map { Picture.catmullRom(at: Float($0) - shift.x / f, count: width) }
+                let ys = (0..<height).map { Picture.catmullRom(at: Float($0) - shift.y / f, count: height) }
+                var out = plane
+                for y in 0..<height {
+                    let (rows, wy) = ys[y]
+                    for x in 0..<width {
+                        let (columns, wx) = xs[x]
+                        var sum: Float = 0
+                        for a in 0..<4 {
+                            let r = Int(rows[a]) * width
+                            sum += wy[a] * (wx[0] * plane[r + Int(columns[0])] + wx[1] * plane[r + Int(columns[1])] + wx[2] * plane[r + Int(columns[2])] + wx[3] * plane[r + Int(columns[3])])
+                        }
+                        out[y * width + x] = sum
+                    }
+                }
+                return out
+            }
+            var out = self
+            out.c1 = moved(c1, by: shifts.c1)
+            out.c2 = moved(c2, by: shifts.c2)
             return out
         }
 
@@ -622,15 +822,181 @@ extension NoiseReductionPicture {
     }
 
     /// The local levels for each step: `levels[j]` is the picture's plain à trous after j + 1
-    /// smoothings, as luminance and colour differences (`levels.count` = `count`).
-    func means(_ count: Int) -> [[[Float]]] {
-        var out: [[[Float]]] = []
-        var m = [y, c1, c2]
+    /// smoothings, as luminance and colour differences (`levels.count` = `count`). With `lattices`,
+    /// level j on its lattice alone (every 2^j-th pixel): the level before on those places, smoothed
+    /// among them, which away from the picture's edges is the same sum; at the edges each lattice
+    /// extends its own nearest place.
+    func means(_ count: Int, lattices: Bool = false) -> [Lattice] {
+        var out: [Lattice] = []
+        var m = Lattice(planes: [y, c1, c2], width: width, height: height, step: 1)
         for j in 0..<count {
-            m = Self.smooth(m, width: width, height: height, spacing: 1 << j)
+            if lattices, j > 0 { m = m.everySecond }
+            m.planes = Self.smooth(m.planes, width: m.width, height: m.height, spacing: (1 << j) / m.step)
             out.append(m)
         }
         return out
+    }
+
+    // MARK: Lattices
+
+    /// Planes on every `step`-th pixel of a picture, counted from its first, and on its last along
+    /// each axis: the picture goes on past its edge repeating its last pixel, as it does for every
+    /// tap, and the lattice has the first place there too. `width` × `height` places, along an axis
+    /// of n pixels those at min(i · step, n − 1) for i up to ⌈(n − 1) / step⌉. Without that last
+    /// place the pixels after the last lattice pixel (up to step − 1 of them) would all take its
+    /// level alone, and it most of its taps from itself: patches of colour along the right and
+    /// bottom edges of a noisy picture.
+    struct Lattice {
+        var planes: [[Float]]
+        var width: Int
+        var height: Int
+        var step: Int
+
+        /// Every second place of these from the first, and the last.
+        var everySecond: Lattice {
+            let hw = width / 2 + 1, hh = height / 2 + 1
+            let halved = planes.map { plane -> [Float] in
+                var o = [Float](repeating: 0, count: hw * hh)
+                for y in 0..<hh { for x in 0..<hw { o[y * hw + x] = plane[min(2 * y, height - 1) * width + min(2 * x, width - 1)] } }
+                return o
+            }
+            return Lattice(planes: halved, width: hw, height: hh, step: step * 2)
+        }
+
+        /// The planes on the lattice of `step` (this one, or every second pixel as often as it takes).
+        func on(_ step: Int) -> Lattice {
+            var out = self
+            while out.step < step { out = out.everySecond }
+            return out
+        }
+
+        /// The planes at every pixel of the `width` × `height` picture, linearly between the lattice's
+        /// places.
+        func everywhere(width w: Int, height h: Int) -> [[Float]] {
+            guard step > 1 else { return planes }
+            let xs = Self.between(w, lattice: width, step: step), ys = Self.between(h, lattice: height, step: step)
+            return planes.map { plane in
+                var out = [Float](repeating: 0, count: w * h)
+                plane.withUnsafeBufferPointer { s in
+                    out.withUnsafeMutableBufferPointer { op in
+                        let ob = op.baseAddress!
+                        Demosaic.rows(h) { y in
+                            let (r0, r1, ty) = ys[y]
+                            for x in 0..<w {
+                                let (x0, x1, tx) = xs[x]
+                                let top = s[r0 * width + x0] + tx * (s[r0 * width + x1] - s[r0 * width + x0])
+                                let bottom = s[r1 * width + x0] + tx * (s[r1 * width + x1] - s[r1 * width + x0])
+                                ob[y * w + x] = top + ty * (bottom - top)
+                            }
+                        }
+                    }
+                }
+                return out
+            }
+        }
+
+        /// For each of `count` pixels along an axis: the lattice place at or before it, the next,
+        /// and how far between them it is (in steps: the place past the edge counts as a whole
+        /// step from the one before).
+        static func between(_ count: Int, lattice: Int, step: Int) -> [(Int, Int, Float)] {
+            (0..<count).map { i in (i / step, min(i / step + 1, lattice - 1), Float(i % step) / Float(step)) }
+        }
+
+        /// For each of `count` pixels along an axis: the four lattice pixels Catmull–Rom reads
+        /// around it (clamped to the lattice) and their weights. On a lattice pixel that is itself
+        /// alone.
+        static func around(_ count: Int, lattice: Int, step: Int) -> [(SIMD4<Int32>, SIMD4<Float>)] {
+            (0..<count).map { i in
+                let k = i / step, t = Float(i % step) / Float(step)
+                let t2 = t * t, t3 = t2 * t
+                let w = SIMD4((-t3 + 2 * t2 - t) / 2, (3 * t3 - 5 * t2 + 2) / 2, (-3 * t3 + 4 * t2 + t) / 2, (t3 - t2) / 2)
+                return (SIMD4<Int32>((0..<4).map { Int32(min(max(k - 1 + $0, 0), lattice - 1)) }), w)
+            }
+        }
+    }
+
+    /// What a level made on a lattice takes from every pixel. `shown` is the picture before the
+    /// level at every pixel, `from` and `to` the level's picture before and after it on the
+    /// lattice. For each of the sixteen lattice pixels q around pixel p (Catmull–Rom weights s),
+    /// with the level's own edge-avoiding weight between the two, r = exp(−(shown(p) − from(q))² /
+    /// (2 range² rangeVariance(p))): Σ s r (shown(p) − to(q)), the weights not made to sum to one.
+    /// Where every q is like p that is p less the level brought up; a q unlike p counts for
+    /// nothing, and p keeps that share of its own value as detail of this level. On a lattice
+    /// pixel it is from − to.
+    static func returned(
+        _ shown: [Float], from: [Float], to: [Float], lattice: Lattice, rangeVariance rv: [Float], range: Float, width: Int, height: Int
+    ) -> [Float] {
+        let xs = Lattice.around(width, lattice: lattice.width, step: lattice.step), ys = Lattice.around(height, lattice: lattice.height, step: lattice.step)
+        let scale = -1 / (2 * range * range), gw = lattice.width
+        var out = [Float](repeating: 0, count: width * height)
+        shown.withUnsafeBufferPointer { sp in
+            from.withUnsafeBufferPointer { fp in
+                to.withUnsafeBufferPointer { tp in
+                    rv.withUnsafeBufferPointer { rp in
+                        out.withUnsafeMutableBufferPointer { op in
+                            let ob = op.baseAddress!
+                            Demosaic.rows(height) { y in
+                                let (rows, wy) = ys[y]
+                                for x in 0..<width {
+                                    let (columns, wx) = xs[x]
+                                    let i = y * width + x
+                                    let c = sp[i], s = scale / rp[i]
+                                    var acc: Float = 0
+                                    for a in 0..<4 {
+                                        for b in 0..<4 {
+                                            let q = Int(rows[a]) * gw + Int(columns[b])
+                                            let d = c - fp[q]
+                                            acc += wy[a] * wx[b] * exp(s * d * d) * (c - tp[q])
+                                        }
+                                    }
+                                    ob[i] = acc
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /// `returned` for the two colour differences, which share their weights: the level's own, on
+    /// the guide (`guide` at every pixel against `fromGuide` on the lattice) and on both colour
+    /// differences.
+    static func returnedColour(
+        _ a: [Float], _ b: [Float], guide: [Float], fromA: [Float], _ fromB: [Float], fromGuide: [Float], toA: [Float], _ toB: [Float], lattice: Lattice,
+        lumaVariance rvY: [Float], aVariance rvA: [Float], bVariance rvB: [Float], lumaRange: Float, colourRange: Float, width: Int, height: Int
+    ) -> ([Float], [Float]) {
+        let xs = Lattice.around(width, lattice: lattice.width, step: lattice.step), ys = Lattice.around(height, lattice: lattice.height, step: lattice.step)
+        let lumaScale = -1 / (2 * lumaRange * lumaRange), colourScale = -1 / (4 * colourRange * colourRange), gw = lattice.width
+        var outA = [Float](repeating: 0, count: width * height), outB = outA
+        outA.withUnsafeMutableBufferPointer { oa in
+            outB.withUnsafeMutableBufferPointer { ob in
+                let oab = oa.baseAddress!, obb = ob.baseAddress!
+                Demosaic.rows(height) { y in
+                    let (rows, wy) = ys[y]
+                    for x in 0..<width {
+                        let (columns, wx) = xs[x]
+                        let i = y * width + x
+                        let g0 = guide[i], a0 = a[i], b0 = b[i]
+                        let sy = lumaScale / rvY[i], sa = colourScale / rvA[i], sb = colourScale / rvB[i]
+                        var accA: Float = 0, accB: Float = 0
+                        for u in 0..<4 {
+                            for v in 0..<4 {
+                                let q = Int(rows[u]) * gw + Int(columns[v])
+                                let dg = g0 - fromGuide[q], da = a0 - fromA[q], db = b0 - fromB[q]
+                                let w = wy[u] * wx[v] * exp(sy * dg * dg + sa * da * da + sb * db * db)
+                                accA += w * (a0 - toA[q])
+                                accB += w * (b0 - toB[q])
+                            }
+                        }
+                        oab[i] = accA
+                        obb[i] = accB
+                    }
+                }
+            }
+        }
+        return (outA, outB)
     }
 
     /// The model's variance per colour at a local level given as luminance and colour differences.
@@ -642,38 +1008,74 @@ extension NoiseReductionPicture {
     // MARK: Two scales
 
     /// The coarse levels' picture, from this picture at working scale w (`NoiseReduction.apply`;
-    /// 1, the picture's own pixels): the plain à trous approximation after its fine levels, averaged
-    /// over blocks of 4 / w (the last row and column of blocks over the pixels there are), so a
-    /// quarter of the whole picture's size either way.
+    /// 1, the picture's own pixels): the plain à trous approximation after its n fine levels
+    /// averaged over blocks of 4 / w = 2ⁿ⁻¹, made as a pyramid: n − 1 times a B3 smoothing then
+    /// 2 × 2 means (`halved`), then one B3 smoothing of the result. Away from the picture's edges
+    /// that is the same sum as the à trous levels at full size followed by the blocks' means (a
+    /// smoothing at spacing 2s followed by keeping every second pixel is the smoothing at spacing s
+    /// of the kept pixels, and the block mean factors into 2 × 2 means), on 1 + ¼ + 1⁄16 of the
+    /// pixels rather than 3; at the edges each size extends its own nearest pixel.
     func small(scale w: Int = 1) -> NoiseReductionPicture {
-        var planes = [y, c1, c2]
-        for j in 0..<(NoiseReduction.fineLevels - NoiseReduction.firstLevel(w)) {
-            planes = Self.smooth(planes, width: width, height: height, spacing: 1 << j)
+        var planes = [y, c1, c2], width = width, height = height
+        for _ in 1..<(NoiseReduction.fineLevels - NoiseReduction.firstLevel(w)) {
+            (planes, width, height) = Self.halved(planes, width: width, height: height)
         }
-        let f = NoiseReduction.coarseFactor / w
-        let sw = (width + f - 1) / f, sh = (height + f - 1) / f
+        planes = Self.smooth(planes, width: width, height: height, spacing: 1)
+        return NoiseReductionPicture(width: width, height: height, y: planes[0], c1: planes[1], c2: planes[2])
+    }
+
+    /// The B3 smoothing (each pixel's nearest extending the edges), then the means of 2 × 2 blocks
+    /// (the last row and column of blocks over the pixels there are): half the size. Along each
+    /// axis a whole block's mean of two smoothed pixels is one sum of six taps, (1 5 10 10 5 1) / 32
+    /// from 2 before the block's first pixel; a block of one pixel is that pixel's smoothing.
+    static func halved(_ planes: [[Float]], width: Int, height: Int) -> ([[Float]], Int, Int) {
+        let hw = (width + 1) / 2, hh = (height + 1) / 2
+        let (xs, xw) = halvingTaps(width), (ys, yw) = halvingTaps(height)
         let out = planes.map { plane -> [Float] in
-            var o = [Float](repeating: 0, count: sw * sh)
-            plane.withUnsafeBufferPointer { p in
+            var rows = [Float](repeating: 0, count: hw * height), o = [Float](repeating: 0, count: hw * hh)
+            plane.withUnsafeBufferPointer { s in
+                rows.withUnsafeMutableBufferPointer { rp in
+                    let rb = rp.baseAddress!
+                    Demosaic.rows(height) { y in
+                        let row = y * width
+                        for x in 0..<hw {
+                            var a: Float = 0
+                            for k in 0..<6 { a += xw[x * 6 + k] * s[row + Int(xs[x * 6 + k])] }
+                            rb[y * hw + x] = a
+                        }
+                    }
+                }
+            }
+            rows.withUnsafeBufferPointer { r in
                 o.withUnsafeMutableBufferPointer { op in
                     let ob = op.baseAddress!
-                    Demosaic.rows(sh) { by in
-                        for bx in 0..<sw {
-                            var s: Float = 0, n: Float = 0
-                            for y in (by * f)..<min((by + 1) * f, height) {
-                                for x in (bx * f)..<min((bx + 1) * f, width) {
-                                    s += p[y * width + x]
-                                    n += 1
-                                }
-                            }
-                            ob[by * sw + bx] = s / n
+                    Demosaic.rows(hh) { y in
+                        for x in 0..<hw {
+                            var a: Float = 0
+                            for k in 0..<6 { a += yw[y * 6 + k] * r[Int(ys[y * 6 + k]) * hw + x] }
+                            ob[y * hw + x] = a
                         }
                     }
                 }
             }
             return o
         }
-        return NoiseReductionPicture(width: sw, height: sh, y: out[0], c1: out[1], c2: out[2])
+        return (out, hw, hh)
+    }
+
+    /// Each half-size place's six taps along an axis of `count` pixels, and their weights.
+    static func halvingTaps(_ count: Int) -> ([Int32], [Float]) {
+        let half = (count + 1) / 2
+        var indices = [Int32](repeating: 0, count: half * 6), weights = [Float](repeating: 0, count: half * 6)
+        let pair: [Float] = [1 / 32, 5 / 32, 10 / 32, 10 / 32, 5 / 32, 1 / 32]
+        for i in 0..<half {
+            let whole = 2 * i + 1 < count
+            for k in 0..<6 {
+                indices[i * 6 + k] = Int32(min(max(2 * i + k - 2, 0), count - 1))
+                weights[i * 6 + k] = whole ? pair[k] : (k < 5 ? NoiseReduction.taps[k] : 0)
+            }
+        }
+        return (indices, weights)
     }
 
     /// The coarse levels on the small picture: what they take away from it.
@@ -705,18 +1107,20 @@ extension NoiseReductionPicture {
         return out
     }
 
-    /// The fine levels from `first` on (at spacings 1, 2… on this picture), luminance then colour.
-    /// `sites`: a Bayer picture's own, for its finest step (level 0 only).
-    mutating func reduceFine(_ p: Parameters, model: Model, tables: Tables, sites: [UInt8]?, first: Int = 0) {
+    /// The fine levels from `first` on (at spacings 1, 2… on this picture, each after the first on
+    /// its lattice), luminance then colour. `sites`: a Bayer picture's own, for its finest step
+    /// (level 0 only). `colour` false: the colour was reduced already (inside a Bayer picture's
+    /// demosaic), and only follows the luminance's detail here (`coupleDetail`).
+    mutating func reduceFine(_ p: Parameters, model: Model, tables: Tables, sites: [UInt8]?, first: Int = 0, colour: Bool = true) {
         let levels = NoiseReduction.fineLevels - first
         let sites = first == 0 ? sites : nil
         var detail: [Float] = []
         if p.reducesLuma {
-            let means = self.means(levels)
+            let means = self.means(levels, lattices: true)
             var finest: [Float]?
             if let sites {
                 finest = [Float](repeating: 0, count: width * height)
-                let local = means[1]
+                let local = means[1].everywhere(width: width, height: height)
                 for i in 0..<(width * height) {
                     let s = Self.variance(model, local[0][i], local[1][i], local[2][i])
                     finest![i] = max((tables.site[Int(sites[i])] * s).sum(), 1e-20)
@@ -727,56 +1131,14 @@ extension NoiseReductionPicture {
                 bars: Array(p.lumaBars[first..<NoiseReduction.fineLevels]), amount: p.lumaAmount, power: p.lumaPower, model: model, width: width,
                 height: height, finest: finest.map { ($0, sites!, tables.finest) })
         }
-        if p.reducesChroma {
+        if p.reducesChroma, colour {
             // The colour's local levels and guide come from the denoised luminance.
             (c1, c2) = Self.reduceChroma(
-                c1, c2, guide: y, levels: levels, means: means(levels), detail: tables.detail, difference: tables.difference, rangeLuma: p.chromaRangeLuma,
-                rangeColour: p.chromaRangeColour, bars: Array(p.chromaBars[first..<NoiseReduction.fineLevels]), amount: p.chromaAmount,
-                power: p.chromaPower, model: model, width: width, height: height)
-            if sites != nil { smoothBayerEdges(amount: p.chromaAmount, model: model) }
+                c1, c2, guide: y, levels: levels, means: means(levels, lattices: true), detail: tables.detail, difference: tables.difference,
+                rangeLuma: p.chromaRangeLuma, rangeColour: p.chromaRangeColour, bars: Array(p.chromaBars[first..<NoiseReduction.fineLevels]),
+                amount: p.chromaAmount, power: p.chromaPower, model: model, width: width, height: height)
         }
         if p.jointAmount > 0 { coupleDetail(detail, model: model, amount: p.jointAmount, excessBlue: sites == nil ? 0 : model.excessBlueNoise) }
-    }
-
-    /// A noisy Bayer site repeated beyond the frame can look like a patch of
-    /// colour. In the two rows or columns missing taps, estimate chroma from
-    /// the available samples. Keep changes larger than the sensor noise.
-    mutating func smoothBayerEdges(amount: Float, model: Model) {
-        let taps = NoiseReduction.taps
-        // Defer writes so every tap sees the same image, including at corners.
-        var updates: [(Int, SIMD2<Float>)] = []
-        func estimate(_ x: Int, _ row: Int, _ edge: Int) {
-            let i = row * width + x
-            var total = SIMD3<Float>.zero
-            for v in max(row - 2, 0)...min(row + 2, height - 1) {
-                for u in max(x - 2, 0)...min(x + 2, width - 1) {
-                    let j = v * width + u
-                    total += SIMD3(c1[j], c2[j], 1) * (taps[u - x + 2] * taps[v - row + 2])
-                }
-            }
-            let local = SIMD2(c1[i], c2[i])
-            let delta = SIMD2(total.x, total.y) / total.z - local
-            let s = Self.variance(model, y[i], local.x, local.y)
-            let variance = SIMD2(max(s.x + s.y, 1e-14), max(s.z + s.y, 1e-14))
-            let energy = (delta * delta / variance).sum() * 0.5
-            let weight: Float = edge == 0 ? amount : 0.5 * amount
-            updates.append((i, local + delta * (weight * (4 / (4 + energy)))))
-        }
-        for row in 0..<height {
-            let edge = min(row, height - 1 - row)
-            if edge < 2 || width <= 4 {
-                for x in 0..<width { estimate(x, row, min(edge, x, width - 1 - x)) }
-            } else {
-                estimate(0, row, 0)
-                estimate(1, row, 1)
-                estimate(width - 2, row, 1)
-                estimate(width - 1, row, 0)
-            }
-        }
-        for (i, value) in updates {
-            c1[i] = value.x
-            c2[i] = value.y
-        }
     }
 
     /// Holding R − G and B − G constant while Y varies makes saturated shadows flicker
@@ -869,7 +1231,11 @@ extension NoiseReductionPicture {
     /// 4k + 1.5, both from the first block's start.
     static func catmullRom(_ i: Int, count: Int, scale: Int = 1) -> (SIMD4<Int32>, SIMD4<Float>) {
         let f = Float(NoiseReduction.coarseFactor)
-        let u = (Float(scale * i) + Float(scale - 1) / 2 - (f - 1) / 2) / f
+        return catmullRom(at: (Float(scale * i) + Float(scale - 1) / 2 - (f - 1) / 2) / f, count: count)
+    }
+
+    /// The four places Catmull–Rom reads around `u` among `count` (clamped to them), and their weights.
+    static func catmullRom(at u: Float, count: Int) -> (SIMD4<Int32>, SIMD4<Float>) {
         let k = Int(u.rounded(.down))
         let t = u - Float(k)
         let t2 = t * t, t3 = t2 * t
@@ -881,23 +1247,31 @@ extension NoiseReductionPicture {
     // MARK: Luminance
 
     /// The luminance levels: each an edge-avoiding step whose range follows the noise its
-    /// differences carry, and its detail kept by the gain. `finest`: for Bayer pictures, each pixel's
-    /// own noise and site and the sites' factors, for the finest level.
+    /// differences carry, and its detail kept by the gain. Level j is made on the lattice its local
+    /// levels are on (`means[j]`: every pixel, or every 2^j-th, at spacing 1 there), from the level
+    /// before on those pixels; a level made on fewer pixels than the picture's is brought to every
+    /// pixel by `returned`, its gain linearly. `finest`: for Bayer pictures, each pixel's own noise
+    /// and site and the sites' factors, for the finest level.
     static func reduceLuma(
-        _ start: [Float], levels: Int, means: [[[Float]]], detail eta: [[SIMD3<Float>]], difference dif: [[SIMD3<Float>]], range: Float, bars: [Float],
+        _ start: [Float], levels: Int, means: [Lattice], detail eta: [[SIMD3<Float>]], difference dif: [[SIMD3<Float>]], range: Float, bars: [Float],
         amount: Float, power: Float, model: Model, width: Int, height: Int, finest: (variance: [Float], sites: [UInt8], factors: [Float])? = nil
     ) -> (reduced: [Float], detail: [Float]) {
         let n = width * height
-        var c = start
+        // The picture at every pixel, and the level's on its lattice.
+        var shown = start
+        var c = Lattice(planes: [start], width: width, height: height, step: 1)
         var detailSum = [Float](repeating: 0, count: n)
-        var next = detailSum, z = detailSum, detail = detailSum, rv = detailSum, vd = detailSum
         for j in 0..<levels {
+            if j > 0 { c = c.on(means[j].step) }
+            let gw = c.width, gh = c.height, gn = gw * gh, spacing = (1 << j) / c.step
+            let from = c.planes[0]
+            var next = [Float](repeating: 0, count: gn), z = next, detail = next
             if j == 0, let finest {
-                Self.finestLuma(c, variance: finest.variance, range: range, width: width, height: height, into: &next)
+                Self.finestLuma(from, variance: finest.variance, range: range, width: width, height: height, into: &next)
                 let suppression = model.siteSuppression(amount: amount)
                 for i in 0..<n {
                     let site = Int(finest.sites[i])
-                    detail[i] = c[i] - next[i]
+                    detail[i] = from[i] - next[i]
                     z[i] = detail[i] * detail[i] / (finest.factors[site] * finest.variance[i])
                     // Keep the original energies for the neighbours. Protect detail above eight σ.
                     detail[i] *= 1 - suppression[site] * (64 / (64 + min(z[i], 60000)))
@@ -905,22 +1279,40 @@ extension NoiseReductionPicture {
             } else {
                 let local = means[j]
                 let d = dif[j][0], e = eta[j][0]
-                for i in 0..<n {
-                    let s = Self.variance(model, local[0][i], local[1][i], local[2][i])
+                var rv = next
+                for i in 0..<gn {
+                    let s = Self.variance(model, local.planes[0][i], local.planes[1][i], local.planes[2][i])
                     rv[i] = max((d * s).sum(), 1e-20)
-                    vd[i] = max((e * s).sum(), 1e-20)
+                    z[i] = max((e * s).sum(), 1e-20)
                 }
-                Self.edgeAvoiding(c, guide: c, rangeVariance: rv, range: range, spacing: 1 << j, width: width, height: height, into: &next)
-                for i in 0..<n {
-                    detail[i] = c[i] - next[i]
-                    z[i] = detail[i] * detail[i] / vd[i]
+                Self.edgeAvoiding(from, guide: from, rangeVariance: rv, range: range, spacing: spacing, width: gw, height: gh, into: &next)
+                for i in 0..<gn {
+                    detail[i] = from[i] - next[i]
+                    z[i] = detail[i] * detail[i] / z[i]
                 }
             }
-            Self.keep(detail, energy: z, bar: bars[j], amount: amount, power: power, spacing: 1 << j, width: width, height: height, into: &detailSum)
-            swap(&c, &next)
+            if c.step == 1 {
+                Self.keep(detail, energy: z, bar: bars[j], amount: amount, power: power, spacing: spacing, width: gw, height: gh, into: &detailSum)
+                shown = next
+            } else {
+                // Every pixel's detail of this level, and the share of it its gain keeps.
+                var gain = [Float](repeating: 0, count: gn)
+                Self.keep([Float](repeating: 1, count: gn), energy: z, bar: bars[j], amount: amount, power: power, spacing: spacing, width: gw, height: gh, into: &gain)
+                let level = means[j].everywhere(width: width, height: height)
+                let gains = Lattice(planes: [gain], width: gw, height: gh, step: c.step).everywhere(width: width, height: height)[0]
+                var rv = [Float](repeating: 0, count: n)
+                let d = dif[j][0]
+                for i in 0..<n { rv[i] = max((d * Self.variance(model, level[0][i], level[1][i], level[2][i])).sum(), 1e-20) }
+                let taken = Self.returned(shown, from: from, to: next, lattice: c, rangeVariance: rv, range: range, width: width, height: height)
+                for i in 0..<n {
+                    shown[i] -= taken[i]
+                    detailSum[i] += taken[i] * gains[i]
+                }
+            }
+            c.planes = [next]
         }
-        for i in 0..<n { c[i] += detailSum[i] }
-        return (c, detailSum)
+        for i in 0..<n { shown[i] += detailSum[i] }
+        return (shown, detailSum)
     }
 
     /// The finest luminance level for Bayer pictures: a 3 × 3 guide weighted by each pixel's noise,
@@ -1063,53 +1455,86 @@ extension NoiseReductionPicture {
     // MARK: Colour
 
     /// The colour levels: edge-avoiding steps guided by the (denoised) luminance, smoothed along
-    /// with them, and by the colour itself; both differences share one energy and one gain.
+    /// with them, and by the colour itself; both differences share one energy and one gain. Level j
+    /// is made on the lattice its local levels are on, as the luminance's (`reduceLuma`), and one
+    /// made on fewer pixels than the picture's is brought to every pixel by `returnedColour`. The
+    /// guide at a pixel is then taken from the lattice it was last smoothed on, the level
+    /// before's, linearly between its pixels (for the first such level that is every pixel).
     static func reduceChroma(
-        _ a0: [Float], _ b0: [Float], guide start: [Float], levels: Int, means: [[[Float]]], detail eta: [[SIMD3<Float>]], difference dif: [[SIMD3<Float>]],
+        _ a0: [Float], _ b0: [Float], guide start: [Float], levels: Int, means: [Lattice], detail eta: [[SIMD3<Float>]], difference dif: [[SIMD3<Float>]],
         rangeLuma: Float, rangeColour: Float, bars: [Float], amount: Float, power: Float, model: Model, width: Int, height: Int
     ) -> ([Float], [Float]) {
         let n = width * height
-        var a = a0, b = b0
-        var guide = start
+        // The colour differences at every pixel, and they and the guide on the level's lattice.
+        var shownA = a0, shownB = b0
+        var c = Lattice(planes: [a0, b0, start], width: width, height: height, step: 1)
         var sumA = [Float](repeating: 0, count: n), sumB = sumA
-        var nextA = sumA, nextB = sumA, z = sumA, detailA = sumA, detailB = sumA
-        var rvY = sumA, rvA = sumA, rvB = sumA, vA = sumA, vB = sumA
         for j in 0..<levels {
             let local = means[j]
-            let spacing = 1 << j
+            let smoothed = Lattice(planes: [c.planes[2]], width: c.width, height: c.height, step: c.step)
+            c = c.on(local.step)
+            let gw = c.width, gh = c.height, gn = gw * gh, spacing = (1 << j) / c.step
+            let a = c.planes[0], b = c.planes[1], guide = c.planes[2]
             let dy = dif[j][0], da = dif[j][1], db = dif[j][2]
             let ea = eta[j][1], eb = eta[j][2]
-            for i in 0..<n {
-                let s = Self.variance(model, local[0][i], local[1][i], local[2][i])
+            var rvY = [Float](repeating: 0, count: gn), rvA = rvY, rvB = rvY, vA = rvY, vB = rvY
+            var nextA = rvY, nextB = rvY, z = rvY, detailA = rvY, detailB = rvY
+            for i in 0..<gn {
+                let s = Self.variance(model, local.planes[0][i], local.planes[1][i], local.planes[2][i])
                 rvY[i] = max((dy * s).sum(), 1e-20)
                 rvA[i] = max((da * s).sum(), 1e-20)
                 rvB[i] = max((db * s).sum(), 1e-20)
                 // Near black a noisy channel (often blue after white balance) can lift both
                 // differences' shared gain. Raise the variance for the detail decision only,
                 // by up to 2× as the local luminance falls below that channel's noise.
-                let noise = max(s.x, s.y, s.z), signal = max(local[0][i], 0)
+                let noise = max(s.x, s.y, s.z), signal = max(local.planes[0][i], 0)
                 let factor = 1 + noise / max(signal * signal + noise, 1e-20)
                 vA[i] = max((ea * s).sum(), 1e-20) * factor
                 vB[i] = max((eb * s).sum(), 1e-20) * factor
             }
             Self.edgeAvoidingColour(
                 a, b, guide: guide, lumaVariance: rvY, aVariance: rvA, bVariance: rvB, lumaRange: rangeLuma, colourRange: rangeColour, spacing: spacing,
-                width: width, height: height, into: &nextA, &nextB)
-            for i in 0..<n {
+                width: gw, height: gh, into: &nextA, &nextB)
+            for i in 0..<gn {
                 detailA[i] = a[i] - nextA[i]
                 detailB[i] = b[i] - nextB[i]
                 z[i] = (detailA[i] * detailA[i] / vA[i] + detailB[i] * detailB[i] / vB[i]) / 2
             }
-            Self.keepPair(detailA, detailB, energy: z, bar: bars[j], amount: amount, power: power, spacing: spacing, width: width, height: height, into: &sumA, &sumB)
-            swap(&a, &nextA)
-            swap(&b, &nextB)
-            if j + 1 < levels { guide = Self.smooth([guide], width: width, height: height, spacing: spacing)[0] }
+            if c.step == 1 {
+                Self.keepPair(detailA, detailB, energy: z, bar: bars[j], amount: amount, power: power, spacing: spacing, width: gw, height: gh, into: &sumA, &sumB)
+                shownA = nextA
+                shownB = nextB
+            } else {
+                // Every pixel's details of this level, and the share of them their gain keeps.
+                var gain = [Float](repeating: 0, count: gn)
+                Self.keep([Float](repeating: 1, count: gn), energy: z, bar: bars[j], amount: amount, power: power, spacing: spacing, width: gw, height: gh, into: &gain)
+                let level = local.everywhere(width: width, height: height)
+                let gains = Lattice(planes: [gain], width: gw, height: gh, step: c.step).everywhere(width: width, height: height)[0]
+                let guides = smoothed.everywhere(width: width, height: height)[0]
+                var fullY = [Float](repeating: 0, count: n), fullA = fullY, fullB = fullY
+                for i in 0..<n {
+                    let s = Self.variance(model, level[0][i], level[1][i], level[2][i])
+                    fullY[i] = max((dy * s).sum(), 1e-20)
+                    fullA[i] = max((da * s).sum(), 1e-20)
+                    fullB[i] = max((db * s).sum(), 1e-20)
+                }
+                let (takenA, takenB) = Self.returnedColour(
+                    shownA, shownB, guide: guides, fromA: a, b, fromGuide: guide, toA: nextA, nextB, lattice: c, lumaVariance: fullY, aVariance: fullA,
+                    bVariance: fullB, lumaRange: rangeLuma, colourRange: rangeColour, width: width, height: height)
+                for i in 0..<n {
+                    shownA[i] -= takenA[i]
+                    shownB[i] -= takenB[i]
+                    sumA[i] += takenA[i] * gains[i]
+                    sumB[i] += takenB[i] * gains[i]
+                }
+            }
+            c.planes = [nextA, nextB, j + 1 < levels ? Self.smooth([guide], width: gw, height: gh, spacing: spacing)[0] : guide]
         }
         for i in 0..<n {
-            a[i] += sumA[i]
-            b[i] += sumB[i]
+            shownA[i] += sumA[i]
+            shownB[i] += sumB[i]
         }
-        return (a, b)
+        return (shownA, shownB)
     }
 
     /// One edge-avoiding step of the colour differences: taps weighted down by the guide's
