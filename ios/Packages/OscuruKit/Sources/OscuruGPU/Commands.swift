@@ -354,8 +354,15 @@ extension GPU {
                     if collected.rowBytes == row {
                         out.baseAddress!.copyMemory(from: pixels, byteCount: row * readback.region.height)
                     } else {
+                        // One copy of the whole buffer first, then the rows out of that: the mapped
+                        // memory may be memory the processor doesn't cache (as on the Pixel 10 Pro,
+                        // where a 1400 card's rows copied one by one took 96–124 ms, about 48 MB/s,
+                        // and one long copy runs at about 255 MB/s).
+                        let all = UnsafeMutableRawPointer.allocate(byteCount: collected.rowBytes * readback.region.height, alignment: 64)
+                        defer { all.deallocate() }
+                        all.copyMemory(from: pixels, byteCount: collected.rowBytes * readback.region.height)
                         for y in 0..<readback.region.height {
-                            (out.baseAddress! + y * row).copyMemory(from: pixels + y * collected.rowBytes, byteCount: row)
+                            (out.baseAddress! + y * row).copyMemory(from: all + y * collected.rowBytes, byteCount: row)
                         }
                     }
                 }
