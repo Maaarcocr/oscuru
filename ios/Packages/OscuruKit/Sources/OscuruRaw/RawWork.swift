@@ -1364,7 +1364,16 @@ final class RawWork {
                     var guide = NoiseStep()
                     let local: Texture
                     if lattice {
-                        try latticeMeans(1, from: try means(1), into: t.latticeMeans1!)
+                        // K₁ is read only by lattice 1's local level here (the colour's guide is
+                        // the luminance), so it is made only at that lattice's places, into meansA.
+                        var k1 = NoiseStep(spacing: 1)
+                        k1.lattice = step(one)
+                        commands.dispatch(
+                            try RawKernels.kernel(gpu, "noise_smooth", entry: "places", format: levels), width: one.0, height: one.1,
+                            [.params(noiseParams(size: size, origin: origin, k1)), .texture(start), .storage(meansA)])
+                        var placed = NoiseStep()
+                        placed.lattice = SIMD4(Int32(one.0), Int32(one.1), 1, 0)
+                        try dispatch("noise_lattice_means", format: levels, on: one, placed, [.texture(meansA), .storage(t.latticeMeans1!)])
                         local = t.latticeMeans1!
                         guide.lattice = step(one)
                     } else {
