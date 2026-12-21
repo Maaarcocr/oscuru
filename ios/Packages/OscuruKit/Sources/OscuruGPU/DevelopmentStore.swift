@@ -61,12 +61,12 @@ public final class DevelopmentStore: @unchecked Sendable {
     /// Whether the development `key` names is kept.
     func has(_ key: String) -> Bool { FileManager.default.fileExists(atPath: file(key).path) }
 
-    /// Keeps a development (written whole, away from the caller), then lets the least used go
-    /// past `room`.
-    func save(_ key: String, width: Int, height: Int, pixels: Data) {
-        guard pixels.count == width * height * PixelFormat.rgba16Float.bytesPerPixel, pixels.count <= mostBytes else { return }
-        let url = file(key), room = room, folder = folder, header = header(key, width: width, height: height)
+    /// Keeps a development (its pixels got and written whole, away from the caller: getting them
+    /// may wait for the graphics processor), then lets the least used go past `room`.
+    func save(_ key: String, width: Int, height: Int, pixels: @escaping @Sendable () -> Data?) {
+        let url = file(key), room = room, folder = folder, header = header(key, width: width, height: height), mostBytes = mostBytes
         writing.async {
+            guard let pixels = pixels(), pixels.count == width * height * PixelFormat.rgba16Float.bytesPerPixel, pixels.count <= mostBytes else { return }
             var data = header
             data.append(pixels)
             try? data.store(to: url, atomically: true)
