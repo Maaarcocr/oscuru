@@ -346,7 +346,10 @@ extension GPU {
             let readback = collected.readback
             let row = readback.region.width * readback.format.bytesPerPixel
             var data = Data(count: row * readback.region.height)
+            let asked = DispatchTime.now().uptimeNanoseconds
+            var mappedAt = asked
             try mapped(collected.buffer) { pixels in
+                mappedAt = DispatchTime.now().uptimeNanoseconds
                 data.withUnsafeMutableBytes { out in
                     if collected.rowBytes == row {
                         out.baseAddress!.copyMemory(from: pixels, byteCount: row * readback.region.height)
@@ -358,6 +361,13 @@ extension GPU {
                 }
             }
             readback.data = data
+            if let trace = GPU.trace {
+                // Where a read back's time goes: waiting for the buffer to map, and copying out of it
+                // (slow when the driver gives a readable buffer memory the processor doesn't cache).
+                let now = DispatchTime.now().uptimeNanoseconds
+                let times = String(format: "%.1f MB): mapped in %.1f ms, copied out in %.1f ms", Double(data.count) / 1e6, Double(mappedAt - asked) / 1e6, Double(now - mappedAt) / 1e6)
+                trace("GPU: read back \(readback.region.width)×\(readback.region.height) \(readback.format) (" + times)
+            }
             readables.give(collected.buffer)
         }
     }
