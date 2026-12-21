@@ -45,10 +45,13 @@ struct Cells {
     first: vec2i,
 }
 
-// The work area's reduced cells: C1′, C2′ (noise_cells_end.wgsl).
-@group(0) @binding(4) var cells: texture_2d<f32>;
-@group(0) @binding(5) var reduced_output: texture_storage_2d<rg32float, write>;
-@group(0) @binding(6) var<uniform> sizes: Cells;
+// The work area's reduced cells, C1′ and C2′: the colour differences' last levels and their kept
+// details (the colour's fine levels on the cells picture, NoiseReduction.DemosaicColour.reduced),
+// summed here as they are read.
+@group(0) @binding(4) var cell_levels: texture_2d<f32>;
+@group(0) @binding(5) var cell_sums: texture_2d<f32>;
+@group(0) @binding(6) var reduced_output: texture_storage_2d<rg32float, write>;
+@group(0) @binding(7) var<uniform> sizes: Cells;
 
 // Demosaic.site: i continued past the edges of 0 ..< n by the last pair on each side.
 fn continued(i: i32, n: i32) -> i32 {
@@ -61,7 +64,8 @@ fn reduced_known(x: i32, y: i32, blue: bool) -> f32 {
     let a = params.origin + vec2i(x, y);
     let s = vec2i(continued(a.x, sizes.area.x), continued(a.y, sizes.area.y));
     let g = textureLoad(green, s - params.origin, 0).r;
-    let cell = textureLoad(cells, (s >> vec2u(1u)) - sizes.first, 0);
+    let at = (s >> vec2u(1u)) - sizes.first;
+    let cell = textureLoad(cell_levels, at, 0).xy + textureLoad(cell_sums, at, 0).xy;
     return g - forward(inverse(g, params.curve) + select(cell.x, cell.y, blue), params.curve);
 }
 

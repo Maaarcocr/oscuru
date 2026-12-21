@@ -487,7 +487,7 @@ final class RawWork {
         let w = work.width, h = work.height
         let d = m.params, mw = m.width, mh = m.height
         let mosaic = t.mosaic!, green = t.green!, sums = t.sums!, colours = t.colours!
-        if colourInDemosaic, let blocks, let start = t.start, let cells = t.reducedCells, let reduced = t.reducedColours {
+        if colourInDemosaic, let blocks, let start = t.start, let reduced = t.reducedColours {
             // The colour's fine levels inside the demosaic (NoiseReduction.DemosaicColour.reduced),
             // on the work area's cells picture, in `start` until the demosaic's last step: the cells
             // from the area's first photosite (even) to its last whole cell, or the picture's last.
@@ -519,9 +519,6 @@ final class RawWork {
             let (_, chroma, chromaSums) = try recordLevels(
                 cellsFineScale, start: start, t, size: size, origin: first, luma: false, chroma: true, whole: (colourCells.width, colourCells.height),
                 commands: &commands)
-            commands.dispatch(
-                try RawKernels.kernel(gpu, "noise_cells_end"), width: size.0, height: size.1,
-                [.params(noiseParams(size: size, origin: first, NoiseStep())), .texture(chroma), .texture(chromaSums), .storage(cells)])
             // Both sets of differences, then the pixels' luminance from the plain ones and their
             // colour from the reduced (at scale 1).
             c = Params()
@@ -529,7 +526,7 @@ final class RawWork {
             c.ivec2(first.0, first.1)
             commands.dispatch(
                 try RawKernels.kernel(gpu, "demosaic_colour", entry: "reduced"), width: mw, height: mh,
-                [.params(d), .texture(mosaic), .texture(green), .storage(colours), .texture(cells), .storage(reduced), .params(c)])
+                [.params(d), .texture(mosaic), .texture(green), .storage(colours), .texture(chroma), .texture(chromaSums), .storage(reduced), .params(c)])
             // The first state into the work area's own, or only its trusted blocks into the whole
             // picture's (no copy after).
             var k = Params()
@@ -1617,7 +1614,6 @@ final class RawTextures: @unchecked Sendable {
     /// The reduced differences beside `colours`, when the colour is reduced inside the demosaic,
     /// and the work area's reduced cells they come from.
     let reducedColours: Texture?
-    let reducedCells: Texture?
     let votes: Texture?
     let rows: Texture?
     let fine: Texture?
@@ -1670,9 +1666,8 @@ final class RawTextures: @unchecked Sendable {
             green = try make(previous?.green, .r32Float, "demosaic green", w, h)
             colours = try make(previous?.colours, .rg32Float, "demosaic colours", w, h)
             reducedColours = need.reducedColours ? try make(previous?.reducedColours, .rg32Float, "demosaic reduced colours", w, h) : nil
-            reducedCells = need.reducedColours ? try make(previous?.reducedCells, .rg32Float, "demosaic reduced cells", need.width / 2 + 1, need.height / 2 + 1) : nil
         } else {
-            (mosaic, differences, sums, green, colours, reducedColours, reducedCells) = (nil, nil, nil, nil, nil, nil, nil)
+            (mosaic, differences, sums, green, colours, reducedColours) = (nil, nil, nil, nil, nil, nil)
         }
         if clipped {
             votes = try make(previous?.votes, .rgba32Float, "field votes", need.votes.width, need.votes.height)

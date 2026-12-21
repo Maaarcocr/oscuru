@@ -20,33 +20,6 @@
 
 //! raw "noise_coarse"
 
-// At scale 1 (`main`) the correction's blocks a workgroup's pixels read, loaded once into
-// workgroup memory: 16 pixels span 4 of its blocks, and Catmull–Rom reads one more before and two
-// after.
-const correction_side = 8;
-var<workgroup> correction_tile: array<vec4f, 64>;
-
-// The correction at place u among its blocks from the tile whose first block is `first`: the same
-// sums as coarse_from (the tile holds each block clamped to the correction as it reads them).
-fn correction_from(u: vec2f, first: vec2i) -> vec3f {
-    let at = vec2i(floor(u)) - 1 - first;
-    let wx = catmull_rom(u.x);
-    let wy = catmull_rom(u.y);
-    var sum = vec3f(0.0);
-    for (var a = 0; a < 4; a++) {
-        var row = vec3f(0.0);
-        for (var b = 0; b < 4; b++) {
-            row += wx[b] * correction_tile[(at.y + a) * correction_side + at.x + b].xyz;
-        }
-        sum += wy[a] * row;
-    }
-    return sum;
-}
-
-fn corrected(q: vec2i, first: vec2i) -> vec3f {
-    return correction_from(vec2f(coarse_place(q.x, 1), coarse_place(q.y, 1)), first);
-}
-
 // The denoised luminance and colour differences of the work area's pixel (or block) p, the coarse
 // levels' correction added (`d`, when there is one).
 fn reduced(p: vec2i, d: vec3f) -> vec3f {
@@ -95,24 +68,11 @@ fn reduced(p: vec2i, d: vec3f) -> vec3f {
 }
 
 @compute @workgroup_size(16, 16)
-fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) index: u32) {
-    // The tile's first block: the one before the block the workgroup's first pixel reads first.
-    let corner = params.origin + vec2i(group.xy) * 16;
-    let first = vec2i(floor(vec2f(coarse_place(corner.x, 1), coarse_place(corner.y, 1)))) - 1;
-    let flags = params.flags;
-    if ((flags & 2) != 0) {
-        let size = vec2i(textureDimensions(correction));
-        if (index < u32(correction_side * correction_side)) {
-            let i = i32(index);
-            let at = clamp(first + vec2i(i % correction_side, i / correction_side), vec2i(0), size - 1);
-            correction_tile[index] = textureLoad(correction, at, 0);
-        }
-    }
-    workgroupBarrier();
-    let p = vec2i(group.xy) * 16 + vec2i(lid.xy);
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    let p = vec2i(id.xy);
     if (p.x >= params.size.x || p.y >= params.size.y) { return; }
     var d = vec3f(0.0);
-    if ((flags & 2) != 0) { d = corrected(params.origin + p, first); }
+    if ((params.flags & 2) != 0) { d = coarse_at(correction, params.origin + p, 1); }
     let r = reduced(p, d);
     let g = r.x - (r.y + r.z) / 4.0;
     textureStore(output, p, vec4f(r.y + g, g, r.z + g, 0.0));
