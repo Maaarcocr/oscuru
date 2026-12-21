@@ -1,6 +1,8 @@
 // Noise reduction: a local level on its lattice (NoiseReductionPicture.means with lattices): the
 // level before on every second of its places and the last (`params.lattice.xy` places), smoothed
-// among them (B3 taps one place apart), rows first as noise_smooth sums them.
+// among them (B3 taps one place apart), rows first as noise_smooth sums them. With
+// `params.lattice.z` the level before is already on this lattice's places (noise_smooth's
+// `places`).
 
 //! raw "raw"
 //! raw "noise_params"
@@ -10,7 +12,10 @@
 
 //! raw "noise_means"
 
-fn mean_source(q: vec2i) -> vec3f { return textureLoad(source, every_second(q, params.lattice.xy), 0).xyz; }
+fn mean_source(q: vec2i) -> vec3f {
+    if (params.lattice.z != 0) { return textureLoad(source, q, 0).xyz; }
+    return textureLoad(source, every_second(q, params.lattice.xy), 0).xyz;
+}
 
 @compute @workgroup_size(16, 16)
 fn main(@builtin(global_invocation_id) id: vec3u) {

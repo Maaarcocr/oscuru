@@ -18,3 +18,14 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (p.x >= params.size.x || p.y >= params.size.y) { return; }
     textureStore(output, p, vec4f(local_mean(p), 0.0));
 }
+
+// Only where lattice 1's places are on the picture (every second pixel and the last,
+// `params.lattice.xy` places), each written at its place: all the first lattice's local level
+// reads of it when nothing else reads the smoothing at every pixel (the finest level's guide on
+// lattices), a quarter of the work.
+@compute @workgroup_size(16, 16)
+fn places(@builtin(global_invocation_id) id: vec3u) {
+    let l = vec2i(id.xy);
+    if (any(l >= params.lattice.xy)) { return; }
+    textureStore(output, l, vec4f(local_mean(every_second(l, params.size)), 0.0));
+}
