@@ -90,7 +90,7 @@ public final class RawSource: SceneSource, @unchecked Sendable {
         try lock.withLock {
             if let decoded { return decoded }
             let started = DispatchTime.now().uptimeNanoseconds
-            let made = try RawDeveloper(file: file, layout: layout, codecs: codecs)
+            let made = try RawDeveloper(file: file, layout: layout, codecs: codecs, keepingSensor: true)
             GPU.trace?("Raw: read the file's picture in \((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000) ms (decoded in \(made.reading.decode) ms, surveyed in \(made.reading.survey) ms)")
             decoded = made
             return made

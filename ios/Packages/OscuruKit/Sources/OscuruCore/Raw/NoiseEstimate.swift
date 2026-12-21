@@ -92,6 +92,15 @@ extension NoiseReduction {
         /// Adds every position's rows of blocks `blockRows`, from the sensor's rows `rows`, whose
         /// samples start at `samples`: rows that hold those blocks and their neighbours.
         mutating func add(_ blockRows: Range<Int>, samples: UnsafePointer<Float>, rows: Range<Int>) {
+            add(found(blockRows, samples: samples, rows: rows), blockRows: blockRows)
+        }
+
+        /// A block's bin (-1 when it's left out), mean and variance.
+        typealias Found = (bin: Int, mean: Double, variance: Double)
+
+        /// What `add` finds in the rows of blocks `blockRows`, by position, row and column, for
+        /// `add(_:blockRows:)`. `alone`: on this thread (work already run in parallel with others).
+        func found(_ blockRows: Range<Int>, samples: UnsafePointer<Float>, rows: Range<Int>, alone: Bool = false) -> [Found] {
             let block = Self.block, edges = Self.edges
             let shapes = positions.map { plane($0) }
             let across = shapes.map { $0.width / block }
@@ -99,13 +108,13 @@ extension NoiseReduction {
             // Each block's bin (-1 when it's left out), mean and variance, by position, row, column.
             let firsts = (0..<positions.count).map { i in across[..<i].reduce(0, +) * blockRows.count }
             let total = across.reduce(0, +) * blockRows.count
-            var found = [(bin: Int, mean: Double, variance: Double)](repeating: (-1, 0, 0), count: total)
+            var found = [Found](repeating: (-1, 0, 0), count: total)
             let width = width, planes = planes, bayer = cfa != nil, positions = positions
             // The difference filter's residual has 1.25 times the samples' own variance.
             let scale = Float(1 / 1.25.squareRoot())
             found.withUnsafeMutableBufferPointer { out in
                 let op = out.baseAddress!
-                Demosaic.each(jobs) { job in
+                func work(_ job: Int) {
                     let i = job / blockRows.count, by = blockRows.lowerBound + job % blockRows.count
                     let p = positions[i], shape = shapes[i]
                     guard by < shape.height / block else { return }
@@ -157,7 +166,16 @@ extension NoiseReduction {
                         op[index] = (min(Int(log(mean / 0.001) / log(800.0) * 21), 20), mean, variance)
                     }
                 }
+                if alone { for job in 0..<jobs { work(job) } } else { Demosaic.each(jobs, work) }
             }
+            return found
+        }
+
+        /// Adds what `found` found in the rows of blocks `blockRows`. Rows of blocks are added in
+        /// order, so each position's blocks come row by row whatever the rows were split into.
+        mutating func add(_ found: [Found], blockRows: Range<Int>) {
+            let across = positions.map { plane($0).width / Self.block }
+            let firsts = (0..<positions.count).map { i in across[..<i].reduce(0, +) * blockRows.count }
             for i in positions.indices {
                 let p = positions[i]
                 for j in firsts[i]..<(firsts[i] + across[i] * blockRows.count) where found[j].bin >= 0 {

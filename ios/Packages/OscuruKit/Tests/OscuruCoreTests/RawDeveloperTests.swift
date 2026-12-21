@@ -513,9 +513,10 @@ final class RawDeveloperTests: XCTestCase {
         }
     }
 
-    /// Opening a file finds its clip levels and noise a band of rows at a time: the same as on the
-    /// whole linearized picture, whatever the bands.
-    func testTheSurveyOfTheSensorDoesNotDependOnItsBands() throws {
+    /// Opening a file finds its clip levels and noise a few rows at a time: the same as on the
+    /// whole linearized picture. The sensor that pass keeps for a graphics processor is the one
+    /// made afterwards.
+    func testTheSurveyOfTheSensorIsTheWholePicturesAndKeepsTheSameSensor() throws {
         // Noisy light at three levels down the picture, past the clip on the right.
         let width = 646, height = 615
         var state: UInt64 = 7
@@ -533,7 +534,10 @@ final class RawDeveloperTests: XCTestCase {
         }
         let mosaic = TestRaw(width: width, height: height, samples: TestRaw.mosaic(width: width, height: height, black: 64, light: light), black: 64)
         let planes = TestRaw(width: width, height: height, samples: TestRaw.planes(width: width, height: height, light: light), planes: 3, white: 65535)
-        for (name, raw) in [("mosaic", mosaic), ("three planes", planes)] {
+        // And a mosaic whose list 2 changes each sample by its place.
+        var shaded = mosaic
+        shaded.tags[TIFFTag.opcodeList2] = TestOpcodes.list([TestOpcodes.fixVignetteRadial([0.6, 0.2], centre: (0.4, 0.6))])
+        for (name, raw) in [("mosaic", mosaic), ("mosaic with a list 2", shaded), ("three planes", planes)] {
             let file = try RawFile(data: raw.data())
             let n = file.negative, stored = try file.stored()
             let whole = RawDeveloper.linearized(n, stored)
@@ -541,11 +545,37 @@ final class RawDeveloperTests: XCTestCase {
             let noise = NoiseReduction.estimate(whole, cfa: n.cfa, profile: n.noiseProfile)
             XCTAssertLessThan(levels.min()!, 0.998, "\(name): the pile at the green clip is found")
             XCTAssertEqual(Double(noise.scale.y), 2e-4, accuracy: 1e-4, "\(name): the noise is measured")
-            for bandSamples in [1, 30_000, 1 << 22] {
-                let survey = RawDeveloper.survey(n, stored, bandSamples: bandSamples)
-                XCTAssertEqual(survey.clipLevels, levels, "\(name), bands of \(bandSamples)")
-                XCTAssertEqual(survey.noise.scale, noise.scale, "\(name), bands of \(bandSamples)")
-                XCTAssertEqual(survey.noise.offset, noise.offset, "\(name), bands of \(bandSamples)")
+            let survey = RawDeveloper.survey(n, stored)
+            XCTAssertEqual(survey.clipLevels, levels, name)
+            XCTAssertEqual(survey.noise.scale, noise.scale, name)
+            XCTAssertEqual(survey.noise.offset, noise.offset, name)
+            XCTAssertNil(survey.sensor)
+            // The sensor the survey's pass keeps is the one made afterwards, and is handed out once.
+            let plain = try RawDeveloper(file: file), keeping = try RawDeveloper(file: file, layout: RawDeveloper.layout(n), keepingSensor: true)
+            XCTAssertEqual(keeping.clipLevels, plain.clipLevels, name)
+            XCTAssertEqual(keeping.noise.scale, plain.noise.scale, name)
+            XCTAssertEqual(keeping.noise.offset, plain.noise.offset, name)
+            let channels = n.planes == 1 ? 1 : 4
+            func sensor(_ developer: RawDeveloper, strip: Int) throws -> (halves: [UInt16], bits: [UInt32], any: Bool) {
+                var halves: [UInt16] = []
+                let marks = try developer.halfSensor(channels: channels, stripSamples: strip) { _, strip in halves.append(contentsOf: strip) }
+                return (halves, marks.clipped, marks.any)
+            }
+            let expected = try sensor(plain, strip: 1 << 22)
+            XCTAssertTrue(expected.any, name)
+            for strip in [30_000, 1 << 22] {
+                let made = try sensor(keeping, strip: strip)
+                XCTAssertEqual(made.halves, expected.halves, "\(name), strips of \(strip)")
+                XCTAssertEqual(made.bits, expected.bits, "\(name), strips of \(strip)")
+                XCTAssertEqual(made.any, expected.any, "\(name), strips of \(strip)")
+            }
+            // And the processor's own sensor, sample for sample.
+            let whole2 = try plain.sensor()
+            XCTAssertEqual(whole2.samples.samples.count * channels / n.planes, expected.halves.count, name)
+            for i in stride(from: 0, to: whole2.samples.samples.count, by: 7) {
+                let pixel = i / n.planes, plane = i % n.planes
+                XCTAssertEqual(expected.halves[pixel * channels + plane], Float16(whole2.samples.samples[i]).bitPattern, name)
+                XCTAssertEqual(expected.bits[i >> 5] >> UInt32(i & 31) & 1 == 1, whole2.clipped[i], name)
             }
         }
     }
