@@ -181,13 +181,27 @@ fn developed_reduced(local: vec2i) -> vec3f {
     return vec3f(kept + c1, kept, kept + c2);
 }
 
+// Which blocks of the first state are written, and where: `start` is the work area's own (all of
+// them, in place) or the whole picture's (the ones the whole picture takes from this work area,
+// moved to their place in it; RawWork.recordWholeStart), so no copy follows.
+struct Kept {
+    first: vec2i,
+    last: vec2i,
+    at: vec2i,
+}
+
+@group(0) @binding(9) var<uniform> kept: Kept;
+
 // The pixels and the noise reduction's first state at working scale 1, as `blocked` makes them
 // there.
 @compute @workgroup_size(16, 16)
 fn reduced(@builtin(global_invocation_id) id: vec3u) {
-    let q = vec2i(id.xy) + blocks.blocks.yz;
-    if (any(q >= blocks.pixels) || any(vec2i(id.xy) >= blocks.size)) { return; }
+    let b = vec2i(id.xy);
+    let q = b + blocks.blocks.yz;
+    if (any(q >= blocks.pixels) || any(b >= blocks.size)) { return; }
+    let stored = all(b >= kept.first) && all(b < kept.last);
+    if (blocks.blocks.w == 0 && !stored) { return; }
     let rgb = developed_reduced(q);
     if (blocks.blocks.w != 0) { textureStore(output, q, vec4f(rgb, 0.0)); }
-    textureStore(start, vec2i(id.xy), vec4f((rgb.r + 2.0 * rgb.g + rgb.b) / 4.0, rgb.r - rgb.g, rgb.b - rgb.g, 0.0));
+    if (stored) { textureStore(start, b + kept.at, vec4f((rgb.r + 2.0 * rgb.g + rgb.b) / 4.0, rgb.r - rgb.g, rgb.b - rgb.g, 0.0)); }
 }

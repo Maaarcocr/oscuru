@@ -475,10 +475,12 @@ final class RawWork {
     /// with the demosaic's last (noise_start.wgsl): the work area's blocks `blocks` (in working
     /// blocks) into `t.start`, the pixels stored only when `keep` (a later step reads them). Returns
     /// whether it was. When the colour is reduced inside the demosaic (`colourInDemosaic`), its
-    /// red and blue come from the whole picture's reduced cells too (RawDeveloper.reduced).
+    /// red and blue come from the whole picture's reduced cells too (RawDeveloper.reduced); with
+    /// `whole` the first state's trusted blocks and the trusted cells go straight into the whole
+    /// picture's (only then).
     @discardableResult
     private func recordDevelop(
-        _ work: RawRect, _ t: RawTextures, start blocks: RawRect? = nil, keep: Bool = true, cellsInto whole: (texture: Texture, cells: RawRect)? = nil,
+        _ work: RawRect, _ t: RawTextures, start blocks: RawRect? = nil, keep: Bool = true, into whole: WholeInto? = nil,
         commands: inout Commands
     ) throws -> Bool {
         guard let m = try recordGreen(work, t, commands: &commands) else { return false }
@@ -499,19 +501,20 @@ final class RawWork {
             c.ivec2(first.0, first.1)
             c.ivec2(red & 1, red >> 1)
             c.ivec2(blue & 1, blue >> 1)
-            commands.dispatch(
-                try RawKernels.kernel(gpu, "demosaic_cells"), width: size.0, height: size.1,
-                [.params(d), .texture(mosaic), .texture(green), .storage(start), .params(c)])
-            if let whole {
+            if let kept = whole?.cells {
                 // The cells this area makes as the whole picture's would be, for the colour's
-                // coarse levels.
-                var p = Params()
-                p.ivec2(whole.cells.width, whole.cells.height)
-                p.ivec2(whole.cells.x - first.0, whole.cells.y - first.1)
-                p.ivec2(whole.cells.x, whole.cells.y)
+                // coarse levels, written into the whole cells picture too.
+                c.ivec2(kept.rect.x, kept.rect.y)
+                c.ivec2(kept.rect.maxX, kept.rect.maxY)
                 commands.dispatch(
-                    try RawKernels.kernel(gpu, "noise_copy", format: RawWork.noiseStates), width: whole.cells.width, height: whole.cells.height,
-                    [.params(p), .texture(start), .storage(whole.texture)])
+                    try RawKernels.kernel(gpu, "demosaic_cells", entry: "kept"), width: size.0, height: size.1,
+                    [.params(d), .texture(mosaic), .texture(green), .storage(start), .params(c), .storage(kept.texture)])
+            } else {
+                c.ivec2(0, 0)
+                c.ivec2(0, 0)
+                commands.dispatch(
+                    try RawKernels.kernel(gpu, "demosaic_cells"), width: size.0, height: size.1,
+                    [.params(d), .texture(mosaic), .texture(green), .storage(start), .params(c)])
             }
             let (_, chroma, chromaSums) = try recordLevels(
                 cellsFineScale, start: start, t, size: size, origin: first, luma: false, chroma: true, whole: (colourCells.width, colourCells.height),
@@ -527,12 +530,25 @@ final class RawWork {
             commands.dispatch(
                 try RawKernels.kernel(gpu, "demosaic_colour", entry: "reduced"), width: mw, height: mh,
                 [.params(d), .texture(mosaic), .texture(green), .storage(colours), .texture(cells), .storage(reduced), .params(c)])
+            // The first state into the work area's own, or only its trusted blocks into the whole
+            // picture's (no copy after).
+            var k = Params()
+            if let whole {
+                k.ivec2(whole.trusted.x - blocks.x, whole.trusted.y - blocks.y)
+                k.ivec2(whole.trusted.maxX - blocks.x, whole.trusted.maxY - blocks.y)
+                k.ivec2(blocks.x, blocks.y)
+            } else {
+                k.ivec2(0, 0)
+                k.ivec2(blocks.width, blocks.height)
+                k.ivec2(0, 0)
+            }
             commands.dispatch(
                 try RawKernels.kernel(gpu, "demosaic_rgb", entry: "reduced", format: RawWork.noiseStates), width: blocks.width, height: blocks.height,
-                [.params(d), .texture(mosaic), .texture(green), .texture(colours), .texture(sums), .storage(t.picture), .storage(start),
-                 .params(blockParams(blocks, work: work, keep: keep)), .texture(reduced)])
+                [.params(d), .texture(mosaic), .texture(green), .texture(colours), .texture(sums), .storage(t.picture), .storage(whole?.start ?? start),
+                 .params(blockParams(blocks, work: work, keep: keep)), .texture(reduced), .params(k)])
             return true
         }
+        precondition(whole == nil, "Only a demosaic that reduces the colour writes into the whole picture's first state")
         commands.dispatch(try RawKernels.kernel(gpu, "demosaic_colour"), width: mw, height: mh, [.params(d), .texture(mosaic), .texture(green), .storage(colours)])
         if let blocks, let start = t.start {
             commands.dispatch(
@@ -743,6 +759,8 @@ final class RawWork {
             c.ivec2(0, 0)
             c.ivec2(red & 1, red >> 1)
             c.ivec2(blue & 1, blue >> 1)
+            c.ivec2(0, 0)
+            c.ivec2(0, 0)
             commands.dispatch(
                 try RawKernels.kernel(gpu, "demosaic_cells"), width: area.cells.width, height: area.cells.height,
                 [.params(m.params), .texture(t.mosaic!), .texture(t.green!), .storage(whole), .params(c)])
@@ -1094,6 +1112,15 @@ final class RawWork {
         var trusted: RawRect
     }
 
+    /// Where a work area developed for the whole picture's first state writes what it makes
+    /// exactly (`recordDevelop`): the whole first state and its trusted blocks, and the whole cells
+    /// picture and its trusted cells.
+    private struct WholeInto {
+        var start: Texture
+        var trusted: RawRect
+        var cells: (texture: Texture, rect: RawRect)?
+    }
+
     /// Work areas of their own for the whole picture's first state, for cores that hold only the
     /// luminance's reach (`coresFromWhole`): the active area cut into pieces of at most about
     /// `mostPixels` with the demosaic's and the colour's reach, each piece's first photosite a
@@ -1149,8 +1176,12 @@ final class RawWork {
         let states = RawWork.noiseStates
         for area in areas where area.trusted.width > 0 && area.trusted.height > 0 {
             let rect = area.trusted
-            let started = try recordDevelop(
-                area.work, t, start: area.blocks, keep: false, cellsInto: cells.map { ($0, self.cells(of: pixels(of: rect))) }, commands: &commands)
+            // With the colour reduced inside the demosaic, its last step writes the trusted blocks
+            // (and cells) into the whole picture's itself.
+            let direct = colourInDemosaic
+            let into = direct ? WholeInto(start: whole, trusted: rect, cells: cells.map { ($0, self.cells(of: pixels(of: rect))) }) : nil
+            let started = try recordDevelop(area.work, t, start: area.blocks, keep: false, into: into, commands: &commands)
+            if direct { continue }
             if !started {
                 let size = (area.blocks.width, area.blocks.height)
                 commands.dispatch(
