@@ -97,9 +97,7 @@ fn blocked(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) li
         var sum = vec3f(0.0);
         sum += rgb;
         let mean = sum / f32(1);
-        if (all(block >= kept.first) && all(block < kept.last)) {
-            textureStore(start, block + kept.at, vec4f((mean.r + 2.0 * mean.g + mean.b) / 4.0, mean.r - mean.g, mean.b - mean.g, 0.0));
-        }
+        textureStore(start, block, vec4f((mean.r + 2.0 * mean.g + mean.b) / 4.0, mean.r - mean.g, mean.b - mean.g, 0.0));
         return;
     }
     if (all(q >= vec2i(0)) && all(q < blocks.pixels) && all(block < blocks.size)) {
@@ -120,9 +118,8 @@ fn blocked(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) li
             sum += developed_here[(y - corner.y) * 16 + x - corner.x];
         }
     }
-    if (any(p < kept.first) || any(p >= kept.last)) { return; }
     let rgb = sum / f32((high.x - low.x) * (high.y - low.y));
-    textureStore(start, p + kept.at, vec4f((rgb.r + 2.0 * rgb.g + rgb.b) / 4.0, rgb.r - rgb.g, rgb.b - rgb.g, 0.0));
+    textureStore(start, p, vec4f((rgb.r + 2.0 * rgb.g + rgb.b) / 4.0, rgb.r - rgb.g, rgb.b - rgb.g, 0.0));
 }
 
 // With the colour's reduction inside the demosaic (Demosaic.Colour, at working scale 1 only): red
@@ -132,7 +129,7 @@ fn blocked(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) li
 // demosaic's red and blue, R1 and B1 the reduced: c1 = R1 − G, c2 = B1 − G, the luminance
 // L = (R0 + 2G + B0) / 4 less blueDetailWeight of what the reduction took from B − G, and the
 // pixel (G′ + c1, G′, G′ + c2) with G′ = L − (c1 + c2) / 4.
-@group(0) @binding(9) var reduced_colours: texture_2d<f32>;
+@group(0) @binding(8) var reduced_colours: texture_2d<f32>;
 
 fn developed_reduced(local: vec2i) -> vec3f {
     let p = params.crop.xy + local;
@@ -184,8 +181,8 @@ fn developed_reduced(local: vec2i) -> vec3f {
     return vec3f(kept + c1, kept, kept + c2);
 }
 
-// Which blocks of the first state are written (`blocked` and `reduced`), and where: `start` is the
-// work area's own (all of them, in place) or the whole picture's (the ones the whole picture takes from this work area,
+// Which blocks of the first state are written, and where: `start` is the work area's own (all of
+// them, in place) or the whole picture's (the ones the whole picture takes from this work area,
 // moved to their place in it; RawWork.recordWholeStart), so no copy follows.
 struct Kept {
     first: vec2i,
@@ -193,7 +190,7 @@ struct Kept {
     at: vec2i,
 }
 
-@group(0) @binding(8) var<uniform> kept: Kept;
+@group(0) @binding(9) var<uniform> kept: Kept;
 
 // The pixels and the noise reduction's first state at working scale 1, as `blocked` makes them
 // there.
