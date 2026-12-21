@@ -33,7 +33,7 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
     public let identity: String?
     let store: DevelopmentStore?
     /// Developments being read back for the store, by texture.
-    private var storing: [ObjectIdentifier: (key: String, width: Int, height: Int, pixels: Readback, texture: Texture)] = [:]
+    private var storing: [ObjectIdentifier: (key: String, width: Int, height: Int, texture: Texture, gpu: GPU)] = [:]
 
     public init(_ source: SceneSource, room: Int = 256_000_000, roomForOne: Int = 128_000_000, identity: String? = nil, store: DevelopmentStore? = DevelopmentStore.shared) {
         self.source = source
@@ -95,11 +95,12 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
             commands.developments.append((self, generation, (k, settings, device, image)))
             return image
         }
-        /// Kept on disk once its run is done.
+        /// Kept on disk once its run is done, read back in a run of its own after it (not in the
+        /// run that shows the picture: on the Pixel 10 Pro a 1400 card's development took 50 ms
+        /// to copy out of the read back's memory).
         func toDisk(_ image: Texture, _ settings: RenderPlan.RawDevelopment) {
             guard let key = stored(settings) else { return }
-            let readback = commands.read(image)
-            lock.withLock { storing[ObjectIdentifier(image)] = (key, size.width, size.height, readback, image) }
+            lock.withLock { storing[ObjectIdentifier(image)] = (key, size.width, size.height, image, gpu) }
         }
         if let found = try fromDisk(settings) { return found }
         func develop(_ base: RenderPlan.RawDevelopment) throws -> Texture {
@@ -171,7 +172,11 @@ public final class KeptDevelopments: SceneSource, @unchecked Sendable {
     /// before letGo() can finish, but should not fill the cache again.
     func keep(_ item: Development, generation: Int) {
         if let saving = lock.withLock({ storing.removeValue(forKey: ObjectIdentifier(item.texture)) }) {
-            store?.save(saving.key, width: saving.width, height: saving.height, pixels: saving.pixels.data)
+            store?.save(saving.key, width: saving.width, height: saving.height) {
+                var readback: Readback?
+                try? saving.gpu.run("keeping a development") { readback = $0.read(saving.texture) }
+                return readback?.data
+            }
         }
         lock.withLock {
             guard generation == self.generation else { return }
