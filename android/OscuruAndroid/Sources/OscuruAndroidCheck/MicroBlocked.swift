@@ -85,11 +85,15 @@ enum MicroBlocked {
                     b.ivec2(blocks.0, blocks.1)
                     b.ivec2(width, height)
                     b.float(Float(0))
+                    var k = Params()
+                    k.ivec2(0, 0)
+                    k.ivec2(blocks.0, blocks.1)
+                    k.ivec2(0, 0)
                     for (name, kernel) in [("", blocked), (" fixed", fixed), (" rows", rows), (" one", one)] {
                         time("w \(w) origin \(offset) keep \(keep)\(name)") { c in
                             c.dispatch(
                                 kernel, width: blocks.0 * w, height: blocks.1 * w,
-                                [.params(d), .texture(mosaic), .texture(green), .texture(colours), .texture(sums), .storage(picture), .storage(start), .params(b)])
+                                [.params(d), .texture(mosaic), .texture(green), .texture(colours), .texture(sums), .storage(picture), .storage(start), .params(b), .params(k)])
                         }
                     }
                 }
@@ -119,6 +123,14 @@ enum MicroBlocked {
         String(text[text.range(of: "var<workgroup> developed_here")!.lowerBound...])
     }
     static let rowsEntry = """
+struct Kept {
+    first: vec2i,
+    last: vec2i,
+    at: vec2i,
+}
+
+@group(0) @binding(8) var<uniform> kept: Kept;
+
 var<workgroup> developed_here: array<vec3f, 256>;
 var<workgroup> row_sums: array<vec3f, 256>;
 
@@ -151,7 +163,8 @@ fn blocked(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) li
     let low = max(blocks.blocks.yz + block * w, vec2i(0));
     let high = min(blocks.blocks.yz + (block + 1) * w, blocks.pixels);
     let mean = sum / f32((high.x - low.x) * (high.y - low.y));
-    textureStore(start, block, vec4f((mean.r + 2.0 * mean.g + mean.b) / 4.0, mean.r - mean.g, mean.b - mean.g, 0.0));
+    if (any(block < kept.first) || any(block >= kept.last)) { return; }
+    textureStore(start, block + kept.at, vec4f((mean.r + 2.0 * mean.g + mean.b) / 4.0, mean.r - mean.g, mean.b - mean.g, 0.0));
 }
 """
 }

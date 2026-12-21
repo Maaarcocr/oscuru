@@ -527,38 +527,43 @@ final class RawWork {
             commands.dispatch(
                 try RawKernels.kernel(gpu, "demosaic_colour", entry: "reduced"), width: mw, height: mh,
                 [.params(d), .texture(mosaic), .texture(green), .storage(colours), .texture(chroma), .texture(chromaSums), .storage(reduced), .params(c)])
-            // The first state into the work area's own, or only its trusted blocks into the whole
-            // picture's (no copy after).
-            var k = Params()
-            if let whole {
-                k.ivec2(whole.trusted.x - blocks.x, whole.trusted.y - blocks.y)
-                k.ivec2(whole.trusted.maxX - blocks.x, whole.trusted.maxY - blocks.y)
-                k.ivec2(blocks.x, blocks.y)
-            } else {
-                k.ivec2(0, 0)
-                k.ivec2(blocks.width, blocks.height)
-                k.ivec2(0, 0)
-            }
+            let k = keptParams(blocks, whole)
             commands.dispatch(
                 try RawKernels.kernel(gpu, "demosaic_rgb", entry: "reduced", format: RawWork.noiseStates), width: blocks.width, height: blocks.height,
                 [.params(d), .texture(mosaic), .texture(green), .texture(colours), .texture(sums), .storage(t.picture), .storage(whole?.start ?? start),
-                 .params(blockParams(blocks, work: work, keep: keep)), .texture(reduced), .params(k)])
+                 .params(blockParams(blocks, work: work, keep: keep)), .params(k), .texture(reduced)])
             return true
         }
-        precondition(whole == nil, "Only a demosaic that reduces the colour writes into the whole picture's first state")
         commands.dispatch(try RawKernels.kernel(gpu, "demosaic_colour"), width: mw, height: mh, [.params(d), .texture(mosaic), .texture(green), .storage(colours)])
         if let blocks, let start = t.start {
             commands.dispatch(
                 try RawKernels.kernel(gpu, "demosaic_rgb", entry: "blocked", format: RawWork.noiseStates), width: blocks.width * workingScale,
                 height: blocks.height * workingScale,
-                [.params(d), .texture(mosaic), .texture(green), .texture(colours), .texture(sums), .storage(t.picture), .storage(start),
-                 .params(blockParams(blocks, work: work, keep: keep))])
+                [.params(d), .texture(mosaic), .texture(green), .texture(colours), .texture(sums), .storage(t.picture), .storage(whole?.start ?? start),
+                 .params(blockParams(blocks, work: work, keep: keep)), .params(keptParams(blocks, whole))])
             return true
         }
+        precondition(whole == nil, "Only a demosaic that makes the first state writes into the whole picture's")
         commands.dispatch(
             try RawKernels.kernel(gpu, "demosaic_rgb", format: RawWork.noiseStates), width: w, height: h,
             [.params(d), .texture(mosaic), .texture(green), .texture(colours), .texture(sums), .storage(t.picture)])
         return false
+    }
+
+    /// demosaic_rgb.wgsl's `Kept`: the first state into the work area's own `start` (all of it), or
+    /// only its trusted blocks into the whole picture's (no copy after).
+    private func keptParams(_ blocks: RawRect, _ whole: WholeInto?) -> Params {
+        var k = Params()
+        if let whole {
+            k.ivec2(whole.trusted.x - blocks.x, whole.trusted.y - blocks.y)
+            k.ivec2(whole.trusted.maxX - blocks.x, whole.trusted.maxY - blocks.y)
+            k.ivec2(blocks.x, blocks.y)
+        } else {
+            k.ivec2(0, 0)
+            k.ivec2(blocks.width, blocks.height)
+            k.ivec2(0, 0)
+        }
+        return k
     }
 
     /// demosaic_rgb.wgsl's `Blocks`: the work area's blocks `blocks` (in working blocks).
@@ -1173,18 +1178,15 @@ final class RawWork {
         let states = RawWork.noiseStates
         for area in areas where area.trusted.width > 0 && area.trusted.height > 0 {
             let rect = area.trusted
-            // With the colour reduced inside the demosaic, its last step writes the trusted blocks
-            // (and cells) into the whole picture's itself.
-            let direct = colourInDemosaic
-            let into = direct ? WholeInto(start: whole, trusted: rect, cells: cells.map { ($0, self.cells(of: pixels(of: rect))) }) : nil
+            // A Bayer demosaic's last step writes the trusted blocks (and with the colour reduced
+            // inside it, the trusted cells) into the whole picture's itself.
+            let into = bayer ? WholeInto(start: whole, trusted: rect, cells: cells.map { ($0, self.cells(of: pixels(of: rect))) }) : nil
             let started = try recordDevelop(area.work, t, start: area.blocks, keep: false, into: into, commands: &commands)
-            if direct { continue }
-            if !started {
-                let size = (area.blocks.width, area.blocks.height)
-                commands.dispatch(
-                    try RawKernels.kernel(gpu, "noise_start", format: states), width: size.0, height: size.1,
-                    [.params(noiseParams(size: size, origin: (area.blocks.x, area.blocks.y), NoiseStep(), work: area.work)), .texture(t.picture), .storage(t.start!)])
-            }
+            if started { continue }
+            let size = (area.blocks.width, area.blocks.height)
+            commands.dispatch(
+                try RawKernels.kernel(gpu, "noise_start", format: states), width: size.0, height: size.1,
+                [.params(noiseParams(size: size, origin: (area.blocks.x, area.blocks.y), NoiseStep(), work: area.work)), .texture(t.picture), .storage(t.start!)])
             var p = Params()
             p.ivec2(rect.width, rect.height)
             p.ivec2(rect.x - area.blocks.x, rect.y - area.blocks.y)
